@@ -85,7 +85,7 @@ def _squeeze(items, field, level):
 
 
 def _expand(a):
-    return {'rows': _squeeze(memdb.expand(memdb.connect(a.db), a.conv, a.pos), 'text', a.compress)}
+    return {'rows': _squeeze(memdb.expand(memdb.connect(a.db), a.conv, a.pos, project=None if a.all else project_keys(a.cwd, _aliases(a))), 'text', a.compress)}
 
 
 def _compress(a):  # the owner's preview of a level: cg.py compress --level ultra --file text.txt (or the text on stdin)
@@ -507,6 +507,9 @@ def _parser():
     s.add_argument('--conv', required=True)
     s.add_argument('--pos', type=int, required=True)
     s.add_argument('--compress', choices=LEVELS, default='off')
+    scope = s.add_mutually_exclusive_group()
+    scope.add_argument('--cwd', default=os.getcwd())
+    scope.add_argument('--all', action='store_true')
     s = add('compress', _compress)
     s.add_argument('--level', choices=LEVELS, default='ultra')
     s.add_argument('--file')

@@ -403,8 +403,11 @@ def cut(hits, budget, limit=None):
     return out
 
 
-def expand(conn, conv, pos, radius=6, budget=7000):
-    """The records around `pos` (±radius), in order; when over budget the ones farthest from `pos` are dropped first."""
+def expand(conn, conv, pos, radius=6, budget=7000, project=None):
+    """The records around `pos` (±radius), in order; when over budget the ones farthest from `pos` are dropped first. `project` as in search:
+    a conversation outside those project keys gives nothing (None: every project)."""
+    if not conn.execute('SELECT 1 FROM (SELECT :c AS conv) WHERE ' + IN_PROJECT, {'c': conv, 'p': json.dumps(project)}).fetchone():
+        return []
     rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500) FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
                         'ORDER BY c.pos, c.rowid', (conv,)).fetchall()
     hit = [i for i, r in enumerate(rows) if r[0] == pos]

@@ -744,6 +744,16 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(owner_count(self.conn, '2026-10-13'), 2)
         self.assertEqual(owner_count(self.conn, '2026-10-12', '2026-10-13'), 1)
 
+    def test_expand_is_scoped_to_the_project_unless_all(self):
+        self.write('P1/S1.jsonl', [owner_line('свой ёжик', cwd='C:\a'), claude_line('ответ')])
+        self.write('P2/S2.jsonl', [owner_line('чужой ёжик', cwd='C:\b'), claude_line('ответ')])
+        self.update()
+        mine = [project_key('C:\a')]
+        pos = lambda c: self.conn.execute('SELECT min(pos) FROM chunks WHERE conv = ?', (c,)).fetchone()[0]
+        self.assertEqual(expand(self.conn, 'S2', pos('S2'), project=mine), [])
+        self.assertEqual(len(expand(self.conn, 'S2', pos('S2'))), 2)  # no project: all
+        self.assertEqual(len(expand(self.conn, 'S1', pos('S1'), project=mine)), 2)
+
     def test_expand_same_rows_via_keys(self):
         self.write('P/S.jsonl', [owner_line('раз'), claude_line('два'), owner_line('три'), claude_line('четыре')])
         self.update()

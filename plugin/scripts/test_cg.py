@@ -223,8 +223,18 @@ class CgTest(unittest.TestCase):
         code, out = self.run_cg('status')
         self.assertEqual((code, out['convs'], out['rows'], out['db']), (0, 1, 2, self.db))
         hit = self.run_cg('recall', '--query', 'ёжика', '--all')[1]['hits'][0]
-        code, out = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']))
+        code, out = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all')
         self.assertEqual((code, [r['kind'] for r in out['rows']]), (0, ['owner', 'claude']))
+
+    def test_expand_takes_the_scope_flags_of_recall(self):
+        self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a'), claude_line('ок')])
+        self.write('B/S2.jsonl', [owner_line('там', cwd='C:\b'), claude_line('ок')])
+        self.run_cg('index')
+        pos = lambda c: self.run_cg('recall', '--query', 'здесь' if c == 'S1' else 'там', '--all')[1]['hits'][0]['pos']
+        rows = lambda conv, *f: self.run_cg('expand', '--conv', conv, '--pos', str(pos(conv)), *f)[1]['rows']
+        self.assertEqual(rows('S2', '--cwd', 'C:\a'), [])
+        self.assertEqual(len(rows('S2', '--all')), 2)
+        self.assertEqual(len(rows('S1', '--cwd', 'C:\a')), 2)
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
@@ -280,7 +290,7 @@ class CgTest(unittest.TestCase):
         self.assertIn('`C:\\x\\y.py`', snippet)
         self.assertIn('ёжик', snippet)
         h = hit()
-        rows = self.run_cg('expand', '--conv', h['conv'], '--pos', str(h['pos']), '--compress', 'full')[1]['rows']
+        rows = self.run_cg('expand', '--conv', h['conv'], '--pos', str(h['pos']), '--all', '--compress', 'full')[1]['rows']
         self.assertEqual(rows[1]['text'], 'Ответ: ёжик.')
         self.assertEqual(self.run_cg('recall', '--query', 'ёжик', '--compress', 'max')[0], 1)
 
@@ -292,7 +302,7 @@ class CgTest(unittest.TestCase):
         hit = self.run_cg('recall', '--query', 'Parser', '--all', '--compress', 'ultra')[1]['hits'][0]
         self.assertEqual(hit['kind'], 'tool')
         self.assertIn('git add . && git commit -m "fix the bug in «Parser»"', hit['snippet'])
-        rows = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--compress', 'ultra')[1]['rows']
+        rows = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all', '--compress', 'ultra')[1]['rows']
         self.assertIn('Bash: ' + command, [r['text'] for r in rows])
 
     def aliases(self, value):  # the mod's settings lie beside the index
