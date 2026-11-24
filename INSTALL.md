@@ -132,6 +132,7 @@ The plugin is then read straight from the clone folder, so an update is a `git p
 - **The index and the vectors** live in `%USERPROFILE%\.claude\alethite\index.db` and never get into the repository. Each computer keeps its own index. The shared sync folder only carries batches between them.
 - **If the index has moved** with `/al-index-dir`, it is in the folder you chose (see "The index in another folder").
 - **`/al-index rebuild`** re-reads every transcript and adds only what is missing: the vectors stay and nothing is deleted.
+- **Search:** `recall` and `recall_more` search the chat's project. `scope: all` is needed for every project, and `recall_more` takes the same `scope` its `recall` had. A search reads every vector, so `/al-health` warns when there are 400,000 or more.
 - **Settings:** a file of its own, `%USERPROFILE%\.claude\alethite\settings.json`, one per computer. It stays in this folder even when the index has moved. The keys and their defaults are in the Settings table in [README.md](README.md).
   - The plugin creates the file at the first start with all the current values, so you only open it and edit. A file may hold just the keys you change.
   - The plugin reads it at every load: the start of a chat and `/reload-plugins`. After an edit, type `/reload-plugins`.
@@ -142,7 +143,7 @@ The plugin is then read straight from the clone folder, so an update is a `git p
   - The `indexDir` line is written by the `/al-index-dir` command. Do not edit it by hand: the index files will not move on their own.
   - The `projectAliases` line is yours to write when a project folder is renamed or moved: `"projectAliases": {"C:\\work\\new": ["C:\\work\\old"]}`. The new folder then finds the conversations and lessons of the old one when it searches. New conversations and lessons are saved under the new folder. Nothing in the index is rewritten and nothing goes to the sync folder, so every computer has its own aliases. The plugin reads the file at every call. No `/reload-plugins` is needed. `/config` does not show this key.
   - A broken file (invalid JSON) gives a toast naming the file, and the plugin keeps the `/config` values. An unknown key or a value of the wrong type gives the same toast, and that key is skipped.
-- **The band above the prompt** is one area shared by all plugins. The Alethite row has no frame, Details opens in a frame with a title, and the bands of other plugins stay under it.
+- **The band above the prompt** is one area shared by all plugins. The Alethite row has no frame: a dim "Alethite", a cache bar of 6 segments of 10 minutes each with the minutes (a cold cache in a muted bordeaux), the price of a send here, the chat size and the savings. Details opens under it. In the desktop app it is a card of tiles (send here, worker saved, limits, memory), in the terminal columns under a thin line (This chat, Whole worker, Limits, Base). The bands of other plugins stay under them.
 - **The After reset button** shows up after you press New worker. It needs the reset time that Claude Code reports with every reply. The plugin keeps the last one, so the button is there in a new chat and after a restart too, until that time passes. It waits for the limit to reset only while the app is open. If it was closed, the worker starts when you open this chat after the reset. When there is more than one time to pick (the 5-hour reset and the reset of each limit at 90% or more), it asks for the time first. Then it asks for the model: the current one, opus or sonnet. If the model does not switch, nothing is sent and the draft stays in the box.
 - **The review hint** is for people who also have the third-party plugin [ponytail](https://github.com/DietrichGebert/ponytail). Alethite only checks that it is installed and not switched off. It does not copy, ship or use its code. When the New worker button is ready and the chat has 5 or more edits of code (Edit, Write, NotebookEdit, by the agents too) since the last `/ponytail-review`, the main chat gets a note with your next message, once. Before the handoff it asks you whether to run `/ponytail-review`. The band shows nothing of it, and Alethite starts nothing. Without ponytail you see nothing.
 - **The savings** are counted from the transcripts on this computer. No model call is made for it.
@@ -206,6 +207,8 @@ What else to know:
   - Facts created on this computer go to the shared folder.
   - The other computer's facts are copied into the auto-memory folder when they are not there, and a pointer line is added to `MEMORY.md`.
   - A file of your own with the same name is never overwritten: the other version is put beside it as `name--COMPUTER.md`. An imported fact you deleted does not come back.
+- **A rule for all projects** that comes from another computer does not work here at first. The plugin asks once whether to apply it in every chat on this computer. The rule works only after your Yes. No keeps it off.
+- **Secrets.** Text from the other computer passes the same secret filter as your own. Rows that arrived earlier and were open are masked once.
 - **A project** is recognised by its path without the home folder: `C:\Users\Ann\work\x` and `C:\Users\alice\work\x` are one project. Paths outside the profile (`C:\_git\…`) match anyway.
 
 Repairs, only when something went wrong:
@@ -214,7 +217,7 @@ Repairs, only when something went wrong:
   ```powershell
   python C:\_git\Alethite\plugin\scripts\cg.py forget --conv <conversation id> --pos <pos>
   ```
-  `conv` and `pos` come from the line of a `recall` hit. Nothing else ever leaves the index: not on a rebuild, and not when Claude Code rewrites or deletes transcripts.
+  `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it on both computers. Nothing else ever leaves the index: not on a rebuild, and not when Claude Code rewrites or deletes transcripts.
   The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later.
   If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
 
@@ -348,7 +351,7 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 
 ### Lean agent types
 
-Alethite ships five agent types. Each starts with only the tools it needs, so a helper costs far less than the built-in `general-purpose` (about 64k tokens at start on the author's computer, where it depends on the MCP servers and skills installed). The main chat is told to pick them. Start is the measured size of the first call.
+Alethite ships six agent types. Each starts with only the tools it needs, so a helper costs far less than the built-in `general-purpose` (about 64k tokens at start on the author's computer, where it depends on the MCP servers and skills installed). The main chat is told to pick them. Start is the measured size of the first call.
 
 | Type | Tools | Model | Start |
 |---|---|---|---|
@@ -357,6 +360,9 @@ Alethite ships five agent types. Each starts with only the tools it needs, so a 
 | `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
 | `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11.3k |
 | `resident` (expensive) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
+| `browser` | Claude in Chrome, the desktop's built-in browser, Read, Write | sonnet | 5.2k |
+
+`browser` operates a web browser, so pages and screenshots stay out of the main chat. It needs a session connected to Chrome. The start of 5,168 tokens was measured on 2026-11-24 in a headless probe. When several browsers are connected and the task names none, it lists them and stops.
 
 The table was tested on Windows. The types with `PowerShell` in their tools were not tried elsewhere.
 
