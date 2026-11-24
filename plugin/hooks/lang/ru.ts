@@ -23,7 +23,7 @@ export const ru: Partial<Texts> = {
   compact: 'Свернуть',
   bandMin: (min: number) => `${min} мин`,
   bandCold: 'остыл',
-  bandWarm:(min: number) => `кэш ${min} мин`,
+  bandWarm: (min: number) => `кэш ${min} мин`,
   sendHere: (cost: string) => `сюда ≈ ${cost}`,
   saved: (usd: string) => `экономия ≤ ${usd}`,
   dearer: (usd: string) => `дороже на ${usd}`,

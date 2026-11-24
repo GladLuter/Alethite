@@ -1494,7 +1494,7 @@ export const register: Register = (on, options) => {
       // the terminal counts cells; the desktop draws wider and does not wrap, so only the terminal trims the tokens to the room the buttons leave
       const buttons = wait !== null ? [waitText, T.cancel, detailsLabel] : [launchLabel, detailsLabel].slice(isWorking ? -1 : 0)
       // the row is the title, the tokens (one box, gap 2), a spacer and the buttons, one gap between neighbours; a plain Button draws its label alone.
-      // Besides the title and the buttons: the gap before the tokens and the two around the spacer, and one cell spare.
+      // Besides the title and the labels: the gaps between the buttons, the gap before the tokens and the two around the spacer, and two cells spare (one in the waiting row, whose ⏰ is two cells wide).
       const room = (rowTitle: string) => (e.surface === 'terminal' ? e.props.bodyColumns - rowTitle.length - buttons.join('').length - buttons.length - 4 : Infinity)
       const all = lineTokens(s, data, isLit)
       let [rowTitle, left] = [T.bandTitle, room(T.bandTitle)]

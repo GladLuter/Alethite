@@ -1904,11 +1904,13 @@ const bandData = async ($: any, on: any, savings: unknown, status: object = { co
   return m
 }
 
-// cells the collapsed row takes in the terminal: every Text (a plain Button draws its label alone, a Text of its own), one gap between neighbours and one for the spacer
-const rowWidth = async (ui: any) => {
-  const t: string[] = (await texts(ui)).filter((x: string) => x !== 'no band')
-  return t.reduce((n, x) => n + x.length + (x.includes('⏰') ? 1 : 0), 0) + t.length
+// cells a drawn element takes across in the terminal: a row Box is its children and its gaps, a column Box its widest child (⏰ is two cells wide)
+const cells = (n: any): number => {
+  if (typeof n === 'string') return n.length + (n.includes('⏰') ? 1 : 0)
+  const kids: number[] = (n.children ?? []).map(cells)
+  return n.props?.flexDirection === 'column' ? Math.max(0, ...kids) : kids.reduce((a, b) => a + b, 0) + Number(n.props?.gap ?? 0) * Math.max(0, kids.length - 1)
 }
+const rowWidth = async (ui: any) => cells(((await ui.drawn()) as unknown as Drawn).children[1]) // the part of the mod, as the engine wraps it
 const atColumns = ($: any, bodyColumns: number) => $.ui.mount({ ...(UI as object), props: { ...props, bodyColumns } } as never)
 
 test('narrow terminal keeps one row: the savings drop out first, the row fits', async ($, on) => {
@@ -1929,6 +1931,16 @@ test('a stale row fits 60 columns', async ($, on) => {
   expect(await buttons(ui)).toEqual(['launch', 'details'])
   expect(await rowWidth(ui)).toBeLessThanOrEqual(60)
 })
+
+for (const [name, at, shown] of [['cold', STALE, ['▱▱▱▱▱▱', T.bandCold]], ['unknown', null, [T.bandCache.unknown]]] as const)
+  test(`a ${name} cache row fits one line at 80 columns and keeps its cache token`, async ($, on) => {
+    wire(on, [], () => ({ value: usage }), () => ran(JSON.stringify({ tokens: 300_000, at, model: 'm' })))
+    await $.command.run(typedCmd('al-band'))
+    const ui = await atColumns($, 80)
+    expect(await buttons(ui)).toEqual(['launch', 'details'])
+    for (const text of shown) expect(await texts(ui)).toContain(text)
+    expect(await rowWidth(ui)).toBeLessThanOrEqual(80)
+  })
 
 test('the same in Russian: the name shortens to the shield when the buttons leave no room', { options: { language: 'ru' } }, async ($, on) => {
   wire(on, [], () => ({ value: usage }), () => ran(JSON.stringify({ tokens: 300_000, at: STALE, model: 'm' })))
