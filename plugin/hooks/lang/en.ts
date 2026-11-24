@@ -20,7 +20,9 @@ export const en = {
   // band, new
   details: 'Details',
   compact: 'Collapse',
-  bandWarm: (min: number) => `cache ${min} min`,
+  bandMin: (min: number) => `${min} min`,
+  bandCold: 'cold',
+  bandWarm:(min: number) => `cache ${min} min`,
   sendHere: (cost: string) => `here ≈ ${cost}`,
   saved: (usd: string) => `saved ≤ ${usd}`,
   dearer: (usd: string) => `${usd} dearer`,

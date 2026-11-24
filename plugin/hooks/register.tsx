@@ -1493,8 +1493,8 @@ export const register: Register = (on, options) => {
     if (!isOpen) {
       // the terminal counts cells; the desktop draws wider and does not wrap, so only the terminal trims the tokens to the room the buttons leave
       const buttons = wait !== null ? [waitText, T.cancel, detailsLabel] : [launchLabel, detailsLabel].slice(isWorking ? -1 : 0)
-      // the row is the title, the tokens ("· " + text), a spacer and the buttons, one gap between neighbours; a plain Button draws its label alone.
-      // The tokens' ' · ' joins in tokensWidth are 3 cells short of what they take in the row, and the spacer's gap is one more.
+      // the row is the title, the tokens (one box, gap 2), a spacer and the buttons, one gap between neighbours; a plain Button draws its label alone.
+      // Besides the title and the buttons: the gap before the tokens and the two around the spacer, and one cell spare.
       const room = (rowTitle: string) => (e.surface === 'terminal' ? e.props.bodyColumns - rowTitle.length - buttons.join('').length - buttons.length - 4 : Infinity)
       const all = lineTokens(s, data, isLit)
       let [rowTitle, left] = [T.bandTitle, room(T.bandTitle)]
@@ -1506,10 +1506,17 @@ export const register: Register = (on, options) => {
           {rule}
           {bgLine}
           <Box gap={1}>
-            <Text bold>{rowTitle}</Text>
-            {tokens.map(t => (
-              <Text key={t.key} color={t.tone}>{`· ${t.text}`}</Text>
-            ))}
+            <Text dimColor>{rowTitle}</Text>
+            {tokens.length > 0 && (
+              <Box gap={2}>
+                {tokens.map(t => (
+                  <Box key={t.key} gap={1}>
+                    {t.bar && <Text color={t.barTone}>{t.bar}</Text>}
+                    <Text color={t.tone} dimColor={t.dim}>{t.text}</Text>
+                  </Box>
+                ))}
+              </Box>
+            )}
             <Box flexGrow={1} />
             {actions(false, wait === null || left >= 0)}
           </Box>

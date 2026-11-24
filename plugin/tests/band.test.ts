@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, columns, delayTimes, fitTokens, lineTokens, money, newerLimits } from '../hooks/band'
+import { baseTrouble, COLD, columns, delayTimes, fitTokens, lineTokens, money, newerLimits, tokensWidth } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -12,24 +12,39 @@ const status = (over = {}) => ({ convs: 1539, size_mb: 99.05, vectors: { with_ve
 const savings = (over = {}) => ({ last: { usd: 1.24, old_tokens: 303_000, new_tokens: 61_000 }, worker: { usd: 18.7, links: 7, calls: 412, lean: { usd: 0, agents: 0 } }, project: { usd: 40.1, links: 17, lean: { usd: 0, agents: 0 } }, ...over })
 const info = (over = {}) => ({ status: status(), savings: savings(), isSyncOn: true, ...over })
 
-test('line: size, cache, price here, savings', () => {
+test('line: cache, price here, size, savings; the size and savings dim, the price normal', () => {
   const t = lineTokens(snap(), info(), false)
-  expect(t.map(x => x.key)).toEqual(['size', 'cache', 'send', 'saved'])
-  expect(t.map(x => x.text)).toEqual(['120k', 'кэш 23 мин', 'сюда ≈ $0.02', 'экономия ≤ $18.70'])
+  expect(t.map(x => x.key)).toEqual(['cache', 'send', 'size', 'saved'])
+  expect(t.map(x => x.text)).toEqual(['23 мин', 'сюда ≈ $0.02', '120k', 'экономия ≤ $18.70'])
+  expect(t.map(x => x.dim)).toEqual([true, undefined, true, true])
 })
-test('line: stale lit warns the size and prices the cold write; no links, no savings; trouble adds base', () => {
+test('cache: bar of 6 by 10 minutes, tone by what is left, cold, unknown', () => {
+  const at = (min: number | null) => lineTokens(snap({ at: min === null ? null : now - (60 - min) * 60_000 }), null, false)[0]!
+  const bars = [60, 34, 15, 6, 1].map(m => at(m).bar)
+  expect(bars).toEqual(['▰▰▰▰▰▰', '▰▰▰▱▱▱', '▰▰▱▱▱▱', '▰▱▱▱▱▱', '▰▱▱▱▱▱'])
+  expect([at(11).barTone, at(11).tone, at(11).dim]).toEqual(['success', undefined, true])
+  expect([at(10).barTone, at(10).tone, at(10).dim]).toEqual(['warning', 'warning', undefined])
+  expect(at(34).text).toBe('34 мин')
+  const cold = lineTokens(snap({ at: now - 3_600_000 }), null, false)[0]!
+  expect([cold.bar, cold.text, cold.barTone, cold.tone]).toEqual(['▱▱▱▱▱▱', 'остыл', COLD, COLD])
+  const unknown = at(null)
+  expect([unknown.bar, unknown.text, unknown.dim]).toEqual([undefined, 'кэш ?', true])
+})
+test('line: stale lit warns the size and the price at the cold rate; no links, no savings; trouble adds base', () => {
   const t = lineTokens(snap(), info({ savings: savings({ worker: { usd: 0, links: 0, calls: 0, lean: { usd: 0, agents: 0 } } }), status: status({ encryption: { on: true, db: 'efs', key: 'missing' } }) }), true)
-  expect(t.map(x => x.key)).toEqual(['size', 'cache', 'send', 'base'])
-  expect([t[0]?.tone, t[2]?.tone, t[2]?.text]).toEqual(['warning', 'warning', 'сюда ≈ $0.96'])
+  expect(t.map(x => x.key)).toEqual(['cache', 'send', 'size', 'base'])
+  expect([t[1]?.tone, t[1]?.text, t[2]?.tone, t[2]?.dim, t[3]?.tone]).toEqual(['warning', 'сюда ≈ $0.96', 'warning', undefined, 'warning'])
 })
-test('fitTokens: saved goes first, then send, cache, size; base stays', () => {
+test('fitTokens: width has no separators, gap 2; saved goes first, then size, send, cache; base stays', () => {
   const t = [...lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), false)]
+  expect(tokensWidth(t)).toBe(6 + 1 + 6 + 12 + 4 + 17 + t[4]!.text.length + 2 * 4)
   expect(fitTokens(t, 200).length).toBe(5)
-  expect(fitTokens(t, 55).map(x => x.key)).toEqual(['size', 'cache', 'send', 'base'])
-  expect(fitTokens(t, 40).map(x => x.key)).toEqual(['size', 'cache', 'base'])
-  expect(fitTokens(t, 20).map(x => x.key)).toEqual(['size', 'base'])
-  expect(fitTokens(t, 10).map(x => x.key)).toEqual(['base'])
-  expect(fitTokens(t, 0).map(x => x.key)).toEqual(['base'])
+  const keys = (n: number) => fitTokens(t, n).map(x => x.key)
+  expect(keys(tokensWidth(t) - 1)).toEqual(['cache', 'send', 'size', 'base'])
+  expect(keys(tokensWidth(t) - 17 - 2 - 1)).toEqual(['cache', 'send', 'base'])
+  expect(keys(13 + 2 + t[4]!.text.length)).toEqual(['cache', 'base'])
+  expect(keys(t[4]!.text.length + 2)).toEqual(['base'])
+  expect(keys(0)).toEqual(['base'])
 })
 test('money: saved is plain, dearer is an error', () => {
   expect(money(1.24)).toEqual({ text: '$1.24' })

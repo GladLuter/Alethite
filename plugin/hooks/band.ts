@@ -4,7 +4,10 @@ import { cacheState, minutesLeft, price, size } from './guard'
 import { T } from './text'
 
 export type Tone = 'error' | 'warning'
-export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; tone?: Tone }
+export const COLD = 'diffRemovedWord' // the colour of an expired cache: a muted red from the owner's theme; one line to make it darker or lighter
+type Hue = Tone | 'success' | typeof COLD
+// bar: the cache's marks, drawn in barTone before the text; dim: the text is muted (a tone, when set, wins)
+export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; tone?: Hue; bar?: string; barTone?: Hue; dim?: boolean }
 export type Col = { key: string; label: string; value: string; sub: string[]; subTone?: Record<number, Tone>; tone?: Tone }
 
 export const SHIELD = '🛡' // the title shortened to this when the row is tight
@@ -39,27 +42,38 @@ export const baseTrouble = (status: Record<string, unknown> | null, isSyncOn: bo
   )
 }
 
+// The cache token: a bar of 6 marks, 10 minutes each, and the time; the colour says how safe the cache is.
+const cacheToken = (s: Snap): Token => {
+  const state = cacheState(s.at, s.now)
+  if (state === 'unknown') return { key: 'cache', text: T.bandCache.unknown, dim: true }
+  if (state === 'expired') return { key: 'cache', bar: '▱'.repeat(6), barTone: COLD, text: T.bandCold, tone: COLD }
+  const min = minutesLeft(s.at, s.now)
+  const on = Math.min(6, Math.max(1, Math.round(min / 10)))
+  const bar = '▰'.repeat(on) + '▱'.repeat(6 - on)
+  return min > 10 ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
+}
+
 export const lineTokens = (s: Snap, info: Info | null, isStaleLit: boolean): Token[] => {
   const state = cacheState(s.at, s.now)
   const warn = isStaleLit ? ('warning' as const) : undefined
   const worker = info?.savings?.worker
   const saved = worker && (worker.links > 0 || (worker.lean?.agents ?? 0) > 0) ? money(worker.usd) : undefined
   return [
-    { key: 'size', text: size(s.tokens), tone: warn },
-    { key: 'cache', text: cacheText(s) },
+    cacheToken(s),
     ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(usd(price(s.model, s.tokens, state === 'expired' || isStaleLit))), tone: warn }]),
-    ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), tone: saved.tone }] : []),
+    { key: 'size', text: size(s.tokens), tone: warn, dim: warn ? undefined : true },
+    ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), tone: saved.tone, dim: saved.tone ? undefined : true }] : []),
     ...(baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? [{ key: 'base' as const, text: T.baseTrouble, tone: 'warning' as const }] : []),
   ]
 }
 
-// The cells the tokens take once joined with " · ".
-export const tokensWidth = (tokens: Token[]) => tokens.map(x => x.text).join(' · ').length
+// The cells the tokens take: the bar and its text with one space, the tokens with a gap of 2.
+export const tokensWidth = (tokens: Token[]) => tokens.reduce((n, x) => n + (x.bar ? x.bar.length + 1 : 0) + x.text.length, 0) + 2 * Math.max(0, tokens.length - 1)
 
-// Drops the savings, the price, the cache and the size, in that order, until the line fits; the base alarm stays.
+// Drops the savings, the size, the price and the cache, in that order, until the line fits; the base alarm stays.
 export const fitTokens = (tokens: Token[], budget: number) => {
   let out = tokens
-  for (const key of ['saved', 'send', 'cache', 'size']) if (tokensWidth(out) > budget) out = out.filter(t => t.key !== key)
+  for (const key of ['saved', 'size', 'send', 'cache']) if (tokensWidth(out) > budget) out = out.filter(t => t.key !== key)
   return out
 }
 
