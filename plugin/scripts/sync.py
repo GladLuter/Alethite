@@ -355,7 +355,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                             conn.execute('UPDATE keys SET pushed = 1 WHERE id = ?', row)
                         continue
                     rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)',
-                                       (o['text'], conv, o['pos'], o['ts'], o['kind'])).lastrowid
+                                       (memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
                     conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed) VALUES(?, ?, ?, ?, ?, ?, 1, 1)', (rid, conv, cls, h, k, peer))
                     if o['kind'] == 'report':
                         memdb.set_report(conn, conv, rid)

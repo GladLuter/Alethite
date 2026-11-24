@@ -160,7 +160,24 @@ def connect(path=None, home=None):
         _migrate(conn, home)
     if meta(conn, 'forget_sweep') != '1':
         _sweep_forgets(conn)
+    if meta(conn, 'import_sweep') != '1':
+        _sweep_imports(conn)
     return conn
+
+
+def _sweep_imports(conn):
+    """0.11, once: text taken in from another computer before imports went through redact is masked in place. Keys and vectors stay, so the
+    sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder) are never touched."""
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        if meta(conn, 'import_sweep') == '1':  # another process got here first
+            return
+        for rid, text in conn.execute("SELECT c.rowid, c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.origin IS NOT NULL "
+                                      "AND k.origin IS NOT (SELECT value FROM meta WHERE key = 'machine')").fetchall():
+            new = redact(text)
+            if new != text:
+                conn.execute('UPDATE chunks SET text = ? WHERE rowid = ?', (new, rid))
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('import_sweep', '1')")
 
 
 def _sweep_forgets(conn):

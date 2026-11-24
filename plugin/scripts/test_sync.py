@@ -843,6 +843,47 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.a.q('SELECT count(*) FROM outbox'), before)
         self.assertNotIn('zq-0123456789', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
 
+    LEAK = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'
+
+    def leak_from_b(self):
+        """The laptop's batch carries a text its own (older) filter let through."""
+        self.b.say('SL', self.LEAK, 'ок')
+        with mock.patch.object(memdb, 'redact', lambda t: t):
+            self.ready(self.b)
+        self.assertEqual(self.b.sync()['errors'], [])
+
+    def test_import_masks_a_secret_and_the_senders_forget_still_finds_it(self):
+        self.leak_from_b()
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(search(self.a.conn, 'sk-abcdefghijklmnopqrstuvwx73'), [])
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text LIKE '%abcdefghijklmnopqrstuvwx73%'"), 0)
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE conv = 'SL' AND text LIKE '%тут'"), 1)
+        # the sender forgets by its key: the masked copy goes too
+        pos = self.b.q("SELECT pos FROM chunks WHERE conv = 'SL' AND text = ?", self.LEAK)
+        memdb.forget(self.b.conn, 'SL', pos)
+        self.b.sync()
+        self.assertEqual(self.a.sync()['forgotten'], 1)
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE conv = 'SL' AND text LIKE '%тут'"), 0)
+
+    def test_sweep_masks_old_imported_rows_once_and_leaves_ours(self):
+        self.leak_from_b()
+        with mock.patch.object(memdb, 'redact', lambda t: t):  # an import of before the filter
+            self.a.sync()
+        self.a.say('SO', self.LEAK, 'ок')
+        with mock.patch.object(memdb, 'redact', lambda t: t):
+            self.a.index()
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 2)
+        self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        self.a.open()
+        left = [r[0] for r in self.a.conn.execute('SELECT conv FROM chunks WHERE text = ?', (self.LEAK,))]
+        self.assertEqual(left, ['SO'])  # ours stays as it was
+        self.assertEqual(search(self.a.conn, 'sk-abcdefghijklmnopqrstuvwx73')[0]['conv'], 'SO')
+        self.assertEqual(self.a.q("SELECT count(*) FROM keys WHERE conv = 'SL' AND origin = 'NOTEBOOK'"), 2)
+        self.assertEqual(memdb.meta(self.a.conn, 'import_sweep'), '1')
+        with mock.patch.object(memdb, 'redact', lambda t: t.upper()):  # a second run changes nothing
+            self.a.open()
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 1)
+
     def test_a_peer_chunk_of_a_forgotten_text_under_another_conv_is_skipped(self):
         self.b.say('SX', self.SECRET, 'ок')
         self.ready(self.b)
