@@ -1458,12 +1458,14 @@ test('global lessons: the rules are marked as sent before the counters, so a fai
 })
 
 test('global lessons: due with an empty block (list not read yet) leaves the mark unset, the next message asks again', async ($, on) => {
+  answering(on, T.ruleSyncYes)
   const contexts: string[][] = []
   const list: object[] = []
   await lessonRig($, on, [], list, { context: contexts })
   await typed($, 'да')
   list.push(rule)
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await settle()
   await typed($, 'да')
   await typed($, 'да')
   expect(contexts).toEqual([[], [rulesText()], []])
@@ -1528,37 +1530,106 @@ test('lesson_save scope all with lessons off does not promise the rule will come
   expect(T.lessonSaved('t', g)).not.toBe(T.lessonSaved('t', { ...g, isOn: true }))
 })
 
-test('global lessons: a rule that the sync brought from the other computer is toasted once, not silently added', async ($, on) => {
+// $.ui.ask is a tool.call of AskUserQuestion: `answer` undefined is a closed dialog. Returns the questions asked.
+const answering = (on: any, answer: string | undefined) => {
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), { result: { answers: answer === undefined ? {} : { [e.questions[0].question]: answer } } }))
+  return asked
+}
+const settle = async () => {
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
+}
+const seen = () => new Map<string, unknown>([['rulesSeen:init', true]]) // not the first run
+const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian')
+
+test('global lessons: a rule that the sync brought from the other computer is asked about once, Yes lets it into the chats', async ($, on) => {
+  const asked = answering(on, T.ruleSyncYes)
   const list: object[] = []
-  const { m } = await lessonRig($, on, [], list)
-  const arrived = T.toast(T.lessonToast('Action: a | Symptom: b | Cause: c | Fix: Answer in Ukrainian', { left: 0, isOn: true, stale: false }))
-  const count = () => m.toasts.filter(t => t === arrived).length
-  expect(count()).toBe(0)
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], list, { context: contexts, store: seen() })
   list.push(rule)
   await m.clock.advance(600_000) // the timer re-reads the list
-  expect(count()).toBe(1)
-  await m.clock.advance(600_000)
-  expect(count()).toBe(1)
-})
-
-const arrivedText = () => T.toast(T.lessonToast('Action: a | Symptom: b | Cause: c | Fix: Answer in Ukrainian', { left: 0, isOn: true, stale: false }))
-
-test('global lessons: the first read after the update stores the rules and says nothing', async ($, on) => {
-  const { m } = await lessonRig($, on, [], [rule])
-  expect(m.toasts).not.toContain(arrivedText())
+  await settle()
+  expect(asked).toEqual([syncedAsk()])
   expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
-  expect(m.store.has('rulesSeen')).toBe(false)
+  await m.clock.advance(600_000)
+  await settle()
+  expect(asked).toHaveLength(1)
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([rulesText()])
 })
 
-test('global lessons: a rule the store has seen (another chat) says nothing', async ($, on) => {
+test('global lessons: No keeps the synced rule out of every chat and it is not asked about again', async ($, on) => {
+  const asked = answering(on, T.ruleSyncNo)
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], [rule], { context: contexts, store: seen() })
+  await settle()
+  expect(asked).toEqual([syncedAsk()])
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await settle()
+  expect(asked).toHaveLength(1)
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([])
+})
+
+test('global lessons: a closed dialog leaves no key, the rule stays out meanwhile and is asked again at the next start', async ($, on) => {
+  const asked = answering(on, undefined)
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], [rule], { context: contexts, store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(m.store.has(`rulesSeen:${rule.pos}`)).toBe(false)
+  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the same chat: not again
+  await settle()
+  expect(asked).toHaveLength(1)
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([])
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await settle()
+  expect(asked).toHaveLength(2)
+})
+
+test('global lessons: the first run after the update asks nothing and the rules stay in force', async ($, on) => {
+  const asked = answering(on, T.ruleSyncNo)
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
+  await settle()
+  expect(asked).toEqual([])
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([rulesText()])
+})
+
+test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
+  const asked = answering(on, T.ruleSyncNo)
   const { m } = await lessonRig($, on, [], [rule], { store: new Map<string, unknown>([['rulesSeen', [rule.pos]]]) })
-  expect(m.toasts).not.toContain(arrivedText())
+  await settle()
+  expect(asked).toEqual([])
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
 })
 
-test('global lessons: a rule brought while no chat was open is toasted once, at the start, not again by the next read', async ($, on) => {
-  const { m } = await lessonRig($, on, [], [rule], { store: new Map<string, unknown>([['rulesSeen', []]]) })
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
-  expect(m.toasts.filter(t => t === arrivedText())).toHaveLength(1)
+test('global lessons: the rule the owner saved is in force at once and not asked about a second time', async ($, on) => {
+  const asked = answering(on, T.ruleAskYes) // the save's own question
+  const list: object[] = []
+  const { m } = await lessonRig($, on, [], list, { store: seen() })
+  list.push({ ...rule, pos: 1 })
+  await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
+  await settle()
+  expect(asked).toHaveLength(1) // the save's
+  expect(m.store.get('rulesSeen:1')).toBe(true)
+})
+
+test('global lessons: a rejected rule is dropped from the lesson matches, the stop and the rules block', async ($, on) => {
+  answering(on, T.ruleSyncNo)
+  const contexts: string[][] = []
+  const gated = { ...rule, trigger: 'gh api /repos' }
+  const { m } = await lessonRig($, on, [{ id: rule.id, conv: 'g', pos: rule.pos, text: rule.text, score: 0.9 }], [gated, { ...lesson, trigger: null }], { context: contexts, store: seen() })
+  await settle()
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
+  await typed($, 'опять 429 на сборке, что делать?')
+  expect(contexts.at(-1)).toEqual([]) // the match holds only the rejected rule
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ result: 'ran' }) // its trigger stops nothing
 })
 
 test('/al-health shows the rules line', async ($, on) => {

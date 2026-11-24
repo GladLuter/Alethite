@@ -198,6 +198,9 @@ export const uk: Partial<Texts> = {
   ruleAsk: (text: string) => `${text}\n\nЗберегти це правило для всіх проєктів, щоб воно приходило в кожен чат на всіх ваших комп'ютерах?`,
   ruleAskYes: 'Так, зберегти',
   ruleAskNo: 'Ні',
+  ruleSyncAsk: (text: string) => `${text}\n\nЦе правило прийшло з іншого комп'ютера. Застосовувати його в усіх чатах цього комп'ютера?`,
+  ruleSyncYes: 'Так, застосовувати',
+  ruleSyncNo: 'Ні',
   ruleDeclined: 'Власник не погодився зберігати це правило для всіх проєктів. Нічого не збережено.',
   lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
     g

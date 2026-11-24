@@ -373,33 +373,46 @@ const lessonsOr = async ($: EngineInterface, python: string, kept: Lesson[]) => 
   }
 }
 
-// A rule for all projects that this computer has not seen yet (the other computer's, brought by the sync, maybe while no chat was open) is
-// toasted: it becomes a standing order in every chat here and must not arrive silently. The positions seen are kept in the store, for all
-// chats; the first run after the update only stores them. `own` is the rule a save has just toasted itself.
-// One store key per position (`rulesSeen:<pos>`, so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
-// The old single array `rulesSeen` is carried over into keys on its first read.
-// shortcut: one chain per process, two chats starting at the same moment may toast a new rule twice
+// A rule for all projects that this computer has not accepted yet (the other computer's, brought by the sync, maybe while no chat was open) is
+// asked about: it becomes a standing order in every chat here and must not arrive silently. `rulesSeen:<pos>` is true (accepted, or present before
+// this check, or the owner's own save), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
+// One store key per position (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
+// The old single array `rulesSeen` is carried over into keys on its first read; the first run only stores the rules that are there.
+// shortcut: one chain per process, two chats starting at the same moment may ask about a new rule twice
 let rulesChain: Promise<void> = Promise.resolve() // one run at a time in this process: two at once would each take the other's half-written keys for news
-const noteRules = ($: EngineInterface, list: Lesson[], isOn: boolean, own?: number) => (rulesChain = rulesChain.then(() => noteRulesNow($, list, isOn, own)))
-const noteRulesNow = async ($: EngineInterface, list: Lesson[], isOn: boolean, own?: number) => {
+let askChain: Promise<void> = Promise.resolve() // the dialogs one by one, outside rulesChain: an open dialog must not hold a save or a command
+const rulesAsked = new Set<number>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
+const noteRules = ($: EngineInterface, list: Lesson[]) => (rulesChain = rulesChain.then(() => noteRulesNow($, list)))
+const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
   try {
     const old = (await $.store.get('rulesSeen')) as number[] | undefined
     const keys = new Set((await $.store.keys()).filter(k => k.startsWith('rulesSeen:')))
     const isFirst = old === undefined && keys.size === 0
     const key = (pos: number) => `rulesSeen:${pos}`
     const fresh = list.filter(l => l.global && !keys.has(key(l.pos)) && !old?.includes(l.pos))
-    const { left } = rulesContext(list)
-    if (!isFirst) for (const l of fresh) if (l.pos !== own) toast($, T.lessonToast(oneLine(l.text), { left, isOn, stale: false }))
     if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
-    for (const pos of [...(old ?? []), ...fresh.map(l => l.pos)]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
+    for (const pos of [...(old ?? []), ...(isFirst ? fresh.map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
+    if (!isFirst) for (const l of fresh) if (!rulesAsked.has(l.pos)) (rulesAsked.add(l.pos), askChain = askChain.then(() => askRule($, l)))
   } catch {} // the list matters more than the notice
+}
+const askRule = async ($: EngineInterface, l: Lesson) => {
+  try {
+    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(l.fix ?? l.text)), [T.ruleSyncYes, T.ruleSyncNo]).catch(() => undefined)
+    if (answer === T.ruleSyncYes || answer === T.ruleSyncNo) await $.store.set(`rulesSeen:${l.pos}`, answer === T.ruleSyncYes)
+  } catch {}
+}
+// What reaches a chat: the lessons of the project and the rules for all projects the owner said Yes to here. A store that fails keeps the rules out.
+const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
+  const ok = new Set<number>()
+  for (const l of list) if (l.global && (await $.store.get(`rulesSeen:${l.pos}`)) === true) ok.add(l.pos)
+  return list.filter(l => !l.global || ok.has(l.pos))
 }
 
 // The same, with the notice of new rules.
-const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[], isOn: boolean) => {
+const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[]) => {
   const list = await lessonsOr($, python, kept)
-  await noteRules($, list, isOn)
+  await noteRules($, list)
   return list
 }
 
@@ -737,6 +750,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
+    rulesAsked.clear() // a rule left unanswered is asked about again at each chat start
     isInfoNoted = false // once per load of the mod
     // first, so the language and every other setting of the file hold before anything is drawn or said; a reload reads it again
     homeDir = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
@@ -770,7 +784,7 @@ export const register: Register = (on, options) => {
     // a chat open for hours learns of a lesson saved in another chat or brought by the job's sync
     // and the band's data (never awaited together: one slow answer must not hold the other)
     $.clock.every(600_000, () => {
-      void reloadLessons($, python, lessonList, isLessonsOn).then(l => void (lessonList = l))
+      void reloadLessons($, python, lessonList).then(l => void (lessonList = l))
       void refreshInfo($, python)
       void guarded($, 'bg', () => bgCheck($, python))
     })
@@ -781,7 +795,7 @@ export const register: Register = (on, options) => {
         void catchUp($, python, embedModel, syncDir, shareCipher).then(async failed => {
           if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
           if (failed) isCatchUpToasted = true
-          lessonList = await reloadLessons($, python, lessonList, isLessonsOn) // the sync may have brought the other computer's
+          lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
           await refreshInfo($, python)
         }),
     )
@@ -877,7 +891,7 @@ export const register: Register = (on, options) => {
         }),
     ]
     for (const work of registrations) await guarded($, 'register', work)
-    void reloadLessons($, python, lessonList, isLessonsOn).then(l => void (lessonList = l)) // never awaited: a slow Python must not hold session.start
+    void reloadLessons($, python, lessonList).then(l => void (lessonList = l)) // never awaited: a slow Python must not hold session.start
 
     return next(e)
   })
@@ -964,7 +978,7 @@ export const register: Register = (on, options) => {
       const embedCmd = `& "${python}" "${$.plugin.root}/scripts/cg.py" --lang ${language()} embed --model ${embedModel} --max-seconds 100000`
       const counts = await sumCounts($)
       const lessons = { count: lessonList.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
-      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0, left: rulesContext(lessonList).left }
+      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0, left: rulesContext(await usable($, lessonList)).left }
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
       return {
         text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
@@ -991,7 +1005,7 @@ export const register: Register = (on, options) => {
     if (skip === null) return { text: T.cgSyncSkipUsage }
     try {
       const r = await runSync($, python, syncDir, embedModel, shareCipher, skip)
-      lessonList = await reloadLessons($, python, lessonList, isLessonsOn) // the other computer's lessons, if it brought any
+      lessonList = await reloadLessons($, python, lessonList) // the other computer's lessons, if it brought any
       void refreshInfo($, python)
       if (r.errors.length) {
         // the reply lists them all; the toast and /al-health keep the first one for when the reply has scrolled away
@@ -1105,6 +1119,7 @@ export const register: Register = (on, options) => {
         if (yes !== T.ruleAskYes) return T.ruleDeclined
       }
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
+      if (input.scope === 'all' && r.new) await $.store.set(`rulesSeen:${r.pos}`, true) // the owner just said Yes: in force here, no second question
       let stale = false // the list could not be re-read: the new rule is missing from it and the count of rules that do not fit is without it
       try {
         lessonList = await lessonsOf($, python)
@@ -1113,8 +1128,8 @@ export const register: Register = (on, options) => {
       }
       if (!r.new) return T.lessonKnown
       if (input.scope === 'all') {
-        if (!stale) await noteRules($, lessonList, isLessonsOn, r.pos as number)
-        const g = { left: rulesContext(lessonList).left, isOn: isLessonsOn, stale }
+        if (!stale) await noteRules($, lessonList)
+        const g = { left: rulesContext(await usable($, lessonList)).left, isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
         return T.lessonSaved(String(r.text), g)
       }
@@ -1161,7 +1176,7 @@ export const register: Register = (on, options) => {
     if (pos === undefined) return { text: T.cgLessonsUsage }
     try {
       lessonList = await lessonsOf($, python)
-      await noteRules($, lessonList, isLessonsOn)
+      await noteRules($, lessonList)
       if (pos === null) return { text: formatLessons(lessonList) }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
@@ -1226,7 +1241,7 @@ export const register: Register = (on, options) => {
       const id = await $.session.id()
       const size = ((await $.store.get(`turn:${id}`)) as { tokens: number | null } | undefined)?.tokens ?? null
       const { due, mark } = rulesDue(rulesAt.get(id), size, RULES_EVERY)
-      const rules = due ? rulesContext(lessonList).block : undefined
+      const rules = due ? rulesContext(await usable($, lessonList)).block : undefined
       if (!due || rules !== undefined) rulesAt.set(id, mark) // due with nothing to say yet (the list not read): ask again on the next message
       if (rules !== undefined) {
         blocks.push(rules)
@@ -1248,7 +1263,8 @@ export const register: Register = (on, options) => {
         const found = own.every(l => shown.has(l.id))
           ? []
           : ((await runCg($, python, lessonsMatchArgs(words, root, embedModel, lessonsMinScore, 2 + shown.size), 8_000)).lessons as Found[])
-        const fresh = found.filter(l => !shown.has(l.id)).slice(0, 2)
+        const ok = new Set((await usable($, lessonList)).map(l => l.id)) // a match the owner has not accepted here (a rule from the sync) is dropped
+        const fresh = found.filter(l => ok.has(l.id) && !shown.has(l.id)).slice(0, 2)
         if (fresh.length) {
           const block = lessonContext(fresh)
           blocks.push(block)
@@ -1280,7 +1296,7 @@ export const register: Register = (on, options) => {
     let lesson: Lesson | undefined
     try {
       const stopped = setOf(stoppedIn, `${await $.session.id()}:${e.agentId ?? ''}`) // a subagent has its own stop
-      lesson = gateFor(e.command, lessonList, stopped)
+      lesson = gateFor(e.command, await usable($, lessonList), stopped)
       if (lesson !== undefined) {
         stopped.add(lesson.id)
         await countLessons($, 'stopped', 1)

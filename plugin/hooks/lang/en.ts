@@ -197,6 +197,9 @@ export const en = {
   ruleAsk: (text: string) => `${text}\n\nSave this rule for all projects, so that it comes in every chat on all your computers?`,
   ruleAskYes: 'Yes, save it',
   ruleAskNo: 'No',
+  ruleSyncAsk: (text: string) => `${text}\n\nThis rule came from another computer. Apply it in every chat on this computer?`,
+  ruleSyncYes: 'Yes, apply it',
+  ruleSyncNo: 'No',
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
     g
