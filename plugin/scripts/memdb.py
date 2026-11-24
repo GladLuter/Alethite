@@ -167,16 +167,21 @@ def connect(path=None, home=None):
 
 def _sweep_imports(conn):
     """0.11, once: text taken in from another computer before imports went through redact is masked in place. Keys and vectors stay, so the
-    sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder) are never touched."""
+    sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder) are never touched. The vectors
+    of a masked row go (they were made from the raw text; embed_pending makes new ones). The scan runs before the write lock is taken."""
+    masked = []
+    for rid, text in conn.execute("SELECT c.rowid, c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.origin IS NOT NULL "
+                                  "AND k.origin IS NOT (SELECT value FROM meta WHERE key = 'machine')").fetchall():
+        new = redact(text)
+        if new != text:
+            masked.append((new, rid, text))
     conn.execute('BEGIN IMMEDIATE')
     with conn:
         if meta(conn, 'import_sweep') == '1':  # another process got here first
             return
-        for rid, text in conn.execute("SELECT c.rowid, c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.origin IS NOT NULL "
-                                      "AND k.origin IS NOT (SELECT value FROM meta WHERE key = 'machine')").fetchall():
-            new = redact(text)
-            if new != text:
-                conn.execute('UPDATE chunks SET text = ? WHERE rowid = ?', (new, rid))
+        for new, rid, text in masked:
+            if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ?', (new, rid, text)).rowcount:  # not changed since the scan
+                conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
         conn.execute("INSERT OR REPLACE INTO meta VALUES('import_sweep', '1')")
 
 

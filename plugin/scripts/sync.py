@@ -368,6 +368,9 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     if not row or row[0] in refused:
                         continue
                     rid = row[0]
+                    text = conn.execute('SELECT text FROM chunks WHERE rowid = ?', (rid,)).fetchone()
+                    if text and memdb.text_hash(text[0]) != o['key'][2]:
+                        continue  # a masked row: the vector is of the raw text; the local embedder makes one of the masked
                     vec = base64.b64decode(o['vec'], validate=True)
                     if len(vec) != 4 * DIMS:
                         raise ValueError(t('bad_vector', n=len(vec), want=4 * DIMS))

@@ -884,6 +884,38 @@ class SyncTest(unittest.TestCase):
             self.a.open()
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 1)
 
+    def test_sweep_leaves_a_row_whose_origin_is_our_own_name(self):
+        self.a.say('SO', self.LEAK, 'ок')
+        with mock.patch.object(memdb, 'redact', lambda t: t):
+            self.a.index()
+        self.a.sync()  # sets meta.machine
+        self.a.conn.execute("UPDATE keys SET origin = 'HOMEPC' WHERE conv = 'SO'")
+        self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        self.a.open()
+        self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.LEAK), 1)
+
+    def test_sweep_drops_the_vector_of_a_masked_row_and_the_embedder_redoes_it(self):
+        self.leak_from_b()
+        with mock.patch.object(memdb, 'redact', lambda t: t):
+            self.a.sync()
+        sl = "SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"
+        self.assertGreater(self.a.q(sl), 0)
+        self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        self.a.open()
+        self.assertEqual(self.a.q(sl), 0)
+        self.a.embed()
+        self.assertGreater(self.a.q(sl), 0)
+        self.assertFalse([x for x in self.a.embedded if 'abcdefghijklmnopqrstuvwx73' in x])
+
+    def test_import_takes_no_peer_vector_for_a_masked_row(self):
+        self.leak_from_b()
+        self.assertGreater(self.b.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)
+        self.a.sync()
+        self.assertEqual(self.a.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)
+        self.a.embed()
+        self.assertFalse([x for x in self.a.embedded if 'abcdefghijklmnopqrstuvwx73' in x])
+        self.assertGreater(self.a.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)
+
     def test_a_peer_chunk_of_a_forgotten_text_under_another_conv_is_skipped(self):
         self.b.say('SX', self.SECRET, 'ок')
         self.ready(self.b)
