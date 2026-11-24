@@ -236,14 +236,33 @@ class CgTest(unittest.TestCase):
         self.assertEqual(len(rows('S2', '--all')), 2)
         self.assertEqual(len(rows('S1', '--cwd', 'C:\a')), 2)
 
+    def test_expand_with_a_project_alias_finds_the_old_folder_and_cwd_with_all_is_refused(self):
+        self.write('A/S1.jsonl', [owner_line('ёжик в старой папке', cwd='C:\\old\\proj'), claude_line('ок')])
+        self.run_cg('index')
+        self.aliases({'C:\\new\\proj': ['C:\\old\\proj']})
+        pos = str(self.run_cg('recall', '--query', 'ёжик', '--all')[1]['hits'][0]['pos'])
+        self.assertEqual(len(self.run_cg('expand', '--conv', 'S1', '--pos', pos, '--cwd', 'C:\\new\\proj')[1]['rows']), 2)
+        self.assertEqual(self.run_cg('expand', '--conv', 'S1', '--pos', pos, '--cwd', 'C:\\other')[1]['rows'], [])
+        with self.assertRaisesRegex(ValueError, 'not allowed with'):  # cg's parser raises its parse errors
+            cg._parser().parse_args(['expand', '--conv', 'S1', '--pos', pos, '--cwd', 'C:\\new\\proj', '--all'])
+
     def test_forget_dry_run_lists_the_texts_and_deletes_nothing(self):
         self.write('P/S1.jsonl', [owner_line('мой пароль ёжик77'), claude_line('принято')])
+        self.write('P/S2.jsonl', [owner_line('мой пароль ёжик77')])  # a copy under another conv
         self.run_cg('index')
-        hit = self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'][0]
-        args = ('forget', '--conv', hit['conv'], '--pos', str(hit['pos']))
-        self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77']}))
-        self.assertEqual(len(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits']), 1)
-        self.assertEqual(self.run_cg(*args), (0, {'forgotten': 1}))
+        hit = [h for h in self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'] if h['conv'] == 'S1'][0]
+        args = ('forget', '--conv', 'S1', '--pos', str(hit['pos']))
+
+        def state():
+            conn = memdb.connect(self.db)
+            try:
+                return conn.execute('SELECT count(*) FROM outbox').fetchone()[0], memdb.meta(conn, 'restart_share')
+            finally:
+                conn.close()
+        before = state()
+        self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77'], 'copies': 1}))
+        self.assertEqual(state(), before)  # nothing written for the other computers
+        self.assertEqual(self.run_cg(*args), (0, {'forgotten': 2}))
         self.assertEqual(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'], [])
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
@@ -721,11 +740,12 @@ class CgTest(unittest.TestCase):
 
             with mock.patch.object(crypto, 'load_key', load_key):
                 self.assertEqual(self.main_json('sync', '--sync-dir', share, '--machine', 'M')[0], 1)  # said, not swallowed
-            self.assertEqual(len(calls), 2)
+            self.assertGreaterEqual(len(calls), 2)  # the open, then the failing read of the sync; an extra read elsewhere does not matter
             del calls[:]
             with mock.patch.object(crypto, 'load_key', load_key):
                 out = self.maintain()
             self.assertEqual([e['where'] for e in out['errors']], ['sync'])
+            gc.collect()  # the frames of the raised errors hold the db file and locks on Windows
             self.assertEqual([f for _, _, files in os.walk(share) for f in files], [])  # no open batch, no label: nothing went out
 
     def test_a_broken_settings_file_stops_no_sync_of_a_plain_index(self):

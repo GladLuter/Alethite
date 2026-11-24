@@ -179,10 +179,14 @@ def _sweep_imports(conn):
     with conn:
         if meta(conn, 'import_sweep') == '1':  # another process got here first
             return
+        skipped = 0
         for new, rid, text in masked:
             if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ?', (new, rid, text)).rowcount:  # not changed since the scan
                 conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-        conn.execute("INSERT OR REPLACE INTO meta VALUES('import_sweep', '1')")
+            else:
+                skipped += 1
+        if not skipped:  # else the next open scans again
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('import_sweep', '1')")
 
 
 def _sweep_forgets(conn):
@@ -234,8 +238,13 @@ def forget(conn, conv, pos):
 
 
 def forget_preview(conn, conv, pos):
-    """The texts `forget` would remove at (conv, pos), and nothing deleted."""
-    return [r[0] for r in conn.execute('SELECT c.text FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid', (conv, pos))]
+    """What `forget` would remove at (conv, pos), nothing deleted: the texts there and the number of other copies of them (other convs or
+    occurrences) that go with them."""
+    rows = conn.execute('SELECT c.text, k.cls, k.hash, k.id FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid',
+                        (conv, pos)).fetchall()
+    ids = {r[3] for r in rows}
+    copies = {i for cls, h in {(r[1], r[2]) for r in rows} for (i,) in conn.execute('SELECT id FROM keys WHERE cls = ? AND hash = ?', (cls, h))}
+    return {'texts': [r[0] for r in rows], 'copies': len(copies - ids)}
 
 
 def _records(conn, conv, recs, whole, replace):

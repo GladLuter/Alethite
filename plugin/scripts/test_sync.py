@@ -884,6 +884,26 @@ class SyncTest(unittest.TestCase):
             self.a.open()
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 1)
 
+    def test_sweep_does_not_overwrite_a_row_changed_since_the_scan_and_tries_again(self):
+        self.leak_from_b()
+        with mock.patch.object(memdb, 'redact', lambda t: t):
+            self.a.sync()
+        self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        self.a.conn.commit()
+        real = memdb.redact
+
+        def redact_then_change(text):  # another process rewrites the row after the scan read it
+            if text == self.LEAK:
+                self.a.conn.execute("UPDATE chunks SET text = 'changed' WHERE text = ?", (text,))
+                self.a.conn.commit()
+            return real(text)
+        with mock.patch.object(memdb, 'redact', redact_then_change):
+            memdb._sweep_imports(self.a.conn)
+        self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = 'changed'"), 1)  # not overwritten
+        self.assertIsNone(memdb.meta(self.a.conn, 'import_sweep'))  # the next open retries
+        memdb._sweep_imports(self.a.conn)
+        self.assertEqual(memdb.meta(self.a.conn, 'import_sweep'), '1')
+
     def test_sweep_leaves_a_row_whose_origin_is_our_own_name(self):
         self.a.say('SO', self.LEAK, 'ок')
         with mock.patch.object(memdb, 'redact', lambda t: t):

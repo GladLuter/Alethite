@@ -420,7 +420,7 @@ def _index_dir(a):
 def _forget(a):
     conn = memdb.connect(a.db)
     if a.dry_run:
-        return {'texts': memdb.forget_preview(conn, a.conv, a.pos)}
+        return memdb.forget_preview(conn, a.conv, a.pos)
     return {'forgotten': memdb.forget(conn, a.conv, a.pos)}
 
 
