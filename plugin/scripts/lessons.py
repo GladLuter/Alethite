@@ -21,7 +21,7 @@ _LINE = re.compile(r'^(%s): (.*)$' % '|'.join(_LABELS.values()), re.M)
 REQUIRED = ('action', 'symptom', 'cause')
 FIELD_CHARS = 300
 TRIGGER_MIN = 8  # a shorter one ("git", "rm") would stop every other command
-_SELECT = ("SELECT rowid, conv, pos, ts, text, (SELECT origin FROM keys WHERE id = chunks.rowid) FROM chunks "
+_SELECT = ("SELECT rowid, conv, pos, ts, text, (SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE id = chunks.rowid) FROM chunks "  # our own batch read back is ours
            "WHERE rowid IN (SELECT id FROM keys WHERE cls = 'lesson' AND " + memdb.IN_PROJECT + ')')  # conv_projects, not conv_of: the project key may have been migrated
 
 

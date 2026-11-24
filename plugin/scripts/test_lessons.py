@@ -195,6 +195,15 @@ class LessonsTest(unittest.TestCase):
         cgsync.sync(other, share, 'NOTEBOOK', digest=lambda m: None)
         self.assertEqual(lessons.listing(other, [A]), [])
 
+    def test_a_lesson_read_back_from_this_computers_own_folder_is_not_from_another(self):
+        out = lessons.save(self.conn, A, RATE)
+        self.assertIsNone(lessons.listing(self.conn, [A])[0]['from'])  # no machine name yet: the sync never ran
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'HOMEPC')")
+        self.conn.execute("UPDATE keys SET origin = 'HOMEPC' WHERE id = ?", (out['id'],))  # as an import of our own batch writes it
+        self.assertIsNone(lessons.listing(self.conn, [A])[0]['from'])
+        self.conn.execute("UPDATE keys SET origin = 'NOTEBOOK' WHERE id = ?", (out['id'],))
+        self.assertEqual(lessons.listing(self.conn, [A])[0]['from'], 'NOTEBOOK')
+
     def test_recall_finds_a_lesson_by_the_trace(self):
         lessons.save(self.conn, A, RATE)
         embed_pending(self.conn, embed_fn=fake)
