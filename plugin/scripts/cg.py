@@ -418,7 +418,10 @@ def _index_dir(a):
 
 
 def _forget(a):
-    return {'forgotten': memdb.forget(memdb.connect(a.db), a.conv, a.pos)}
+    conn = memdb.connect(a.db)
+    if a.dry_run:
+        return {'texts': memdb.forget_preview(conn, a.conv, a.pos)}
+    return {'forgotten': memdb.forget(conn, a.conv, a.pos)}
 
 
 # ---- lessons (stage 4): the model saves one with lesson_save; the mod lists them and asks which fit the owner's message
@@ -586,6 +589,7 @@ def _parser():
     s = add('forget', _forget)
     s.add_argument('--conv', required=True)
     s.add_argument('--pos', type=int, required=True)
+    s.add_argument('--dry-run', action='store_true')  # list the texts, delete nothing
     s = add('stats', _stats)
     s.add_argument('--since', type=_day, required=True)
     s.add_argument('--until', type=_day)

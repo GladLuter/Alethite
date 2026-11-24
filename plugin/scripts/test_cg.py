@@ -236,6 +236,16 @@ class CgTest(unittest.TestCase):
         self.assertEqual(len(rows('S2', '--all')), 2)
         self.assertEqual(len(rows('S1', '--cwd', 'C:\a')), 2)
 
+    def test_forget_dry_run_lists_the_texts_and_deletes_nothing(self):
+        self.write('P/S1.jsonl', [owner_line('мой пароль ёжик77'), claude_line('принято')])
+        self.run_cg('index')
+        hit = self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'][0]
+        args = ('forget', '--conv', hit['conv'], '--pos', str(hit['pos']))
+        self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77']}))
+        self.assertEqual(len(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits']), 1)
+        self.assertEqual(self.run_cg(*args), (0, {'forgotten': 1}))
+        self.assertEqual(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'], [])
+
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
         self.write('A/S1/subagents/agent-a1.jsonl', [owner_line('суб', cwd='')])  # no cwd of its own: the parent's project

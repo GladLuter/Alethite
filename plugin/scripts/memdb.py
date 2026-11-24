@@ -233,6 +233,11 @@ def forget(conn, conv, pos):
         return sum(forget_text(conn, *x) for x in texts)
 
 
+def forget_preview(conn, conv, pos):
+    """The texts `forget` would remove at (conv, pos), and nothing deleted."""
+    return [r[0] for r in conn.execute('SELECT c.text FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid', (conv, pos))]
+
+
 def _records(conn, conv, recs, whole, replace):
     """Insert the records of one read of a transcript that the index lacks, by key; rows added or replaced. Inside the caller's transaction.
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
