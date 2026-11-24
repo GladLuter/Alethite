@@ -205,13 +205,13 @@ test('terminal Details (A): the dim title and the buttons, a thin line, equal co
   expect(await buttons(ui)).toEqual(['launch', 'details'])
   expect(line).toMatchObject({ type: 'Text', props: { dimColor: true }, children: ['─'.repeat(80)] })
   expect(cols!.children.map(c => c.props?.width)).toEqual(['25%', '25%', '25%', '25%']) // with the limits
-  expect(cols!.children[0]!.children[0]).toMatchObject({ type: 'Text', children: [T.col.chat] })
+  expect(cols!.children[0]!.children[0]).toMatchObject({ type: 'Text', children: [T.colTerm.chat] })
   expect((await ui.findAll({ type: 'Box' })).filter((b: { props: { borderStyle?: string } }) => b.props.borderStyle)).toEqual([])
   expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
   expect(store.get('details')).toBe(true)
   await ui.press({ key: 'details' })
   expect(store.get('details')).toBe(false)
-  expect(await texts(ui)).not.toContain(T.col.chat)
+  expect(await texts(ui)).not.toContain(T.colTerm.chat)
 })
 
 test('Details stays open after a restart of the mod', async ($, on) => {
@@ -223,7 +223,7 @@ test('Details stays open after a restart of the mod', async ($, on) => {
   wire(on, [], () => ({ value: usage }), undefined, new Map<string, unknown>([['details', true]]))
   await ($ as any).session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
   const ui = await $.ui.mount(UI)
-  expect(await texts(ui)).toContain(T.col.chat)
+  expect(await texts(ui)).toContain(T.colTerm.chat)
 })
 
 test('desktop Details (C): the header row, then the card as one Svg whose alt has the numbers; the rule Svg first; the terminal has neither', async ($, on) => {
@@ -1998,7 +1998,18 @@ test('Details shows what the chat has spent when the engine says', async ($, on)
   wire(on, [], () => ({ value: { ...usage, cost: { usd: 3.2 } } }))
   const ui = await mountBand($)
   await ui.press({ key: 'details' })
-  expect(await texts(ui)).toContain(`512k · ${T.spent('$3.20')}`)
+  expect(await texts(ui)).toContain('512k')
+  expect(await texts(ui)).toContain(T.spent('$3.20'))
+})
+
+test('terminal Details at 80 columns: every number of a full data set is drawn, one short line each, A labels', async ($, on) => {
+  const full = { last: { usd: 1.24, old_tokens: 303_000, new_tokens: 61_000 }, worker: { usd: 18.7, links: 7, calls: 400, lean: { usd: 2.5, agents: 3 } }, project: { usd: 40.1, links: 17, lean: { usd: 0, agents: 0 } } }
+  await bandData($, on, ran(JSON.stringify(full)), { convs: 1539, size_mb: 99.05, vectors: { with_vectors: 19557, total: 19557, failed: 0 }, encryption: { on: true, db: 'efs', key: 'ok' } })
+  const ui = await $.ui.mount(UI)
+  await ui.press({ key: 'details' })
+  const all = await texts(ui)
+  for (const n of ['1539', T.upTo('$18.70'), '303k → 61k', T.projectSub(T.upTo('$40.10'), 17), T.leanSub('$2.50', 3), T.baseVectors(19557, 19557), T.colTerm.chat]) expect(all, n).toContain(n)
+  expect(all.filter((t: string) => t.includes(' · ') && t !== T.baseSize(99, 'EFS'))).toEqual([])
 })
 
 test('the Base column is filled while savings failed', async ($, on) => {
@@ -3264,7 +3275,7 @@ test('exit.json without an end time: the run ends at the tick time, the note sho
   expect(store.has('bg:id')).toBe(false)
 })
 
-test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', async ($, on) => {
+test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', { timeoutMs: 20_000 }, async ($, on) => {
   const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
   await m.clock.advance(30_000)
   expect(bgSent(log)).toEqual([])

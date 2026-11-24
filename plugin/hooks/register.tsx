@@ -1527,7 +1527,7 @@ export const register: Register = (on, options) => {
     }
 
     // Details: the title and the buttons, then the desktop's card (C) or, where no Svg is drawn, a thin line over equal columns (A)
-    const cols = columns(s, data, showLimits, isLit)
+    const cols = columns(s, data, showLimits, isLit, !Svg)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (
@@ -1538,8 +1538,8 @@ export const register: Register = (on, options) => {
             <Box key={c.key} flexDirection="column" width={`${100 / cols.length}%`}>
               <Text dimColor wrap="truncate-end">{c.label}</Text>
               <Text bold color={c.tone} wrap="truncate-end">{c.value}</Text>
-              {c.lines.map(l => (
-                <Text key={l.text} dimColor={!l.tone} color={l.tone} wrap="truncate-end">{l.text}</Text>
+              {c.lines.map((l, i) => (
+                <Text key={`${i}`} dimColor={!l.tone} color={l.tone}>{l.text}</Text>
               ))}
             </Box>
           ))}

@@ -94,19 +94,21 @@ test('columns: the values and lines, with the same send price the row shows', ()
   expect(lineTokens(snap(), info(), false).find(t => t.key === 'send')!.text).toBe(`сюда ≈ ${col(c, 'chat').value}`)
   expect(texts(col(c, 'chat'))).toEqual(['холодно $0.96', 'кэш ещё 23 мин', '120k'])
   expect(col(c, 'chat').lines[1]).toEqual({ text: 'кэш ещё 23 мин', tone: undefined, meter: 23 / 60, meterTone: 'success' })
-  expect([col(c, 'worker').value, col(c, 'worker').tone]).toEqual(['$18.70', 'success'])
-  expect(texts(col(c, 'worker'))).toEqual(['передач 7 · последняя $1.24', 'проект: до $40.10 (17)'])
+  expect([col(c, 'worker').value, col(c, 'worker').tone]).toEqual(['до $18.70', 'success'])
+  expect(texts(col(c, 'worker'))).toEqual(['передач 7', 'последняя $1.24', 'проект: до $40.10 (17)'])
   expect(col(c, 'limits').value).toBe('37%')
-  expect(texts(col(c, 'limits'))[0]).toMatch(/^5 ч: 37% · сброс \d\d:\d\d$/)
-  expect(texts(col(c, 'limits'))[1]).toBe('неделя: 12%')
-  expect(col(c, 'limits').lines.map(l => [l.meter, l.meterTone])).toEqual([[0.37, 'suggestion'], [0.12, 'suggestion']])
+  expect(texts(col(c, 'limits'))[0]).toBe('5 ч: 37%')
+  expect(texts(col(c, 'limits'))[1]).toMatch(/^сброс \d\d:\d\d$/)
+  expect(texts(col(c, 'limits'))[2]).toBe('неделя: 12%')
+  expect(col(c, 'limits').lines.map(l => [l.meter, l.meterTone])).toEqual([[0.37, 'suggestion'], [undefined, undefined], [0.12, 'suggestion']])
   expect([col(c, 'base').value, col(c, 'base').tone]).toEqual(['1539', undefined])
   expect(texts(col(c, 'base')).slice(0, 3)).toEqual(['разговоров', 'векторы 19557/19557', '99 МБ · EFS'])
-  expect(texts(col(c, 'base'))[3]).toMatch(/^синхр\. .*\d\d:\d\d · фон .*\d\d:\d\d$/)
-  expect(texts(col(columns(snap(), info({ savings: savings({ project: null }) }), true, false), 'worker'))).toEqual(['передач 7 · последняя $1.24'])
+  expect(texts(col(c, 'base'))[3]).toMatch(/^синхр\. .*\d\d:\d\d$/)
+  expect(texts(col(c, 'base'))[4]).toMatch(/^фон .*\d\d:\d\d$/)
+  expect(texts(col(columns(snap(), info({ savings: savings({ project: null }) }), true, false), 'worker'))).toEqual(['передач 7', 'последняя $1.24'])
   expect(texts(col(columns(snap({ tokens: null }), info(), true, false), 'chat'))).toEqual(['кэш ещё 23 мин'])
   expect(col(columns(snap({ tokens: null }), info(), true, false), 'chat').value).toBe('?')
-  expect(texts(col(columns(snap({ cost: 3.2 }), info(), true, false), 'chat'))[2]).toBe('120k · потрачено $3.20')
+  expect(texts(col(columns(snap({ cost: 3.2 }), info(), true, false), 'chat')).slice(2)).toEqual(['120k', 'потрачено $3.20'])
   expect(texts(col(columns(snap({ tokens: null, cost: 0 }), info(), true, false), 'chat'))).toEqual(['кэш ещё 23 мин', 'потрачено $0.00'])
 })
 test('columns: a stale chat warns the price at the cold rate, as the row does', () => {
@@ -122,13 +124,13 @@ test('columns: the cache line has the tone and the bar of the row: soon, cold, u
 })
 test('columns: what cost more is the dearer form in red: the worker, the last handoff, the project', () => {
   const w = col(columns(snap(), info({ savings: savings({ last: { usd: -0.4, old_tokens: 61_000, new_tokens: 62_000 }, worker: { usd: -2, links: 3, calls: 9, lean: { usd: 0, agents: 0 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } }) }), true, false), 'worker')
-  expect([w.value, w.tone]).toEqual(['дороже на $2.00', 'error'])
-  expect(w.lines).toEqual([{ text: 'передач 3 · последняя дороже на $0.40', tone: 'error' }, { text: 'проект: дороже на $0.40 (4)', tone: 'error' }])
+  expect([w.value, w.tone]).toEqual(['−$2.00', 'error'])
+  expect(w.lines).toEqual([{ text: 'передач 3' }, { text: 'последняя −$0.40', tone: 'error' }, { text: 'проект: −$0.40 (4)', tone: 'error' }])
 })
 test('columns: a reset on another day carries the weekday; a bad stamp is ?; two windows at most', () => {
   const lim = (limits: object[]) => texts(col(columns(snap({ limits }), info(), true, false), 'limits'))
-  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: new Date(now + 3 * 86_400_000).toISOString() }])[0]).toMatch(/^неделя: 50% · сброс \S+ \d\d:\d\d$/)
-  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: 'soon' }])).toEqual(['неделя: 50% · сброс ?'])
+  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: new Date(now + 3 * 86_400_000).toISOString() }])[1]).toMatch(/^сброс \S+ \d\d:\d\d$/)
+  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: 'soon' }])).toEqual(['неделя: 50%', 'сброс ?'])
   expect(lim([{ kind: 'five_hour', percentUsed: 1 }, { kind: 'seven_day', percentUsed: 2 }, { kind: 'spend_limit', percentUsed: 3 }])).toEqual(['5 ч: 1%', 'неделя: 2%'])
 })
 test('line: dearer worker is an error and has no "saved" prefix', () => {
@@ -178,14 +180,14 @@ test('line: lean agents alone show the saving; none, none', () => {
 test('columns: the worker column names the lean agents, the project line stays last', () => {
   const sv = savings({ worker: { usd: 18.7, links: 7, calls: 412, lean: { usd: 2.5, agents: 3 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } })
   const w = col(columns(snap(), info({ savings: sv }), true, false), 'worker')
-  expect(texts(w)).toEqual(['передач 7 · последняя $1.24', 'лёгкие агенты $2.50 (3)', 'проект: дороже на $0.40 (4)'])
-  expect(w.lines.map(l => l.tone)).toEqual([undefined, undefined, 'error'])
+  expect(texts(w)).toEqual(['передач 7', 'последняя $1.24', 'лёгкие агенты $2.50 (3)', 'проект: −$0.40 (4)'])
+  expect(w.lines.map(l => l.tone)).toEqual([undefined, undefined, undefined, 'error'])
 })
 test('columns: a negative lean sum is an error line, the project line stays last and keeps its tone', () => {
   const sv = savings({ worker: { usd: 1, links: 7, calls: 412, lean: { usd: -0.3, agents: 2 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } })
   const w = col(columns(snap(), info({ savings: sv }), true, false), 'worker')
-  expect(texts(w).slice(1)).toEqual([T.leanSub(T.dearer('$0.30'), 2), 'проект: дороже на $0.40 (4)'])
-  expect(w.lines.map(l => l.tone)).toEqual([undefined, 'error', 'error'])
+  expect(texts(w).slice(2)).toEqual([T.leanSub('−$0.30', 2), 'проект: −$0.40 (4)'])
+  expect(w.lines.map(l => l.tone)).toEqual([undefined, undefined, 'error', 'error'])
 })
 test('columns and line: a Savings value without `lean` (kept across /reload-plugins) does not throw', () => {
   const old = { last: null, worker: { usd: 1, links: 2, calls: 3 }, project: { usd: 2, links: 3 } } as any
@@ -240,4 +242,30 @@ test('card palettes: text 4.5:1 and meters 3:1 against the tile, in the light an
   const svg = cardSvg([tile()])
   expect(svg).toContain(`.v{fill:${CARD_COLORS.light.v}}`)
   expect(svg).toContain(`@media (prefers-color-scheme:dark){.tile{fill:${CARD_COLORS.dark.tile}}`)
+})
+
+// realistic maxima in every language: nothing the card draws is cut with …
+const resets = new Date(now + 3 * 86_400_000).toISOString()
+const big = () => columns(snap({ cost: 123.45, tokens: 99_999, limits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: resets }, { kind: 'seven_day', percentUsed: 100, resetsAt: resets }] }),
+  info({ status: status({ convs: 99_999, size_mb: 1234.5 }), savings: savings({ last: { usd: -123.45, old_tokens: 303_000, new_tokens: 61_000 }, worker: { usd: 123.45, links: 12, calls: 412, lean: { usd: -123.45, agents: 12 } }, project: { usd: 1234.56, links: 99 } }) }), true, true)
+test('cardSvg: no number, money or time is cut in any language, even for the dearer case and the largest values', () => {
+  for (const lang of ['en', 'ru', 'uk'] as const) {
+    setLanguage(lang)
+    expect(cardSvg(big()), lang).not.toContain('…')
+    const dear = columns(snap(), info({ savings: savings({ worker: { usd: -123.45, links: 3, calls: 9, lean: { usd: 0, agents: 0 } } }) }), true, false)
+    expect(cardSvg(dear), lang).not.toContain('…')
+  }
+  setLanguage('ru')
+})
+test('terminal columns: the A labels, the worker value keeps "up to", the last handoff has its sizes; the card keeps the C labels', () => {
+  const term = columns(snap(), info(), true, false, true)
+  expect(term.map(x => x.label)).toEqual(['Этот чат', 'Весь работник', 'Лимиты', 'База'])
+  expect(col(term, 'worker').value).toBe('до $18.70')
+  expect(texts(col(term, 'worker'))).toEqual(['передач 7', 'последняя $1.24', '303k → 61k', 'проект: до $40.10 (17)'])
+  expect(texts(col(columns(snap(), info(), true, false), 'worker'))).not.toContain('303k → 61k')
+  for (const lang of ['en', 'uk'] as const) {
+    setLanguage(lang)
+    expect(columns(snap(), info(), true, false, true).map(x => x.label)).toEqual(lang === 'en' ? ['This chat', 'Whole worker', 'Limits', 'Base'] : ['Цей чат', 'Весь працівник', 'Ліміти', 'База'])
+  }
+  setLanguage('ru')
 })

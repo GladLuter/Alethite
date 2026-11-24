@@ -31,6 +31,7 @@ export const uk: Partial<Texts> = {
   reviewHint: (edits: number) => `Alethite: цей чат готовий до передачі новому працівнику, а за лічильником Alethite з останнього /ponytail-review у ньому ${edits} правок коду. Перед передачею один раз запитай власника, чи провести /ponytail-review (навичка ponytail:ponytail-review). Сам його не запускай.`,
   baseTrouble: 'база !',
   col: { chat: 'Відправка сюди', worker: 'Працівник заощадив', limits: 'Ліміти', base: "Пам'ять" },
+  colTerm: { chat: 'Цей чат', worker: 'Весь працівник', limits: 'Ліміти', base: 'База' },
   spent: (usd: string) => `витрачено ${usd}`,
   coldPrice: (cost: string) => `холодно ${cost}`,
   handoffs: (links: number) => `передач ${links}`,
@@ -41,7 +42,8 @@ export const uk: Partial<Texts> = {
   baseConvs: 'розмов',
   baseVectors: (done: number, total: number) => `вектори ${done}/${total}`,
   baseSize: (mb: number, cipher: string) => `${mb} МБ · ${cipher}`,
-  baseTimes: (sync: string, job: string) => `синхр. ${sync} · фон ${job}`,
+  baseSync: (sync: string) => `синхр. ${sync}`,
+  baseJob: (job: string) => `фон ${job}`,
 
   // band buttons
   newWorker: 'Новий працівник',

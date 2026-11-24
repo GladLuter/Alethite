@@ -30,6 +30,7 @@ export const en = {
   reviewHint: (edits: number) => `Alethite: this chat is ready for a handoff to a New worker, and Alethite counts ${edits} code edits here since the last /ponytail-review. Before the handoff, ask the owner once whether to run /ponytail-review (the ponytail:ponytail-review skill). Do not run it unasked.`,
   baseTrouble: 'base !',
   col: { chat: 'Send here', worker: 'Worker saved', limits: 'Limits', base: 'Memory' },
+  colTerm: { chat: 'This chat', worker: 'Whole worker', limits: 'Limits', base: 'Base' },
   spent: (usd: string) => `spent ${usd}`,
   coldPrice: (cost: string) => `cold ${cost}`,
   handoffs: (links: number) => `handoffs ${links}`,
@@ -40,7 +41,8 @@ export const en = {
   baseConvs: 'conversations',
   baseVectors: (done: number, total: number) => `vectors ${done}/${total}`,
   baseSize: (mb: number, cipher: string) => `${mb} MB · ${cipher}`,
-  baseTimes: (sync: string, job: string) => `sync ${sync} · job ${job}`,
+  baseSync: (sync: string) => `sync ${sync}`,
+  baseJob: (job: string) => `job ${job}`,
 
   // band buttons
   newWorker: 'New worker',

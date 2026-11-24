@@ -83,43 +83,48 @@ export const fitTokens = (tokens: Token[], budget: number) => {
 
 // "up to $X" for a saving, the dearer form (an error) as it is
 const upTo = (m: { text: string; tone?: Tone }) => (m.tone ? m.text : T.upTo(m.text))
-// the parts that are known, joined with "·"; no line when none is
-const joined = (parts: string[], tone?: Hue): Line[] => (parts.some(Boolean) ? [{ text: parts.filter(Boolean).join(' · '), tone }] : [])
+// the short form for the columns: a saving as it is, a loss as "−$X" in the error tone, so no number is cut for width
+const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: usd(n) } : { text: `−${usd(-n)}`, tone: 'error' })
+// one line per known part
+const lines = (parts: string[], tone?: Hue): Line[] => parts.filter(Boolean).map(text => ({ text, tone }))
 
-// The Details columns, one source for the terminal's columns and the desktop's card; a value that is not known leaves its line out.
-export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStaleLit: boolean): Col[] => {
+// The Details columns, one source for the terminal's columns and the desktop's card (isTerm: the terminal's labels and the last handoff's sizes); a value that is not known leaves its line out. Every line is short, none joined, so no number is cut for width.
+export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStaleLit: boolean, isTerm = false): Col[] => {
+  const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
-    key: 'chat', label: T.col.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
+    key: 'chat', label: label.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
     lines: [
       ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true))) }]),
       { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now)) / 60 : undefined, meterTone: cache.barTone },
-      ...joined([s.tokens === null ? '' : size(s.tokens), s.cost === null ? '' : T.spent(usd(s.cost))]),
+      ...lines([s.tokens === null ? '' : size(s.tokens), s.cost === null ? '' : T.spent(usd(s.cost))]),
     ],
   }
 
   const sv = info?.savings
   const w = sv?.worker
   const lean = w?.lean // a Savings kept across /reload-plugins may predate `lean`
-  const wm = w && (w.links > 0 || (lean?.agents ?? 0) > 0) ? money(w.usd) : undefined
-  const last = sv?.last ? money(sv.last.usd) : undefined
+  const wm = w && (w.links > 0 || (lean?.agents ?? 0) > 0) ? short(w.usd) : undefined
+  const last = sv?.last ? short(sv.last.usd) : undefined
   const worker: Col = {
-    key: 'worker', label: T.col.worker, value: sv ? (wm?.text ?? '—') : '?', tone: wm && (wm.tone ?? 'success'),
+    key: 'worker', label: label.worker, value: sv ? (wm ? upTo(wm) : '—') : '?', tone: wm && (wm.tone ?? 'success'),
     lines: [
-      ...joined([w && w.links > 0 ? T.handoffs(w.links) : '', last ? T.lastHandoff(last.text) : ''], last?.tone),
-      ...(lean && lean.agents > 0 ? [{ text: T.leanSub(money(lean.usd).text, lean.agents), tone: money(lean.usd).tone }] : []),
-      ...(sv?.project ? [{ text: T.projectSub(upTo(money(sv.project.usd)), sv.project.links), tone: money(sv.project.usd).tone }] : []),
+      ...lines([w && w.links > 0 ? T.handoffs(w.links) : '']),
+      ...(last ? lines([T.lastHandoff(last.text)], last.tone) : []),
+      ...(last && isTerm && sv?.last ? lines([`${size(sv.last.old_tokens)} → ${size(sv.last.new_tokens)}`]) : []),
+      ...(lean && lean.agents > 0 ? [{ text: T.leanSub(short(lean.usd).text, lean.agents), tone: short(lean.usd).tone }] : []),
+      ...(sv?.project ? [{ text: T.projectSub(upTo(short(sv.project.usd)), sv.project.links), tone: short(sv.project.usd).tone }] : []),
     ],
   }
 
   const windows = s.limits.slice(0, 2)
   const limits: Col[] = showLimits && windows[0]
     ? [{
-        key: 'limits', label: T.col.limits, value: `${windows[0].percentUsed}%`,
-        lines: windows.map(l => ({
-          text: `${T.limit(T.limitNames[l.kind] ?? l.kind, l.percentUsed)}${l.resetsAt ? ` · ${T.resets(when(l.resetsAt, s.now))}` : ''}`,
-          meter: l.percentUsed / 100, meterTone: 'suggestion' as const,
-        })),
+        key: 'limits', label: label.limits, value: `${windows[0].percentUsed}%`,
+        lines: windows.flatMap(l => [
+          { text: T.limit(T.limitNames[l.kind] ?? l.kind, l.percentUsed), meter: l.percentUsed / 100, meterTone: 'suggestion' as const },
+          ...(l.resetsAt ? [{ text: T.resets(when(l.resetsAt, s.now)) }] : []),
+        ]),
       }]
     : []
 
@@ -129,13 +134,14 @@ export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStale
   const at = (iso: unknown) => (typeof iso === 'string' ? when(iso, s.now) : '—')
   const isRead = st !== undefined && typeof st.convs === 'number' // a failed status carries only the reason
   const base: Col = {
-    key: 'base', label: T.col.base, value: isRead ? String(st.convs) : '?', tone: baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? 'warning' : undefined,
+    key: 'base', label: label.base, value: isRead ? String(st.convs) : '?', tone: baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? 'warning' : undefined,
     lines: isRead
       ? [
           { text: T.baseConvs },
           ...(v ? [{ text: T.baseVectors(v.with_vectors, v.total) }] : []),
           { text: T.baseSize(Math.round(st.size_mb), enc?.on ? (enc.db === 'sqlcipher' ? 'SQLCipher' : enc.db === 'efs' ? 'EFS' : '—') : '—') },
-          { text: T.baseTimes(at(st.sync?.last?.at), at(st.job?.at)) },
+          { text: T.baseSync(at(st.sync?.last?.at)) },
+          { text: T.baseJob(at(st.job?.at)) },
         ]
       : [],
   }
