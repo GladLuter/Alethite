@@ -26,6 +26,16 @@ export const recallArgs = (input: { query: string; also?: unknown; scope?: strin
   compression,
 ]
 
+// recall_more takes the scope its recall had: this project by default, `all` for every project.
+export const expandArgs = (input: { conv: unknown; pos: unknown; scope?: string }, cwd: string, compression: string) => [
+  'expand',
+  `--conv=${input.conv}`,
+  `--pos=${input.pos}`,
+  ...(input.scope === 'all' ? ['--all'] : ['--cwd', cwd]),
+  '--compress',
+  compression,
+]
+
 const day = (ts: string) => ts.slice(0, 10)
 
 export const formatHits = (hits: Hit[], query: string, scope: string) =>

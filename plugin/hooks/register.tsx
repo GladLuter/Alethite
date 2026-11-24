@@ -20,7 +20,7 @@ import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
 import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
 import type { Found, Lesson } from './lessons'
-import { formatHits, formatRows, recallArgs } from './recall'
+import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { bgRow, endNote, finishAction, finishText, lastLine } from './bg'
 import { skipArgs, syncArgs, syncReport } from './sync'
@@ -851,7 +851,7 @@ export const register: Register = (on, options) => {
         $.tool.register({
           name: 'recall_more',
           description: T.recallMoreDescription,
-          inputSchema: { type: 'object', properties: { conv: { type: 'string' }, pos: { type: 'integer' } }, required: ['conv', 'pos'] },
+          inputSchema: { type: 'object', properties: { conv: { type: 'string' }, pos: { type: 'integer' }, scope: { type: 'string', enum: ['project', 'all'] } }, required: ['conv', 'pos'] },
           isDeferred: false,
         }),
       () =>
@@ -1106,7 +1106,7 @@ export const register: Register = (on, options) => {
   )
 
   on('tool.call', { tool: 'mcp__alethite__recall_more' }, ($, e) =>
-    served($, 'recall_more', async () => formatRows((await runCg($, python, ['expand', `--conv=${e.conv}`, `--pos=${e.pos}`, '--compress', compression])).rows as Row[])),
+    served($, 'recall_more', async () => formatRows((await runCg($, python, expandArgs(e as unknown as { conv: unknown; pos: unknown; scope?: string }, await $.session.root(), compression))).rows as Row[])),
   )
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>

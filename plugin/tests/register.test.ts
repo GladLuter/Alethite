@@ -467,7 +467,18 @@ test('recall: a later error is not pushed out of /al-health by every search with
 test('recall_more: reads around a hit', async ($, on) => {
   const m = await started($, on, () => ran(JSON.stringify({ rows: [{ ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, text: 'привет' }] })))
   expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: '[2026-10-10 owner pos=42] привет' })
-  expect(ofCg(m, 'expand')[0]!.argv).toEqual(['expand', '--conv=S', '--pos=42', '--compress', 'ultra'])
+  expect(ofCg(m, 'expand')[0]!.argv).toEqual(['expand', '--conv=S', '--pos=42', '--cwd', 'C:/w', '--compress', 'ultra'])
+})
+
+test('recall_more: scope=all reads in every project, anything else in this one', async ($, on) => {
+  const m = await started($, on, () => ran('{"rows":[]}'))
+  await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 1, scope: 'all' })
+  await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 1, scope: 'project' })
+  expect(ofCg(m, 'expand').map(r => r.argv)).toEqual([
+    ['expand', '--conv=S', '--pos=1', '--all', '--compress', 'ultra'],
+    ['expand', '--conv=S', '--pos=1', '--cwd', 'C:/w', '--compress', 'ultra'],
+  ])
+  expect(m.specs.find(s => s.name === 'recall_more').inputSchema.properties.scope).toEqual({ type: 'string', enum: ['project', 'all'] })
 })
 
 test('recall_more: a failure is an error for the model and a toast for the owner', async ($, on) => {
