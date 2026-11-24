@@ -1,14 +1,16 @@
-// Pure side of the band: the one line, the Details columns, the time for the delayed worker. No `$`, so the tests call it directly.
+// Pure side of the band: the one line, the Details columns and the desktop's card, the time for the delayed worker. No `$`, so the tests call it directly.
 import type { Info, Snap } from '../types'
 import { cacheState, minutesLeft, price, size } from './guard'
 import { T } from './text'
 
 export type Tone = 'error' | 'warning'
 export const COLD = 'diffRemovedWord' // the colour of an expired cache: a muted red from the owner's theme; one line to make it darker or lighter
-type Hue = Tone | 'success' | typeof COLD
+type Hue = Tone | 'success' | 'suggestion' | typeof COLD
 // bar: the cache's marks, drawn in barTone before the text; dim: the text is muted (a tone, when set, wins)
 export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; tone?: Hue; bar?: string; barTone?: Hue; dim?: boolean }
-export type Col = { key: string; label: string; value: string; sub: string[]; subTone?: Record<number, Tone>; tone?: Tone }
+// A Details column, the same for the terminal's columns and the desktop's card; a line without a tone is muted. meter: the share a bar above the line shows, on the card only.
+export type Line = { text: string; tone?: Hue; meter?: number; meterTone?: Hue }
+export type Col = { key: 'chat' | 'worker' | 'limits' | 'base'; label: string; value: string; tone?: Hue; lines: Line[] }
 
 export const SHIELD = '🛡' // the title shortened to this when the row is tight
 const usd = (n: number) => `$${n.toFixed(2)}`
@@ -53,14 +55,16 @@ const cacheToken = (s: Snap): Token => {
   return min > 10 ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
 }
 
+// what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
+const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now) === 'expired' || isStaleLit))
+
 export const lineTokens = (s: Snap, info: Info | null, isStaleLit: boolean): Token[] => {
-  const state = cacheState(s.at, s.now)
   const warn = isStaleLit ? ('warning' as const) : undefined
   const worker = info?.savings?.worker
   const saved = worker && (worker.links > 0 || (worker.lean?.agents ?? 0) > 0) ? money(worker.usd) : undefined
   return [
     cacheToken(s),
-    ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(usd(price(s.model, s.tokens, state === 'expired' || isStaleLit))), tone: warn }]),
+    ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(sendCost(s, s.tokens, isStaleLit)), tone: warn }]),
     { key: 'size', text: size(s.tokens), tone: warn, dim: warn ? undefined : true },
     ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), tone: saved.tone, dim: saved.tone ? undefined : true }] : []),
     ...(baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? [{ key: 'base' as const, text: T.baseTrouble, tone: 'warning' as const }] : []),
@@ -79,44 +83,43 @@ export const fitTokens = (tokens: Token[], budget: number) => {
 
 // "up to $X" for a saving, the dearer form (an error) as it is
 const upTo = (m: { text: string; tone?: Tone }) => (m.tone ? m.text : T.upTo(m.text))
+// the parts that are known, joined with "·"; no line when none is
+const joined = (parts: string[], tone?: Hue): Line[] => (parts.some(Boolean) ? [{ text: parts.filter(Boolean).join(' · '), tone }] : [])
 
-export const columns = (s: Snap, info: Info | null, showLimits: boolean): Col[] => {
-  const state = cacheState(s.at, s.now)
+// The Details columns, one source for the terminal's columns and the desktop's card; a value that is not known leaves its line out.
+export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStaleLit: boolean): Col[] => {
+  const cache = cacheToken(s)
   const chat: Col = {
-    key: 'chat', label: T.col.chat, value: `${size(s.tokens)} · ${cacheText(s)}`,
-    sub: [
-      ...(s.tokens === null ? [] : [`${T.sendHere(usd(price(s.model, s.tokens, false)))} / ${T.coldPrice(usd(price(s.model, s.tokens, true)))}`]),
-      ...(s.cost === null ? [] : [T.spent(usd(s.cost))]),
+    key: 'chat', label: T.col.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
+    lines: [
+      ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true))) }]),
+      { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now)) / 60 : undefined, meterTone: cache.barTone },
+      ...joined([s.tokens === null ? '' : size(s.tokens), s.cost === null ? '' : T.spent(usd(s.cost))]),
     ],
   }
 
   const sv = info?.savings
-  const last = sv?.last ? money(sv.last.usd) : undefined
-  const lastCol: Col = {
-    key: 'last', label: T.col.last, value: sv ? (last?.text ?? '—') : '?', tone: last?.tone,
-    sub: sv?.last ? [`${size(sv.last.old_tokens)} → ${size(sv.last.new_tokens)}`] : [],
-  }
-
   const w = sv?.worker
   const lean = w?.lean // a Savings kept across /reload-plugins may predate `lean`
   const wm = w && (w.links > 0 || (lean?.agents ?? 0) > 0) ? money(w.usd) : undefined
-  const workerCol: Col = {
-    key: 'worker', label: T.col.worker, value: sv ? (wm ? upTo(wm) : '—') : '?', tone: wm?.tone,
-    sub: sv ? [...(w && w.links > 0 ? [T.workerSub(w.links, w.calls)] : []), ...(lean && lean.agents > 0 ? [T.leanSub(money(lean.usd).text, lean.agents)] : []), ...(sv.project ? [T.projectSub(upTo(money(sv.project.usd)), sv.project.links)] : [])] : [],
+  const last = sv?.last ? money(sv.last.usd) : undefined
+  const worker: Col = {
+    key: 'worker', label: T.col.worker, value: sv ? (wm?.text ?? '—') : '?', tone: wm && (wm.tone ?? 'success'),
+    lines: [
+      ...joined([w && w.links > 0 ? T.handoffs(w.links) : '', last ? T.lastHandoff(last.text) : ''], last?.tone),
+      ...(lean && lean.agents > 0 ? [{ text: T.leanSub(money(lean.usd).text, lean.agents), tone: money(lean.usd).tone }] : []),
+      ...(sv?.project ? [{ text: T.projectSub(upTo(money(sv.project.usd)), sv.project.links), tone: money(sv.project.usd).tone }] : []),
+    ],
   }
-  const dearer: Record<number, 'error'> = {}
-  if (lean && lean.agents > 0 && money(lean.usd).tone) dearer[(w?.links ?? 0) > 0 ? 1 : 0] = 'error'
-  if (sv?.project && money(sv.project.usd).tone) dearer[workerCol.sub.length - 1] = 'error' // the project line is the last one
-  if (Object.keys(dearer).length) workerCol.subTone = dearer
 
-  const [first, ...rest] = s.limits
-  const limitsCol: Col[] = showLimits && first
+  const windows = s.limits.slice(0, 2)
+  const limits: Col[] = showLimits && windows[0]
     ? [{
-        key: 'limits', label: T.col.limits, value: T.limit(T.limitNames[first.kind] ?? first.kind, first.percentUsed),
-        sub: [
-          ...(first.resetsAt ? [T.resets(when(first.resetsAt, s.now))] : []),
-          ...rest.map(l => `${T.limit(T.limitNames[l.kind] ?? l.kind, l.percentUsed)}${l.resetsAt ? `, ${when(l.resetsAt, s.now)}` : ''}`),
-        ],
+        key: 'limits', label: T.col.limits, value: `${windows[0].percentUsed}%`,
+        lines: windows.map(l => ({
+          text: `${T.limit(T.limitNames[l.kind] ?? l.kind, l.percentUsed)}${l.resetsAt ? ` · ${T.resets(when(l.resetsAt, s.now))}` : ''}`,
+          meter: l.percentUsed / 100, meterTone: 'suggestion' as const,
+        })),
       }]
     : []
 
@@ -125,18 +128,72 @@ export const columns = (s: Snap, info: Info | null, showLimits: boolean): Col[] 
   const enc = asRec(st?.encryption)
   const at = (iso: unknown) => (typeof iso === 'string' ? when(iso, s.now) : '—')
   const isRead = st !== undefined && typeof st.convs === 'number' // a failed status carries only the reason
-  const baseCol: Col = {
-    key: 'base', label: T.col.base, value: isRead ? T.baseConvs(st.convs) : '?', tone: baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? 'warning' : undefined,
-    sub: isRead
+  const base: Col = {
+    key: 'base', label: T.col.base, value: isRead ? String(st.convs) : '?', tone: baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? 'warning' : undefined,
+    lines: isRead
       ? [
-          ...(v ? [T.baseVectors(v.with_vectors, v.total)] : []),
-          T.baseSize(Math.round(st.size_mb), enc?.on ? (enc.db === 'sqlcipher' ? 'SQLCipher' : enc.db === 'efs' ? 'EFS' : '—') : '—'),
-          T.baseTimes(at(st.sync?.last?.at), at(st.job?.at)),
+          { text: T.baseConvs },
+          ...(v ? [{ text: T.baseVectors(v.with_vectors, v.total) }] : []),
+          { text: T.baseSize(Math.round(st.size_mb), enc?.on ? (enc.db === 'sqlcipher' ? 'SQLCipher' : enc.db === 'efs' ? 'EFS' : '—') : '—') },
+          { text: T.baseTimes(at(st.sync?.last?.at), at(st.job?.at)) },
         ]
       : [],
   }
-  return [chat, lastCol, workerCol, ...limitsCol, baseCol]
+  return [chat, worker, ...limits, base]
 }
+
+// The card's colours per scheme: the tile, the meters' track, the value, the muted text, then the tones (text and meters). Dark is the owner's palette with its muted grey and cold red a little lighter, so text keeps 4.5:1 on the tile.
+export const CARD_COLORS = {
+  light: { tile: '#f0eee6', track: '#dcd9d0', v: '#1f1e1d', s: '#6b6964', success: '#2a7130', warning: '#8a5a00', error: '#c62828', suggestion: '#4f5bd5', [COLD]: '#9e3a4e' },
+  dark: { tile: '#2d2c2a', track: '#3a3936', v: '#e8e6e3', s: '#979490', success: '#4eba65', warning: '#ffc107', error: '#ff6b80', suggestion: '#b1b9f9', [COLD]: '#c5808e' },
+}
+const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif"
+const fills = (p: Record<string, string>) => Object.entries(p).map(([k, c]) => `.${k}{fill:${c}}`).join('')
+// The image cannot read the app's theme, so it follows the system's, as RULE_SVG does.
+const CARD_STYLE = `text{font:12px ${FONT}}.v{font:600 22px ${FONT}}${fills(CARD_COLORS.light)}@media (prefers-color-scheme:dark){${fills(CARD_COLORS.dark)}}`
+const CARD_W = 800
+
+const esc = (s: string) => s.replace(/[<>&"']/g, c => `&#${c.charCodeAt(0)};`)
+// shortcut: a text's width is guessed from its characters (narrow ones 0.3 em, the rest 0.58, bold 0.62); measure it in the app if the card cuts too early or spills
+const fit = (s: string, px: number, font: number) => {
+  let w = 0
+  for (let i = 0; i < s.length; i++) {
+    w += font * (' .,:;·|()/\'-'.includes(s[i]!) ? 0.3 : font > 12 ? 0.62 : 0.58) // the 22px value is the bold one
+    if (w > px) return `${s.slice(0, Math.max(1, i - 1))}…`
+  }
+  return s
+}
+
+// The desktop's Details: a tile per column, sharing the width; label 12px muted, value 22px bold, lines 12px, a 6px meter above a line that has one.
+export const cardSvg = (cols: Col[]) => {
+  const gap = 8
+  const pad = 12
+  const tw = Math.floor((CARD_W - gap * (cols.length - 1)) / cols.length)
+  const inner = tw - 2 * pad
+  let bottom = 0
+  const body = cols.map((c, i) => {
+    const x = i * (tw + gap) + pad
+    const text = (y: number, cls: string, s: string, font = 12) => `<text class="${cls}" x="${x}" y="${y}">${esc(fit(s, inner, font))}</text>`
+    let y = 54
+    let out = text(24, 's', c.label) + text(y, c.tone ? `v ${c.tone}` : 'v', c.value, 22)
+    for (const l of c.lines) {
+      if (l.meter !== undefined) {
+        const filled = Math.round(inner * Math.min(1, Math.max(0, l.meter)))
+        out += `<rect class="track" x="${x}" y="${y + 9}" width="${inner}" height="6" rx="3"/>${filled ? `<rect class="${l.meterTone}" x="${x}" y="${y + 9}" width="${filled}" height="6" rx="3"/>` : ''}`
+        y += 12
+      }
+      y += 18
+      out += text(y, l.tone ? `s ${l.tone}` : 's', l.text)
+    }
+    bottom = Math.max(bottom, y)
+    return out
+  })
+  const h = bottom + pad + 4
+  const tiles = cols.map((_, i) => `<rect class="tile" x="${i * (tw + gap)}" y="0" width="${tw}" height="${h}" rx="8"/>`).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_W}" height="${h}" viewBox="0 0 ${CARD_W} ${h}"><style>${CARD_STYLE}</style>${tiles}${body.join('')}</svg>`
+}
+// What the card says, as text: every label, value and line.
+export const cardAlt = (cols: Col[]) => cols.map(c => [`${c.label}: ${c.value}`, ...c.lines.map(l => l.text)].join(', ')).join('. ')
 
 // Per window kind the newer reading of the stored and the live one: a later reset is a newer window; the same reset (within a minute) keeps the higher share, since it never drops within a window; a tie keeps the stored one. Stored windows without a reset time are dropped.
 export const newerLimits = (kept: Snap['limits'], live: Snap['limits']) => {

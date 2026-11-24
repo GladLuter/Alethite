@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgRun, Review, Savings, Snap } from '../types'
-import { columns, delayTimes, money, newerLimits, RULE_SVG, fitTokens, lineTokens, SHIELD, tokensWidth, when } from './band'
+import { cardAlt, cardSvg, columns, delayTimes, money, newerLimits, RULE_SVG, fitTokens, lineTokens, SHIELD, tokensWidth, when } from './band'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
@@ -1377,7 +1377,8 @@ export const register: Register = (on, options) => {
         <Text color="suggestion">{label}</Text>
       </Button>
     )
-    const rule = e.surface === 'desktop' && 'Svg' in els ? <els.Svg source={RULE_SVG} alt="—" /> : null // the `in` narrows the union for the types
+    const Svg = e.surface === 'desktop' && 'Svg' in els ? els.Svg : null // the `in` narrows the union for the types
+    const rule = Svg && <Svg source={RULE_SVG} alt="—" />
     // the band above the prompt is one area for every mod: ours is a row or a frame of its own, and what the mods beneath draw stays under it
     const below = await next(e)
     const isLit = isStale(s, minTokens, idleMinutes)
@@ -1525,29 +1526,36 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const cols = columns(s, data, showLimits)
-    const body = (
-      <Box columnGap={2} flexWrap="wrap">
-        {cols.map(c => (
-          <Box key={c.key} flexDirection="column">
-            <Text dimColor>{c.label}</Text>
-            <Text bold color={c.tone}>{c.value}</Text>
-            {c.sub.map((line, j) => (
-              <Text key={line} dimColor={!c.subTone?.[j]} color={c.subTone?.[j]} wrap="truncate-end">{line}</Text>
-            ))}
-          </Box>
-        ))}
+    // Details: the title and the buttons, then the desktop's card (C) or, where no Svg is drawn, a thin line over equal columns (A)
+    const cols = columns(s, data, showLimits, isLit)
+    const body = Svg ? (
+      <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
+    ) : (
+      <Box flexDirection="column">
+        <Text dimColor wrap="truncate-end">{'─'.repeat(e.props.bodyColumns)}</Text>
+        <Box columnGap={2}>
+          {cols.map(c => (
+            <Box key={c.key} flexDirection="column" width={`${100 / cols.length}%`}>
+              <Text dimColor wrap="truncate-end">{c.label}</Text>
+              <Text bold color={c.tone} wrap="truncate-end">{c.value}</Text>
+              {c.lines.map(l => (
+                <Text key={l.text} dimColor={!l.tone} color={l.tone} wrap="truncate-end">{l.text}</Text>
+              ))}
+            </Box>
+          ))}
+        </Box>
       </Box>
     )
     return (
       <Box flexDirection="column">
         {rule}
         {bgLine}
-        <Box borderStyle="round" borderDimColor flexDirection="column" paddingX={1}>
-          {title}
-          {body}
+        <Box gap={1}>
+          <Text dimColor>{T.bandTitle}</Text>
+          <Box flexGrow={1} />
           {actions(true)}
         </Box>
+        {body}
         {below}
       </Box>
     )

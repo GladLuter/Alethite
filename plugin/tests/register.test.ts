@@ -194,19 +194,24 @@ test('a stale chat paints the size and the price as a warning, the price at the 
   expect(warned.some((t: string) => t.includes(T.sendHere(`$${price('claude-opus-5-5', 512_000, true).toFixed(2)}`)))).toBe(true)
 })
 
-test('Details opens the columns in a frame, remembers it, and the next press brings the row back', async ($, on) => {
+test('terminal Details (A): the dim title and the buttons, a thin line, equal columns, no frame; remembered, the next press brings the row back', async ($, on) => {
   const store = new Map<string, unknown>()
   wire(on, [], () => ({ value: usage }), undefined, store)
   const ui = await mountBand($)
   await ui.press({ key: 'details' })
-  const frame = ((await ui.drawn()) as unknown as Drawn).children[1]!.children[0]! // the engine wraps the part of the mod: [part: [frame, the engine's slot for what is beneath]]
-  expect(frame).toMatchObject({ type: 'Box', props: { borderStyle: 'round' } })
-  expect(frame.children[0]).toMatchObject({ type: 'Text', props: { bold: true }, children: [T.bandTitle] })
-  expect(await texts(ui)).toContain(T.col.chat)
+  const [head, body] = ((await ui.drawn()) as unknown as Drawn).children[1]!.children // the engine wraps the part of the mod: [part: [its children, the engine's slot for what is beneath]]
+  const [line, cols] = body!.children
+  expect(head!.children[0]).toMatchObject({ type: 'Text', props: { dimColor: true }, children: [T.bandTitle] })
+  expect(await buttons(ui)).toEqual(['launch', 'details'])
+  expect(line).toMatchObject({ type: 'Text', props: { dimColor: true }, children: ['─'.repeat(80)] })
+  expect(cols!.children.map(c => c.props?.width)).toEqual(['25%', '25%', '25%', '25%']) // with the limits
+  expect(cols!.children[0]!.children[0]).toMatchObject({ type: 'Text', children: [T.col.chat] })
+  expect((await ui.findAll({ type: 'Box' })).filter((b: { props: { borderStyle?: string } }) => b.props.borderStyle)).toEqual([])
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
   expect(store.get('details')).toBe(true)
   await ui.press({ key: 'details' })
   expect(store.get('details')).toBe(false)
-  expect(((await ui.drawn()) as unknown as Drawn).children[1]!.children[0]!.props?.borderStyle).toBeUndefined()
+  expect(await texts(ui)).not.toContain(T.col.chat)
 })
 
 test('Details stays open after a restart of the mod', async ($, on) => {
@@ -221,15 +226,20 @@ test('Details stays open after a restart of the mod', async ($, on) => {
   expect(await texts(ui)).toContain(T.col.chat)
 })
 
-test('desktop Details draws the columns as Text, with the rule Svg first; the terminal has no rule', async ($, on) => {
-  wire(on, [], () => ({ value: usage }))
+test('desktop Details (C): the header row, then the card as one Svg whose alt has the numbers; the rule Svg first; the terminal has neither', async ($, on) => {
+  wire(on, [], () => ({ value: { ...usage, cost: { usd: 3.2 } } }))
   const term = await mountBand($)
   expect(await term.findAll({ type: 'Svg' })).toHaveLength(0)
   const ui = await $.ui.mount({ plugin: 'alethite', surface: 'desktop', component: 'AbovePrompt', props } as never)
   expect(((await ui.drawn()) as unknown as Drawn).children[1]!.children[0]).toMatchObject({ type: 'Svg' })
   await ui.press({ key: 'details' })
-  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(1)
-  expect(await texts(ui)).toContain(T.col.chat)
+  const svgs = await ui.findAll({ type: 'Svg' })
+  expect(svgs).toHaveLength(2)
+  const card = svgs[1]!.props as { source: string; alt: string }
+  expect(card.source.match(/class="tile"/g)).toHaveLength(4)
+  for (const text of [T.col.chat, T.spent('$3.20'), '512k', T.col.limits, '7%', T.col.base]) expect(card.alt).toContain(text)
+  expect(await texts(ui)).toEqual([T.bandTitle, T.newWorker, T.compact]) // the rest is in the card
+  expect(await buttons(ui)).toEqual(['launch', 'details'])
 })
 
 test('/al-band off hides the band in this chat, /al-band brings it back', async ($, on) => {
@@ -1974,7 +1984,8 @@ test('an index that cannot be used: the Base column says ? and the alarm is on',
   await ui.press({ key: 'details' })
   const all = await texts(ui)
   expect(all).toContain('?')
-  expect(all).not.toContain(T.baseConvs(12))
+  expect(all).not.toContain('12')
+  expect(all).not.toContain(T.baseConvs)
 })
 
 test('savings that cost more are drawn as an error', async ($, on) => {
@@ -1987,7 +1998,7 @@ test('Details shows what the chat has spent when the engine says', async ($, on)
   wire(on, [], () => ({ value: { ...usage, cost: { usd: 3.2 } } }))
   const ui = await mountBand($)
   await ui.press({ key: 'details' })
-  expect(await texts(ui)).toContain(T.spent('$3.20'))
+  expect(await texts(ui)).toContain(`512k · ${T.spent('$3.20')}`)
 })
 
 test('the Base column is filled while savings failed', async ($, on) => {
@@ -1995,7 +2006,8 @@ test('the Base column is filled while savings failed', async ($, on) => {
   const ui = await $.ui.mount(UI)
   await ui.press({ key: 'details' })
   const all = await texts(ui)
-  expect(all).toContain(T.baseConvs(12))
+  expect(all).toContain('12')
+  expect(all).toContain(T.baseConvs)
   expect(all).toContain('?') // the handoff columns say they do not know
 })
 

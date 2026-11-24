@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, COLD, columns, delayTimes, fitTokens, lineTokens, money, newerLimits, tokensWidth } from '../hooks/band'
+import { baseTrouble, CARD_COLORS, cardAlt, cardSvg, COLD, columns, delayTimes, fitTokens, lineTokens, money, newerLimits, tokensWidth } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -69,55 +69,67 @@ test('baseTrouble: only what the owner must act on', () => {
   expect(is({ job: { errors: [{ where: 'sync', error: 'x' }] } }, false)).toBe(false)
   expect(is({ job: { errors: [{ where: 'embed', error: 'x' }] } }, false)).toBe(true)
 })
+const col = (c: ReturnType<typeof columns>, key: string) => c.find(x => x.key === key)!
+const texts = (c: ReturnType<typeof columns>[number]) => c.lines.map(l => l.text)
 test('columns: a status that failed is a ? with the alarm lit', () => {
-  const c = columns(snap(), info({ status: { index_problem: 'broken' } }), false)
-  const base = c.find(x => x.key === 'base')!
-  expect([base.value, base.sub, base.tone]).toEqual(['?', [], 'warning'])
+  const base = col(columns(snap(), info({ status: { index_problem: 'broken' } }), false, false), 'base')
+  expect([base.value, base.lines, base.tone]).toEqual(['?', [], 'warning'])
   expect(lineTokens(snap(), info({ status: { index_problem: 'broken' } }), false).map(x => x.key)).toContain('base')
 })
-test('columns: limits only when shown and present; unknown is ?, no handoffs is a dash', () => {
+test('columns: chat, worker, limits, base; limits only when shown and present; unknown is ?, nothing saved yet is a dash', () => {
   const keys = (c: ReturnType<typeof columns>) => c.map(x => x.key)
-  expect(keys(columns(snap(), info(), true))).toEqual(['chat', 'last', 'worker', 'limits', 'base'])
-  expect(keys(columns(snap(), info(), false))).toEqual(['chat', 'last', 'worker', 'base'])
-  expect(keys(columns(snap({ limits: [] }), info(), true))).toEqual(['chat', 'last', 'worker', 'base'])
-  const none = columns(snap(), null, true)
-  expect(none.find(c => c.key === 'base')?.value).toBe('?')
-  const bare = columns(snap(), info({ savings: savings({ last: null }) }), true)
-  expect(bare.find(c => c.key === 'last')?.value).toBe('—')
-  const dear = columns(snap(), info({ savings: savings({ last: { usd: -0.4, old_tokens: 61_000, new_tokens: 62_000 } }) }), true)
-  expect(dear.find(c => c.key === 'last')?.tone).toBe('error')
-  expect(columns(snap(), info(), true).find(c => c.key === 'worker')?.value).toBe('до $18.70')
+  expect(keys(columns(snap(), info(), true, false))).toEqual(['chat', 'worker', 'limits', 'base'])
+  expect(columns(snap(), info(), true, false).map(x => x.label)).toEqual(['Отправка сюда', 'Работник сэкономил', 'Лимиты', 'Память'])
+  expect(keys(columns(snap(), info(), false, false))).toEqual(['chat', 'worker', 'base'])
+  expect(keys(columns(snap({ limits: [] }), info(), true, false))).toEqual(['chat', 'worker', 'base'])
+  const none = columns(snap(), null, true, false)
+  expect([col(none, 'worker').value, col(none, 'worker').lines, col(none, 'base').value]).toEqual(['?', [], '?'])
+  const bare = columns(snap(), info({ savings: savings({ last: null, worker: { usd: 0, links: 0, calls: 0, lean: { usd: 0, agents: 0 } } }) }), true, false)
+  expect([col(bare, 'worker').value, col(bare, 'worker').tone]).toEqual(['—', undefined])
+  expect(texts(col(bare, 'worker'))).toEqual(['проект: до $40.10 (17)'])
 })
-test('columns: sub-lines, project null, reset times, base facts', () => {
-  const col = (c: ReturnType<typeof columns>, key: string) => c.find(x => x.key === key)!
-  const c = columns(snap(), info(), true)
-  expect(col(c, 'chat').value).toBe('120k · кэш 23 мин')
-  expect(col(c, 'chat').sub).toEqual(['сюда ≈ $0.02 / холодно $0.96'])
-  expect(col(c, 'last').value).toBe('$1.24')
-  expect(col(c, 'last').sub).toEqual(['303k → 61k'])
-  expect(col(c, 'worker').sub).toEqual(['передач: 7 · вызовов: 412', 'проект: до $40.10 (17)'])
-  expect(col(c, 'limits').sub).toHaveLength(2)
-  expect(col(c, 'limits').sub[0]).toMatch(/^сброс \d\d:\d\d$/)
-  expect(col(c, 'base').value).toBe('разговоров: 1539')
-  expect(col(c, 'base').sub[0]).toBe('векторы 19557/19557')
-  expect(col(c, 'base').sub[1]).toContain('99')
-  expect(col(c, 'base').sub[1]).toContain('EFS')
-  expect(col(c, 'base').sub[2]).toMatch(/\d\d:\d\d.*\d\d:\d\d/)
-  expect(col(columns(snap(), info({ savings: savings({ project: null }) }), true), 'worker').sub).toEqual(['передач: 7 · вызовов: 412'])
-  expect(col(columns(snap({ tokens: null }), info(), true), 'chat').sub).toEqual([])
-  expect(col(columns(snap({ cost: 3.2 }), info(), true), 'chat').sub).toEqual(['сюда ≈ $0.02 / холодно $0.96', 'потрачено $3.20'])
-  expect(col(columns(snap({ tokens: null, cost: 0 }), info(), true), 'chat').sub).toEqual(['потрачено $0.00'])
+test('columns: the values and lines, with the same send price the row shows', () => {
+  const c = columns(snap(), info(), true, false)
+  expect([col(c, 'chat').value, col(c, 'chat').tone]).toEqual(['$0.02', undefined])
+  expect(lineTokens(snap(), info(), false).find(t => t.key === 'send')!.text).toBe(`сюда ≈ ${col(c, 'chat').value}`)
+  expect(texts(col(c, 'chat'))).toEqual(['холодно $0.96', 'кэш ещё 23 мин', '120k'])
+  expect(col(c, 'chat').lines[1]).toEqual({ text: 'кэш ещё 23 мин', tone: undefined, meter: 23 / 60, meterTone: 'success' })
+  expect([col(c, 'worker').value, col(c, 'worker').tone]).toEqual(['$18.70', 'success'])
+  expect(texts(col(c, 'worker'))).toEqual(['передач 7 · последняя $1.24', 'проект: до $40.10 (17)'])
+  expect(col(c, 'limits').value).toBe('37%')
+  expect(texts(col(c, 'limits'))[0]).toMatch(/^5 ч: 37% · сброс \d\d:\d\d$/)
+  expect(texts(col(c, 'limits'))[1]).toBe('неделя: 12%')
+  expect(col(c, 'limits').lines.map(l => [l.meter, l.meterTone])).toEqual([[0.37, 'suggestion'], [0.12, 'suggestion']])
+  expect([col(c, 'base').value, col(c, 'base').tone]).toEqual(['1539', undefined])
+  expect(texts(col(c, 'base')).slice(0, 3)).toEqual(['разговоров', 'векторы 19557/19557', '99 МБ · EFS'])
+  expect(texts(col(c, 'base'))[3]).toMatch(/^синхр\. .*\d\d:\d\d · фон .*\d\d:\d\d$/)
+  expect(texts(col(columns(snap(), info({ savings: savings({ project: null }) }), true, false), 'worker'))).toEqual(['передач 7 · последняя $1.24'])
+  expect(texts(col(columns(snap({ tokens: null }), info(), true, false), 'chat'))).toEqual(['кэш ещё 23 мин'])
+  expect(col(columns(snap({ tokens: null }), info(), true, false), 'chat').value).toBe('?')
+  expect(texts(col(columns(snap({ cost: 3.2 }), info(), true, false), 'chat'))[2]).toBe('120k · потрачено $3.20')
+  expect(texts(col(columns(snap({ tokens: null, cost: 0 }), info(), true, false), 'chat'))).toEqual(['кэш ещё 23 мин', 'потрачено $0.00'])
 })
-test('columns: a negative project sum is the dearer form, not "up to $-0.40"', () => {
-  const w = columns(snap(), info({ savings: savings({ project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } }) }), true).find(x => x.key === 'worker')!
-  expect(w.sub[1]).toBe('проект: дороже на $0.40 (4)')
-  expect(w.subTone).toEqual({ 1: 'error' })
+test('columns: a stale chat warns the price at the cold rate, as the row does', () => {
+  const chat = col(columns(snap(), info(), true, true), 'chat')
+  expect([chat.value, chat.tone]).toEqual(['$0.96', 'warning'])
+  expect(lineTokens(snap(), info(), true).find(t => t.key === 'send')!.text).toBe(`сюда ≈ ${chat.value}`)
 })
-test('columns: a reset on another day carries the weekday; a bad stamp is ?', () => {
-  const far = columns(snap({ limits: [{ kind: 'seven_day', percentUsed: 50, resetsAt: new Date(now + 3 * 86_400_000).toISOString() }] }), info(), true)
-  expect(far.find(x => x.key === 'limits')!.sub[0]).toMatch(/^сброс \S+ \d\d:\d\d$/)
-  const bad = columns(snap({ limits: [{ kind: 'seven_day', percentUsed: 50, resetsAt: 'soon' }] }), info(), true)
-  expect(bad.find(x => x.key === 'limits')!.sub[0]).toBe('сброс ?')
+test('columns: the cache line has the tone and the bar of the row: soon, cold, unknown', () => {
+  const cache = (over: object) => col(columns(snap(over), null, false, false), 'chat').lines.find(l => l.text.startsWith('кэш'))!
+  expect(cache({ at: now - 50 * 60_000 })).toEqual({ text: 'кэш ещё 10 мин', tone: 'warning', meter: 10 / 60, meterTone: 'warning' })
+  expect(cache({ at: now - 3_600_000 })).toEqual({ text: 'кэш остыл', tone: COLD, meter: 0, meterTone: COLD })
+  expect(cache({ at: null })).toEqual({ text: 'кэш ?', tone: undefined, meter: undefined, meterTone: undefined })
+})
+test('columns: what cost more is the dearer form in red: the worker, the last handoff, the project', () => {
+  const w = col(columns(snap(), info({ savings: savings({ last: { usd: -0.4, old_tokens: 61_000, new_tokens: 62_000 }, worker: { usd: -2, links: 3, calls: 9, lean: { usd: 0, agents: 0 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } }) }), true, false), 'worker')
+  expect([w.value, w.tone]).toEqual(['дороже на $2.00', 'error'])
+  expect(w.lines).toEqual([{ text: 'передач 3 · последняя дороже на $0.40', tone: 'error' }, { text: 'проект: дороже на $0.40 (4)', tone: 'error' }])
+})
+test('columns: a reset on another day carries the weekday; a bad stamp is ?; two windows at most', () => {
+  const lim = (limits: object[]) => texts(col(columns(snap({ limits }), info(), true, false), 'limits'))
+  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: new Date(now + 3 * 86_400_000).toISOString() }])[0]).toMatch(/^неделя: 50% · сброс \S+ \d\d:\d\d$/)
+  expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: 'soon' }])).toEqual(['неделя: 50% · сброс ?'])
+  expect(lim([{ kind: 'five_hour', percentUsed: 1 }, { kind: 'seven_day', percentUsed: 2 }, { kind: 'spend_limit', percentUsed: 3 }])).toEqual(['5 ч: 1%', 'неделя: 2%'])
 })
 test('line: dearer worker is an error and has no "saved" prefix', () => {
   const t = lineTokens(snap(), info({ savings: savings({ worker: { usd: -0.4, links: 2, calls: 3, lean: { usd: 0, agents: 0 } } }) }), false)
@@ -165,23 +177,67 @@ test('line: lean agents alone show the saving; none, none', () => {
 })
 test('columns: the worker column names the lean agents, the project line stays last', () => {
   const sv = savings({ worker: { usd: 18.7, links: 7, calls: 412, lean: { usd: 2.5, agents: 3 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } })
-  const w = columns(snap(), info({ savings: sv }), true).find(x => x.key === 'worker')!
-  expect(w.sub).toEqual(['передач: 7 · вызовов: 412', T.leanSub(money(2.5).text, 3), 'проект: дороже на $0.40 (4)'])
-  expect(w.subTone).toEqual({ 2: 'error' })
+  const w = col(columns(snap(), info({ savings: sv }), true, false), 'worker')
+  expect(texts(w)).toEqual(['передач 7 · последняя $1.24', 'лёгкие агенты $2.50 (3)', 'проект: дороже на $0.40 (4)'])
+  expect(w.lines.map(l => l.tone)).toEqual([undefined, undefined, 'error'])
 })
 test('columns: a negative lean sum is an error line, the project line stays last and keeps its tone', () => {
   const sv = savings({ worker: { usd: 1, links: 7, calls: 412, lean: { usd: -0.3, agents: 2 } }, project: { usd: -0.4, links: 4, lean: { usd: 0, agents: 0 } } })
-  const w = columns(snap(), info({ savings: sv }), true).find(x => x.key === 'worker')!
-  expect(w.sub[1]).toBe(T.leanSub(T.dearer('$0.30'), 2))
-  expect(w.sub[2]).toBe('проект: дороже на $0.40 (4)')
-  expect(w.subTone).toEqual({ 1: 'error', 2: 'error' })
+  const w = col(columns(snap(), info({ savings: sv }), true, false), 'worker')
+  expect(texts(w).slice(1)).toEqual([T.leanSub(T.dearer('$0.30'), 2), 'проект: дороже на $0.40 (4)'])
+  expect(w.lines.map(l => l.tone)).toEqual([undefined, 'error', 'error'])
 })
 test('columns and line: a Savings value without `lean` (kept across /reload-plugins) does not throw', () => {
   const old = { last: null, worker: { usd: 1, links: 2, calls: 3 }, project: { usd: 2, links: 3 } } as any
-  expect(() => columns(snap(), info({ savings: old }), true)).not.toThrow()
+  expect(() => columns(snap(), info({ savings: old }), true, false)).not.toThrow()
   expect(() => lineTokens(snap(), info({ savings: old }), false)).not.toThrow()
 })
 
 test('line: no review token on the band, whatever the data', () => {
   expect(lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), true).map(x => x.key as string)).not.toContain('review')
+})
+
+const tile = (over: object = {}) => ({ key: 'chat', label: 'a', value: 'b', lines: [], ...over }) as any
+test('cardSvg escapes <, & and quotes in every text', () => {
+  const svg = cardSvg([tile({ label: `<b>&"'`, value: '<i>', lines: [{ text: 'x & "y"' }] })])
+  expect(svg).not.toContain('<b>')
+  expect(svg).not.toContain('<i>')
+  expect(svg).toContain('&#60;b&#62;&#38;&#34;&#39;')
+  expect(svg).toContain('x &#38; &#34;y&#34;')
+})
+test('cardSvg: without limits three tiles share the width, with them four and a meter per window; the alt carries every number', () => {
+  const three = columns(snap({ cost: 6.8 }), info(), false, false)
+  expect(cardSvg(three).match(/class="tile"/g)).toHaveLength(3)
+  const four = columns(snap({ cost: 6.8 }), info(), true, false)
+  const svg = cardSvg(four)
+  expect(svg.match(/class="tile"/g)).toHaveLength(4)
+  expect(svg.match(/<rect class="suggestion"/g)).toHaveLength(2)
+  expect(svg).toContain('<rect class="success"') // the warm cache
+  const alt = cardAlt(four)
+  for (const n of ['$0.02', '$0.96', '23', '120k', '$6.80', '$18.70', '7', '$1.24', '$40.10', '17', '37%', '12%', '1539', '19557/19557', '99']) expect(alt).toContain(n)
+  for (const t of four) for (const s of [t.label, t.value, ...t.lines.map(l => l.text)]) expect(alt).toContain(s)
+})
+test('cardSvg: long texts are cut with …, the source stays under the cap of 131072', () => {
+  const long = 'x'.repeat(50_000)
+  const svg = cardSvg(['chat', 'worker', 'limits', 'base'].map(key => tile({ key, label: long, value: long, lines: Array(4).fill({ text: long, meter: 2, meterTone: 'suggestion' }) })))
+  expect(svg.length).toBeLessThan(131_072)
+  expect(svg).toContain('x…</text>')
+  expect(svg.startsWith('<svg ')).toBe(true)
+})
+
+// WCAG 2 contrast of two #rrggbb colours
+const lum = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+const contrast = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+test('card palettes: text 4.5:1 and meters 3:1 against the tile, in the light and the dark scheme', () => {
+  expect(Math.round(contrast('#ffffff', '#000000'))).toBe(21)
+  for (const p of [CARD_COLORS.light, CARD_COLORS.dark]) {
+    for (const k of ['v', 's', 'success', 'warning', 'error', COLD] as const) expect(contrast(p[k], p.tile)).toBeGreaterThanOrEqual(4.5)
+    for (const k of ['success', 'warning', 'suggestion', COLD] as const) expect(contrast(p[k], p.tile)).toBeGreaterThanOrEqual(3)
+  }
+  const svg = cardSvg([tile()])
+  expect(svg).toContain(`.v{fill:${CARD_COLORS.light.v}}`)
+  expect(svg).toContain(`@media (prefers-color-scheme:dark){.tile{fill:${CARD_COLORS.dark.tile}}`)
 })
