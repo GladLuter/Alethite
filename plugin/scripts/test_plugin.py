@@ -47,6 +47,7 @@ class ManifestTest(unittest.TestCase):
             self.assertIn('terse', body)
             self.assertEqual('Co-Authored-By' in body, name == 'coder')
             self.assertEqual('no --no-verify' in body, name == 'coder')
+            self.assertEqual('only the files it names' in body and 'signing' in body, name == 'coder')
             self.assertIn('verbatim', body)
             self.assertIn('code and quotes', body)
             self.assertEqual('still running' in body, name in ('coder', 'reviewer', 'resident'))
