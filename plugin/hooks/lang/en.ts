@@ -103,7 +103,7 @@ export const en = {
   indexErrors: (n: number) => `index — ${n} errors, see /al-health`,
   indexErrorFirst: (n: number, path: string, msg: string) => `files not read: ${n}, the first ${path} — ${msg}`,
   cgIndexDescription: 'Update the long-memory index (rebuild: read every transcript again and add what is missing)',
-  cgIndexHint: '[rebuild]',
+  cgIndexHint: '[rebuild | forget <conv> <pos>]',
   cgIndexDone: (i: Record<string, unknown>) => `Index updated: ${i.files} files, ${i.rows} new records, ${i.convs} chats in all, ${(i.seconds as number).toFixed(1)} s`,
 
   // /al-health
@@ -216,6 +216,13 @@ export const en = {
   noLessons: 'No lessons in this project yet.',
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers)',
   cgLessonsHint: '[forget <pos>]',
+  cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nCopies on other computers: ${copies}. Forget on both computers? It cannot be undone.`,
+  cgForgetYes: 'Yes, forget it',
+  cgForgetNo: 'No',
+  cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
+  cgForgetNone: 'No such record.',
+  cgForgetCancelled: 'Nothing was forgotten.',
   cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list.',
   cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>

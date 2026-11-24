@@ -103,7 +103,7 @@ export const uk: Partial<Texts> = {
   indexErrors: (n: number) => `індекс — ${n} помилок, див. /al-health`,
   indexErrorFirst: (n: number, path: string, msg: string) => `не прочитано файлів: ${n}, перший ${path} — ${msg}`,
   cgIndexDescription: "Оновити індекс довгої пам'яті (rebuild: перечитати всі транскрипти й додати те, чого бракує)",
-  cgIndexHint: '[rebuild]',
+  cgIndexHint: '[rebuild | forget <conv> <pos>]',
   cgIndexDone: (i: Record<string, unknown>) => `Індекс оновлено: ${i.files} файлів, ${i.rows} нових записів, усього ${i.convs} чатів, ${(i.seconds as number).toFixed(1)} с`,
 
   // /al-health
@@ -217,6 +217,13 @@ export const uk: Partial<Texts> = {
   noLessons: 'У цьому проєкті уроків поки немає.',
   cgLessonsDescription: "Уроки цього проєкту й уроки для всіх проєктів (forget <pos>: видалити урок тут і на інших комп'ютерах)",
   cgLessonsHint: '[forget <pos>]',
+  cgForgetUsage: 'Так: /al-index forget <conv> <pos>, де conv і pos зі знахідки recall.',
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nКопій на інших комп'ютерах: ${copies}. Забути на обох комп'ютерах? Скасувати не можна.`,
+  cgForgetYes: 'Так, забути',
+  cgForgetNo: 'Ні',
+  cgForgotten: (n: number) => n ? `Забуто записів: ${n}.` : 'Нічого не забуто.',
+  cgForgetNone: 'Такого запису немає.',
+  cgForgetCancelled: 'Нічого не забуто.',
   cgLessonsUsage: 'Так: /al-lessons або /al-lessons forget <pos> з pos зі списку.',
   cgLessonsForgotten: (n: number) => (n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>

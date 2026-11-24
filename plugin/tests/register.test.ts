@@ -464,6 +464,36 @@ test('recall: a later error is not pushed out of /al-health by every search with
   expect(m.store.get('lastError')).toEqual({ at: 1, where: 'sync', msg: 'later' })
 })
 
+// ---- /al-index forget (the owner's command: no tool for the model) ----
+const forgetRig = async ($: any, on: any, answer: string | undefined) => {
+  const asked = answering(on, answer)
+  const m = await started($, on, a => (a[0] === 'forget' ? ran(a.includes('--dry-run') ? JSON.stringify({ texts: ['x'.repeat(400), 'second'], copies: 3 }) : '{"forgotten":2}') : ran('{}')))
+  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-index', args })).text
+  return { m, asked, run }
+}
+const forgets = (m: { runs: { argv: string[] }[] }) => ofCg(m, 'forget').map(r => r.argv)
+
+test('/al-index forget: the dry run shows the start of the text and the copies, Yes forgets the same record and says how many', async ($, on) => {
+  const { m, asked, run } = await forgetRig($, on, T.cgForgetYes)
+  expect(await run('forget S 42')).toBe(T.cgForgotten(2))
+  expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run'], ['forget', '--conv=S', '--pos=42']])
+  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}`, 3)])
+})
+
+for (const [what, answer] of [['No', T.cgForgetNo], ['a closed dialog', undefined]] as const)
+  test(`/al-index forget: ${what} never forgets`, async ($, on) => {
+    const { m, run } = await forgetRig($, on, answer)
+    expect(await run('forget S 42')).toBe(T.cgForgetCancelled)
+    expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run']])
+  })
+
+test('/al-index forget: bad arguments get the usage and run nothing', async ($, on) => {
+  const { m, asked, run } = await forgetRig($, on, T.cgForgetYes)
+  for (const args of ['forget', 'forget S', 'forget S x', 'forget S 4 5', 'forget S -1']) expect(await run(args)).toBe(T.cgForgetUsage)
+  expect(forgets(m)).toEqual([])
+  expect(asked).toEqual([])
+})
+
 test('recall_more: reads around a hit', async ($, on) => {
   const m = await started($, on, () => ran(JSON.stringify({ rows: [{ ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, text: 'привет' }] })))
   expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: '[2026-10-10 owner pos=42] привет' })

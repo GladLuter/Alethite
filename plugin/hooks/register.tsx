@@ -409,6 +409,17 @@ const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
   return list.filter(l => !l.global || ok.has(l.pos))
 }
 
+// The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
+const forgetFrom = async ($: EngineInterface, python: string, args: string[]) => {
+  const [conv, pos, more] = args
+  if (!conv || !/^\d+$/.test(pos ?? '') || more !== undefined) return T.cgForgetUsage
+  const at = [`--conv=${conv}`, `--pos=${pos}`]
+  const r = await runCg($, python, ['forget', ...at, '--dry-run'])
+  if (!(r.texts as string[]).length) return T.cgForgetNone
+  const yes = await $.ui.ask(T.cgForgetAsk((r.texts as string[]).join(' | ').slice(0, 300), r.copies as number), [T.cgForgetYes, T.cgForgetNo]).catch(() => undefined)
+  return yes === T.cgForgetYes ? T.cgForgotten(((await runCg($, python, ['forget', ...at])).forgotten as number)) : T.cgForgetCancelled
+}
+
 // The same, with the notice of new rules.
 const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[]) => {
   const list = await lessonsOr($, python, kept)
@@ -990,6 +1001,8 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'al-index' }, async ($, e) => {
     try {
+      const [word, ...rest] = e.args.trim().split(/\s+/)
+      if (word === 'forget') return { text: await forgetFrom($, python, rest) }
       const i = await runCg($, python, ['index', ...(e.args.trim() === 'rebuild' ? ['--rebuild'] : [])], 600_000)
       await indexErrors($, 'al-index', i.errors as IndexError[], true)
       void refreshInfo($, python)

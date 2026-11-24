@@ -101,7 +101,7 @@ export const ru: Partial<Texts> = {
   indexErrors: (n: number) => `индекс — ${n} ошибок, см. /al-health`,
   indexErrorFirst: (n: number, path: string, msg: string) => `не прочитано файлов: ${n}, первый ${path} — ${msg}`,
   cgIndexDescription: 'Обновить индекс долгой памяти (rebuild: перечитать все транскрипты и добавить недостающее)',
-  cgIndexHint: '[rebuild]',
+  cgIndexHint: '[rebuild | forget <conv> <pos>]',
   cgIndexDone: (i: Record<string, unknown>) => `Индекс обновлён: ${i.files} файлов, ${i.rows} новых записей, всего ${i.convs} чатов, ${(i.seconds as number).toFixed(1)} с`,
 
   // /al-health
@@ -214,6 +214,13 @@ export const ru: Partial<Texts> = {
   noLessons: 'В этом проекте уроков пока нет.',
   cgLessonsDescription: 'Уроки этого проекта и уроки для всех проектов (forget <pos>: удалить урок здесь и на других компьютерах)',
   cgLessonsHint: '[forget <pos>]',
+  cgForgetUsage: 'Так: /al-index forget <conv> <pos>, где conv и pos из находки recall.',
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nКопий на других компьютерах: ${copies}. Забыть на обоих компьютерах? Отменить нельзя.`,
+  cgForgetYes: 'Да, забыть',
+  cgForgetNo: 'Нет',
+  cgForgotten: (n: number) => n ? `Забыто записей: ${n}.` : 'Ничего не забыто.',
+  cgForgetNone: 'Такой записи нет.',
+  cgForgetCancelled: 'Ничего не забыто.',
   cgLessonsUsage: 'Так: /al-lessons или /al-lessons forget <pos> с pos из списка.',
   cgLessonsForgotten: (n: number) => (n ? 'Урок удалён здесь, а со следующей синхронизацией — и на других компьютерах.' : 'Урока с таким pos нет.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
