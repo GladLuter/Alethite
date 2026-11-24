@@ -350,15 +350,17 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 
 Alethite ships five agent types. Each starts with only the tools it needs, so a helper costs far less than the built-in `general-purpose` (about 64k tokens at start on the author's computer, where it depends on the MCP servers and skills installed). The main chat is told to pick them. Start is the measured size of the first call.
 
-| Type | Tools | Model | CLAUDE.md | Start |
-|---|---|---|---|---|
-| `scout` | Read, Grep, Glob | haiku | no | 4.8k |
-| `researcher` | Read, Grep, Glob, WebSearch, WebFetch | sonnet | yes | 11.3k |
-| `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | yes | 15.6k |
-| `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | yes | 16.2k |
-| `resident` (expensive) | Read, Grep, Glob, Bash, PowerShell | sonnet | yes | 15.6k |
+| Type | Tools | Model | Start |
+|---|---|---|---|
+| `scout` | Read, Grep, Glob | haiku | 5.2k |
+| `researcher` | Read, Grep, Glob, WebSearch, WebFetch | sonnet | 6.1k |
+| `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
+| `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11.3k |
+| `resident` (expensive) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
 
 The table was tested on Windows. The types with `PowerShell` in their tools were not tried elsewhere.
+
+No type reads CLAUDE.md or the memory, so the main chat puts the rules a task needs (project conventions, commit rules) into its prompt. The coder also commits only when the task says so and adds no lines the task does not ask for.
 
 A lean agent has no Skill tool. When it needs a skill, give the path of that skill's `SKILL.md` in its prompt and tell it to read and follow it.
 

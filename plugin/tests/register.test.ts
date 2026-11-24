@@ -867,7 +867,7 @@ test('leanRule: terse prompts phrase, and the rule stays short in every language
   expect(T.leanRule).toContain('terse')
   expect(ru.leanRule).toContain('сжатым')
   expect(uk.leanRule).toContain('стислою')
-  for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule!.length).toBeLessThanOrEqual(1200)
+  for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule!.length).toBeLessThanOrEqual(1250)
 })
 
 test('language uk: Ukrainian to the owner and to the model, and to cg.py', { options: { language: 'uk' } }, async ($, on) => {

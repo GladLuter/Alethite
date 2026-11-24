@@ -151,7 +151,7 @@ Full walkthrough: [INSTALL.md](INSTALL.md).
 
 ## 🪶 Lean agent types
 
-Alethite ships five agent types (`scout`, `researcher`, `reviewer`, `coder`, `resident`) that start with only the tools they need. They start with 5-16k tokens, against about 64k for the built-in `general-purpose` on the author's computer. The main chat is told to pick them. Types, tools and details are in [INSTALL.md](INSTALL.md#lean-agent-types).
+Alethite ships five agent types (`scout`, `researcher`, `reviewer`, `coder`, `resident`) that start with only the tools they need. They start with 5-11k tokens, against about 64k for the built-in `general-purpose` on the author's computer. The main chat is told to pick them. Types, tools and details are in [INSTALL.md](INSTALL.md#lean-agent-types).
 
 ## 📋 Requirements
 

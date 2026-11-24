@@ -350,15 +350,17 @@
 
 Alethite поставляет пять типов агентов. Каждый стартует только с нужными ему инструментами, поэтому помощник стоит намного дешевле встроенного `general-purpose` (около 64 тыс. токенов на старте на компьютере автора, число зависит от установленных MCP-серверов и навыков). Головному чату велено выбирать их. «Старт» показывает замеренный размер первого вызова.
 
-| Тип | Инструменты | Модель | CLAUDE.md | Старт |
-|---|---|---|---|---|
-| `scout` | Read, Grep, Glob | haiku | нет | 4,8 тыс. |
-| `researcher` | Read, Grep, Glob, WebSearch, WebFetch | sonnet | да | 11,3 тыс. |
-| `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | да | 15,6 тыс. |
-| `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | да | 16,2 тыс. |
-| `resident` (дорогой) | Read, Grep, Glob, Bash, PowerShell | sonnet | да | 15,6 тыс. |
+| Тип | Инструменты | Модель | Старт |
+|---|---|---|---|
+| `scout` | Read, Grep, Glob | haiku | 5,2 тыс. |
+| `researcher` | Read, Grep, Glob, WebSearch, WebFetch | sonnet | 6,1 тыс. |
+| `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | 10,8 тыс. |
+| `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11,3 тыс. |
+| `resident` (дорогой) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10,8 тыс. |
 
 Таблица проверена на Windows. Типы с `PowerShell` в инструментах на других системах не пробовали.
+
+Ни один тип не читает CLAUDE.md и память, поэтому главный чат пишет правила, нужные задаче (правила проекта, коммитов), в её промпт. Coder к тому же коммитит только когда задание это велит и не добавляет строк, о которых задание не просит.
 
 У лёгкого агента нет инструмента Skill. Когда ему нужен навык, дайте в промпте путь к `SKILL.md` этого навыка и скажите прочитать его и выполнить.
 

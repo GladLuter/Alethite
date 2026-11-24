@@ -41,10 +41,12 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(fm['model'], models.get(name, 'sonnet'))
             for bad in ('mcp__', 'Agent', 'Skill'):
                 self.assertNotIn(bad, fm['tools'])
-            self.assertEqual(fm.get('omitClaudeMd'), 'true' if name == 'scout' else None)
+            self.assertEqual(fm.get('omitClaudeMd'), 'true')
             self.assertIn('no MCP tools', fm['description'])
             self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident'))
             self.assertIn('terse', body)
+            self.assertEqual('Co-Authored-By' in body, name == 'coder')
+            self.assertEqual('no --no-verify' in body, name == 'coder')
             self.assertIn('verbatim', body)
             self.assertIn('code and quotes', body)
             self.assertEqual('still running' in body, name in ('coder', 'reviewer', 'resident'))
