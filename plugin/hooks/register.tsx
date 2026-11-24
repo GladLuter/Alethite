@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -373,12 +373,11 @@ const lessonsOr = async ($: EngineInterface, python: string, kept: Lesson[]) => 
   }
 }
 
-// A rule for all projects that this computer has not accepted yet (the other computer's, brought by the sync, maybe while no chat was open) is
-// asked about: it becomes a standing order in every chat here and must not arrive silently. `rulesSeen:<pos>` is true (accepted, or present before
-// this check, or the owner's own save), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
+// A rule for all projects from the other computer (brought by the sync, maybe while no chat was open) that this computer has not accepted yet is
+// asked about: it becomes a standing order in every chat here and must not arrive silently. This computer's own rules are always in force.
+// `rulesSeen:<pos>` is true (accepted, or present before this check), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
 // One store key per position (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
 // The old single array `rulesSeen` is carried over into keys on its first read; the first run only stores the rules that are there.
-// shortcut: one chain per process, two chats starting at the same moment may ask about a new rule twice
 let rulesChain: Promise<void> = Promise.resolve() // one run at a time in this process: two at once would each take the other's half-written keys for news
 let askChain: Promise<void> = Promise.resolve() // the dialogs one by one, outside rulesChain: an open dialog must not hold a save or a command
 const rulesAsked = new Set<number>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
@@ -389,7 +388,7 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
     const keys = new Set((await $.store.keys()).filter(k => k.startsWith('rulesSeen:')))
     const isFirst = old === undefined && keys.size === 0
     const key = (pos: number) => `rulesSeen:${pos}`
-    const fresh = list.filter(l => l.global && !keys.has(key(l.pos)) && !old?.includes(l.pos))
+    const fresh = list.filter(l => foreign(l) && !keys.has(key(l.pos)) && !old?.includes(l.pos))
     if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
     for (const pos of [...(old ?? []), ...(isFirst ? fresh.map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
@@ -398,15 +397,19 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
 }
 const askRule = async ($: EngineInterface, l: Lesson) => {
   try {
+    const key = `rulesSeen:${l.pos}`
+    if ((await $.store.get(key)) !== undefined) return // another chat answered already
     const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(l.fix ?? l.text)), [T.ruleSyncYes, T.ruleSyncNo]).catch(() => undefined)
-    if (answer === T.ruleSyncYes || answer === T.ruleSyncNo) await $.store.set(`rulesSeen:${l.pos}`, answer === T.ruleSyncYes)
+    if ((answer === T.ruleSyncYes || answer === T.ruleSyncNo) && (await $.store.get(key)) === undefined) await $.store.set(key, answer === T.ruleSyncYes)
   } catch {}
 }
-// What reaches a chat: the lessons of the project and the rules for all projects the owner said Yes to here. A store that fails keeps the rules out.
+// A rule from the other computer (`from` is its name; null is this computer's own, always in force)
+const foreign = (l: Lesson) => l.global && l.from !== null
+// What reaches a chat: the lessons of the project, this computer's own rules and the other computer's rules the owner said Yes to here. A store that fails keeps the foreign ones out.
 const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
   const ok = new Set<number>()
-  for (const l of list) if (l.global && (await $.store.get(`rulesSeen:${l.pos}`)) === true) ok.add(l.pos)
-  return list.filter(l => !l.global || ok.has(l.pos))
+  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`)) === true) ok.add(l.pos)
+  return list.filter(l => !foreign(l) || ok.has(l.pos))
 }
 
 // The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
@@ -416,7 +419,7 @@ const forgetFrom = async ($: EngineInterface, python: string, args: string[]) =>
   const at = [`--conv=${conv}`, `--pos=${pos}`]
   const r = await runCg($, python, ['forget', ...at, '--dry-run'])
   if (!(r.texts as string[]).length) return T.cgForgetNone
-  const yes = await $.ui.ask(T.cgForgetAsk((r.texts as string[]).join(' | ').slice(0, 300), r.copies as number), [T.cgForgetYes, T.cgForgetNo]).catch(() => undefined)
+  const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number), [T.cgForgetYes, T.cgForgetNo]).catch(() => undefined)
   return yes === T.cgForgetYes ? T.cgForgotten(((await runCg($, python, ['forget', ...at])).forgotten as number)) : T.cgForgetCancelled
 }
 
@@ -1132,7 +1135,6 @@ export const register: Register = (on, options) => {
         if (yes !== T.ruleAskYes) return T.ruleDeclined
       }
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
-      if (input.scope === 'all' && r.new) await $.store.set(`rulesSeen:${r.pos}`, true) // the owner just said Yes: in force here, no second question
       let stale = false // the list could not be re-read: the new rule is missing from it and the count of rules that do not fit is without it
       try {
         lessonList = await lessonsOf($, python)
@@ -1190,7 +1192,10 @@ export const register: Register = (on, options) => {
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
-      if (pos === null) return { text: formatLessons(lessonList) }
+      if (pos === null) {
+        const ok = new Set((await usable($, lessonList)).map(l => l.pos))
+        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => foreign(l) && !ok.has(l.pos)).map(l => l.pos))) }
+      }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
@@ -1276,8 +1281,7 @@ export const register: Register = (on, options) => {
         const found = own.every(l => shown.has(l.id))
           ? []
           : ((await runCg($, python, lessonsMatchArgs(words, root, embedModel, lessonsMinScore, 2 + shown.size), 8_000)).lessons as Found[])
-        const ok = new Set((await usable($, lessonList)).map(l => l.id)) // a match the owner has not accepted here (a rule from the sync) is dropped
-        const fresh = found.filter(l => ok.has(l.id) && !shown.has(l.id)).slice(0, 2)
+        const fresh = found.filter(l => !shown.has(l.id)).slice(0, 2) // cg.py matches the project's lessons only, never a rule for all projects
         if (fresh.length) {
           const block = lessonContext(fresh)
           blocks.push(block)

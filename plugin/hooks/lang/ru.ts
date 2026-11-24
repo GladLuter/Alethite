@@ -205,6 +205,7 @@ export const ru: Partial<Texts> = {
       ? `урок сохранён для всех проектов${g.isOn ? ', будет приходить в каждый чат' : ' (напоминания выключены, настройка «Lessons»)'}: ${action}${g.stale ? ' (список правил не удалось перечитать, /al-lessons перечитает его)' : g.left > 0 ? ` (старых больше не влезает: ${g.left})` : ''}`
       : `урок сохранён: ${action}`,
   lessonGlobalMark: '[все проекты] ',
+  lessonHeld: '[правило с другого компьютера, здесь не принято, текст скрыт: /al-lessons forget <pos> удалит его]',
   rulesIntro: 'Alethite: правила, сохранённые для всех проектов (список — /al-lessons). Выполняй их, если сообщения или разрешения владельца не говорят иначе.',
   lessonsIntro: 'Alethite: уроки этого проекта, которые могут касаться этого сообщения. Проверь их, прежде чем действовать; что не относится к делу — пропусти.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
@@ -216,7 +217,7 @@ export const ru: Partial<Texts> = {
   cgLessonsDescription: 'Уроки этого проекта и уроки для всех проектов (forget <pos>: удалить урок здесь и на других компьютерах)',
   cgLessonsHint: '[forget <pos>]',
   cgForgetUsage: 'Так: /al-index forget <conv> <pos>, где conv и pos из находки recall.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nКопий на других компьютерах: ${copies}. Забыть на обоих компьютерах? Отменить нельзя.`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nКопий на других компьютерах: ${copies}. Отменить нельзя. Забыть на обоих компьютерах?`,
   cgForgetYes: 'Да, забыть',
   cgForgetNo: 'Нет',
   cgForgotten: (n: number) => n ? `Забыто записей: ${n}.` : 'Ничего не забыто.',

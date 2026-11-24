@@ -58,6 +58,11 @@ export const plain = (text: string) => {
   return t
 }
 
+// The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters, cut on whole characters.
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g // all but the newline, which `plain` turns into " | "
+export const forgetPreview = (texts: readonly string[], max = 300) => Array.from(plain(texts.join('\n').replace(CONTROL, ''))).slice(0, max).join('')
+
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')
 
@@ -96,8 +101,11 @@ export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: R
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.
-export const formatLessons = (lessons: readonly Lesson[]) =>
-  lessons.length === 0 ? T.noLessons : lessons.map(l => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}] ${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`).join('\n')
+// `held`: the pos of the rules from the other computer not accepted here: their text is not shown (the output reaches the chat), `forget` still takes the pos.
+export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<number> = new Set()) =>
+  lessons.length === 0
+    ? T.noLessons
+    : lessons.map(l => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}] ${held.has(l.pos) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`).join('\n')
 
 // `/al-lessons forget 1792…` → the pos; null for a plain list; undefined for anything else.
 export const forgetArg = (args: string) => {

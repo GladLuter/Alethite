@@ -207,7 +207,7 @@ What else to know:
   - Facts created on this computer go to the shared folder.
   - The other computer's facts are copied into the auto-memory folder when they are not there, and a pointer line is added to `MEMORY.md`.
   - A file of your own with the same name is never overwritten: the other version is put beside it as `name--COMPUTER.md`. An imported fact you deleted does not come back.
-- **A rule for all projects** that comes from another computer does not work here at first. The plugin asks once whether to apply it in every chat on this computer. The rule works only after your Yes. No keeps it off.
+- **A rule for all projects** that comes from another computer does not work here at first. The plugin asks once whether to apply it in every chat on this computer. The rule works only after your Yes. No keeps it off. Rules that were already here before the update count as accepted.
 - **Secrets.** Text from the other computer passes the same secret filter as your own. Rows that arrived earlier and were open are masked once.
 - **A project** is recognised by its path without the home folder: `C:\Users\Ann\work\x` and `C:\Users\alice\work\x` are one project. Paths outside the profile (`C:\_git\…`) match anyway.
 

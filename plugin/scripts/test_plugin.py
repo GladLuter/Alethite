@@ -59,6 +59,10 @@ class ManifestTest(unittest.TestCase):
             if name == 'resident':
                 self.assertIn('expensive', fm['description'])
 
+    def test_browser_agent_stops_when_the_browser_is_not_named(self):
+        with open(os.path.join(ROOT, 'plugin', 'agents', 'browser.md'), encoding='utf-8') as f:
+            self.assertIn('If several browsers are connected and the task names none, list them and stop.', f.read())
+
 
 if __name__ == '__main__':
     unittest.main()

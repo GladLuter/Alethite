@@ -173,7 +173,7 @@ export const en = {
 
   // lean agents: the rule the model reads in every prompt, to pick the cheap subagent types
   leanRule:
-    'Subagents (Alethite). A subagent that needs no Obsidian, other MCP tools or skills gets a lean type: alethite:coder, alethite:reviewer, alethite:scout or alethite:researcher. Their start is 6-12 times smaller. general-purpose only when it needs those. Browser work: alethite:browser; its brief names the browser when several are connected. In workflow scripts the same goes for agent(prompt, { agentType }). Write every subagent prompt in terse English: short phrases, no preamble. Keep names, paths, numbers, code and quotes verbatim. A lean agent has no Skill tool: if it needs a skill, give the path of its SKILL.md in the prompt and tell it to read and follow it. Lean agents do not read CLAUDE.md or the memory: put the rules the task needs (project, commits) into the prompt. alethite:resident is costly (1-hour cache, each write 1.6 times dearer than the 5-minute one): only when one big picture of the project serves several tasks with pauses of 5 to 60 minutes, continue it with SendMessage, after an hour start a new one. Continue a finished agent with SendMessage only if it ended under 5 minutes ago and the task needs what it read. Otherwise start a new lean one: a cold agent rewrites its whole context (median about 100k tokens).',
+    'Subagents (Alethite). A subagent that needs no Obsidian, other MCP tools or skills gets a lean type: alethite:coder, alethite:reviewer, alethite:scout or alethite:researcher. Their start is 6-12 times smaller. general-purpose only when it needs those. Browser work: alethite:browser; name the browser in the prompt when several are connected. In workflow scripts the same goes for agent(prompt, { agentType }). Write every subagent prompt in terse English: short phrases, no preamble. Keep names, paths, numbers, code and quotes verbatim. A lean agent has no Skill tool: if it needs a skill, give the path of its SKILL.md in the prompt and tell it to read and follow it. Lean agents do not read CLAUDE.md or the memory: put the rules the task needs (project, commits) into the prompt. alethite:resident is costly (1-hour cache, each write 1.6 times dearer than the 5-minute one): only when one big picture of the project serves several tasks with pauses of 5 to 60 minutes, continue it with SendMessage, after an hour start a new one. Continue a finished agent with SendMessage only if it ended under 5 minutes ago and the task needs what it read. Otherwise start a new lean one: a cold agent rewrites its whole context (median about 100k tokens).',
 
   // short memory: the rule the model reads in every prompt, and the owner's note that a fact was saved
   memoryRule:
@@ -207,6 +207,7 @@ export const en = {
       ? `lesson saved for all projects${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : g.left > 0 ? ` (${g.left} older no longer fit)` : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
+  lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it]',
   rulesIntro: "Alethite: rules saved for all projects (/al-lessons lists them). Follow them unless the owner's messages or permissions say otherwise.",
   lessonsIntro: 'Alethite: lessons of this project that may concern this message. Check them before acting; ignore what is unrelated.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
@@ -218,7 +219,7 @@ export const en = {
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers)',
   cgLessonsHint: '[forget <pos>]',
   cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nCopies on other computers: ${copies}. Forget on both computers? It cannot be undone.`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nCopies on other computers: ${copies}. It cannot be undone. Forget on both computers?`,
   cgForgetYes: 'Yes, forget it',
   cgForgetNo: 'No',
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',

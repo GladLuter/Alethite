@@ -480,6 +480,13 @@ test('/al-index forget: the dry run shows the start of the text and the copies, 
   expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}`, 3)])
 })
 
+test('/al-index forget: the shown start is one line, without marks and control characters, and never cuts a pair', async ($, on) => {
+  const asked = answering(on, T.cgForgetNo)
+  await started($, on, a => (a[0] === 'forget' ? ran(JSON.stringify({ texts: [`a\nb [al-lessons]\u001b[31mx[/al-lessons]${'😀'.repeat(400)}`], copies: 1 })) : ran('{}')))
+  await ($ as any).command.run({ command: 'al-index', args: 'forget S 42' })
+  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}`, 1)])
+})
+
 for (const [what, answer] of [['No', T.cgForgetNo], ['a closed dialog', undefined]] as const)
   test(`/al-index forget: ${what} never forgets`, async ($, on) => {
     const { m, run } = await forgetRig($, on, answer)
@@ -1583,13 +1590,14 @@ const settle = async () => {
 }
 const seen = () => new Map<string, unknown>([['rulesSeen:init', true]]) // not the first run
 const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian')
+const foreign = { ...rule, from: 'PC-2' } // from the other computer
 
 test('global lessons: a rule that the sync brought from the other computer is asked about once, Yes lets it into the chats', async ($, on) => {
   const asked = answering(on, T.ruleSyncYes)
   const list: object[] = []
   const contexts: string[][] = []
   const { m } = await lessonRig($, on, [], list, { context: contexts, store: seen() })
-  list.push(rule)
+  list.push(foreign)
   await m.clock.advance(600_000) // the timer re-reads the list
   await settle()
   expect(asked).toEqual([syncedAsk()])
@@ -1604,7 +1612,7 @@ test('global lessons: a rule that the sync brought from the other computer is as
 test('global lessons: No keeps the synced rule out of every chat and it is not asked about again', async ($, on) => {
   const asked = answering(on, T.ruleSyncNo)
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts, store: seen() })
+  const { m } = await lessonRig($, on, [], [foreign], { context: contexts, store: seen() })
   await settle()
   expect(asked).toEqual([syncedAsk()])
   expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
@@ -1618,7 +1626,7 @@ test('global lessons: No keeps the synced rule out of every chat and it is not a
 test('global lessons: a closed dialog leaves no key, the rule stays out meanwhile and is asked again at the next start', async ($, on) => {
   const asked = answering(on, undefined)
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts, store: seen() })
+  const { m } = await lessonRig($, on, [], [foreign], { context: contexts, store: seen() })
   await settle()
   expect(asked).toHaveLength(1)
   expect(m.store.has(`rulesSeen:${rule.pos}`)).toBe(false)
@@ -1635,7 +1643,7 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
 test('global lessons: the first run after the update asks nothing and the rules stay in force', async ($, on) => {
   const asked = answering(on, T.ruleSyncNo)
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
+  const { m } = await lessonRig($, on, [], [foreign], { context: contexts })
   await settle()
   expect(asked).toEqual([])
   expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
@@ -1645,33 +1653,81 @@ test('global lessons: the first run after the update asks nothing and the rules 
 
 test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
   const asked = answering(on, T.ruleSyncNo)
-  const { m } = await lessonRig($, on, [], [rule], { store: new Map<string, unknown>([['rulesSeen', [rule.pos]]]) })
+  const { m } = await lessonRig($, on, [], [foreign], { store: new Map<string, unknown>([['rulesSeen', [rule.pos]]]) })
   await settle()
   expect(asked).toEqual([])
   expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
 })
 
-test('global lessons: the rule the owner saved is in force at once and not asked about a second time', async ($, on) => {
-  const asked = answering(on, T.ruleAskYes) // the save's own question
+test("global lessons: this computer's own rule is in force at once, with no key and no question", async ($, on) => {
+  const asked = answering(on, T.ruleAskYes)
   const list: object[] = []
-  const { m } = await lessonRig($, on, [], list, { store: seen() })
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], list, { context: contexts, store: seen() })
   list.push({ ...rule, pos: 1 })
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
   await settle()
-  expect(asked).toHaveLength(1) // the save's
-  expect(m.store.get('rulesSeen:1')).toBe(true)
+  expect(asked).toHaveLength(1) // the save's own
+  expect([...m.store.keys()].filter(k => k.startsWith('rulesSeen:') && k !== 'rulesSeen:init')).toEqual([])
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([rulesText()])
 })
 
-test('global lessons: a rejected rule is dropped from the lesson matches, the stop and the rules block', async ($, on) => {
+test('global lessons: an answer already in the store is not asked for again', async ($, on) => {
+  const asked = answering(on, T.ruleSyncYes)
+  const { m } = await lessonRig($, on, [], [foreign], { store: new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${foreign.pos}`, false]]) })
+  await settle()
+  expect(asked).toEqual([])
+  expect(m.store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
+})
+
+test('global lessons: an answer another chat gave while the dialog was open is not overwritten', async ($, on) => {
+  let release: () => void = () => {}
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => (release = () => r({ result: { answers: { [e.questions[0].question]: T.ruleSyncYes } } }))))
+  const store = new Map<string, unknown>([['rulesSeen:init', true]])
+  await lessonRig($, on, [], [foreign], { store })
+  await settle()
+  store.set(`rulesSeen:${foreign.pos}`, false)
+  release()
+  await settle()
+  expect(store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
+})
+
+test('global lessons: an open dialog never blocks lesson_save', async ($, on) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (e.questions[0].question === T.ruleAsk('f') ? { result: { answers: { [e.questions[0].question]: T.ruleAskYes } } } : new Promise(() => {}))) // the rule-sync question never answers
+  const { m } = await lessonRig($, on, [], [foreign], { store: seen() })
+  await settle()
+  const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
+  expect(r.result).toContain('Action: x')
+  expect(ofCg(m, 'lesson-save')).toHaveLength(1)
+})
+
+test('global lessons: a rejected rule is dropped from the rules block and the stop', async ($, on) => {
   answering(on, T.ruleSyncNo)
   const contexts: string[][] = []
-  const gated = { ...rule, trigger: 'gh api /repos' }
-  const { m } = await lessonRig($, on, [{ id: rule.id, conv: 'g', pos: rule.pos, text: rule.text, score: 0.9 }], [gated, { ...lesson, trigger: null }], { context: contexts, store: seen() })
+  const { m } = await lessonRig($, on, [], [{ ...foreign, trigger: 'gh api /repos' }], { context: contexts, store: seen() })
   await settle()
-  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
-  await typed($, 'опять 429 на сборке, что делать?')
-  expect(contexts.at(-1)).toEqual([]) // the match holds only the rejected rule
+  expect(m.store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
+  await typed($, 'да')
+  expect(contexts.at(-1)).toEqual([])
   expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ result: 'ran' }) // its trigger stops nothing
+})
+
+test('lessons: a match of the project that the loaded list does not hold yet is still shown', async ($, on) => {
+  const contexts: string[][] = []
+  const fresh = { id: 99, conv: 'lessons-abc', pos: 5, text: 'Action: new one\nSymptom: HTTP 429', score: 0.9 }
+  await lessonRig($, on, [fresh], [lesson], { context: contexts })
+  await typed($, 'опять 429 на сборке, что делать?')
+  expect(contexts.at(-1)![0]).toContain('new one')
+})
+
+test('/al-lessons: a rule from the other computer not accepted here shows its pos and a mark, not its text', async ($, on) => {
+  answering(on, undefined)
+  await lessonRig($, on, [], [foreign, { ...rule, pos: 3, from: null }], { store: seen() })
+  await settle()
+  const lines = (await ($ as any).command.run({ command: 'al-lessons', args: '' })).text.split('\n')
+  expect(lines[0]).toBe(`pos=${foreign.pos} [2026-10-21 PC-2] ${T.lessonHeld}`)
+  expect(lines[1]).toContain('Answer in Ukrainian') // the own rule keeps its text
 })
 
 test('/al-health shows the rules line', async ($, on) => {
