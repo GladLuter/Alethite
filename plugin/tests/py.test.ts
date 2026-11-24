@@ -34,6 +34,11 @@ test('health: vectors, and the command to finish them while some records have no
   expect(lines).toContain(T.vectorsLine('embeddinggemma', 40, 100, '2026-10-18T09:00:00Z'))
   expect(lines).toContain(T.vectorsHint(cmd))
 })
+test('health: from 400 000 vectors a line says the search reads them all and slows down past about 500 000', () => {
+  const lines = (total: number) => healthLines({ version: '2.1.295', index: { vectors: { ...vectors, with_vectors: total, total } }, memory: null, root: 'C:/w', embedCmd: cmd })
+  expect(lines(399_999).join(' ')).not.toContain(T.vectorsMany(399_999))
+  expect(lines(400_000)).toContain(T.vectorsMany(400_000))
+})
 test('health: every record has vectors: no command; nothing about vectors when the index is unreadable', () => {
   const done = healthLines({ version: '2.1.295', index: { vectors: { ...vectors, with_vectors: 100 } }, memory: null, root: 'C:/w', embedCmd: cmd })
   expect(done).toContain(T.vectorsLine('embeddinggemma', 100, 100, '2026-10-18T09:00:00Z'))

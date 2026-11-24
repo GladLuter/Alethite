@@ -122,6 +122,7 @@ export const ru: Partial<Texts> = {
   settingsNotObject: 'в файле настроек должен быть один объект JSON: { "language": "ru", ... }',
   vectorsLine: (model: string | null, withVectors: number, total: number, updated: string | null) => `Векторы: ${withVectors} из ${total} записей (${model ?? 'модель не выбрана'}), обновлены ${updated ?? 'ни разу'}`,
   vectorsFailed: (n: number) => `Записей, которые модель не смогла посчитать: ${n} (находятся только по словам)`,
+  vectorsMany: (total: number) => `Поиск перебирает все ${total} векторов подряд и замедлится примерно после 500 000.`,
   vectorsHint: (cmd: string) => `Досчитать в PowerShell (можно остановить и продолжить): ${cmd}`,
 
   // sync of two computers: /al-health, /al-sync and the background run

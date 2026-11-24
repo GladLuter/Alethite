@@ -42,6 +42,8 @@ type Project = { key: string; convs: number }
 // embedCmd: the terminal command that finishes the vectors, shown while some records have none.
 // syncDir: the setting ('' is off); left out, nothing is said about the sync. settingsFile: the mod's own, once session.start has found it.
 // shareCipher: the setting, named in the encryption line (the manifest's default when left out).
+const VECTORS_WARN = 400_000 // vectors.py reads every vector for a search: slower past about 500k
+
 export const healthLines = (h: {
   version: string
   index: Record<string, unknown> | string
@@ -67,7 +69,7 @@ export const healthLines = (h: {
     ...(h.homeNotes ?? []), // the move of the mod folder: likewise
     ...(p ? [T.projectLine(h.root, p.convs), ...(p.convs === 0 ? [T.projectEmpty] : [])] : []),
     ...(v
-      ? [T.vectorsLine(v.model, v.with_vectors, v.total, v.updated), ...(v.failed ? [T.vectorsFailed(v.failed)] : []), ...(v.with_vectors < v.total ? [T.vectorsHint(h.embedCmd)] : [])]
+      ? [T.vectorsLine(v.model, v.with_vectors, v.total, v.updated), ...(v.failed ? [T.vectorsFailed(v.failed)] : []), ...(v.with_vectors < v.total ? [T.vectorsHint(h.embedCmd)] : []), ...(v.total >= VECTORS_WARN ? [T.vectorsMany(v.total)] : [])]
       : []),
     ...(h.memory ? [T.healthMemory(h.memory.dir, h.memory.facts), ...(h.memory.tokens ? [T.memoryIndexTokens(h.memory.tokens)] : [])] : [T.memoryNotLoaded]),
     ...(h.settingsFile === undefined ? [] : [T.healthSettings(h.settingsFile)]),

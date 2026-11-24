@@ -125,6 +125,7 @@ export const uk: Partial<Texts> = {
   vectorsLine: (model: string | null, withVectors: number, total: number, updated: string | null) =>
     `Вектори: ${withVectors} з ${total} записів (${model ?? 'модель не обрано'}), оновлено ${updated ?? 'жодного разу'}`,
   vectorsFailed: (n: number) => `Записів, які модель не змогла порахувати: ${n} (знаходяться лише за словами)`,
+  vectorsMany: (total: number) => `Пошук перебирає всі ${total} векторів підряд і сповільниться приблизно після 500 000.`,
   vectorsHint: (cmd: string) => `Дорахувати в PowerShell (можна зупинити й продовжити): ${cmd}`,
 
   // sync of two computers: /al-health, /al-sync and the background run

@@ -125,6 +125,7 @@ export const en = {
   vectorsLine: (model: string | null, withVectors: number, total: number, updated: string | null) =>
     `Vectors: ${withVectors} of ${total} records (${model ?? 'no model chosen'}), updated ${updated ?? 'never'}`,
   vectorsFailed: (n: number) => `Records the model could not embed: ${n} (found by their words only)`,
+  vectorsMany: (total: number) => `Search reads all ${total} vectors one by one and will slow down past about 500,000.`,
   vectorsHint: (cmd: string) => `To finish them in PowerShell (can be stopped and resumed): ${cmd}`,
 
   // sync of two computers: /al-health, /al-sync and the background run
