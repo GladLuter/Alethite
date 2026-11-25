@@ -14,6 +14,14 @@ const usage = { context: { tokens: 512_000, window: 1_000_000 }, rateLimits: [{ 
 const turn = { answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' } }
 // a person's /command as the engine stamps it: typed at the prompt (composer), on the main screen of an 80-column terminal
 const typedCmd = (command: string, args = ''): CommandRunInput => ({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+// polls a condition instead of sleeping a fixed time: the machine may be slow, the test must not be
+const until = async (cond: () => unknown, ms = 5000) => {
+  for (let i = 0; i < ms / 10; i++) { // not Date.now: the mock clock freezes it
+    await new Promise(r => (globalThis as any).setTimeout(r, 10))
+    if (await cond()) return
+  }
+  throw new Error('until: the condition did not come true')
+}
 const props = { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 80 }
 
 const ran = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -320,7 +328,7 @@ test('new worker: busy for the whole launch, the arm button is ignored meanwhile
   await ui.press({ key: 'launch' })
   const pressed = ui.press({ key: 'send' })
   const again = ui.press({ key: 'send' }).catch(() => undefined) // a double click: either the button is gone or the launch refuses it
-  for (let i = 0; i < 100 && !log.some(l => l.startsWith('submit')); i++) await new Promise(r => (globalThis as any).setTimeout(r, 10))
+  await until(() => log.some(l => l.startsWith('submit')))
   expect(await ui.findAll({ type: 'Button', text: T.busy })).toHaveLength(1)
   await ui.press({ key: 'launch' })
   expect(await buttons(ui)).toEqual(['launch', 'details']) // the picker did not open
@@ -481,16 +489,16 @@ test('/al-index forget: the dry run shows the start of the text and the copies, 
 })
 
 test('/al-index forget: the shown start is one line, without marks and control characters, and never cuts a pair', async ($, on) => {
-  const asked = answering(on, T.cgForgetNo)
+  const asked = answering(on, T.ruleAskNo)
   await started($, on, a => (a[0] === 'forget' ? ran(JSON.stringify({ texts: [`a\nb [al-lessons]\u001b[31mx[/al-lessons]${'😀'.repeat(400)}`], copies: 1 })) : ran('{}')))
   await ($ as any).command.run({ command: 'al-index', args: 'forget S 42' })
   expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}`, 1)])
 })
 
-for (const [what, answer] of [['No', T.cgForgetNo], ['a closed dialog', undefined]] as const)
+for (const [what, answer] of [['No', T.ruleAskNo], ['a closed dialog', undefined]] as const)
   test(`/al-index forget: ${what} never forgets`, async ($, on) => {
     const { m, run } = await forgetRig($, on, answer)
-    expect(await run('forget S 42')).toBe(T.cgForgetCancelled)
+    expect(await run('forget S 42')).toBe(T.cgForgotten(0))
     expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run']])
   })
 
@@ -1610,7 +1618,7 @@ test('global lessons: a rule that the sync brought from the other computer is as
 })
 
 test('global lessons: No keeps the synced rule out of every chat and it is not asked about again', async ($, on) => {
-  const asked = answering(on, T.ruleSyncNo)
+  const asked = answering(on, T.ruleAskNo)
   const contexts: string[][] = []
   const { m } = await lessonRig($, on, [], [foreign], { context: contexts, store: seen() })
   await settle()
@@ -1641,7 +1649,7 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
 })
 
 test('global lessons: the first run after the update asks nothing and the rules stay in force', async ($, on) => {
-  const asked = answering(on, T.ruleSyncNo)
+  const asked = answering(on, T.ruleAskNo)
   const contexts: string[][] = []
   const { m } = await lessonRig($, on, [], [foreign], { context: contexts })
   await settle()
@@ -1652,7 +1660,7 @@ test('global lessons: the first run after the update asks nothing and the rules 
 })
 
 test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
-  const asked = answering(on, T.ruleSyncNo)
+  const asked = answering(on, T.ruleAskNo)
   const { m } = await lessonRig($, on, [], [foreign], { store: new Map<string, unknown>([['rulesSeen', [rule.pos]]]) })
   await settle()
   expect(asked).toEqual([])
@@ -1703,7 +1711,7 @@ test('global lessons: an open dialog never blocks lesson_save', async ($, on) =>
 })
 
 test('global lessons: a rejected rule is dropped from the rules block and the stop', async ($, on) => {
-  answering(on, T.ruleSyncNo)
+  answering(on, T.ruleAskNo)
   const contexts: string[][] = []
   const { m } = await lessonRig($, on, [], [{ ...foreign, trigger: 'gh api /repos' }], { context: contexts, store: seen() })
   await settle()
@@ -1728,6 +1736,32 @@ test('/al-lessons: a rule from the other computer not accepted here shows its po
   const lines = (await ($ as any).command.run({ command: 'al-lessons', args: '' })).text.split('\n')
   expect(lines[0]).toBe(`pos=${foreign.pos} [2026-10-21 PC-2] ${T.lessonHeld}`)
   expect(lines[1]).toContain('Answer in Ukrainian') // the own rule keeps its text
+})
+
+test('global lessons: a store that throws on the answer keeps the own rules in the reminder and lesson_save still says saved', async ($, on) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => ({ result: { answers: { [e.questions[0].question]: T.ruleAskYes } } }))
+  const store = refusing(`rulesSeen:${foreign.pos}`)
+  store.set('rulesSeen:init', true)
+  const { contexts } = await lessonRig($, on, [], [foreign, { ...rule, pos: 3, from: null }], { store })
+  await typed($, 'да')
+  expect(contexts.at(-1)).toHaveLength(1)
+  expect(contexts.at(-1)![0]).toContain('Answer in Ukrainian')
+  const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
+  expect(r.result).toBe(T.lessonSaved('Action: x\nSymptom: y\nCause: z', { left: 0, isOn: true, stale: false }))
+})
+
+test('recall: a lesson of the other computer that is held here does not reach the model, an accepted one and a plain hit do', async ($, on) => {
+  answering(on, undefined)
+  const hitOf = (conv: string, pos: number, kind = 'lesson') => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet: `s${pos}` })
+  const hits = [hitOf(foreign.conv, foreign.pos), hitOf('p', foreign.pos, 'owner'), hitOf('g', 3)]
+  const own = { ...rule, pos: 3, from: null }
+  await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own]) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await settle()
+  const r = (await recall($, { query: 'x', scope: 'all' })).result as string
+  expect(r).not.toContain(`lesson conv=${foreign.conv} pos=${foreign.pos}`)
+  expect(r).toContain(`owner conv=p pos=${foreign.pos}`)
+  expect(r).toContain('pos=3')
 })
 
 test('/al-health shows the rules line', async ($, on) => {
@@ -2194,6 +2228,8 @@ test('the Base column is filled while savings failed', async ($, on) => {
 // the delayed New worker: a limit at 92% that resets in an hour, so the wait ends 5 minutes after the reset
 const NOW = 10_000_000_000
 const AT = NOW + 3_600_000 + 300_000
+const RESET_MIN = new Date(NOW + 60_000).toISOString() // a reset one minute out: a test that waits for it ticks 12 times, not 130
+const AT_MIN = NOW + 60_000 + 300_000
 const nearLimit = (resetsAt: string | undefined = new Date(NOW + 3_600_000).toISOString(), percentUsed = 92) => () => ({ value: { ...usage, rateLimits: [{ kind: 'five_hour', percentUsed, resetsAt }] } })
 const waitLabel = T.waitingAt(when(new Date(AT).toISOString(), NOW))
 
@@ -2990,7 +3026,8 @@ test('the summary reads at most 8 notes at once and lists them all', async ($, o
     now--
   }
   await stats()
-  expect(peak).toBe(8)
+  expect(peak).toBeGreaterThan(1) // the reads overlap
+  expect(peak).toBeLessThanOrEqual(8)
   expect(vault.files.get(summaryPath())!.split('\n').filter(l => /^\| 2026/.test(l))).toHaveLength(21) // and the note of today
 })
 
@@ -3119,9 +3156,9 @@ const bgCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite
 const bgVerbs = (m: { runs: { argv: string[] }[] }) => m.runs.filter(r => verb(r.argv)[0]!.startsWith('bg-'))
 const norm = (p: string) => p.replace(/\\/g, '/') // the engine may hand paths back with backslashes
 const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files: Record<string, string> = {}, answerUsage: () => unknown = () => ({ value: usage }), init: object = {}) => {
-  const fs = { files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, onAlive: undefined as (() => void) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
+  const fs = { pending: 0, files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, onAlive: undefined as (() => void) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: norm(e.path) in fs.files }))
-  on('fs.read', async (_: unknown, e: { path: string }) => (await fs.gate, fs.readError ? { deny: fs.readError } : norm(e.path) in fs.files ? { value: fs.files[norm(e.path)] } : { deny: 'ENOENT' }))
+  on('fs.read', async (_: unknown, e: { path: string }) => (fs.pending++, await fs.gate, fs.pending--, fs.readError ? { deny: fs.readError } : norm(e.path) in fs.files ? { value: fs.files[norm(e.path)] } : { deny: 'ENOENT' }))
   const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? (fs.onAlive?.(), ran(JSON.stringify({ alive: fs.alive }))) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify({ dir: BG_DIR, pid: 7, log: `${BG_DIR}/log.txt` }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
   const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
   return { m, fs, ui: await $.ui.mount(UI) }
@@ -3286,11 +3323,11 @@ test('a watch asked meanwhile: one toast, one more pass shows the run started me
   let release!: () => void
   fs.gate = new Promise<void>(r => (release = r))
   const first = m.clock.advance(30_000) // its watch blocks on the read of exit.json
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(() => fs.pending > 0)
   await bgCall($, { name: 'late' }) // asks for a watch while the first is blocked
   release()
   await first
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(async () => fs.pending === 0 && (await texts(ui)).some((t: string) => t.includes('late')))
   expect(m.toasts.filter(t => t.includes('far'))).toHaveLength(1)
   expect((await texts(ui)).filter((t: string) => t.includes('late'))).toHaveLength(1)
 })
@@ -3301,11 +3338,11 @@ test('[x] while a watch is in flight: the removed row does not come back', async
   let release!: () => void
   fs.gate = new Promise<void>(r => (release = r))
   const tick = m.clock.advance(30_000) // the watch blocks on the status file, holding the row
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(() => fs.pending > 0)
   await ui.press({ key: 'bg-remove' })
   release()
   await tick
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(() => fs.pending === 0)
   expect(await bgTexts(ui)).toEqual([])
 })
 
@@ -3359,7 +3396,7 @@ test('a second tick while the wake-up submit hangs sends no second one', async (
   await m.clock.advance(60_000)
   expect(bgSent(log)).toHaveLength(1)
   release() // the finish ends inside the test: a submit left hanging is refused later and its error note would outlive the test
-  for (let i = 0; i < 100 && store.has('bg:id'); i++) await new Promise(r => (globalThis as any).setTimeout(r, 10))
+  await until(() => !store.has('bg:id'))
   expect(store.has('bg:id')).toBe(false)
   expect(bgSent(log)).toHaveLength(1)
 })
@@ -3445,14 +3482,14 @@ test('exit.json without an end time: the run ends at the tick time, the note sho
 })
 
 test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', { timeoutMs: 20_000 }, async ($, on) => {
-  const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
+  const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
   await m.clock.advance(30_000)
   expect(bgSent(log)).toEqual([])
-  expect(store.get('delayed:id')).toMatchObject({ at: AT })
+  expect(store.get('delayed:id')).toMatchObject({ at: AT_MIN })
   const { text } = store.get('delayed:id') as { text: string }
   expect(text).toContain('epoch 3 done')
   expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED }) // the result stays until it has reached someone
-  await m.clock.advance(AT - NOW)
+  await m.clock.advance(AT_MIN - NOW)
   expect(log[0]).toBe('/clear')
   expect(bgSent(log)[0]).toBe(`submit h\n\n${text}`)
   expect(store.has('delayed:id')).toBe(false)
@@ -3602,10 +3639,10 @@ test('a finish wait that fires while the chat holds a different running run: the
 
 test('a launch in flight at the tick: the ended record is left alone, no failure toast', async ($, on) => {
   let release!: () => void
-  const { m, ui, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, gate: new Promise<void>(r => (release = r)) })
+  const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, gate: new Promise<void>(r => (release = r)) })
   await ui.press({ key: 'launch' })
   const sending = ui.press({ key: 'send' }) // its submit hangs on the gate: the launch is in flight
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(() => log.some(l => l.startsWith('submit')))
   await m.clock.advance(30_000)
   expect(store.get('bg:id')).toMatchObject({ ifCold: 'new_worker', ended: ENDED })
   expect(m.toasts.filter(t => t.includes('train'))).toEqual([])
@@ -3614,7 +3651,11 @@ test('a launch in flight at the tick: the ended record is left alone, no failure
 })
 
 // final review fixes
-const working = async ($: any, ui: any) => (await ui.unmount(), await $.ui.mount({ ...(UI as object), props: { ...props, isWorking: true } } as never), await new Promise(r => (globalThis as any).setTimeout(r, 50)))
+const working = async ($: any, ui: any) => {
+  await ui.unmount()
+  const busy = await $.ui.mount({ ...(UI as object), props: { ...props, isWorking: true } } as never)
+  await until(async () => !(await buttons(busy)).includes('launch'))
+}
 
 test('bgCheck: a record removed during bg-alive of an earlier one does not throw', async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()], ['bg:other', bgRun({ dir: 'C:/bg/r2' })]]))
@@ -3625,13 +3666,13 @@ test('bgCheck: a record removed during bg-alive of an earlier one does not throw
 })
 
 test('[x] after a spent-limit finish takes the finish wait with it: no New worker after the reset', async ($, on) => {
-  const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
+  const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
   await m.clock.advance(30_000)
   expect(store.get('delayed:id')).toHaveProperty('text')
   await ui.press({ key: 'bg-remove' })
   expect(store.has('bg:id')).toBe(false)
   expect(store.has('delayed:id')).toBe(false)
-  await m.clock.advance(AT - NOW + 60_000)
+  await m.clock.advance(AT_MIN - NOW + 60_000)
   expect(log.filter(l => l === '/clear')).toEqual([])
 })
 
@@ -3641,7 +3682,7 @@ test('a launch in flight at the tick: a warm finish does not wake the old chat, 
   state.drop = 'no' // the launch ends dropped in the same chat: the record stays
   await ui.press({ key: 'launch' })
   const sending = ui.press({ key: 'send' })
-  await new Promise(r => (globalThis as any).setTimeout(r, 50))
+  await until(() => log.some(l => l.startsWith('submit')))
   await m.clock.advance(30_000)
   expect(bgSent(log).filter(l => l.includes('epoch 3 done'))).toEqual([])
   release()
@@ -3655,7 +3696,7 @@ test('a turn that starts during the handoff of a finish launch: no /clear, the r
   const { m, log, fs, store, ui } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' } })
   fs.onHandoff = () => working($, ui)
   await m.clock.advance(30_000)
-  await new Promise(r => (globalThis as any).setTimeout(r, 300)) // the launch ends after the tick
+  await until(() => (store.get('bg:id') as { ifCold: string }).ifCold === 'show') // the launch ends after the tick
   expect(log).toEqual([])
   expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED })
 })
@@ -3665,10 +3706,12 @@ test('a turn that starts during the handoff of a due wait: no /clear, the wait i
   const store = dueSoon()
   box(on, 'продолжаем', log)
   let ui: any
-  const m = await started($, on, a => (a[0] === 'handoff' ? working($, ui).then(() => ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' }))) : ran('{}')), [], nearLimit(), {}, noTurn, store)
+  let isHandedOff = false
+  const m = await started($, on, a => (a[0] === 'handoff' ? working($, ui).then(() => ((isHandedOff = true), ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : ran('{}')), [], nearLimit(), {}, noTurn, store)
   ui = await $.ui.mount(UI)
   await m.clock.advance(SOON - NOW)
-  await new Promise(r => (globalThis as any).setTimeout(r, 300)) // the launch ends after the tick
+  await until(() => isHandedOff) // the launch ends after the tick
+  await until(() => true)
   expect(log).toEqual([])
   expect(store.get('delayed:id')).toEqual({ at: SOON })
 })

@@ -98,7 +98,7 @@ export const en = {
   noHits: (query: string, scope: string) =>
     `Nothing found for "${query}"${scope === 'all' ? '' : ' in this project'}. Try ${scope === 'all' ? '' : 'scope=all or '}other words; for an error, its text or code in also.`,
   noQuery: 'no query given: it takes words that would occur in the conversation.',
-  noRows: 'No records: check conv and pos in the line of the recall hit.',
+  noRows: 'No records: check conv and pos in the line of the recall hit, or pass the scope the recall had.',
   recallFailed: (msg: string) => `The memory search failed: ${msg}`,
   vectorOff: (why: string) => `vector search unavailable: ${why}`,
   indexErrors: (n: number) => `index — ${n} errors, see /al-health`,
@@ -201,14 +201,13 @@ export const en = {
   ruleAskNo: 'No',
   ruleSyncAsk: (text: string) => `${text}\n\nThis rule came from another computer. Apply it in every chat on this computer?`,
   ruleSyncYes: 'Yes, apply it',
-  ruleSyncNo: 'No',
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
     g
       ? `lesson saved for all projects${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : g.left > 0 ? ` (${g.left} older no longer fit)` : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
-  lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it]',
+  lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it here and on the other computer]',
   rulesIntro: "Alethite: rules saved for all projects (/al-lessons lists them). Follow them unless the owner's messages or permissions say otherwise.",
   lessonsIntro: 'Alethite: lessons of this project that may concern this message. Check them before acting; ignore what is unrelated.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
@@ -220,12 +219,10 @@ export const en = {
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers)',
   cgLessonsHint: '[forget <pos>]',
   cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nCopies on other computers: ${copies}. It cannot be undone. Forget on both computers?`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget on both computers?`,
   cgForgetYes: 'Yes, forget it',
-  cgForgetNo: 'No',
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
   cgForgetNone: 'No such record.',
-  cgForgetCancelled: 'Nothing was forgotten.',
   cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list.',
   cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>

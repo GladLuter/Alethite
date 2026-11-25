@@ -399,8 +399,8 @@ const askRule = async ($: EngineInterface, l: Lesson) => {
   try {
     const key = `rulesSeen:${l.pos}`
     if ((await $.store.get(key)) !== undefined) return // another chat answered already
-    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(l.fix ?? l.text)), [T.ruleSyncYes, T.ruleSyncNo]).catch(() => undefined)
-    if ((answer === T.ruleSyncYes || answer === T.ruleSyncNo) && (await $.store.get(key)) === undefined) await $.store.set(key, answer === T.ruleSyncYes)
+    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(l.fix ?? l.text)), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined)
+    if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) await $.store.set(key, answer === T.ruleSyncYes)
   } catch {}
 }
 // A rule from the other computer (`from` is its name; null is this computer's own, always in force)
@@ -408,7 +408,7 @@ const foreign = (l: Lesson) => l.global && l.from !== null
 // What reaches a chat: the lessons of the project, this computer's own rules and the other computer's rules the owner said Yes to here. A store that fails keeps the foreign ones out.
 const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
   const ok = new Set<number>()
-  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`)) === true) ok.add(l.pos)
+  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => undefined)) === true) ok.add(l.pos)
   return list.filter(l => !foreign(l) || ok.has(l.pos))
 }
 
@@ -419,8 +419,8 @@ const forgetFrom = async ($: EngineInterface, python: string, args: string[]) =>
   const at = [`--conv=${conv}`, `--pos=${pos}`]
   const r = await runCg($, python, ['forget', ...at, '--dry-run'])
   if (!(r.texts as string[]).length) return T.cgForgetNone
-  const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number), [T.cgForgetYes, T.cgForgetNo]).catch(() => undefined)
-  return yes === T.cgForgetYes ? T.cgForgotten(((await runCg($, python, ['forget', ...at])).forgotten as number)) : T.cgForgetCancelled
+  const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number), [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)
+  return yes === T.cgForgetYes ? T.cgForgotten(((await runCg($, python, ['forget', ...at])).forgotten as number)) : T.cgForgotten(0)
 }
 
 // The same, with the notice of new rules.
@@ -1107,7 +1107,10 @@ export const register: Register = (on, options) => {
         isIndexToasted = true
         await indexErrors($, 'recall', r.errors as IndexError[], true)
       }
-      const hits = formatHits(r.hits as Hit[], input.query, input.scope ?? 'project')
+      // a rule of the other computer that is declined or unanswered must not reach the model through a search either
+      const ok = new Set(await usable($, lessonList))
+      const held = new Set(lessonList.filter(l => !ok.has(l)).map(l => `${l.conv}:${l.pos}`))
+      const hits = formatHits((r.hits as Hit[]).filter(h => h.kind !== 'lesson' || !held.has(`${h.conv}:${h.pos}`)), input.query, input.scope ?? 'project')
       if (r.vector === 'ok') return hits
       // only the words were searched: the model reads why every time; the owner gets a toast once per load, and /al-health keeps
       // that cause without it pushing out every later error
@@ -1193,8 +1196,8 @@ export const register: Register = (on, options) => {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
       if (pos === null) {
-        const ok = new Set((await usable($, lessonList)).map(l => l.pos))
-        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => foreign(l) && !ok.has(l.pos)).map(l => l.pos))) }
+        const ok = new Set(await usable($, lessonList))
+        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos))) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0

@@ -98,7 +98,7 @@ export const uk: Partial<Texts> = {
   noHits: (query: string, scope: string) =>
     `За «${query}» нічого не знайдено${scope === 'all' ? '' : ' в цьому проєкті'}. Спробуйте ${scope === 'all' ? '' : 'scope=all або '}інші слова; для помилки — її текст або код в also.`,
   noQuery: 'query не передано: потрібні слова, які трапилися б у розмові.',
-  noRows: 'Записів немає: перевірте conv і pos у рядку знахідки recall.',
+  noRows: 'Записів немає: перевірте conv і pos у рядку знахідки recall, або передайте scope, з яким ішов recall.',
   recallFailed: (msg: string) => `Пошук у пам'яті не вдався: ${msg}`,
   vectorOff: (why: string) => `векторний пошук недоступний: ${why}`,
   indexErrors: (n: number) => `індекс — ${n} помилок, див. /al-health`,
@@ -202,14 +202,13 @@ export const uk: Partial<Texts> = {
   ruleAskNo: 'Ні',
   ruleSyncAsk: (text: string) => `${text}\n\nЦе правило прийшло з іншого комп'ютера. Застосовувати його в усіх чатах цього комп'ютера?`,
   ruleSyncYes: 'Так, застосовувати',
-  ruleSyncNo: 'Ні',
   ruleDeclined: 'Власник не погодився зберігати це правило для всіх проєктів. Нічого не збережено.',
   lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
     g
       ? `урок збережено для всіх проєктів${g.isOn ? ', приходитиме в кожен чат' : ' (нагадування вимкнено, налаштування «Lessons»)'}: ${action}${g.stale ? ' (список правил не вдалося перечитати, /al-lessons перечитає його)' : g.left > 0 ? ` (старих більше не вміщується: ${g.left})` : ''}`
       : `урок збережено: ${action}`,
   lessonGlobalMark: '[усі проєкти] ',
-  lessonHeld: "[правило з іншого комп'ютера, тут не прийняте, текст приховано: /al-lessons forget <pos> видалить його]",
+  lessonHeld: "[правило з іншого комп'ютера, тут не прийняте, текст приховано: /al-lessons forget <pos> видалить його тут і на іншому комп'ютері]",
   rulesIntro: 'Alethite: правила, збережені для всіх проєктів (список — /al-lessons). Виконуй їх, якщо повідомлення чи дозволи власника не кажуть іншого.',
   lessonsIntro: 'Alethite: уроки цього проєкту, які можуть стосуватися цього повідомлення. Перевір їх, перш ніж діяти; що не стосується справи — пропусти.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
@@ -221,12 +220,10 @@ export const uk: Partial<Texts> = {
   cgLessonsDescription: "Уроки цього проєкту й уроки для всіх проєктів (forget <pos>: видалити урок тут і на інших комп'ютерах)",
   cgLessonsHint: '[forget <pos>]',
   cgForgetUsage: 'Так: /al-index forget <conv> <pos>, де conv і pos зі знахідки recall.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nКопій на інших комп'ютерах: ${copies}. Скасувати не можна. Забути на обох комп'ютерах?`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nІнших копій тут: ${copies}. Скасувати не можна. Забути на обох комп'ютерах?`,
   cgForgetYes: 'Так, забути',
-  cgForgetNo: 'Ні',
   cgForgotten: (n: number) => n ? `Забуто записів: ${n}.` : 'Нічого не забуто.',
   cgForgetNone: 'Такого запису немає.',
-  cgForgetCancelled: 'Нічого не забуто.',
   cgLessonsUsage: 'Так: /al-lessons або /al-lessons forget <pos> з pos зі списку.',
   cgLessonsForgotten: (n: number) => (n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
