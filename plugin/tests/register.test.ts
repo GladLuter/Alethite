@@ -2099,7 +2099,7 @@ test('narrow terminal keeps one row: the savings drop out first, the row fits', 
   for (const cols of [120, 80, 60]) expect(await rowWidth(await atColumns($, cols))).toBeLessThanOrEqual(cols)
   const narrow = await texts(await atColumns($, 60))
   expect(narrow.some((t: string) => t.includes(T.saved('')))).toBe(false)
-  expect(narrow[0]).toBe(T.bandTitle)
+  expect(narrow[0]).toBe('🛡')
 })
 
 const STALE = new Date(10_000_000_000 - 2 * 3_600_000).toISOString()
@@ -3679,4 +3679,22 @@ test('background_run: an ended run that nobody was told of is reported with the 
   expect(r).toEqual({ result: `${T.bgStarted('train', `${BG_DIR}/log.txt`)}\n${T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW), '0', `${BG_DIR}/log.txt`)}` })
   expect(m.store.has('delayed:id')).toBe(false) // the finish wait would tell the same result again
   expect(m.store.get('bg:id')).toMatchObject({ pid: 7 })
+})
+// the owner's order on both surfaces: title -> shield, short saving, no saving, no size, short price, no price, no cache
+const rowAt = async ($: any, surface: string, bodyColumns: number) => texts(await $.ui.mount({ ...(UI as object), surface, props: { ...props, bodyColumns } } as never))
+test('terminal row at 80, 60, 45, 36 columns: the tokens go in the owner order', async ($, on) => {
+  await bandData($, on, ran(JSON.stringify(worker)))
+  const [cache, send, saved, size] = [T.bandCache.unknown, T.sendHere('$0.10'), T.saved('$18.70'), '512k']
+  expect(await rowAt($, 'terminal', 80)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 60)).toEqual(['🛡', cache, send, size, T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 45)).toEqual(['🛡', cache, '≈ $0.10', T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 36)).toEqual(['🛡', cache, T.newWorker, T.details])
+})
+test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the proportional font', async ($, on) => {
+  await bandData($, on, ran(JSON.stringify(worker)))
+  const [cache, send, saved, size] = [T.bandCache.unknown, T.sendHere('$0.10'), T.saved('$18.70'), '512k']
+  expect(await rowAt($, 'desktop', 140)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 90)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 70)).toEqual(['🛡', cache, send, size, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 50)).toEqual(['🛡', cache, send, T.newWorker, T.details])
 })

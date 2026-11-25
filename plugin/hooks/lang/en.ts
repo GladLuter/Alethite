@@ -10,7 +10,7 @@ export const en = {
   cacheUnknown: '?',
 
   // marks: whose a band and a toast are, so neither is taken for another mod's (the engine labels the status line with the plugin name itself). Every other text here is written without the name.
-  bandTitle: '🛡 Alethite',
+  bandTitle: '🛡\u00a0Alethite',
   toast: (text: string) => `Alethite: ${text}`,
 
   // band
@@ -20,12 +20,13 @@ export const en = {
   // band, new
   details: 'Details',
   compact: 'Collapse',
-  bandMin: (min: number) => `${min} min`,
+  bandMin: (min: number) => `${min}\u00a0min`,
   bandCold: 'cold',
   bandWarm: (min: number) => `cache ${min} min left`,
-  sendHere: (cost: string) => `here ≈ ${cost}`,
-  saved: (usd: string) => `saved ≤ ${usd}`,
-  dearer: (usd: string) => `${usd} dearer`,
+  sendHere: (cost: string) => `here\u00a0≈\u00a0${cost}`,
+  saved: (usd: string) => `saved\u00a0≤\u00a0${usd}`,
+  savedShort: (usd: string) => `sav.\u00a0≤\u00a0${usd}`,
+  dearer: (usd: string) => `${usd}\u00a0dearer`,
   upTo: (usd: string) => `up to ${usd}`,
   reviewHint: (edits: number) => `Alethite: this chat is ready for a handoff to a New worker, and Alethite counts ${edits} code edits here since the last /ponytail-review. Before the handoff, ask the owner once whether to run /ponytail-review (the ponytail:ponytail-review skill). Do not run it unasked.`,
   baseTrouble: 'base !',

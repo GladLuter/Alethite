@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, CARD_COLORS, cardAlt, cardSvg, COLD, columns, delayTimes, fitTokens, lineTokens, money, newerLimits, tokensWidth } from '../hooks/band'
+import { baseTrouble, CARD_COLORS, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, tokensWidth } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -15,7 +15,7 @@ const info = (over = {}) => ({ status: status(), savings: savings(), isSyncOn: t
 test('line: cache, price here, size, savings; the size and savings dim, the price normal', () => {
   const t = lineTokens(snap(), info(), false)
   expect(t.map(x => x.key)).toEqual(['cache', 'send', 'size', 'saved'])
-  expect(t.map(x => x.text)).toEqual(['23 мин', 'сюда ≈ $0.02', '120k', 'экономия ≤ $18.70'])
+  expect(t.map(x => x.text)).toEqual(['23\u00a0мин', 'сюда\u00a0≈\u00a0$0.02', '120k', 'экономия\u00a0≤\u00a0$18.70'])
   expect(t.map(x => x.dim)).toEqual([true, undefined, true, true])
 })
 test('cache: bar of 6 by 10 minutes, tone by what is left, cold, unknown', () => {
@@ -24,7 +24,7 @@ test('cache: bar of 6 by 10 minutes, tone by what is left, cold, unknown', () =>
   expect(bars).toEqual(['▰▰▰▰▰▰', '▰▰▰▱▱▱', '▰▰▱▱▱▱', '▰▱▱▱▱▱', '▰▱▱▱▱▱'])
   expect([at(11).barTone, at(11).tone, at(11).dim]).toEqual(['success', undefined, true])
   expect([at(10).barTone, at(10).tone, at(10).dim]).toEqual(['warning', 'warning', undefined])
-  expect(at(34).text).toBe('34 мин')
+  expect(at(34).text).toBe('34\u00a0мин')
   const cold = lineTokens(snap({ at: now - 3_600_000 }), null, false)[0]!
   expect([cold.bar, cold.text, cold.barTone, cold.tone]).toEqual(['▱▱▱▱▱▱', 'остыл', COLD, COLD])
   const unknown = at(null)
@@ -33,18 +33,49 @@ test('cache: bar of 6 by 10 minutes, tone by what is left, cold, unknown', () =>
 test('line: stale lit warns the size and the price at the cold rate; no links, no savings; trouble adds base', () => {
   const t = lineTokens(snap(), info({ savings: savings({ worker: { usd: 0, links: 0, calls: 0, lean: { usd: 0, agents: 0 } } }), status: status({ encryption: { on: true, db: 'efs', key: 'missing' } }) }), true)
   expect(t.map(x => x.key)).toEqual(['cache', 'send', 'size', 'base'])
-  expect([t[1]?.tone, t[1]?.text, t[2]?.tone, t[2]?.dim, t[3]?.tone]).toEqual(['warning', 'сюда ≈ $0.96', 'warning', undefined, 'warning'])
+  expect([t[1]?.tone, t[1]?.text, t[2]?.tone, t[2]?.dim, t[3]?.tone]).toEqual(['warning', 'сюда\u00a0≈\u00a0$0.96', 'warning', undefined, 'warning'])
 })
-test('fitTokens: width has no separators, gap 2; saved goes first, then size, send, cache; base stays', () => {
-  const t = [...lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), false)]
-  expect(tokensWidth(t)).toBe(6 + 1 + 6 + 12 + 4 + 17 + t[4]!.text.length + 2 * 4)
-  expect(fitTokens(t, 200).length).toBe(5)
-  const keys = (n: number) => fitTokens(t, n).map(x => x.key)
-  expect(keys(tokensWidth(t) - 1)).toEqual(['cache', 'send', 'size', 'base'])
-  expect(keys(tokensWidth(t) - 17 - 2 - 1)).toEqual(['cache', 'send', 'base'])
-  expect(keys(13 + 2 + t[4]!.text.length)).toEqual(['cache', 'base'])
-  expect(keys(t[4]!.text.length + 2)).toEqual(['base'])
-  expect(keys(0)).toEqual(['base'])
+test('fitRow: the owner order, each step only while the row does not fit; base stays', () => {
+  const t = lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), false)
+  const total = (r: { title: string; tokens: { text: string; bar?: string }[] }) => r.title.length + tokensWidth(r.tokens as never)
+  const txt = (r: { tokens: { key: string; text: string }[] }) => r.tokens.map(x => x.key + ':' + x.text)
+  let r = fitRow(T.bandTitle, t, 999)
+  expect(r.title).toBe('🛡\u00a0Alethite')
+  const cache = 'cache:23\u00a0мин', send = 'send:сюда\u00a0≈\u00a0$0.02', size = 'size:120k', base = 'base:' + T.baseTrouble
+  const expected = [
+    ['🛡', cache, send, size, 'saved:экономия\u00a0≤\u00a0$18.70', base], // 1 title
+    ['🛡', cache, send, size, 'saved:эк.\u00a0≤\u00a0$18.70', base], // 2 short saving
+    ['🛡', cache, send, size, base], // 3 no saving
+    ['🛡', cache, send, base], // 4 no size
+    ['🛡', cache, 'send:≈\u00a0$0.02', base], // 5 short price
+    ['🛡', cache, base], // 6 no price
+    ['🛡', base], // 7 no cache
+  ]
+  for (const [i, want] of expected.entries()) {
+    const next = fitRow(T.bandTitle, t, total(r) - 1)
+    expect([next.title, ...txt(next)], 'step ' + (i + 1)).toEqual(want)
+    expect(fitRow(T.bandTitle, t, total(next))).toEqual(next) // the budget that lands exactly on the step keeps it
+    r = next
+  }
+  expect(r.tokens.map(x => x.key)).toEqual(['base'])
+  expect(fitRow(T.bandTitle, t, 0).tokens.map(x => x.key)).toEqual(['base'])
+})
+test('fitRow: a loss is -$X in the error tone, a saving "эк. ≤ $X"', () => {
+  const loss = lineTokens(snap(), info({ savings: savings({ worker: { usd: -2, links: 3, calls: 9, lean: { usd: 0, agents: 0 } } }) }), false).find(x => x.key === 'saved')!
+  expect(loss.text).toBe(T.dearer('$2.00'))
+  const row = fitRow('🛡', [loss], 8)
+  expect([row.tokens[0]!.text, row.tokens[0]!.tone]).toEqual(['−$2.00', 'error'])
+})
+test('texts of the collapsed row break nowhere inside a token', () => {
+  const t = lineTokens(snap(), info(), false)
+  for (const x of [T.bandTitle, ...t.map(x => x.text), ...t.map(x => x.short ?? '')]) expect(x, x).not.toContain(' ')
+  expect(T.dearer('$2.00')).not.toContain(' ')
+})
+test('desktopWidth: 1.1 per char, 2 per bar mark and emoji', () => {
+  expect(Math.round(desktopWidth('ab') * 10)).toBe(22)
+  expect(desktopWidth('▰▱')).toBe(4)
+  expect(desktopWidth('🛡')).toBe(2)
+  expect(Math.round(desktopWidth('a\u00a0▰🛡') * 10)).toBe(62)
 })
 test('money: saved is plain, dearer is an error', () => {
   expect(money(1.24)).toEqual({ text: '$1.24' })
@@ -91,7 +122,7 @@ test('columns: chat, worker, limits, base; limits only when shown and present; u
 test('columns: the values and lines, with the same send price the row shows', () => {
   const c = columns(snap(), info(), true, false)
   expect([col(c, 'chat').value, col(c, 'chat').tone]).toEqual(['$0.02', undefined])
-  expect(lineTokens(snap(), info(), false).find(t => t.key === 'send')!.text).toBe(`сюда ≈ ${col(c, 'chat').value}`)
+  expect(lineTokens(snap(), info(), false).find(t => t.key === 'send')!.text).toBe(`сюда\u00a0≈\u00a0${col(c, 'chat').value}`)
   expect(texts(col(c, 'chat'))).toEqual(['холодно $0.96', 'кэш ещё 23 мин', '120k'])
   expect(col(c, 'chat').lines[1]).toEqual({ text: 'кэш ещё 23 мин', tone: undefined, meter: 23 / 60, meterTone: 'success' })
   expect([col(c, 'worker').value, col(c, 'worker').tone]).toEqual(['до $18.70', 'success'])
@@ -114,7 +145,7 @@ test('columns: the values and lines, with the same send price the row shows', ()
 test('columns: a stale chat warns the price at the cold rate, as the row does', () => {
   const chat = col(columns(snap(), info(), true, true), 'chat')
   expect([chat.value, chat.tone]).toEqual(['$0.96', 'warning'])
-  expect(lineTokens(snap(), info(), true).find(t => t.key === 'send')!.text).toBe(`сюда ≈ ${chat.value}`)
+  expect(lineTokens(snap(), info(), true).find(t => t.key === 'send')!.text).toBe(`сюда\u00a0≈\u00a0${chat.value}`)
 })
 test('columns: the cache line has the tone and the bar of the row: soon, cold, unknown', () => {
   const cache = (over: object) => col(columns(snap(over), null, false, false), 'chat').lines.find(l => l.text.startsWith('кэш'))!
@@ -174,7 +205,7 @@ test('newerLimits: the newer window wins per kind', () => {
 
 test('line: lean agents alone show the saving; none, none', () => {
   const lean = (agents: number) => lineTokens(snap(), info({ savings: savings({ worker: { usd: 0.5, links: 0, calls: 0, lean: { usd: 0.5, agents } } }) }), false)
-  expect(lean(1).find(x => x.key === 'saved')?.text).toBe('экономия ≤ $0.50')
+  expect(lean(1).find(x => x.key === 'saved')?.text).toBe('экономия\u00a0≤\u00a0$0.50')
   expect(lean(0).find(x => x.key === 'saved')).toBeUndefined()
 })
 test('columns: the worker column names the lean agents, the project line stays last', () => {

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgRun, Review, Savings, Snap } from '../types'
-import { cardAlt, cardSvg, columns, delayTimes, money, newerLimits, RULE_SVG, fitTokens, lineTokens, SHIELD, tokensWidth, when } from './band'
+import { cardAlt, cardSvg, columns, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
@@ -1525,15 +1525,14 @@ export const register: Register = (on, options) => {
     )
 
     if (!isOpen) {
-      // the terminal counts cells; the desktop draws wider and does not wrap, so only the terminal trims the tokens to the room the buttons leave
+      // the terminal counts cells; the desktop counts the proportional font in code-font cells (desktopWidth); both fit the row the same way (fitRow)
       const buttons = wait !== null ? [waitText, T.cancel, detailsLabel] : [launchLabel, detailsLabel].slice(isWorking ? -1 : 0)
       // the row is the title, the tokens (one box, gap 2), a spacer and the buttons, one gap between neighbours; a plain Button draws its label alone.
-      // Besides the title and the labels: the gaps between the buttons, the gap before the tokens and the two around the spacer, and two cells spare (one in the waiting row, whose ⏰ is two cells wide).
-      const room = (rowTitle: string) => (e.surface === 'terminal' ? e.props.bodyColumns - rowTitle.length - buttons.join('').length - buttons.length - 4 : Infinity)
-      const all = lineTokens(s, data, isLit)
-      let [rowTitle, left] = [T.bandTitle, room(T.bandTitle)]
-      let tokens = fitTokens(all, left)
-      if (tokensWidth(tokens) > left) [rowTitle, left, tokens] = [SHIELD, room(SHIELD), fitTokens(all, room(SHIELD))] // not even the base alarm fits beside the name: the shield alone
+      // Besides the labels: the gaps between the buttons, the gap before the tokens and the two around the spacer, and two cells spare (one in the waiting row, whose ⏰ is two cells wide).
+      const width = e.surface === 'terminal' ? termWidth : desktopWidth
+      const room = e.props.bodyColumns - width(buttons.join('')) - buttons.length - 4
+      const { title: rowTitle, tokens } = fitRow(T.bandTitle, lineTokens(s, data, isLit), room, width)
+      const left = room - width(rowTitle)
       // Details goes too when a waiting row still cannot hold it (the row stays one line)
       return (
         <Box flexDirection="column">

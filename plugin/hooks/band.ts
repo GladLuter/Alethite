@@ -7,7 +7,8 @@ export type Tone = 'error' | 'warning'
 export const COLD = 'diffRemovedWord' // the colour of an expired cache: a muted red from the owner's theme; one line to make it darker or lighter
 type Hue = Tone | 'success' | 'suggestion' | typeof COLD
 // bar: the cache's marks, drawn in barTone before the text; dim: the text is muted (a tone, when set, wins)
-export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; tone?: Hue; bar?: string; barTone?: Hue; dim?: boolean }
+// short: the text when the row is tight
+export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; short?: string; tone?: Hue; bar?: string; barTone?: Hue; dim?: boolean }
 // A Details column, the same for the terminal's columns and the desktop's card; a line without a tone is muted. meter: the share a bar above the line shows, on the card only.
 export type Line = { text: string; tone?: Hue; meter?: number; meterTone?: Hue }
 export type Col = { key: 'chat' | 'worker' | 'limits' | 'base'; label: string; value: string; tone?: Hue; lines: Line[] }
@@ -62,23 +63,35 @@ export const lineTokens = (s: Snap, info: Info | null, isStaleLit: boolean): Tok
   const warn = isStaleLit ? ('warning' as const) : undefined
   const worker = info?.savings?.worker
   const saved = worker && (worker.links > 0 || (worker.lean?.agents ?? 0) > 0) ? money(worker.usd) : undefined
+  const cost = s.tokens === null ? '' : sendCost(s, s.tokens, isStaleLit)
+  const sv = worker && short(worker.usd)
   return [
     cacheToken(s),
-    ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(sendCost(s, s.tokens, isStaleLit)), tone: warn }]),
+    ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(cost), short: `≈\u00a0${cost}`, tone: warn }]),
     { key: 'size', text: size(s.tokens), tone: warn, dim: warn ? undefined : true },
-    ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), tone: saved.tone, dim: saved.tone ? undefined : true }] : []),
+    ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), short: sv!.tone ? sv!.text : T.savedShort(sv!.text), tone: saved.tone, dim: saved.tone ? undefined : true }] : []),
     ...(baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? [{ key: 'base' as const, text: T.baseTrouble, tone: 'warning' as const }] : []),
   ]
 }
 
-// The cells the tokens take: the bar and its text with one space, the tokens with a gap of 2.
-export const tokensWidth = (tokens: Token[]) => tokens.reduce((n, x) => n + (x.bar ? x.bar.length + 1 : 0) + x.text.length, 0) + 2 * Math.max(0, tokens.length - 1)
+export const DESKTOP_CHAR = 1.1 // code-font cells one char of the proportional UI font takes (7.6 px over a 7 px cell); tune live
+export const DESKTOP_WIDE = 2 // cells a ▰, a ▱ or an emoji takes (13.7 px over 7 px)
+export const termWidth = (s: string) => s.length // the terminal: a cell per char, an nbsp too
+export const desktopWidth = (s: string) => [...s].reduce((n, c) => n + (/[▰▱]/.test(c) || c.codePointAt(0)! > 0xffff ? DESKTOP_WIDE : DESKTOP_CHAR), 0)
 
-// Drops the savings, the size, the price and the cache, in that order, until the line fits; the base alarm stays.
-export const fitTokens = (tokens: Token[], budget: number) => {
-  let out = tokens
-  for (const key of ['saved', 'size', 'send', 'cache']) if (tokensWidth(out) > budget) out = out.filter(t => t.key !== key)
-  return out
+// The width the tokens take: the bar and its text with one space, the tokens with a gap of 2.
+export const tokensWidth = (tokens: Token[], width = termWidth) => tokens.reduce((n, x) => n + (x.bar ? width(x.bar) + 1 : 0) + width(x.text), 0) + 2 * Math.max(0, tokens.length - 1)
+
+// The owner's order, each step only while the row does not fit: the shield for the title, the short saving, no saving, no size, the short price, no price, no cache; the base alarm stays.
+// budget: the room for the title and the tokens together; width: the measure of a text.
+export const fitRow = (title: string, tokens: Token[], budget: number, width = termWidth) => {
+  type Row = { title: string; tokens: Token[] }
+  const shorten = (key: Token['key']) => (r: Row): Row => ({ ...r, tokens: r.tokens.map(t => (t.key === key && t.short ? { ...t, text: t.short } : t)) })
+  const drop = (key: Token['key']) => (r: Row): Row => ({ ...r, tokens: r.tokens.filter(t => t.key !== key) })
+  let row: Row = { title, tokens }
+  for (const step of [(r: Row): Row => ({ ...r, title: SHIELD }), shorten('saved'), drop('saved'), drop('size'), shorten('send'), drop('send'), drop('cache')])
+    if (width(row.title) + tokensWidth(row.tokens, width) > budget) row = step(row)
+  return row
 }
 
 // "up to $X" for a saving, the dearer form (an error) as it is

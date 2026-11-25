@@ -75,5 +75,5 @@ test('the memory rule: at most 80 words, and the CLAUDE.md sentence right after 
 })
 
 test('the band title is the same in every language', () => {
-  for (const texts of [en, ru, uk]) expect(texts.bandTitle).toBe('🛡 Alethite')
+  for (const texts of [en, ru, uk]) expect(texts.bandTitle).toBe('🛡\u00a0Alethite')
 })

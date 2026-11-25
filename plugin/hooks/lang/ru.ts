@@ -11,7 +11,7 @@ export const ru: Partial<Texts> = {
   cacheUnknown: '?',
 
   // marks: whose a band and a toast are, so neither is taken for another mod's (the engine labels the status line with the plugin name itself). Every other text here is written without the name.
-  bandTitle: '🛡 Alethite',
+  bandTitle: '🛡\u00a0Alethite',
   toast: (text: string) => `Alethite: ${text}`,
 
   // band
@@ -21,12 +21,13 @@ export const ru: Partial<Texts> = {
   // band, new
   details: 'Детали',
   compact: 'Свернуть',
-  bandMin: (min: number) => `${min} мин`,
+  bandMin: (min: number) => `${min}\u00a0мин`,
   bandCold: 'остыл',
   bandWarm: (min: number) => `кэш ещё ${min} мин`,
-  sendHere: (cost: string) => `сюда ≈ ${cost}`,
-  saved: (usd: string) => `экономия ≤ ${usd}`,
-  dearer: (usd: string) => `дороже на ${usd}`,
+  sendHere: (cost: string) => `сюда\u00a0≈\u00a0${cost}`,
+  saved: (usd: string) => `экономия\u00a0≤\u00a0${usd}`,
+  savedShort: (usd: string) => `эк.\u00a0≤\u00a0${usd}`,
+  dearer: (usd: string) => `дороже\u00a0на\u00a0${usd}`,
   upTo: (usd: string) => `до ${usd}`,
   reviewHint: (edits: number) => `Alethite: этот чат готов к передаче новому работнику, а по счёту Alethite с последнего /ponytail-review в нём ${edits} правок кода. Перед передачей один раз спроси владельца, провести ли /ponytail-review (навык ponytail:ponytail-review). Сам его не запускай.`,
   baseTrouble: 'база !',
