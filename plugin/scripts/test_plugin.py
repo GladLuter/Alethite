@@ -26,6 +26,7 @@ class ManifestTest(unittest.TestCase):
             'scout': 'Read, Grep, Glob',
             'researcher': 'Read, Grep, Glob, WebSearch, WebFetch',
             'resident': 'Read, Grep, Glob, Bash, PowerShell',
+            'browser': 'Read, ToolSearch, mcp__claude-in-chrome, mcp__Claude_Browser',
         }
         models = {'scout': 'haiku'}
         for name, tools in want.items():
@@ -40,10 +41,11 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(fm['tools'], tools)
             self.assertEqual(fm['model'], models.get(name, 'sonnet'))
             for bad in ('mcp__', 'Agent', 'Skill'):
-                self.assertNotIn(bad, fm['tools'])
+                if name != 'browser' or bad != 'mcp__':  # the browser agent is the one with MCP tools, only the two browsers
+                    self.assertNotIn(bad, fm['tools'])
             self.assertEqual(fm.get('omitClaudeMd'), 'true')
-            self.assertIn('no MCP tools', fm['description'])
-            self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident'))
+            self.assertIn('no other MCP tools' if name == 'browser' else 'no MCP tools', fm['description'])
+            self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident', 'browser'))
             self.assertIn('terse', body)
             self.assertEqual('Co-Authored-By' in body, name == 'coder')
             self.assertEqual('no --no-verify' in body, name == 'coder')
@@ -59,9 +61,9 @@ class ManifestTest(unittest.TestCase):
             if name == 'resident':
                 self.assertIn('expensive', fm['description'])
 
-    def test_browser_agent_stops_when_the_browser_is_not_named(self):
-        with open(os.path.join(ROOT, 'plugin', 'agents', 'browser.md'), encoding='utf-8') as f:
-            self.assertIn('If several browsers are connected and the task names none, list them and stop.', f.read())
+            if name == 'browser':
+                self.assertNotIn('Write', fm['tools'])  # page text must not be able to make it write a file
+                self.assertIn('If several browsers are connected and the task names none, list them and stop.', body)
 
 
 if __name__ == '__main__':
