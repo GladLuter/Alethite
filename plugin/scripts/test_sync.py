@@ -1,6 +1,7 @@
 """Stage 2 acceptance (§9): two computers, each with its own home, transcripts and index, and a temporary folder for the network share.
 Every transcript here is synthetic."""
 import base64
+import glob
 import gzip
 import json
 import os
@@ -874,15 +875,38 @@ class SyncTest(unittest.TestCase):
             self.a.index()
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 2)
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        self.a.conn.commit()
         self.a.open()
+        self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.LEAK), 2)  # connect() does not sweep
+        self.a.sync()
         left = [r[0] for r in self.a.conn.execute('SELECT conv FROM chunks WHERE text = ?', (self.LEAK,))]
         self.assertEqual(left, ['SO'])  # ours stays as it was
         self.assertEqual(search(self.a.conn, 'sk-abcdefghijklmnopqrstuvwx73')[0]['conv'], 'SO')
         self.assertEqual(self.a.q("SELECT count(*) FROM keys WHERE conv = 'SL' AND origin = 'NOTEBOOK'"), 2)
         self.assertEqual(memdb.meta(self.a.conn, 'import_sweep'), '1')
         with mock.patch.object(memdb, 'redact', lambda t: t.upper()):  # a second run changes nothing
-            self.a.open()
+            self.a.sync()
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 1)
+
+    def test_own_folder_read_back_keeps_a_raw_text_so_the_peer_still_accepts_the_next_generation(self):
+        self.a.say('SL', self.LEAK, 'ок')
+        with mock.patch.object(memdb, 'redact', lambda t: t):  # an older filter let it through on A
+            self.ready(self.a)
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.ready(self.b)
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.a.conn.close()  # A's index and transcripts are lost; it is restored from its own folder
+        for f in glob.glob(self.a.db + '*'):
+            os.remove(f)
+        for f in glob.glob(os.path.join(self.a.projects, 'C--work-proj', '*.jsonl')):
+            os.remove(f)
+        self.a.conn = None
+        self.a.open()
+        self.assertEqual(self.a.sync()['errors'], [])
+        pos = self.a.q("SELECT c.pos FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.conv = 'SA' LIMIT 1")
+        memdb.forget(self.a.conn, 'SA', pos)  # a forget of a pushed record starts a new generation of A's folder
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(self.b.sync()['errors'], [])
 
     def test_sweep_does_not_overwrite_a_row_changed_since_the_scan_and_tries_again(self):
         self.leak_from_b()
@@ -911,7 +935,8 @@ class SyncTest(unittest.TestCase):
         self.a.sync()  # sets meta.machine
         self.a.conn.execute("UPDATE keys SET origin = 'HOMEPC' WHERE conv = 'SO'")
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.open()
+        self.a.conn.commit()
+        self.a.sync()
         self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.LEAK), 1)
 
     def test_sweep_drops_the_vector_of_a_masked_row_and_the_embedder_redoes_it(self):
@@ -921,7 +946,8 @@ class SyncTest(unittest.TestCase):
         sl = "SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"
         self.assertGreater(self.a.q(sl), 0)
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.open()
+        self.a.conn.commit()
+        self.a.sync()
         self.assertEqual(self.a.q(sl), 0)
         self.a.embed()
         self.assertGreater(self.a.q(sl), 0)

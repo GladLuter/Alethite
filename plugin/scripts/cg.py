@@ -44,7 +44,10 @@ def _session(s):
 
 
 def _index(a):
-    return memdb.update(memdb.connect(a.db), a.projects, a.rebuild)
+    conn = memdb.connect(a.db)
+    if memdb.meta(conn, 'import_sweep') != '1':
+        memdb._sweep_imports(conn)
+    return memdb.update(conn, a.projects, a.rebuild)
 
 
 def _status(a):
@@ -191,6 +194,8 @@ def maintain(a, embed_fn=vectors.ollama_embed, battery=None, digest=None):
             raise
         return {'busy': True}
     try:
+        if memdb.meta(conn, 'import_sweep') != '1':
+            memdb._sweep_imports(conn)
         return _maintain_steps(a, conn, embed_fn, battery, digest)
     finally:
         lock.close()  # not left to the garbage collector: a reference cycle would keep the lock past the return

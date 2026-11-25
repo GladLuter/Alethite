@@ -355,7 +355,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                             conn.execute('UPDATE keys SET pushed = 1 WHERE id = ?', row)
                         continue
                     rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)',
-                                       (memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
+                                       (o['text'] if own else memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
                     conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed) VALUES(?, ?, ?, ?, ?, ?, 1, 1)', (rid, conv, cls, h, k, peer))
                     if o['kind'] == 'report':
                         memdb.set_report(conn, conv, rid)
@@ -690,6 +690,9 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         # for memdb.forget_key: a record read back from our own folder (origin our name) is in our batches as well
         if memdb.meta(conn, 'machine') != machine:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', ?)", (machine,))
+            conn.commit()  # the sweep takes its own write lock
+        if memdb.meta(conn, 'import_sweep') != '1':  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
+            memdb._sweep_imports(conn)
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and os.path.isdir(os.path.join(sync_dir, d)))
         except OSError as e:

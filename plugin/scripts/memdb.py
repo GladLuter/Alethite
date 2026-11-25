@@ -160,9 +160,7 @@ def connect(path=None, home=None):
         _migrate(conn, home)
     if meta(conn, 'forget_sweep') != '1':
         _sweep_forgets(conn)
-    if meta(conn, 'import_sweep') != '1':
-        _sweep_imports(conn)
-    return conn
+    return conn  # no _sweep_imports here: a short caller could be killed mid-scan; index, maintain and sync run it
 
 
 def _sweep_imports(conn):
