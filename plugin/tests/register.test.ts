@@ -1747,7 +1747,7 @@ test('global lessons: a store that throws on the answer keeps the own rules in t
   expect(contexts.at(-1)).toHaveLength(1)
   expect(contexts.at(-1)![0]).toContain('Answer in Ukrainian')
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
-  expect(r.result).toBe(T.lessonSaved('Action: x\nSymptom: y\nCause: z', { left: 0, isOn: true, stale: false }))
+  expect(r.result).toBe(T.lessonSaved('Action: x\nSymptom: y\nCause: z', { isOn: true, stale: false }))
 })
 
 test('recall: a lesson of the other computer that is held here does not reach the model, an accepted one and a plain hit do', async ($, on) => {
