@@ -109,8 +109,11 @@ test('after a restart the size comes from cg.py last-turn, asked once per chat',
 test('the turn size is kept for the last 200 chats: the 201st pushes out the oldest by at', async ($, on) => {
   const store = new Map<string, unknown>()
   for (let i = 1; i <= 200; i++) store.set(`turn:c${i}`, { at: i, tokens: i })
+  store.set('rulesShown:c1', 'old').set('rulesShown:c2', 'kept')
   wire(on, [], () => ({ value: usage }), undefined, store)
   await ($ as any).turn.complete(turn) // the current chat, id "id", is the 201st
+  expect(store.has('rulesShown:c1')).toBe(false) // the pinned rules text goes with its chat
+  expect(store.get('rulesShown:c2')).toBe('kept')
   const turns = [...store.keys()].filter(k => k.startsWith('turn:'))
   expect(turns.length).toBe(200)
   expect(store.has('turn:c1')).toBe(false)
@@ -1400,6 +1403,18 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
   expect((await ($ as any).command.run({ command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
+test('/al-lessons forget: a rule for all projects says when it leaves this chat, a lesson of the project does not', async ($, on) => {
+  await lessonRig($, on, [], [lesson, rule])
+  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
+  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+})
+
+test('/al-lessons order with no rules for all projects: its own text, not "1 to 0"', async ($, on) => {
+  await lessonRig($, on, [], [lesson])
+  const { text } = await ($ as any).command.run({ command: 'al-lessons', args: 'order 1' })
+  expect(text.startsWith(`${T.rulesOrderNone}\n\n`)).toBe(true)
+})
+
 test('/al-health: how many lessons, how often they came back and what that cost', async ($, on) => {
   const { m } = await lessonRig($, on)
   await typed($, 'опять 429 на сборке, что делать?')
@@ -1499,13 +1514,43 @@ test('rules section: the first compose of the process waits for the first read o
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
-test('rules section: a first read that fails gives no section and is tried again by the next compose', async ($, on) => {
+test('rules section: a first read that fails gives no section; for 60 s no new Python, then the next compose reads again', async ($, on) => {
   let broken = true
   on('prompt.compose', () => ({ sections: [] }))
-  await started($, on, a => (a[0] === 'lessons' ? (broken ? failed('db locked') : listed([rule])) : ran('{}')))
+  const m = await started($, on, a => (a[0] === 'lessons' ? (broken ? failed('db locked') : listed([rule])) : ran('{}')))
   expect(await rulesSectionOf($)).toBeUndefined()
+  await m.clock.advance(10_000) // the start's catch-up re-reads the list once, at 3 s
+  const reads = ofCg(m, 'lessons').length
   broken = false
+  await m.clock.advance(49_000)
+  expect(await rulesSectionOf($)).toBeUndefined() // still the failed read
+  expect(ofCg(m, 'lessons')).toHaveLength(reads)
+  await m.clock.advance(1_000)
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('rules section: the pin is in the store: a reload keeps the old text, a compaction replaces it', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  on('session.compact', () => ({ messages: kept }))
+  const store = new Map<string, unknown>([['rulesShown:id', 'OLD TEXT']]) // written by the load before the reload
+  await lessonRig($, on, [], [rule], { store })
+  expect((await rulesSectionOf($))!.text).toBe('OLD TEXT') // the list has changed since
+  await ($ as any).session.compact({ messages: kept })
+  expect(store.has('rulesShown:id')).toBe(false)
+  expect((await rulesSectionOf($))!.text).toBe(rulesText())
+  expect(store.get('rulesShown:id')).toBe(rulesText())
+})
+
+test('rules section: a chat without rules is pinned as null', async ($, on) => {
+  const store = new Map<string, unknown>()
+  await lessonRig($, on, [], [lesson], { store })
+  expect(await rulesSectionOf($)).toBeUndefined()
+  expect(store.get('rulesShown:id')).toBeNull()
+})
+
+test('rules section: a pin the store refuses to read counts as not pinned', async ($, on) => {
+  await lessonRig($, on, [], [rule], { store: refusing('rulesShown:id') })
+  expect((await rulesSectionOf($))!.text).toBe(rulesText())
 })
 
 test('rules section: the text is fixed for the chat, a new chat and a compaction take the new one', async ($, on) => {

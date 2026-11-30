@@ -414,12 +414,14 @@ const usable = async ($: EngineInterface, list: readonly Lesson[], onFail?: () =
   for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => (onFail?.(), undefined))) === true) ok.add(l.pos)
   return list.filter(l => !foreign(l) || ok.has(l.pos))
 }
-// The first read of the lesson list, one per process; a failed one is dropped so that the next compose reads again.
+// The first read of the lesson list, one per process; a failed one is kept for 60 s (composes in that minute fail at once, no Python on every prompt), then dropped so that a later compose reads again.
 let firstRead: Promise<Lesson[]> | undefined
 const readFirst = ($: EngineInterface, python: string) => {
   if (firstRead) return firstRead
   const p: Promise<Lesson[]> = (firstRead = lessonsOf($, python).catch(err => {
-    if (firstRead === p) firstRead = undefined // not a newer read of a later session.start
+    void $.clock.after(60_000, () => {
+      if (firstRead === p) firstRead = undefined // not a newer read of a later session.start
+    })
     throw err
   }))
   return p
@@ -428,7 +430,7 @@ const readFirst = ($: EngineInterface, python: string) => {
 const within = <T,>($: EngineInterface, p: Promise<T>, ms: number) => new Promise<T>((ok, no) => (void $.clock.after(ms, () => no(new Error('timeout'))), void p.then(ok, no)))
 // The rules for all projects in the owner's order; a store that fails or holds junk gives the default order, the rules stay.
 const orderOf = async ($: EngineInterface, onFail?: () => void) => {
-  const saved = await Promise.resolve().then(() => $.store.get('rulesOrder')).catch(() => (onFail?.(), undefined))
+  const saved = await $.store.get('rulesOrder').catch(() => (onFail?.(), undefined))
   return Array.isArray(saved) && saved.every(n => typeof n === 'number') ? (saved as number[]) : []
 }
 const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => orderedRules(await usable($, list, onFail), await orderOf($, onFail))
@@ -475,7 +477,8 @@ const pruneTurns = async ($: EngineInterface) => {
   const ats = await Promise.all(keys.map(async k => [k, ((await $.store.get(k)) as { at: number | null } | undefined)?.at ?? 0] as const))
   for (const [k] of ats.sort((a, b) => a[1] - b[1]).slice(0, keys.length - KEEP_TURNS)) {
     await $.store.delete(k)
-    const own = `lessonCounts:${k.slice('turn:'.length)}`
+    await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
+    const own =`lessonCounts:${k.slice('turn:'.length)}`
     const mine = (await $.store.get(own)) as Counts | undefined
     if (mine === undefined) continue
     const total = ((await $.store.get('lessonCounts')) as Counts | undefined) ?? {}
@@ -775,9 +778,10 @@ export const register: Register = (on, options) => {
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
-  // shortcut: in process memory only, so after /reload-plugins the text is computed again; the cache is rewritten only if the rules changed in that chat. Upgrade if reloads become common.
+  // Also kept in the store as `rulesShown:<id>`, so /reload-plugins does not rebuild it from the current list.
   const rulesShown = new Map<string, string | null>()
   let isFirstRead = false // the first read of the lesson list came in
+  const takeFirst = (l: Lesson[]) => ((lessonList = l), (isFirstRead = true), l)
   const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
   let readyIn = '' // the chat whose New worker button was ready at the last draw ('' when none)
   const REVIEW_EDITS = 5 // unreviewed code edits from which the main chat is told to offer /ponytail-review
@@ -933,7 +937,7 @@ export const register: Register = (on, options) => {
     firstRead = undefined
     // never awaited: a slow Python must not hold session.start
     void readFirst($, python)
-      .then(l => ((lessonList = l), (isFirstRead = true), void noteRules($, l)))
+      .then(l => void noteRules($, takeFirst(l)))
       .catch(() => {})
 
     return next(e)
@@ -1236,14 +1240,14 @@ export const register: Register = (on, options) => {
           const rules = orderedRules(ok, order)
           const next = reorder(rules, nums)
           if (next) (await $.store.set('rulesOrder', next), (order = next))
-          head = `${next ? T.rulesOrdered : T.rulesOrderBad(rules.length)}\n\n`
+          head = `${next ? T.rulesOrdered : rules.length ? T.rulesOrderBad(rules.length) : T.rulesOrderNone}\n\n`
         }
         return { text: head + formatLessons(lessonList, new Set(lessonList.filter(l => !ok.includes(l)).map(l => l.pos)), orderedRules(ok, order)) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
-      return { text: T.cgLessonsForgotten(n) }
+      return { text: T.cgLessonsForgotten(n) + (n && lesson?.global ? ` ${T.ruleForgottenLater}` : '') }
     } catch (err) {
       return await failedCmd($, 'al-lessons', err)
     }
@@ -1382,6 +1386,7 @@ export const register: Register = (on, options) => {
         const id = await $.session.id()
         shownIn.delete(id)
         for (const k of stoppedIn.keys()) if (k.startsWith(`${id}:`)) stoppedIn.delete(k)
+        await $.store.delete(`rulesShown:${id}`)
         rulesShown.delete(id) // the new text is read at the next compose, the cache is rewritten by the compaction anyway
       }
     } catch {}
@@ -1390,14 +1395,16 @@ export const register: Register = (on, options) => {
 
   // The rules for all projects: a section of the system prompt, so every request of the chat has them, also when no owner message comes for hours.
   // Fixed at the chat's first compose; the first one of the process waits up to 5 s for the first read of the lesson list. Any failure: no section, nothing fixed.
-  // last and on the session side: every shared section must precede it, and the text never varies, so the prompt cache is not spent
+  // last and on the session side: every shared section must precede it; the rules section differs by chat but is fixed within one, so the prompt cache is not spent
   on('prompt.compose', async ($, e, next) => {
     const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }]
     let rules: string | undefined
     try {
       if (isLessonsOn) {
         const id = await $.session.id()
-        if (rulesShown.has(id)) rules = rulesShown.get(id) ?? undefined
+        // the pin: in memory, else from the store (it outlives /reload-plugins); a store that fails reads as not pinned
+        const pinned = rulesShown.get(id) ?? ((await $.store.get(`rulesShown:${id}`).catch(() => undefined)) as string | null | undefined)
+        if (pinned !== undefined) (rulesShown.set(id, pinned), (rules = pinned ?? undefined))
         else {
           // the first read and the notice of the rules a sync brought (their keys) come first, together within 5 s
           await within(
@@ -1405,7 +1412,7 @@ export const register: Register = (on, options) => {
             (async () => {
               if (!isFirstRead) {
                 const l = await readFirst($, python)
-                if (!isFirstRead) ((lessonList = l), (isFirstRead = true), void noteRules($, l))
+                if (!isFirstRead) void noteRules($, takeFirst(l))
               }
               await rulesChain
             })(),
@@ -1413,7 +1420,10 @@ export const register: Register = (on, options) => {
           )
           let isPartial = false // a store read failed: this text is not fixed, the next compose tries again
           rules = rulesSection((await rulesOf($, lessonList, () => (isPartial = true))).map(l => l.fix!))
-          if (!isPartial) rulesShown.set(id, rules ?? null)
+          if (!isPartial) {
+            rulesShown.set(id, rules ?? null)
+            await $.store.set(`rulesShown:${id}`, rules ?? null).catch(() => {}) // not kept: the next load computes it again
+          }
         }
       }
     } catch {} // no section, nothing fixed: the next compose tries again

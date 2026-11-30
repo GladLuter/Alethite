@@ -66,6 +66,11 @@ test('ruleCost and tokensOf: tokens as in /al-health, at least 1', () => {
   expect(ruleCost(['a'.repeat(33)], 'b'.repeat(33))).toEqual({ rule: 10, total: tokensOf(rulesSection(['a'.repeat(33), 'b'.repeat(33)])!.length) })
 })
 
+test('ruleCost: a fix equal to one in force counts once in the total', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40)
+  expect(ruleCost([a, b], ` ${b} `).total).toBe(tokensOf(rulesSection([a, b])!.length))
+})
+
 test('ruleCost: the fix is trimmed before it is measured', () => {
   expect(ruleCost(['a'], '  b  ')).toEqual(ruleCost(['a'], 'b'))
 })

@@ -229,7 +229,9 @@ export const en = {
   cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list. Or /al-lessons order <numbers>.',
   rulesOrdered: 'The order of the rules was saved. It takes effect from the next chat or after /compact.',
   rulesOrderBad: (n: number) => `The order was not changed: give every number from 1 to ${n}, each once.`,
-  cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
+  rulesOrderNone: 'There are no rules for all projects to put in order.',
+  ruleForgottenLater: 'The rule stays in the system prompt of this chat until the next chat or /compact.',
+  cgLessonsForgotten:(n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Lessons: ${count} in this project; shown with a message ${shown} times (~${Math.round(chars / 3.5)} tokens in all), commands stopped ${stopped} times`

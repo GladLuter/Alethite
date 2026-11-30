@@ -230,7 +230,9 @@ export const uk: Partial<Texts> = {
   cgLessonsUsage: 'Так: /al-lessons або /al-lessons forget <pos> з pos зі списку. Або /al-lessons order <номери>.',
   rulesOrdered: 'Новий порядок правил збережено. Діятиме з наступного чату або після /compact.',
   rulesOrderBad: (n: number) => `Порядок не змінено: потрібні всі номери від 1 до ${n}, кожен один раз.`,
-  cgLessonsForgotten: (n: number) => (n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
+  rulesOrderNone: 'Немає правил для всіх проєктів, які можна впорядкувати.',
+  ruleForgottenLater: 'У системному промпті цього чату правило лишається до наступного чату або /compact.',
+  cgLessonsForgotten:(n: number) => (n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Уроки: у цьому проєкті ${count}; показано з повідомленням ${shown} разів (~${Math.round(chars / 3.5)} токенів загалом), команд зупинено ${stopped}`

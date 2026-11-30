@@ -89,7 +89,7 @@ export const tokensOf = (chars: number) => Math.max(1, Math.round(chars / 3.5)) 
 // What a rule costs in every request: alone, and the whole section with it.
 export const ruleCost = (fixes: readonly string[], raw: string) => {
   const fix = raw.trim() // lesson_save passes the model's text as it came
-  return { rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...fixes, fix])!.length) }
+  return { rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...new Map([...fixes, fix].map(f => [ruleLine(f), f])).values()])!.length) } // the same line once, as orderedRules keeps it
 }
 
 // `/al-lessons order 3 1 2` → [3, 1, 2]; a piece that is no number → []; undefined when it is not an order command.
