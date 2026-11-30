@@ -1838,6 +1838,16 @@ test('recall: a lesson the list does not hold yet is read in before it is judged
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1) // the rule is known now and the other lesson is no rule: no more reads
 })
 
+test('recall: a rule the list does not know stays hidden when the re-read fails', async ($, on) => {
+  answering(on, undefined)
+  let isDown = false
+  const hit = { conv: foreign.conv, parent: foreign.conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, snippet: 'held text' }
+  await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // a list without the rule
+  isDown = true
+  expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
+})
+
 test('recall_more: a held rule of the other computer is no neighbour row, an accepted one and a plain row are', async ($, on) => {
   answering(on, undefined)
   const row = (kind: string, pos: number, text: string) => ({ ts: '2026-10-21T10:00:00.000Z', kind, pos, text })
@@ -1864,8 +1874,15 @@ test('recall_more: a lesson row of the rules that the list does not hold is hidd
   const reads = ofCg(m, 'lessons').length
   expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
-  list.length = 0
-  isDown = true // the list stays without the rule
+})
+
+test('recall_more: a rule the list does not know stays hidden when the re-read fails', async ($, on) => {
+  answering(on, undefined)
+  let isDown = false
+  const rows = [{ ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, text: 'held text' }]
+  await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // a list without the rule
+  isDown = true
   expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
 })
 
@@ -1874,7 +1891,8 @@ test('rules section: a failed re-read does not mark the list fresh, the next new
   let isDown = false
   const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : ran('{}')))
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
-  m.store.set('rulesRev', Number.MAX_SAFE_INTEGER)
+  m.store.set('rulesRev', 10_000_000_001) // newer than the list read, older than the failed one: only a stamped failure would hide it
+  await m.clock.advance(1000)
   isDown = true
   await rulesSectionOf($)
   const reads = ofCg(m, 'lessons').length
