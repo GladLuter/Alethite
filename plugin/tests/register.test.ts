@@ -1853,6 +1853,36 @@ test('recall_more: a held rule of the other computer is no neighbour row, an acc
   expect(['plain text', 'own text', 'accepted text'].every(t => r.includes(t))).toBe(true)
 })
 
+test('recall_more: a lesson row of the rules that the list does not hold is hidden, also when the re-read fails', async ($, on) => {
+  answering(on, undefined)
+  const list: object[] = []
+  let isDown = false
+  const rows = [{ ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, text: 'held text' }]
+  const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed(list)) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  list.push(foreign) // the sync brought it after the last read
+  const reads = ofCg(m, 'lessons').length
+  expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
+  expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
+  list.length = 0
+  isDown = true // the list stays without the rule
+  expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
+})
+
+test('rules section: a failed re-read does not mark the list fresh, the next new chat reads again', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  let isDown = false
+  const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : ran('{}')))
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  m.store.set('rulesRev', Number.MAX_SAFE_INTEGER)
+  isDown = true
+  await rulesSectionOf($)
+  const reads = ofCg(m, 'lessons').length
+  ids.now = 'next'
+  await rulesSectionOf($)
+  expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
+})
+
 test('rules section: a rule changed in another window reaches the next new chat, and no change means no read', async ($, on) => {
   const list: object[] = []
   const { m } = await lessonRig($, on, [], list)
@@ -1868,14 +1898,11 @@ test('rules section: a rule changed in another window reaches the next new chat,
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
 })
 
-test('rulesRev is set by a rule saved for all projects, an answer to a rule of the other computer, an order and a forget of a rule', async ($, on) => {
+test('rulesRev is set by a rule saved for all projects and a forget of a rule', async ($, on) => {
   answering(on, T.ruleAskYes)
   const { m } = await lessonRig($, on, [], [ruleA, ruleB])
   const rev = () => m.store.get('rulesRev')
   expect(rev()).toBeUndefined()
-  await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })
-  expect(typeof rev()).toBe('number')
-  m.store.delete('rulesRev')
   await ($ as any).command.run({ command: 'al-lessons', args: `forget ${ruleA.pos}` })
   expect(typeof rev()).toBe('number')
   m.store.delete('rulesRev')
@@ -1958,6 +1985,7 @@ test('rules section: a read of an earlier session.start that fails late does not
   on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a => (a[0] === 'lessons' ? new Promise(r => reads.push(fail => r(fail ? failed('late') : listed([rule])))) : ran('{}')))
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await settle()
   const asked = ofCg(m, 'lessons').length
   reads[0]!(true) // the first one fails, the second is the one in force
   await settle()
@@ -2217,6 +2245,7 @@ test('index problem: an error answer carries it too, and a check that fails keep
   const refused = { value: { exitCode: 1, stdout: JSON.stringify({ error: `ValueError: ${problem}`, index_problem: problem }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   const m = await started($, on, a => (a[0] === 'index' ? refused : ran('{}')), statuses, () => (isBroken ? { deny: 'boom' } : { value: usage }), {}, () => lastTurn())
   expect(statuses.some(t => t?.includes(T.indexProblemStatus))).toBe(false)
+  await settle() // the start's own reads, which answer without a problem, are over before the refusal
   await ($ as any).command.run({ command: 'al-index', args: '' })
   expect(statuses.at(-1)).toBe(`${T.ctx('512k', T.cacheUnknown)} · ${T.indexProblemStatus}`) // the error answer set it
   isBroken = true // a failed refresh puts its error on the status line, and the warning stays beside it
@@ -3122,8 +3151,7 @@ test('the rule question holds the rule as a chat reads it and ends with the ques
 })
 
 test('a rule for all projects without a fix asks nothing: cg.py refuses it', async ($, on) => {
-  const asked: unknown[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: unknown) => (asked.push(e), { result: { answers: {} } }))
+  const asked = answering(on, undefined)
   const m = await started($, on, a => (a[0] === 'lesson-save' ? failed('ValueError: a lesson for all projects needs fix') : ran('{}')))
   for (const fix of [{ fix: '' }, {}]) {
     const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', scope: 'all', ...fix })

@@ -360,8 +360,13 @@ const catchUp = async ($: EngineInterface, python: string, model: string, syncDi
 }
 
 // The lessons of this chat's project (stage 4).
-const lessonsOf = async ($: EngineInterface, python: string) =>
-  ((await runCg($, python, ['lessons', '--cwd', await $.session.root()])).lessons as Lesson[] | undefined) ?? []
+let listReadAt = 0 // when the last successful read began (epoch ms): a failed read must not mark the list fresh
+const lessonsOf = async ($: EngineInterface, python: string) => {
+  const at = await $.clock.now() // before the read: a change during it is read again next time
+  const list = ((await runCg($, python, ['lessons', '--cwd', await $.session.root()])).lessons as Lesson[] | undefined) ?? []
+  listReadAt = Math.max(listReadAt, at)
+  return list
+}
 
 // The same, quietly, for the paths nobody asked on: a failure keeps the list there was, and must not push the first cause of a failed
 // start out of /al-health (the database that failed the index fails this too); /al-lessons tells it when asked.
@@ -397,7 +402,7 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
 }
 // `rulesRev` (store, shared by the windows): when a rule last changed. A new chat reads the list again only when that is newer than this process's last read of it:
 // prompt.compose may run for a subagent too, so no read on every compose.
-let listReadAt = 0
+// shortcut: a forget that arrives by sync sets no rulesRev, so a window keeps the rule up to the 10-minute timer; upgrade if that is too long.
 const rulesChanged = ($: EngineInterface) => $.clock.now().then(now => $.store.set('rulesRev', now)).catch(() => {})
 const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
   try {
@@ -406,7 +411,7 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
     const fix = l.fix ?? l.text
     const cost = ruleCost(await rulesOf($, list), fix) // the asked rule is not accepted yet: not among them
     const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined)
-    if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), await rulesChanged($))
+    if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), answer === T.ruleSyncYes && (await rulesChanged($)))
   } catch {}
 }
 // A rule from the other computer (`from` is its name; null is this computer's own, always in force)
@@ -1139,6 +1144,9 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // a rule the list does not know yet (saved or synced since its last read) may be a held one: hidden unless a re-read shows it is not (closed on doubt)
+  const isNewRule = (k: { conv: string; pos: number }) => k.conv === RULES_CONV && !lessonList.some(l => lessonKey(l) === lessonKey(k))
+
   on('tool.call', { tool: 'mcp__alethite__recall' }, ($, e) =>
     served($, 'recall', async () => {
       const input = e as unknown as { query: string; also?: unknown; scope?: string; limit?: number }
@@ -1152,9 +1160,9 @@ export const register: Register = (on, options) => {
       }
       // a rule of the other computer that is declined or unanswered must not reach the model through a search either
       // a rule the list does not know yet (saved or synced since its last read) is read in first: it may be such a rule; the list holds no other project's lessons, so only rules count
-      if ((r.hits as Hit[]).some(h => h.kind === 'lesson' && h.conv === RULES_CONV && !lessonList.some(l => lessonKey(l) === lessonKey(h)))) lessonList = await reloadLessons($, python, lessonList)
+      if ((r.hits as Hit[]).some(h => h.kind === 'lesson' && isNewRule(h))) lessonList = await reloadLessons($, python, lessonList)
       const held = await heldKeys($, lessonList)
-      const hits = formatHits((r.hits as Hit[]).filter(h => h.kind !== 'lesson' || !held.has(lessonKey(h))), input.query, input.scope ?? 'project')
+      const hits = formatHits((r.hits as Hit[]).filter(h => h.kind !== 'lesson' || !(held.has(lessonKey(h)) || isNewRule(h))), input.query, input.scope ?? 'project')
       if (r.vector === 'ok') return hits
       // only the words were searched: the model reads why every time; the owner gets a toast once per load, and /al-health keeps
       // that cause without it pushing out every later error
@@ -1172,8 +1180,10 @@ export const register: Register = (on, options) => {
     served($, 'recall_more', async () => {
       const input = e as unknown as { conv: unknown; pos: unknown; scope?: string }
       const rows = (await runCg($, python, expandArgs(input, await $.session.root(), compression))).rows as Row[]
+      const key = (row: Row) => ({ conv: String(input.conv), pos: row.pos })
+      if (rows.some(row => row.kind === 'lesson' && isNewRule(key(row)))) lessonList = await reloadLessons($, python, lessonList)
       const held = await heldKeys($, lessonList) // a held rule is no neighbour row either
-      return formatRows(rows.filter(row => row.kind !== 'lesson' || !held.has(lessonKey({ conv: String(input.conv), pos: row.pos }))))
+      return formatRows(rows.filter(row => row.kind !== 'lesson' || !(held.has(lessonKey(key(row))) || isNewRule(key(row)))))
     }),
   )
 
@@ -1254,7 +1264,7 @@ export const register: Register = (on, options) => {
         if (nums) {
           const rules = orderedRules(ok, order)
           const next = reorder(rules, nums)
-          if (next) (await $.store.set('rulesOrder', next), await rulesChanged($), (order = next))
+          if (next) (await $.store.set('rulesOrder', next), (order = next))
           head = `${next ? T.rulesOrdered : rules.length ? T.rulesOrderBad(rules.length) : T.rulesOrderNone}\n\n`
         }
         return { text: head + formatLessons(lessonList, await heldKeys($, lessonList, ok), orderedRules(ok, order)) }
@@ -1263,7 +1273,7 @@ export const register: Register = (on, options) => {
       const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
-      if (n && lesson?.global) await rulesChanged($)
+      if (n && wasInForce) await rulesChanged($)
       return { text: T.cgLessonsForgotten(n) + (n && wasInForce ? ` ${T.ruleForgottenLater}` : '') }
     } catch (err) {
       return await failedCmd($, 'al-lessons', err)
@@ -1438,11 +1448,7 @@ export const register: Register = (on, options) => {
               if (!isFirstRead) void noteRules($, takeFirst(l))
             }
             const rev = await $.store.get('rulesRev').catch(() => undefined)
-            if (typeof rev === 'number' && rev > Math.max(listReadAt, loadedAt)) {
-              const at = await $.clock.now() // before the read: a change during it is read again next time
-              lessonList = await reloadLessons($, python, lessonList)
-              listReadAt = at
-            }
+            if (typeof rev === 'number' && rev > listReadAt) lessonList = await reloadLessons($, python, lessonList)
             await rulesChain
           })(),
           5_000,
