@@ -1917,6 +1917,16 @@ test('rulesRev is set by the answer to a rule of the other computer', async ($, 
   expect(typeof m.store.get('rulesRev')).toBe('number')
 })
 
+test('rulesRev is not set by a No to a rule of the other computer, an order or a forget of a held rule', async ($, on) => {
+  answering(on, T.ruleAskNo)
+  const { m } = await lessonRig($, on, [], [ruleA, ruleB, foreign], { store: seen() })
+  await settle()
+  expect(m.store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
+  await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })
+  await ($ as any).command.run({ command: 'al-lessons', args: `forget ${foreign.pos}` })
+  expect(m.store.get('rulesRev')).toBeUndefined()
+})
+
 // ---- the owner's order of the rules ----
 const ruleA = { ...rule, id: 21, pos: 11, ts: '2026-10-21T10:00:00.000Z', fix: 'Rule A' }
 const ruleB = { ...rule, id: 22, pos: 12, ts: '2026-10-22T10:00:00.000Z', fix: 'Rule B' }
