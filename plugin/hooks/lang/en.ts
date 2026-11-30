@@ -192,25 +192,25 @@ export const en = {
   lessonScope: "Optional: 'all' is an owner's standing rule on how to work, true in any project (examples: chat language, delegating to subagents, commit rules), never a fact about this project's code; then fix is the rule itself in one sentence, shown in every chat.",
   lessonSaved: (text: string, g?: { isOn: boolean; stale: boolean }) =>
     g
-      ? `Lesson for all projects saved${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}${g.stale ? '; the list of rules could not be re-read, /al-lessons re-reads it' : ''}:\n${text}`
+      ? `Lesson for all projects saved${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}${g.stale ? '; the list of rules could not be re-read, /al-lessons re-reads it' : ''}:\n${text}`
       : `Lesson saved:\n${text}`,
   lessonKnown: 'This lesson is saved already.',
   lessonSaveFailed: (msg: string) => `The lesson was not saved: ${msg}`,
-  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every reminder (at the start of a chat, after /compact and once every 20k tokens). Save it for all projects, so that it comes in every chat on all your computers?`,
+  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). It takes effect from the next chat or after /compact. Save it for all projects on all your computers?`,
   ruleAskYes: 'Yes, save it',
   ruleAskNo: 'No',
-  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every reminder (at the start of a chat, after /compact and once every 20k tokens). Apply it in every chat on this computer?`,
+  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). Apply it in the chats of this computer (from the next chat or after /compact)?`,
   ruleSyncYes: 'Yes, apply it',
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
-      ? `lesson saved for all projects${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
+      ? `lesson saved for all projects${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
   lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it here and on the other computer]',
   rulesIntro: "Alethite: rules saved for all projects (/al-lessons lists them). Follow them unless the owner's messages or permissions say otherwise.",
-  rulesListHead: 'Rules for all projects, in the order of the reminder (change: /al-lessons order <numbers>):',
-  rulesListTotal: (n: number) => `Total ≈ ${n} tokens in every reminder.`,
+  rulesListHead: 'Rules for all projects, in the order of the system prompt (change: /al-lessons order <numbers>):',
+  rulesListTotal: (n: number) => `Total ≈ ${n} tokens in every request.`,
   lessonsListHead: 'Other lessons:',
   lessonsIntro: 'Alethite: lessons of this project that may concern this message. Check them before acting; ignore what is unrelated.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
@@ -227,7 +227,7 @@ export const en = {
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
   cgForgetNone: 'No such record.',
   cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list. Or /al-lessons order <numbers>.',
-  rulesOrdered: 'The order of the rules was saved.',
+  rulesOrdered: 'The order of the rules was saved. It takes effect from the next chat or after /compact.',
   rulesOrderBad: (n: number) => `The order was not changed: give every number from 1 to ${n}, each once.`,
   cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
@@ -235,10 +235,10 @@ export const en = {
       ? `Lessons: ${count} in this project; shown with a message ${shown} times (~${Math.round(chars / 3.5)} tokens in all), commands stopped ${stopped} times`
       : `Lessons: ${count} in this project; brought back: off (setting "Lessons")`,
 
-  healthRules: (global: number, rules: number, chars: number, on: boolean) =>
+  healthRules: (global: number, tokens: number, on: boolean) =>
     on
-      ? `Lessons for all projects: ${global}; reminders sent ${rules} (~${Math.round(chars / 3.5)} tokens in all)`
-      : `Lessons for all projects: ${global}; reminders: off (setting "Lessons")`,
+      ? `Lessons for all projects: ${global}; in the system prompt of every chat ≈ ${tokens} tokens`
+      : `Lessons for all projects: ${global}; off (setting "Lessons")`,
 
   // the background job (stage 4)
   cgJobDescription: 'The background job of this computer (Windows): on [minutes], off, or its state',

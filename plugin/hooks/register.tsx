@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, rulesSection, START, tokensOf } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -413,6 +413,11 @@ const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
   for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => undefined)) === true) ok.add(l.pos)
   return list.filter(l => !foreign(l) || ok.has(l.pos))
 }
+// The first read of the lesson list, one per process; a failed one is dropped so that the next compose reads again.
+let firstRead: Promise<Lesson[]> | undefined
+const readFirst = ($: EngineInterface, python: string) => (firstRead ??= lessonsOf($, python).catch(err => ((firstRead = undefined), Promise.reject(err))))
+// `p`, or a rejection after `ms` (the promise itself goes on)
+const within = <T,>($: EngineInterface, p: Promise<T>, ms: number) => new Promise<T>((ok, no) => (void $.clock.after(ms, () => no(new Error('timeout'))), void p.then(ok, no)))
 // The rules for all projects in the owner's order; a store that fails or holds junk gives the default order, the rules stay.
 const rulesOf = async ($: EngineInterface, list: readonly Lesson[]) => {
   const saved = await Promise.resolve().then(() => $.store.get('rulesOrder')).catch(() => undefined)
@@ -440,7 +445,7 @@ const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[])
 // How often the lessons came back, on this computer, for /al-health: what they cost and whether they stop anything.
 // One key per chat (`lessonCounts:<id>`): two chats counting at once never overwrite each other. `lessonCounts` is the total of the chats pruneTurns folded in.
 type Counts = Record<string, number>
-const countLessons = async ($: EngineInterface, key: 'shown' | 'chars' | 'stopped' | 'rules' | 'rulesChars', n: number) => {
+const countLessons = async ($: EngineInterface, key: 'shown' | 'chars' | 'stopped', n: number) => {
   const at = `lessonCounts:${await $.session.id()}`
   const all = ((await $.store.get(at)) as Counts | undefined) ?? {}
   await $.store.set(at, { ...all, [key]: (all[key] ?? 0) + n })
@@ -760,7 +765,10 @@ export const register: Register = (on, options) => {
   let lessonList: Lesson[] = []
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
-  const rulesAt = new Map<string, number | null>() // the context size at the last reminder of the rules for all projects, by chat (null: it was unknown)
+  // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
+  // shortcut: in process memory only, so after /reload-plugins the text is computed again; the cache is rewritten only if the rules changed in that chat. Upgrade if reloads become common.
+  const rulesShown = new Map<string, string | null>()
+  let isFirstRead = false // the first read of the lesson list came in
   const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
   let readyIn = '' // the chat whose New worker button was ready at the last draw ('' when none)
   const REVIEW_EDITS = 5 // unreviewed code edits from which the main chat is told to offer /ponytail-review
@@ -913,7 +921,11 @@ export const register: Register = (on, options) => {
         }),
     ]
     for (const work of registrations) await guarded($, 'register', work)
-    void reloadLessons($, python, lessonList).then(l => void (lessonList = l)) // never awaited: a slow Python must not hold session.start
+    firstRead = undefined
+    // never awaited: a slow Python must not hold session.start
+    void readFirst($, python)
+      .then(l => ((lessonList = l), (isFirstRead = true), void noteRules($, l)))
+      .catch(() => {})
 
     return next(e)
   })
@@ -1000,7 +1012,8 @@ export const register: Register = (on, options) => {
       const embedCmd = `& "${python}" "${$.plugin.root}/scripts/cg.py" --lang ${language()} embed --model ${embedModel} --max-seconds 100000`
       const counts = await sumCounts($)
       const lessons = { count: lessonList.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
-      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0 }
+      const section = rulesSection((await rulesOf($, lessonList)).map(l => l.fix!)) // what this computer's chats get
+      const rules = { global: lessonList.filter(l => l.global).length, tokens: section === undefined ? 0 : tokensOf(section.length) }
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
       return {
         text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
@@ -1251,7 +1264,8 @@ export const register: Register = (on, options) => {
         throw err
       }
     }
-    if (isOwners && !e.isMeta && e.command === undefined) {
+    // a prompt the mod submits itself carries no hidden context: it never reached the model (0 of 71 by the logs); the hint and the lessons wait for the owner's next message
+    if (isOwners && !e.isMeta && e.command === undefined && kind !== 'plugin') {
       try {
         const id = await $.session.id()
         const edits = reviewDue.get(id)
@@ -1273,34 +1287,16 @@ export const register: Register = (on, options) => {
         }
       } catch {}
     }
-    if (!isLessonsOn || e.command !== undefined || e.isMeta || !isOwners) return pass()
-    // the rules for all projects come first and need no Python and no minimum length; a failure in one part must not stop the other
-    try {
-      const id = await $.session.id()
-      const size = ((await $.store.get(`turn:${id}`)) as { tokens: number | null } | undefined)?.tokens ?? null
-      const { due, mark } = rulesDue(rulesAt.get(id), size, RULES_EVERY)
-      const rules = due ? rulesContext((await rulesOf($, lessonList)).map(l => l.fix!)) : undefined
-      if (!due || rules !== undefined) rulesAt.set(id, mark) // due with nothing to say yet (the list not read): ask again on the next message
-      if (rules !== undefined) {
-        blocks.push(rules)
-        await countLessons($, 'rules', 1) // after the mark: a failing counter must not make the rules come again
-        await countLessons($, 'rulesChars', rules.length)
-      }
-    } catch (err) {
-      if (!isLessonsNoted) await noteError($, 'lessons', err)
-      isLessonsNoted = true
-    }
+    if (!isLessonsOn || e.command !== undefined || e.isMeta || !isOwners || kind === 'plugin') return pass()
     const own = lessonList.filter(l => !l.global)
-    // only our own messages get here as 'plugin' (New worker's first one, or a background run's wake-up): the handoff first, then the owner's draft (or the finish text), which is what the lessons are searched by
-    const words = kind === 'plugin' ? e.text.split('[/al-handoff]').pop()! : e.text
-    if (own.length && words.trim().length >= 12) {
+    if (own.length && e.text.trim().length >= 12) {
       try {
         const [root, id] = await Promise.all([$.session.root(), $.session.id()])
         const shown = setOf(shownIn, id)
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
         const found = own.every(l => shown.has(l.id))
           ? []
-          : ((await runCg($, python, lessonsMatchArgs(words, root, embedModel, lessonsMinScore, 2 + shown.size), 8_000)).lessons as Found[])
+          : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size), 8_000)).lessons as Found[])
         const fresh = found.filter(l => !shown.has(l.id)).slice(0, 2) // cg.py matches the project's lessons only, never a rule for all projects
         if (fresh.length) {
           const block = lessonContext(fresh)
@@ -1375,18 +1371,34 @@ export const register: Register = (on, options) => {
         const id = await $.session.id()
         shownIn.delete(id)
         for (const k of stoppedIn.keys()) if (k.startsWith(`${id}:`)) stoppedIn.delete(k)
-        rulesAt.delete(id)
-        // turn:<id> is written by a finished turn only: an interrupted first turn would leave the size from before the compaction there; the
-        // rules then come once, with the mark unknown, and the first size measured afterwards is the mark
-        const rec = (await $.store.get(`turn:${id}`)) as { at: number | null } | undefined
-        if (rec !== undefined) await $.store.set(`turn:${id}`, { at: rec.at, tokens: null })
+        rulesShown.delete(id) // the new text is read at the next compose, the cache is rewritten by the compaction anyway
       }
     } catch {}
     return r
   })
 
+  // The rules for all projects: a section of the system prompt, so every request of the chat has them, also when no owner message comes for hours.
+  // Fixed at the chat's first compose; the first one of the process waits up to 5 s for the first read of the lesson list. Any failure: no section, nothing fixed.
   // last and on the session side: every shared section must precede it, and the text never varies, so the prompt cache is not spent
-  on('prompt.compose', async (_, e, next) => ({ sections: [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' }] }))
+  on('prompt.compose', async ($, e, next) => {
+    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }]
+    let rules: string | undefined
+    try {
+      if (isLessonsOn) {
+        const id = await $.session.id()
+        if (rulesShown.has(id)) rules = rulesShown.get(id) ?? undefined
+        else {
+          if (!isFirstRead) {
+            const l = await within($, readFirst($, python), 5_000)
+            if (!isFirstRead) ((lessonList = l), (isFirstRead = true), void noteRules($, l))
+          }
+          rules = rulesSection((await rulesOf($, lessonList)).map(l => l.fix!))
+          rulesShown.set(id, rules ?? null)
+        }
+      }
+    } catch {} // no section, nothing fixed: the next compose tries again
+    return { sections: rules === undefined ? sections : [...sections, { id: 'alethite:rules', text: rules, scope: 'session' as const }] }
+  })
 
   // The worker's or a subagent's write into the auto-memory folder; the owner's Write/Edit result always comes back as it was.
   on('tool.call', { tool: ['Write', 'Edit'] }, async ($, e, next) => {

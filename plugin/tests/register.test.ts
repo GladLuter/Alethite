@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
-import { END, START, ruleCost, ruleLine } from '../hooks/lessons'
+import { END, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
 import { bgRow } from '../hooks/bg'
 import type { BgRun } from '../types'
 import { price } from '../hooks/guard'
@@ -1286,6 +1286,7 @@ const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score:
   const contexts = options.context ?? []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a =>
     a[0] === 'lessons' ? listed(list) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
@@ -1410,63 +1411,35 @@ test('/al-health: how many lessons, how often they came back and what that cost'
 
 // ---- lessons for all projects ----
 const rule = { id: 8, conv: 'g', pos: 1792000000001, ts: '2026-10-21T10:00:00.000Z', text: 'Action: a\nSymptom: b\nCause: c\nFix: Answer in Ukrainian', trigger: null, from: null, fix: 'Answer in Ukrainian', global: true }
-const rulesText = () => ['[al-lessons]', T.rulesIntro, '- Answer in Ukrainian', '[/al-lessons]'].join('\n')
-const withSize = (m: { store: Map<string, unknown> }, tokens: number) => m.store.set('turn:id', { at: 1, tokens })
+const rulesText = () => [T.rulesIntro, '- Answer in Ukrainian'].join('\n')
+// the rules section the engine would get for this chat now (undefined: none)
+const rulesSectionOf = async ($: any) => ((await $.prompt.compose(facts)).sections as { id: string; text: string; scope: string }[]).find(s => s.id === 'alethite:rules')
 
-test('global lessons: the first owner message carries the rules, the next one at the same size does not', async ($, on) => {
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  withSize(m, 50_000)
-  await typed($, 'да')
-  await typed($, 'да')
-  expect(contexts).toEqual([[rulesText()], []])
+test('global lessons: prompt.compose ends with the rules, a session section after the two of the mod', async ($, on) => {
+  await lessonRig($, on, [], [rule])
+  const { sections } = await ($ as any).prompt.compose(facts)
+  expect(sections.map((s: { id: string }) => s.id)).toEqual(['alethite:lean-agents', 'alethite:memory-rule', 'alethite:rules'])
+  expect(sections.at(-1)).toEqual({ id: 'alethite:rules', text: rulesText(), scope: 'session' })
 })
 
-test('global lessons: due again after 20k tokens, after a compaction and after a smaller size', async ($, on) => {
-  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
-  on('session.compact', () => ({ messages: kept }))
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  const got = async (tokens: number) => (withSize(m, tokens), await typed($, 'да'), contexts.at(-1)!.length)
-  expect(await got(50_000)).toBe(1)
-  expect(await got(69_999)).toBe(0)
-  expect(await got(70_000)).toBe(1) // 20k since the last reminder
-  expect(await got(80_000)).toBe(0)
-  expect(await got(30_000)).toBe(1) // smaller: the chat was cut
-  expect(await got(30_000)).toBe(0)
-  await ($ as any).session.compact({ messages: kept })
-  expect(await got(31_000)).toBe(1) // a compaction
+test('global lessons: no rules, no section', async ($, on) => {
+  await lessonRig($, on, [], [lesson])
+  expect(await rulesSectionOf($)).toBeUndefined()
 })
 
-test('global lessons: after a compaction the rules come once, also when the first turn after it is interrupted', async ($, on) => {
-  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
-  on('session.compact', () => ({ messages: kept }))
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  const got = async () => (await typed($, 'да'), contexts.at(-1)!.length)
-  withSize(m, 180_000)
-  expect(await got()).toBe(1)
-  await ($ as any).session.compact({ messages: kept })
-  expect(m.store.get('turn:id')).toEqual({ at: 1, tokens: null }) // the size from before is gone, the time stays
-  expect(await got()).toBe(1)
-  expect(await got()).toBe(0) // no turn finished between: the size is still unknown
-  withSize(m, 40_000) // a turn finished: this is the mark, not a shrink
-  expect(await got()).toBe(0)
-  expect(await got()).toBe(0)
-  withSize(m, 60_000)
-  expect(await got()).toBe(1) // 20k since
+test('global lessons: off switch, no section', { options: { lessons: false } }, async ($, on) => {
+  await lessonRig($, on, [], [rule])
+  expect(await rulesSectionOf($)).toBeUndefined()
 })
 
-test('global lessons: a new session id gets the rules', async ($, on) => {
+test("global lessons: the owner's message carries no rules, the lessons of the project as before", async ($, on) => {
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  withSize(m, 50_000)
+  await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, rule], { context: contexts })
   await typed($, 'да')
-  await typed($, 'да')
-  ids.now = 'other' // /clear changes the id without session.start
-  m.store.set('turn:other', { at: 1, tokens: 50_000 })
-  await typed($, 'да')
-  expect(contexts.map(c => c.length)).toEqual([1, 0, 1])
+  await typed($, 'опять 429 на сборке, что делать?')
+  expect(contexts.map(c => c.length)).toEqual([0, 1])
+  expect(contexts[1]![0]).toContain('HTTP 429')
+  expect(contexts.flat().join('\n')).not.toContain(T.rulesIntro)
 })
 
 test('global lessons: only globals means no Python on a message', async ($, on) => {
@@ -1475,19 +1448,14 @@ test('global lessons: only globals means no Python on a message', async ($, on) 
   expect(ofCg(m, 'lessons-match')).toEqual([])
 })
 
-test('global lessons: a short message gets the rules but no lesson search', async ($, on) => {
+test('global lessons: a store that fails does not stop the project lesson search or the message', async ($, on) => {
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, rule], { context: contexts })
-  await typed($, 'да')
-  expect(contexts).toEqual([[rulesText()]])
-  expect(ofCg(m, 'lessons-match')).toEqual([])
-})
-
-test('global lessons: off switch stops the rules', { options: { lessons: false } }, async ($, on) => {
-  const contexts: string[][] = []
-  await lessonRig($, on, [], [rule], { context: contexts })
-  await typed($, 'да')
-  expect(contexts).toEqual([[]])
+  const { m } = await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, rule], { context: contexts, store: refusing('turn:id') })
+  await typed($, 'опять 429 на сборке, что делать?')
+  expect(contexts).toHaveLength(1) // the message went on
+  expect(contexts[0]).toHaveLength(1)
+  expect(contexts[0]![0]).toContain('HTTP 429')
+  expect(ofCg(m, 'lessons-match')).toHaveLength(1)
 })
 
 // a store that refuses to read one key; the rest works
@@ -1499,37 +1467,68 @@ const refusing = (key: string) =>
     }
   })()
 
-test('global lessons: a failure in the rules part does not stop the project lesson search or the message', async ($, on) => {
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, rule], { context: contexts, store: refusing('turn:id') })
-  await typed($, 'опять 429 на сборке, что делать?')
-  expect(contexts).toHaveLength(1) // the message went on
-  expect(contexts[0]).toHaveLength(1) // only the project lesson, no rules
-  expect(contexts[0]![0]).toContain('HTTP 429')
-  expect(ofCg(m, 'lessons-match')).toHaveLength(1)
-})
-
-test('global lessons: the rules are marked as sent before the counters, so a failing counter does not resend them', async ($, on) => {
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts, store: refusing('lessonCounts:id') })
-  withSize(m, 50_000)
-  await typed($, 'да')
-  await typed($, 'да')
-  expect(contexts).toEqual([[rulesText()], []])
-})
-
-test('global lessons: due with an empty block (list not read yet) leaves the mark unset, the next message asks again', async ($, on) => {
+test('global lessons: a list read with no rules is fixed for the chat as empty too; a new chat has the rule', async ($, on) => {
   answering(on, T.ruleSyncYes)
-  const contexts: string[][] = []
   const list: object[] = []
-  await lessonRig($, on, [], list, { context: contexts })
-  await typed($, 'да')
+  await lessonRig($, on, [], list)
+  expect(await rulesSectionOf($)).toBeUndefined()
   list.push(rule)
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
   await settle()
-  await typed($, 'да')
-  await typed($, 'да')
-  expect(contexts).toEqual([[], [rulesText()], []])
+  expect(await rulesSectionOf($)).toBeUndefined()
+  ids.now = 'other'
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('rules section: the first compose of the process waits for the first read of the list, 5 s at most; then it tries again', async ($, on) => {
+  const releases: (() => void)[] = [] // the start's read and the catch-up's both wait
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  on('prompt.compose', () => ({ sections: [] }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? new Promise(r => releases.push(() => r(listed([rule])))) : ran('{}')))
+  let got: unknown = 'pending'
+  const first = rulesSectionOf($).then(s => (got = s))
+  await settle()
+  expect(got).toBe('pending') // waits
+  await m.clock.advance(5_000)
+  await first
+  expect(got).toBeUndefined() // too slow: no section, nothing fixed
+  releases.forEach(f => f())
+  await settle()
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('rules section: a first read that fails gives no section and is tried again by the next compose', async ($, on) => {
+  let broken = true
+  on('prompt.compose', () => ({ sections: [] }))
+  await started($, on, a => (a[0] === 'lessons' ? (broken ? failed('db locked') : listed([rule])) : ran('{}')))
+  expect(await rulesSectionOf($)).toBeUndefined()
+  broken = false
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('rules section: the text is fixed for the chat, a new chat and a compaction take the new one', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  let result: SessionCompactResult = { messages: kept }
+  on('session.compact', () => result)
+  const list: object[] = [rule]
+  await lessonRig($, on, [], list)
+  expect((await rulesSectionOf($))!.text).toBe(rulesText())
+  list.push({ ...rule, id: 9, pos: 5, ts: '2026-10-22T10:00:00.000Z', fix: 'New rule' })
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  const both = [rulesText(), '- New rule'].join('\n')
+  expect((await rulesSectionOf($))!.text).toBe(rulesText()) // same chat: as it was
+  ids.now = 'other'
+  expect((await rulesSectionOf($))!.text).toBe(both)
+  ids.now = 'id'
+  expect((await rulesSectionOf($))!.text).toBe(rulesText())
+  await ($ as any).session.compact({ messages: kept, trigger: 'precompute' })
+  await ($ as any).session.compact({ messages: kept, agentId: 'sub' })
+  result = { skip: 'no' }
+  await ($ as any).session.compact({ messages: kept })
+  expect((await rulesSectionOf($))!.text).toBe(rulesText()) // none of them is the chat's own finished compaction
+  result = { messages: kept }
+  await ($ as any).session.compact({ messages: kept })
+  expect((await rulesSectionOf($))!.text).toBe(both)
 })
 
 test('gate: marks inside the lesson text do not end the denial early', async ($, on) => {
@@ -1555,16 +1554,14 @@ test('lesson_save scope all: the answer, the toast and the args', async ($, on) 
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { isOn: true, stale: false }))])
 })
 
-test('global lessons: the save toast and /al-health carry no count of rules that do not fit', async ($, on) => {
+test('global lessons: the save toast and /al-health say what the rules cost in the system prompt', async ($, on) => {
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => ({ result: { answers: { [e.questions[0].question]: T.ruleAskYes } } })) // $.ui.ask is a tool.call of AskUserQuestion
-  const long = (id: number, c: string) => ({ ...rule, id, pos: id, fix: c.repeat(300) })
-  const { m } = await lessonRig($, on, [], [long(8, 'a'), long(9, 'b'), long(10, 'c'), long(11, 'd')]) // 4 x 302: all fit
-  await typed($, 'да')
+  const rules = [8, 9, 10].map(id => ({ ...rule, id, pos: id, fix: `rule ${id}` }))
+  const { m } = await lessonRig($, on, [], rules)
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { isOn: true, stale: false }))])
-  const counts = m.store.get('lessonCounts:id') as Record<string, number>
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(4, 1, counts.rulesChars!, true))
+  expect(text).toContain(T.healthRules(3, tokensOf(rulesSection(['rule 8', 'rule 9', 'rule 10'])!.length), true))
 })
 
 test('lesson_save scope all: a failed re-read of the list keeps the old list and the answer and the toast say so', async ($, on) => {
@@ -1617,8 +1614,7 @@ test('global lessons: a rule that the sync brought from the other computer is as
   await m.clock.advance(600_000)
   await settle()
   expect(asked).toHaveLength(1)
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([rulesText()])
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
 test('global lessons: No keeps the synced rule out of every chat and it is not asked about again', async ($, on) => {
@@ -1631,8 +1627,7 @@ test('global lessons: No keeps the synced rule out of every chat and it is not a
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
   await settle()
   expect(asked).toHaveLength(1)
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([])
+  expect(await rulesSectionOf($)).toBeUndefined()
 })
 
 test('global lessons: a closed dialog leaves no key, the rule stays out meanwhile and is asked again at the next start', async ($, on) => {
@@ -1645,8 +1640,7 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
   await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the same chat: not again
   await settle()
   expect(asked).toHaveLength(1)
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([])
+  expect(await rulesSectionOf($)).toBeUndefined()
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
   await settle()
   expect(asked).toHaveLength(2)
@@ -1659,8 +1653,7 @@ test('global lessons: the first run after the update asks nothing and the rules 
   await settle()
   expect(asked).toEqual([])
   expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([rulesText()])
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
 test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
@@ -1681,8 +1674,7 @@ test("global lessons: this computer's own rule is in force at once, with no key 
   await settle()
   expect(asked).toHaveLength(1) // the save's own
   expect([...m.store.keys()].filter(k => k.startsWith('rulesSeen:') && k !== 'rulesSeen:init')).toEqual([])
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([rulesText()])
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
 test('global lessons: an answer already in the store is not asked for again', async ($, on) => {
@@ -1720,8 +1712,7 @@ test('global lessons: a rejected rule is dropped from the rules block and the st
   const { m } = await lessonRig($, on, [], [{ ...foreign, trigger: 'gh api /repos' }], { context: contexts, store: seen() })
   await settle()
   expect(m.store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
-  await typed($, 'да')
-  expect(contexts.at(-1)).toEqual([])
+  expect(await rulesSectionOf($)).toBeUndefined()
   expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ result: 'ran' }) // its trigger stops nothing
 })
 
@@ -1747,9 +1738,9 @@ test('global lessons: a store that throws on the answer keeps the own rules in t
   const store = refusing(`rulesSeen:${foreign.pos}`)
   store.set('rulesSeen:init', true)
   const { contexts } = await lessonRig($, on, [], [foreign, { ...rule, pos: 3, from: null }], { store })
-  await typed($, 'да')
-  expect(contexts.at(-1)).toHaveLength(1)
-  expect(contexts.at(-1)![0]).toContain('Answer in Ukrainian')
+  const section = (await rulesSectionOf($))!.text
+  expect(section.split('\n')).toHaveLength(2) // the intro and the own rule
+  expect(section).toContain('Answer in Ukrainian')
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
   expect(r.result).toBe(T.lessonSaved('Action: x\nSymptom: y\nCause: z', { isOn: true, stale: false }))
 })
@@ -1771,33 +1762,28 @@ test('recall: a lesson of the other computer that is held here does not reach th
 // ---- the owner's order of the rules ----
 const ruleA = { ...rule, id: 21, pos: 11, ts: '2026-10-21T10:00:00.000Z', fix: 'Rule A' }
 const ruleB = { ...rule, id: 22, pos: 12, ts: '2026-10-22T10:00:00.000Z', fix: 'Rule B' }
-const remindOf = (c: string[]) => (c[0] ?? '').split('\n').filter(l => l.startsWith('- '))
+const ruleLines = async ($: any) => ((await rulesSectionOf($))?.text ?? '').split('\n').filter((l: string) => l.startsWith('- '))
 
-test('rules order: the reminder carries every rule, even 5 x 300 chars, oldest first without an order', async ($, on) => {
+test('rules order: the section carries every rule, even 5 x 300 chars, oldest first without an order', async ($, on) => {
   const long = [1, 2, 3, 4, 5].map(i => ({ ...rule, id: 30 + i, pos: 20 + i, ts: `2026-10-2${i}T10:00:00.000Z`, fix: `${i}`.repeat(300) }))
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], long, { context: contexts })
-  withSize(m, 50_000)
-  await typed($, 'да')
-  expect(remindOf(contexts.at(-1)!)).toEqual(long.map(l => `- ${l.fix}`))
+  await lessonRig($, on, [], long)
+  expect(await ruleLines($)).toEqual(long.map(l => `- ${l.fix}`))
 })
 
-test('rules order: /al-lessons order 2 1 stores the pos, shows the list, the next reminder follows it, a new rule goes last', async ($, on) => {
+test('rules order: /al-lessons order 2 1 stores the pos and shows the list; the section follows it, and a changed order or a new rule waits for the next chat', async ($, on) => {
   const list: object[] = [ruleA, ruleB]
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], list, { context: contexts })
+  const { m } = await lessonRig($, on, [], list)
   const text = (await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })).text as string
   expect(m.store.get('rulesOrder')).toEqual([12, 11])
   expect(text.startsWith(`${T.rulesOrdered}\n\n`)).toBe(true)
   expect(text.indexOf('Rule B')).toBeLessThan(text.indexOf('Rule A'))
-  withSize(m, 50_000)
-  await typed($, 'да')
-  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule B', '- Rule A'])
+  expect(await rulesSectionOf($)).toEqual({ id: 'alethite:rules', text: rulesSection(['Rule B', 'Rule A']), scope: 'session' })
   list.push({ ...rule, id: 23, pos: 13, ts: '2026-10-23T10:00:00.000Z', fix: 'Rule C' })
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
-  withSize(m, 10_000)
-  await typed($, 'да')
-  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule B', '- Rule A', '- Rule C'])
+  await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1 3' })
+  expect(await ruleLines($)).toEqual(['- Rule B', '- Rule A']) // this chat keeps its text
+  ids.now = 'other'
+  expect(await ruleLines($)).toEqual(['- Rule A', '- Rule B', '- Rule C']) // 2 1 3 turned B, A, C into A, B, C
 })
 
 test('rules order: garbage leaves rulesOrder alone and answers with the refusal and the list', async ($, on) => {
@@ -1810,32 +1796,33 @@ test('rules order: garbage leaves rulesOrder alone and answers with the refusal 
   expect(m.store.has('rulesOrder')).toBe(false)
 })
 
-const remindWith = async ($: any, on: any, store: Map<string, unknown>) => {
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [ruleB, ruleA], { context: contexts, store })
-  withSize(m, 50_000)
-  await typed($, 'да')
-  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule A', '- Rule B'])
+const sectionWith = async ($: any, on: any, store: Map<string, unknown>) => {
+  await lessonRig($, on, [], [ruleB, ruleA], { store })
+  expect(await ruleLines($)).toEqual(['- Rule A', '- Rule B'])
 }
 
-test('rules order: a store that throws on rulesOrder still gives every rule oldest first', async ($, on) => remindWith($, on, refusing('rulesOrder')))
-test('rules order: a rulesOrder that is junk gives every rule oldest first', async ($, on) => remindWith($, on, new Map<string, unknown>([['rulesOrder', 'x']])))
+test('rules order: a store that throws on rulesOrder still gives every rule oldest first', async ($, on) => sectionWith($, on, refusing('rulesOrder')))
+test('rules order: a rulesOrder that is junk gives every rule oldest first', async ($, on) => sectionWith($, on, new Map<string, unknown>([['rulesOrder', 'x']])))
 
-test('/al-health shows the rules line', async ($, on) => {
-  const { m } = await lessonRig($, on, [], [rule])
-  await typed($, 'да')
-  const counts = m.store.get('lessonCounts:id') as Record<string, number>
-  expect(counts.rules).toBe(1)
-  expect(counts.rulesChars).toBeGreaterThan(0)
+test('/al-health shows the rules line: how many, and what they take in the system prompt', async ($, on) => {
+  await lessonRig($, on, [], [rule])
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(1, 1, counts.rulesChars!, true))
+  expect(text).toContain(T.healthRules(1, tokensOf(rulesText().length), true))
   expect(text).toContain(T.healthLessons(0, 0, 0, 0, true))
 })
 
-test('/al-health: with lessons off the rules line says the reminders are off', { options: { lessons: false } }, async ($, on) => {
+test('/al-health: a rule not accepted here is counted but takes no tokens', async ($, on) => {
+  answering(on, undefined)
+  await lessonRig($, on, [], [foreign], { store: seen() })
+  await settle()
+  const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
+  expect(text).toContain(T.healthRules(1, 0, true))
+})
+
+test('/al-health: with lessons off the rules line says so', { options: { lessons: false } }, async ($, on) => {
   await lessonRig($, on, [], [rule])
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(1, 0, 0, false))
+  expect(text).toContain(T.healthRules(1, 0, false))
 })
 
 // ---- the background job (stage 4) ----
@@ -2913,24 +2900,22 @@ test('review hint: cg.py fails: the prompt goes through without it', async ($, o
 // ---- 0.9.2 audit: rules for a New worker, the rule-for-all question, lesson stops per agent ----
 const workerOrigin = (name: string, asUser?: boolean) => ({ origin: { kind: 'plugin', name, ...(asUser === undefined ? {} : { asUser }) } })
 
-test("a New worker's own asUser prompt gets the rules and lessons", async ($, on) => {
-  const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  withSize(m, 50_000)
-  await typed($, 'handoff and draft', workerOrigin('alethite', true))
-  expect(contexts).toEqual([[rulesText()]])
-})
-
-test("a New worker's first message is searched for lessons by the owner's draft, not by the handoff", async ($, on) => {
-  const { m } = await lessonRig($, on)
-  await typed($, '[al-handoff]\nsession abc, memory folder C:/m, recall hint\n[/al-handoff]\n\nопять 429 на сборке, что делать?', workerOrigin('alethite', true))
-  expect(ofCg(m, 'lessons-match').map(r => r.argv.find(a => a.startsWith('--text=')))).toEqual(['--text=\n\nопять 429 на сборке, что делать?'])
+test("our own asUser prompt (a New worker's first) carries no hidden context: no lessons search, the review hint waits for the owner's next message", async ($, on) => {
+  const contexts = submits(on)
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [{ ...lesson, score: 0.81 }], vector: 'ok' })) : a[0] === 'review-hint' ? ran('{"ponytail":true,"edits":6}') : noTurn()))
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await mountBand($)
+  await typed($, '[al-handoff]\nsession abc\n[/al-handoff]\n\nопять 429 на сборке, что делать?', workerOrigin('alethite', true))
+  expect(contexts).toEqual([[]])
+  expect(ofCg(m, 'lessons-match')).toEqual([])
+  await typed($, 'опять 429 на сборке, что делать?')
+  expect(contexts[1]![0]).toBe(hintText(6)) // the hint came with the owner's message, with the lesson after it
+  expect(contexts[1]).toHaveLength(2)
 })
 
 test("another plugin's asUser prompt and our prompt without asUser get none", async ($, on) => {
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [], [rule], { context: contexts })
-  withSize(m, 50_000)
+  await lessonRig($, on, [], [rule], { context: contexts })
   await typed($, 'x', workerOrigin('other', true))
   await typed($, 'x', workerOrigin('alethite'))
   expect(contexts).toEqual([[], []])

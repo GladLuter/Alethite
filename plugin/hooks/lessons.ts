@@ -11,7 +11,6 @@ export const FIELDS = ['action', 'symptom', 'cause', 'fix', 'trigger'] as const
 // the marks the index cuts out of the owner's words (transcripts.py), whatever the engine keeps of the context
 export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
-export const RULES_EVERY = 20_000 // context tokens between two reminders of them
 const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
 const RULE_CHARS = 300 // one rule of the reminder: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
@@ -77,13 +76,13 @@ export const orderedRules = (lessons: readonly Lesson[], order: readonly number[
   return [...first, ...rest].filter(l => !seen.has(ruleLine(l.fix!)) && !!seen.add(ruleLine(l.fix!))) // the same fix from two computers once
 }
 
-// The reminder: every rule, between the marks, no cut-off; none, no block.
-export const rulesContext = (fixes: readonly string[]) => (fixes.length ? [START, T.rulesIntro, ...fixes.map(f => `- ${ruleLine(f)}`), END].join('\n') : undefined)
+// The system prompt section: every rule, no cut-off, no marks (it is not hidden context); none, no section.
+export const rulesSection = (fixes: readonly string[]) => (fixes.length ? [T.rulesIntro, ...fixes.map(f => `- ${ruleLine(f)}`)].join('\n') : undefined)
 
 export const tokensOf = (chars: number) => Math.max(1, Math.round(chars / 3.5)) // as /al-health counts
 
-// What a rule costs in every reminder: alone, and the whole block with it.
-export const ruleCost = (fixes: readonly string[], fix: string) => ({ rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesContext([...fixes, fix])!.length) })
+// What a rule costs in every request: alone, and the whole section with it.
+export const ruleCost = (fixes: readonly string[], fix: string) => ({ rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...fixes, fix])!.length) })
 
 // `/al-lessons order 3 1 2` → [3, 1, 2]; a piece that is no number → []; undefined when it is not an order command.
 export const orderArg = (args: string) => {
@@ -96,15 +95,6 @@ export const orderArg = (args: string) => {
 // The pos of `rules` in the order `nums` names (1-based), only when `nums` holds each number 1..n once.
 export const reorder = (rules: readonly Lesson[], nums: readonly number[]) =>
   nums.length === rules.length && nums.length > 0 && new Set(nums).size === nums.length && nums.every(n => n >= 1 && n <= rules.length) ? nums.map(n => rules[n - 1]!.pos) : undefined
-
-// Whether the rules go with this message. `last`: the context size at the last reminder (undefined: none yet in this chat, null: its size was
-// unknown); `tokens`: the size now (null: unknown). Due on the first message, after the context shrank (/compact) and every `every` tokens.
-export const rulesDue = (last: number | null | undefined, tokens: number | null, every: number) => {
-  if (last === undefined) return { due: true, mark: tokens }
-  if (tokens === null) return { due: false, mark: last }
-  if (last === null) return { due: false, mark: tokens }
-  return tokens < last || tokens - last >= every ? { due: true, mark: tokens } : { due: false, mark: last }
-}
 
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 
@@ -120,7 +110,7 @@ export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: R
 export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<number>, rules: readonly Lesson[]) => {
   const line = (l: Lesson) => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}]`
   const numbered = rules.length
-    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${tokensOf(`- ${ruleLine(l.fix!)}`.length)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(tokensOf(rulesContext(rules.map(l => l.fix!))!.length)), '']
+    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${tokensOf(`- ${ruleLine(l.fix!)}`.length)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(tokensOf(rulesSection(rules.map(l => l.fix!))!.length)), '']
     : []
   const others = lessons.filter(l => !rules.includes(l))
   const rest = others.map(l => `${line(l)} ${held.has(l.pos) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
