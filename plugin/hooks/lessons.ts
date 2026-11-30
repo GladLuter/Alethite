@@ -12,6 +12,7 @@ export const FIELDS = ['action', 'symptom', 'cause', 'fix', 'trigger'] as const
 // the marks the index cuts out of the owner's words (transcripts.py), whatever the engine keeps of the context
 export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
+export const RULES_CONV = 'lessons-df58248c414f' // lessons.py conv_of(GLOBAL): the one conversation of the rules for all projects (test_lessons checks it)
 const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
 const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 

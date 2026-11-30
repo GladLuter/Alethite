@@ -53,6 +53,10 @@ class LessonsTest(unittest.TestCase):
             self.assertEqual(str(e.exception), t('lesson_forgotten'))
         self.assertEqual(self.conn.execute('SELECT count(*) FROM keys').fetchone(), (0,))
 
+    def test_the_hooks_know_the_conversation_of_the_rules(self):  # recall reads the list again only for a hit there
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'hooks', 'lessons.ts'), encoding='utf-8') as f:
+            self.assertIn("RULES_CONV = '%s'" % lessons.conv_of(lessons.GLOBAL), f.read())
+
     def test_what_a_lesson_needs(self):
         with self.assertRaisesRegex(ValueError, 'cause'):
             lessons.save(self.conn, A, {'action': 'a', 'symptom': 's', 'cause': '  '})

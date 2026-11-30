@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
-import { END, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
+import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
 import { bgRow } from '../hooks/bg'
 import type { BgRun } from '../types'
 import { price } from '../hooks/guard'
@@ -1434,7 +1434,7 @@ test('/al-health: how many lessons, how often they came back and what that cost'
 })
 
 // ---- lessons for all projects ----
-const rule = { id: 8, conv: 'g', pos: 1792000000001, ts: '2026-10-21T10:00:00.000Z', text: 'Action: a\nSymptom: b\nCause: c\nFix: Answer in Ukrainian', trigger: null, from: null, fix: 'Answer in Ukrainian', global: true }
+const rule = { id: 8, conv: RULES_CONV, pos: 1792000000001, ts: '2026-10-21T10:00:00.000Z', text: 'Action: a\nSymptom: b\nCause: c\nFix: Answer in Ukrainian', trigger: null, from: null, fix: 'Answer in Ukrainian', global: true }
 const rulesText = () => [T.rulesIntro, '- Answer in Ukrainian'].join('\n')
 // the rules section the engine would get for this chat now (undefined: none)
 const rulesSectionOf = async ($: any) => ((await $.prompt.compose(facts)).sections as { id: string; text: string; scope: string }[]).find(s => s.id === 'alethite:rules')
@@ -1813,7 +1813,7 @@ test('global lessons: a store that throws on the answer keeps the own rules in t
 test('recall: a lesson of the other computer that is held here does not reach the model, an accepted one and a plain hit do', async ($, on) => {
   answering(on, undefined)
   const hitOf = (conv: string, pos: number, kind = 'lesson') => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet: `s${pos}` })
-  const hits = [hitOf(foreign.conv, foreign.pos), hitOf('p', foreign.pos, 'owner'), hitOf('g', 3)]
+  const hits = [hitOf(foreign.conv, foreign.pos), hitOf('p', foreign.pos, 'owner'), hitOf(RULES_CONV, 3)]
   await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own]) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
   await settle()
@@ -1827,14 +1827,15 @@ test('recall: a lesson the list does not hold yet is read in before it is judged
   answering(on, undefined)
   const list: object[] = []
   const hit = { conv: foreign.conv, parent: foreign.conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, snippet: 'held text' }
-  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const other = { ...hit, conv: 'lessons-other', pos: 5, snippet: 'other project' } // a lesson of another project: never in the list, never a reason to read it
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit, other], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
   list.push(foreign) // the sync brought it after the last read
   const reads = ofCg(m, 'lessons').length
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
-  await recall($, { query: 'x', scope: 'all' })
-  expect(ofCg(m, 'lessons')).toHaveLength(reads + 1) // known now: no more reads
+  expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).toContain('other project')
+  expect(ofCg(m, 'lessons')).toHaveLength(reads + 1) // the rule is known now and the other lesson is no rule: no more reads
 })
 
 test('recall_more: a held rule of the other computer is no neighbour row, an accepted one and a plain row are', async ($, on) => {

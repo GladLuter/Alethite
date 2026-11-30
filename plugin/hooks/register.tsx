@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, rulesSection, sectionTokens, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -1151,9 +1151,8 @@ export const register: Register = (on, options) => {
         await indexErrors($, 'recall', r.errors as IndexError[], true)
       }
       // a rule of the other computer that is declined or unanswered must not reach the model through a search either
-      // a lesson the list does not know yet (saved or synced since its last read) is read in first: it may be such a rule
-      const found = (r.hits as Hit[]).filter(h => h.kind === 'lesson')
-      if (found.some(h => !lessonList.some(l => lessonKey(l) === lessonKey(h)))) lessonList = await reloadLessons($, python, lessonList)
+      // a rule the list does not know yet (saved or synced since its last read) is read in first: it may be such a rule; the list holds no other project's lessons, so only rules count
+      if ((r.hits as Hit[]).some(h => h.kind === 'lesson' && h.conv === RULES_CONV && !lessonList.some(l => lessonKey(l) === lessonKey(h)))) lessonList = await reloadLessons($, python, lessonList)
       const held = await heldKeys($, lessonList)
       const hits = formatHits((r.hits as Hit[]).filter(h => h.kind !== 'lesson' || !held.has(lessonKey(h))), input.query, input.scope ?? 'project')
       if (r.vector === 'ok') return hits
