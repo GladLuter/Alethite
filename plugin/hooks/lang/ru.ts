@@ -231,7 +231,7 @@ export const ru: Partial<Texts> = {
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Уроки: в этом проекте ${count}; показаны с сообщением ${shown} раз (~${Math.round(chars / 3.5)} токенов всего), команд остановлено ${stopped}`
-      : `Уроки: в этом проекте ${count}; напоминания выключены (настройка «Lessons»)`,
+      : `Уроки: в этом проекте ${count}; возврат выключен (настройка «Lessons»)`,
 
   healthRules: (global: number, tokens: number, on: boolean) =>
     on

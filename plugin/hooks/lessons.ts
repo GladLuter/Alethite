@@ -12,7 +12,7 @@ export const FIELDS = ['action', 'symptom', 'cause', 'fix', 'trigger'] as const
 export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
 const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
-const RULE_CHARS = 300 // one rule of the reminder: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
+const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
 // Each value one `--field=…` item: one starting with `-` must not be read as a flag. An empty or a non-text value is left out, and
 // cg.py says what is missing.
@@ -67,13 +67,18 @@ export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...foun
 // A rule as a chat reads it: one line, clipped.
 export const ruleLine = (fix: string) => clip(plain(fix), RULE_CHARS)
 
-// The rules for all projects in the order of the reminder: the owner's `order` (pos) first, then the rest oldest first; the same fix once.
+// The rules for all projects in the order of the section: the owner's `order` (pos) first, then the rest oldest first; the same fix once.
 export const orderedRules = (lessons: readonly Lesson[], order: readonly number[]) => {
   const all = lessons.filter(l => l.global && l.fix !== null)
   const first = order.flatMap(p => all.filter(l => l.pos === p).slice(0, 1))
   const rest = all.filter(l => !first.includes(l)).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.pos - b.pos))
   const seen = new Set<string>()
-  return [...first, ...rest].filter(l => !seen.has(ruleLine(l.fix!)) && !!seen.add(ruleLine(l.fix!))) // the same fix from two computers once
+  return [...first, ...rest].filter(l => {
+    const k = ruleLine(l.fix!)
+    if (seen.has(k)) return false // the same fix from two computers once
+    seen.add(k)
+    return true
+  })
 }
 
 // The system prompt section: every rule, no cut-off, no marks (it is not hidden context); none, no section.
@@ -82,7 +87,10 @@ export const rulesSection = (fixes: readonly string[]) => (fixes.length ? [T.rul
 export const tokensOf = (chars: number) => Math.max(1, Math.round(chars / 3.5)) // as /al-health counts
 
 // What a rule costs in every request: alone, and the whole section with it.
-export const ruleCost = (fixes: readonly string[], fix: string) => ({ rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...fixes, fix])!.length) })
+export const ruleCost = (fixes: readonly string[], raw: string) => {
+  const fix = raw.trim() // lesson_save passes the model's text as it came
+  return { rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...fixes, fix])!.length) }
+}
 
 // `/al-lessons order 3 1 2` → [3, 1, 2]; a piece that is no number → []; undefined when it is not an order command.
 export const orderArg = (args: string) => {
@@ -110,12 +118,12 @@ export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: R
 export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<number>, rules: readonly Lesson[]) => {
   const line = (l: Lesson) => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}]`
   const numbered = rules.length
-    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${tokensOf(`- ${ruleLine(l.fix!)}`.length)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(tokensOf(rulesSection(rules.map(l => l.fix!))!.length)), '']
+    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${tokensOf(`- ${ruleLine(l.fix!)}`.length)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(tokensOf(rulesSection(rules.map(l => l.fix!))!.length))]
     : []
   const others = lessons.filter(l => !rules.includes(l))
   const rest = others.map(l => `${line(l)} ${held.has(l.pos) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
-  const out = [...numbered, ...(numbered.length && rest.length ? [T.lessonsListHead] : []), ...rest]
-  return out.length ? out.join('\n').replace(/\n$/, '') : T.noLessons
+  const out = [...numbered, ...(numbered.length && rest.length ? ['', T.lessonsListHead] : []), ...rest]
+  return out.length ? out.join('\n') : T.noLessons
 }
 
 // `/al-lessons forget 1792…` → the pos; null for a plain list; undefined for anything else.

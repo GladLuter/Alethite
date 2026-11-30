@@ -66,6 +66,16 @@ test('ruleCost and tokensOf: tokens as in /al-health, at least 1', () => {
   expect(ruleCost(['a'.repeat(33)], 'b'.repeat(33))).toEqual({ rule: 10, total: tokensOf(rulesSection(['a'.repeat(33), 'b'.repeat(33)])!.length) })
 })
 
+test('ruleCost: the fix is trimmed before it is measured', () => {
+  expect(ruleCost(['a'], '  b  ')).toEqual(ruleCost(['a'], 'b'))
+})
+
+test('formatLessons: rules only end with the total line, no blank line after it', () => {
+  const r1 = at(1, 'Fix one')
+  const out = formatLessons([r1], new Set(), [r1])
+  expect(out.endsWith(T.rulesListTotal(tokensOf(rulesSection(['Fix one'])!.length)))).toBe(true)
+})
+
 test('orderArg: numbers after the word order; a bad piece gives []; anything else undefined', () => {
   expect([orderArg('order 3 1 2'), orderArg('order'), orderArg('order 1 x'), orderArg('forget 12'), orderArg('')]).toEqual([[3, 1, 2], [], [], undefined, undefined])
 })

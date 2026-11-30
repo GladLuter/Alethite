@@ -1448,9 +1448,11 @@ test('global lessons: only globals means no Python on a message', async ($, on) 
   expect(ofCg(m, 'lessons-match')).toEqual([])
 })
 
-test('global lessons: a store that fails does not stop the project lesson search or the message', async ($, on) => {
+test('global lessons: a rulesSeen key the store refuses does not stop the project lesson search or the message', async ($, on) => {
   const contexts: string[][] = []
-  const { m } = await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, rule], { context: contexts, store: refusing('turn:id') })
+  const store = refusing(`rulesSeen:${rule.pos}`)
+  store.set('rulesSeen:init', true)
+  const { m } = await lessonRig($, on, [{ ...lesson, score: 0.9 }], [lesson, { ...rule, from: 'PC-2' }], { context: contexts, store })
   await typed($, 'опять 429 на сборке, что делать?')
   expect(contexts).toHaveLength(1) // the message went on
   expect(contexts[0]).toHaveLength(1)
@@ -1803,6 +1805,46 @@ const sectionWith = async ($: any, on: any, store: Map<string, unknown>) => {
 
 test('rules order: a store that throws on rulesOrder still gives every rule oldest first', async ($, on) => sectionWith($, on, refusing('rulesOrder')))
 test('rules order: a rulesOrder that is junk gives every rule oldest first', async ($, on) => sectionWith($, on, new Map<string, unknown>([['rulesOrder', 'x']])))
+test('rules order: a rulesOrder with a non-number in it gives every rule oldest first', async ($, on) => sectionWith($, on, new Map<string, unknown>([['rulesOrder', [12, 'a']]])))
+
+test('rules section: a store read that failed gives a text that is not fixed; the next compose has the accepted rule', async ($, on) => {
+  const store = new (class extends Map<string, unknown> {
+    isBroken = true
+    override get(k: string) {
+      if (this.isBroken && k === `rulesSeen:${foreign.pos}`) throw new Error('store broke')
+      return super.get(k)
+    }
+  })()
+  store.set('rulesSeen:init', true)
+  store.set(`rulesSeen:${foreign.pos}`, true)
+  await lessonRig($, on, [], [foreign, { ...rule, pos: 3, from: null, fix: 'Own rule' }], { store })
+  expect((await rulesSectionOf($))?.text).toBe(rulesSection(['Own rule']))
+  store.isBroken = false
+  expect((await rulesSectionOf($))?.text).toBe(rulesSection(['Own rule', 'Answer in Ukrainian']))
+  store.isBroken = true
+  expect((await rulesSectionOf($))?.text).toBe(rulesSection(['Own rule', 'Answer in Ukrainian'])) // now fixed
+})
+
+test('rules section: on the first run after the update the compose waits for the notice that accepts the old rules of the other computer', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  await started($, on, a => (a[0] === 'lessons' ? listed([foreign]) : ran('{}')))
+  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('rules section: a read of an earlier session.start that fails late does not drop the newer one', async ($, on) => {
+  const reads: ((fail: boolean) => void)[] = []
+  on('prompt.compose', () => ({ sections: [] }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? new Promise(r => reads.push(fail => r(fail ? failed('late') : listed([rule])))) : ran('{}')))
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  const asked = ofCg(m, 'lessons').length
+  reads[0]!(true) // the first one fails, the second is the one in force
+  await settle()
+  const section = rulesSectionOf($)
+  await settle()
+  reads[1]!(false)
+  expect((await section)?.text).toBe(rulesText())
+  expect(ofCg(m, 'lessons')).toHaveLength(asked) // no third read
+})
 
 test('/al-health shows the rules line: how many, and what they take in the system prompt', async ($, on) => {
   await lessonRig($, on, [], [rule])

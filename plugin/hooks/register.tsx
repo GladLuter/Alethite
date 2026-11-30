@@ -408,21 +408,30 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
 // A rule from the other computer (`from` is its name; null is this computer's own, always in force)
 const foreign = (l: Lesson) => l.global && l.from !== null
 // What reaches a chat: the lessons of the project, this computer's own rules and the other computer's rules the owner said Yes to here. A store that fails keeps the foreign ones out.
-const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
+// `onFail` hears of a read that failed (the rule stays out then): a caller that fixes the result must not fix a partial one.
+const usable = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => {
   const ok = new Set<number>()
-  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => undefined)) === true) ok.add(l.pos)
+  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => (onFail?.(), undefined))) === true) ok.add(l.pos)
   return list.filter(l => !foreign(l) || ok.has(l.pos))
 }
 // The first read of the lesson list, one per process; a failed one is dropped so that the next compose reads again.
 let firstRead: Promise<Lesson[]> | undefined
-const readFirst = ($: EngineInterface, python: string) => (firstRead ??= lessonsOf($, python).catch(err => ((firstRead = undefined), Promise.reject(err))))
+const readFirst = ($: EngineInterface, python: string) => {
+  if (firstRead) return firstRead
+  const p: Promise<Lesson[]> = (firstRead = lessonsOf($, python).catch(err => {
+    if (firstRead === p) firstRead = undefined // not a newer read of a later session.start
+    throw err
+  }))
+  return p
+}
 // `p`, or a rejection after `ms` (the promise itself goes on)
 const within = <T,>($: EngineInterface, p: Promise<T>, ms: number) => new Promise<T>((ok, no) => (void $.clock.after(ms, () => no(new Error('timeout'))), void p.then(ok, no)))
 // The rules for all projects in the owner's order; a store that fails or holds junk gives the default order, the rules stay.
-const rulesOf = async ($: EngineInterface, list: readonly Lesson[]) => {
-  const saved = await Promise.resolve().then(() => $.store.get('rulesOrder')).catch(() => undefined)
-  return orderedRules(await usable($, list), Array.isArray(saved) && saved.every(n => typeof n === 'number') ? saved : [])
+const orderOf = async ($: EngineInterface, onFail?: () => void) => {
+  const saved = await Promise.resolve().then(() => $.store.get('rulesOrder')).catch(() => (onFail?.(), undefined))
+  return Array.isArray(saved) && saved.every(n => typeof n === 'number') ? (saved as number[]) : []
 }
+const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => orderedRules(await usable($, list, onFail), await orderOf($, onFail))
 
 // The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
 const forgetFrom = async ($: EngineInterface, python: string, args: string[]) => {
@@ -1213,22 +1222,24 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
     const nums = orderArg(e.args)
-    const pos = nums ? null : forgetArg(e.args)
+    let pos: number | null | undefined = null
+    if (!nums) pos = forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
-      const listed = async () => {
-        const ok = new Set(await usable($, lessonList))
-        return formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos)), await rulesOf($, lessonList))
+      if (nums || pos === null) {
+        const ok = await usable($, lessonList) // once: the list and the numbering come from the same pass
+        let order = await orderOf($)
+        let head = ''
+        if (nums) {
+          const rules = orderedRules(ok, order)
+          const next = reorder(rules, nums)
+          if (next) (await $.store.set('rulesOrder', next), (order = next))
+          head = `${next ? T.rulesOrdered : T.rulesOrderBad(rules.length)}\n\n`
+        }
+        return { text: head + formatLessons(lessonList, new Set(lessonList.filter(l => !ok.includes(l)).map(l => l.pos)), orderedRules(ok, order)) }
       }
-      if (nums) {
-        const rules = await rulesOf($, lessonList)
-        const order = reorder(rules, nums)
-        if (order) await $.store.set('rulesOrder', order)
-        return { text: `${order ? T.rulesOrdered : T.rulesOrderBad(rules.length)}\n\n${await listed()}` }
-      }
-      if (pos === null) return { text: await listed() }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
@@ -1388,12 +1399,21 @@ export const register: Register = (on, options) => {
         const id = await $.session.id()
         if (rulesShown.has(id)) rules = rulesShown.get(id) ?? undefined
         else {
-          if (!isFirstRead) {
-            const l = await within($, readFirst($, python), 5_000)
-            if (!isFirstRead) ((lessonList = l), (isFirstRead = true), void noteRules($, l))
-          }
-          rules = rulesSection((await rulesOf($, lessonList)).map(l => l.fix!))
-          rulesShown.set(id, rules ?? null)
+          // the first read and the notice of the rules a sync brought (their keys) come first, together within 5 s
+          await within(
+            $,
+            (async () => {
+              if (!isFirstRead) {
+                const l = await readFirst($, python)
+                if (!isFirstRead) ((lessonList = l), (isFirstRead = true), void noteRules($, l))
+              }
+              await rulesChain
+            })(),
+            5_000,
+          )
+          let isPartial = false // a store read failed: this text is not fixed, the next compose tries again
+          rules = rulesSection((await rulesOf($, lessonList, () => (isPartial = true))).map(l => l.fix!))
+          if (!isPartial) rulesShown.set(id, rules ?? null)
         }
       }
     } catch {} // no section, nothing fixed: the next compose tries again

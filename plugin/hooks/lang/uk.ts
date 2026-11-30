@@ -234,7 +234,7 @@ export const uk: Partial<Texts> = {
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Уроки: у цьому проєкті ${count}; показано з повідомленням ${shown} разів (~${Math.round(chars / 3.5)} токенів загалом), команд зупинено ${stopped}`
-      : `Уроки: у цьому проєкті ${count}; нагадування вимкнено (налаштування «Lessons»)`,
+      : `Уроки: у цьому проєкті ${count}; повернення вимкнено (налаштування «Lessons»)`,
 
   healthRules: (global: number, tokens: number, on: boolean) =>
     on
