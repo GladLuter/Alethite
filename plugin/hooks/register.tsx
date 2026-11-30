@@ -1245,7 +1245,7 @@ export const register: Register = (on, options) => {
         return { text: head + formatLessons(lessonList, new Set(lessonList.filter(l => !ok.includes(l)).map(l => l.pos)), orderedRules(ok, order)) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
-      const wasInForce = !!lesson?.global && isLessonsOn && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
+      const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
       return { text: T.cgLessonsForgotten(n) + (n && wasInForce ? ` ${T.ruleForgottenLater}` : '') }
@@ -1401,34 +1401,36 @@ export const register: Register = (on, options) => {
     const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }]
     let rules: string | undefined
     try {
-      {
-        const id = await $.session.id()
-        // the pin, whatever the setting: in memory (null: no rules), else from the store (it outlives /reload-plugins; '' is no rules); a store that fails reads as not pinned
-        let pinned: string | null | undefined = rulesShown.has(id) ? rulesShown.get(id) : undefined
-        if (pinned === undefined) {
-          const kept = await $.store.get(`rulesShown:${id}`).catch(() => undefined)
-          if (typeof kept === 'string') pinned = kept || null
-        }
-        if (pinned !== undefined) (rulesShown.set(id, pinned), (rules = pinned ?? undefined))
-        else if (isLessonsOn) {
-          // the first read and the notice of the rules a sync brought (their keys) come first, together within 5 s
-          await within(
-            $,
-            (async () => {
-              if (!isFirstRead) {
-                const l = await readFirst($, python)
-                if (!isFirstRead) void noteRules($, takeFirst(l))
-              }
-              await rulesChain
-            })(),
-            5_000,
-          )
-          let isPartial = false // a store read failed: this text is not fixed, the next compose tries again
-          rules = rulesSection((await rulesOf($, lessonList, () => (isPartial = true))).map(l => l.fix!))
-          if (!isPartial) {
-            rulesShown.set(id, rules ?? null)
-            await $.store.set(`rulesShown:${id}`, rules ?? '').catch(() => {}) // not kept: the next load computes it again
-          }
+      const id = await $.session.id()
+      // the pin, whatever the setting: in memory (null: no rules), else from the store (it outlives /reload-plugins; '' is no rules); a store that fails reads as not pinned
+      let pinned: string | null | undefined = rulesShown.get(id)
+      if (pinned === undefined) {
+        const kept = await $.store.get(`rulesShown:${id}`).catch(() => undefined)
+        if (typeof kept === 'string') pinned = kept || null
+      }
+      if (pinned !== undefined) (rulesShown.set(id, pinned), (rules = pinned ?? undefined))
+      else if (!isLessonsOn) {
+        // not pinned: lessons turned on later would add the section mid-chat, so the chat is pinned as no rules
+        rulesShown.set(id, null)
+        await $.store.set(`rulesShown:${id}`, '').catch(() => {})
+      } else {
+        // the first read and the notice of the rules a sync brought (their keys) come first, together within 5 s
+        await within(
+          $,
+          (async () => {
+            if (!isFirstRead) {
+              const l = await readFirst($, python)
+              if (!isFirstRead) void noteRules($, takeFirst(l))
+            }
+            await rulesChain
+          })(),
+          5_000,
+        )
+        let isPartial = false // a store read failed: this text is not fixed, the next compose tries again
+        rules = rulesSection((await rulesOf($, lessonList, () => (isPartial = true))).map(l => l.fix!))
+        if (!isPartial) {
+          rulesShown.set(id, rules ?? null)
+          await $.store.set(`rulesShown:${id}`, rules ?? '').catch(() => {}) // not kept: the next load computes it again
         }
       }
     } catch {} // no section, nothing fixed: the next compose tries again

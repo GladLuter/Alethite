@@ -1403,7 +1403,7 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
   expect((await ($ as any).command.run({ command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
-test('/al-lessons forget: a rule for all projects says when it leaves this chat, a lesson of the project does not', async ($, on) => {
+test('/al-lessons forget: a rule for all projects says it stays in chats already open, a lesson of the project does not', async ($, on) => {
   await lessonRig($, on, [], [lesson, rule])
   expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
   expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(1))
@@ -1411,13 +1411,13 @@ test('/al-lessons forget: a rule for all projects says when it leaves this chat,
 
 test('/al-lessons forget: a rule held back from this computer gets no note', async ($, on) => {
   answering(on, undefined) // never answered: the rule stays held
-  await lessonRig($, on, [], [{ ...rule, from: 'PC-2' }], { store: new Map<string, unknown>([['rulesSeen:init', true]]) })
+  await lessonRig($, on, [], [foreign], { store: seen() })
   expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
 })
 
-test('/al-lessons forget: lessons off, a rule for all projects gets no note', { options: { lessons: false } }, async ($, on) => {
+test('/al-lessons forget: lessons off, a rule for all projects still says it stays in chats already open', { options: { lessons: false } }, async ($, on) => {
   await lessonRig($, on, [], [rule])
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
 })
 
 test('/al-lessons order with no rules for all projects: its own text, not "1 to 0"', async ($, on) => {
@@ -1579,6 +1579,23 @@ test('rules section: with lessons off an open chat keeps its pinned section, a n
   expect((await rulesSectionOf($))!.text).toBe('OLD TEXT')
   ids.now = 'other'
   expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('rules section: a chat composed with lessons off stays without the section when lessons go on, a new chat gets it', async ($, on) => {
+  let file = '{ "lessons": false }'
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: isSettings(e.path) }))
+  on('fs.read', (_: unknown, e: { path: string }) => (isSettings(e.path) ? { value: file } : { deny: 'ENOENT' }))
+  on('prompt.compose', () => ({ sections: [] }))
+  const store = new Map<string, unknown>()
+  await started($, on, a => (a[0] === 'lessons' ? listed([rule]) : ran('{}')), [], undefined, home, undefined, store)
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  expect(await rulesSectionOf($)).toBeUndefined()
+  expect(store.get('rulesShown:id')).toBe('')
+  file = '{ "lessons": true }'
+  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' }) // reads the file again
+  expect(await rulesSectionOf($)).toBeUndefined()
+  ids.now = 'other'
+  expect((await rulesSectionOf($))!.text).toBe(rulesText())
 })
 
 test('rules section: a pin the store refuses to read counts as not pinned', async ($, on) => {
