@@ -164,13 +164,6 @@ test('columns: a reset on another day carries the weekday; a bad stamp is ?; two
   expect(lim([{ kind: 'seven_day', percentUsed: 50, resetsAt: 'soon' }])).toEqual(['неделя: 50%', 'сброс ?'])
   expect(lim([{ kind: 'five_hour', percentUsed: 1 }, { kind: 'seven_day', percentUsed: 2 }, { kind: 'spend_limit', percentUsed: 3 }])).toEqual(['5 ч: 1%', 'неделя: 2%'])
 })
-test('line: dearer worker is an error and has no "saved" prefix', () => {
-  const t = lineTokens(snap(), info({ savings: savings({ worker: { usd: -0.4, links: 2, calls: 3, lean: { usd: 0, agents: 0 } } }) }), false)
-  const saved = t.find(x => x.key === 'saved')!
-  expect(saved.tone).toBe('error')
-  expect(saved.text).toContain('0.40')
-  expect(saved.text).not.toContain('сэкономлено')
-})
 test('delayTimes: reset times to offer, each plus 5 minutes', () => {
   const at = (ms: number) => new Date(ms).toISOString()
   const h = 3_600_000

@@ -1,6 +1,7 @@
 // Pure side of the lessons (stage 4): a past error and what it taught, kept in the index and not in the auto-memory, which goes into
-// every request. The model saves one with lesson_save; the mod brings it back mechanically and only where it fits: in the hidden context
-// of an owner's message close to it, and as a stop before a command that holds its trigger. No model call either way.
+// every request. The model saves one with lesson_save; the mod brings it back mechanically and only where it fits: a lesson of the project
+// in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
+// in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
 import { T } from './text'
 
@@ -59,10 +60,13 @@ export const plain = (text: string) => {
 // The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters, cut on whole characters.
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g // all but the newline, which `plain` turns into " | "
-export const forgetPreview = (texts: readonly string[], max = 300) => Array.from(plain(texts.join('\n').replace(CONTROL, ''))).slice(0, max).join('')
+export const forgetPreview = (texts: readonly string[]) => Array.from(plain(texts.join('\n').replace(CONTROL, ''))).slice(0, 300).join('')
 
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')
+
+// The key of a lesson across conversations (a pos repeats from one to the next)
+export const lessonKey = (l: { conv: string; pos: number }) => `${l.conv}:${l.pos}`
 
 // A rule as a chat reads it: one line, clipped.
 export const ruleLine = (fix: string) => clip(plain(fix), RULE_CHARS)
@@ -70,14 +74,12 @@ export const ruleLine = (fix: string) => clip(plain(fix), RULE_CHARS)
 // The rules for all projects in the order of the section: the owner's `order` (pos) first, then the rest oldest first; the same fix once.
 export const orderedRules = (lessons: readonly Lesson[], order: readonly number[]) => {
   const all = lessons.filter(l => l.global && l.fix !== null)
-  const first = order.flatMap(p => all.filter(l => l.pos === p).slice(0, 1))
+  const first = order.flatMap(p => all.find(l => l.pos === p) ?? [])
   const rest = all.filter(l => !first.includes(l)).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.pos - b.pos))
   const seen = new Set<string>()
   return [...first, ...rest].filter(l => {
-    const k = ruleLine(l.fix!)
-    if (seen.has(k)) return false // the same fix from two computers once
-    seen.add(k)
-    return true
+    const n = seen.size
+    return seen.add(ruleLine(l.fix!)).size > n // the same fix from two computers once
   })
 }
 
@@ -86,10 +88,13 @@ export const rulesSection = (fixes: readonly string[]) => (fixes.length ? [T.rul
 
 export const tokensOf = (chars: number) => Math.max(1, Math.round(chars / 3.5)) // as /al-health counts
 
+export const ruleTokens = (fix: string) => tokensOf(`- ${ruleLine(fix)}`.length)
+export const sectionTokens = (fixes: readonly string[]) => (fixes.length ? tokensOf(rulesSection(fixes)!.length) : 0)
+
 // What a rule costs in every request: alone, and the whole section with it.
 export const ruleCost = (fixes: readonly string[], raw: string) => {
   const fix = raw.trim() // lesson_save passes the model's text as it came
-  return { rule: tokensOf(`- ${ruleLine(fix)}`.length), total: tokensOf(rulesSection([...new Map([...fixes, fix].map(f => [ruleLine(f), f])).values()])!.length) } // the same line once, as orderedRules keeps it
+  return { rule: ruleTokens(fix), total: sectionTokens([...new Set([...fixes, fix].map(ruleLine))]) } // the same line once, as orderedRules keeps it
 }
 
 // `/al-lessons order 3 1 2` → [3, 1, 2]; a piece that is no number → []; undefined when it is not an order command.
@@ -114,14 +119,14 @@ export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: R
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.
-// `held`: the pos of the rules from the other computer not accepted here: their text is not shown (the output reaches the chat), `forget` still takes the pos.
-export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<number>, rules: readonly Lesson[]) => {
+// `held`: the lessonKey of the rules from the other computer not accepted here: their text is not shown (the output reaches the chat), `forget` still takes the pos.
+export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<string>, rules: readonly Lesson[]) => {
   const line = (l: Lesson) => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}]`
   const numbered = rules.length
-    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${tokensOf(`- ${ruleLine(l.fix!)}`.length)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(tokensOf(rulesSection(rules.map(l => l.fix!))!.length))]
+    ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${ruleTokens(l.fix!)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(sectionTokens(rules.map(l => l.fix!)))]
     : []
   const others = lessons.filter(l => !rules.includes(l))
-  const rest = others.map(l => `${line(l)} ${held.has(l.pos) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
+  const rest = others.map(l => `${line(l)} ${held.has(lessonKey(l)) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
   const out = [...numbered, ...(numbered.length && rest.length ? ['', T.lessonsListHead] : []), ...rest]
   return out.length ? out.join('\n') : T.noLessons
 }

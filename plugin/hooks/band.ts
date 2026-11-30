@@ -59,17 +59,20 @@ const cacheToken = (s: Snap): Token => {
 // what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
 const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now) === 'expired' || isStaleLit))
 
+const savedToken = (n: number): Token => {
+  const m = money(n)
+  return { key: 'saved', text: upTo(m, T.saved), short: upTo(short(n), T.savedShort), tone: m.tone, dim: m.tone ? undefined : true }
+}
+
 export const lineTokens = (s: Snap, info: Info | null, isStaleLit: boolean): Token[] => {
   const warn = isStaleLit ? ('warning' as const) : undefined
   const worker = info?.savings?.worker
-  const saved = worker && (worker.links > 0 || (worker.lean?.agents ?? 0) > 0) ? money(worker.usd) : undefined
   const cost = s.tokens === null ? '' : sendCost(s, s.tokens, isStaleLit)
-  const sv = worker && short(worker.usd)
   return [
     cacheToken(s),
     ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(cost), short: `≈\u00a0${cost}`, tone: warn }]),
     { key: 'size', text: size(s.tokens), tone: warn, dim: warn ? undefined : true },
-    ...(saved ? [{ key: 'saved' as const, text: saved.tone ? saved.text : T.saved(saved.text), short: sv!.tone ? sv!.text : T.savedShort(sv!.text), tone: saved.tone, dim: saved.tone ? undefined : true }] : []),
+    ...(worker && (worker.links > 0 || (worker.lean?.agents ?? 0) > 0) ? [savedToken(worker.usd)] : []),
     ...(baseTrouble(info?.status ?? null, info?.isSyncOn ?? false) ? [{ key: 'base' as const, text: T.baseTrouble, tone: 'warning' as const }] : []),
   ]
 }
@@ -95,7 +98,7 @@ export const fitRow = (title: string, tokens: Token[], budget: number, width = t
 }
 
 // "up to $X" for a saving, the dearer form (an error) as it is
-const upTo = (m: { text: string; tone?: Tone }) => (m.tone ? m.text : T.upTo(m.text))
+const upTo = (m: { text: string; tone?: Tone }, f = T.upTo) => (m.tone ? m.text : f(m.text))
 // the short form for the columns: a saving as it is, a loss as "−$X" in the error tone, so no number is cut for width
 const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: usd(n) } : { text: `−${usd(-n)}`, tone: 'error' })
 // one line per known part
@@ -124,7 +127,7 @@ export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStale
     lines: [
       ...lines([w && w.links > 0 ? T.handoffs(w.links) : '']),
       ...(last ? lines([T.lastHandoff(last.text)], last.tone) : []),
-      ...(last && isTerm && sv?.last ? lines([`${size(sv.last.old_tokens)} → ${size(sv.last.new_tokens)}`]) : []),
+      ...(isTerm && sv?.last ? lines([`${size(sv.last.old_tokens)} → ${size(sv.last.new_tokens)}`]) : []),
       ...(lean && lean.agents > 0 ? [{ text: T.leanSub(short(lean.usd).text, lean.agents), tone: short(lean.usd).tone }] : []),
       ...(sv?.project ? [{ text: T.projectSub(upTo(short(sv.project.usd)), sv.project.links), tone: short(sv.project.usd).tone }] : []),
     ],

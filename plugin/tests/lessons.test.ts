@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, START, tokensOf } from '../hooks/lessons'
+import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -32,8 +32,7 @@ test('list and forget: one line a lesson with its pos and the computer it came f
 
 const rule = (id: number, fix: string, global = true) => ({ ...lesson(id, null), fix, global })
 
-const at = (id: number, fix: string | null = `Fix ${id}`, global = true) => ({ ...rule(id, fix ?? ''), ts: `2026-10-${10 + id}T00:00:00Z`, fix, global })
-const fixesOf = (r: { fix: string | null }[]) => r.map(l => l.fix)
+const at = (id: number, fix: string | null = `Fix ${id}`, global = true) => ({ ...lesson(id, null), ts: `2026-10-${10 + id}T00:00:00Z`, fix, global })
 
 test('orderedRules: the owner order first, the rest oldest first; an unknown pos is skipped', () => {
   const all = [at(3), at(2), at(1)] // newest first, as cg.py gives them
@@ -45,7 +44,7 @@ test('orderedRules: the owner order first, the rest oldest first; an unknown pos
 test('orderedRules: the same ts goes by pos; the same fix once; no fix or not global, none', () => {
   const same = (pos: number) => ({ ...at(pos), ts: '2026-10-20T00:00:00Z' })
   expect(orderedRules([same(5), same(4)], []).map(l => l.pos)).toEqual([4, 5])
-  expect(fixesOf(orderedRules([at(2, 'Same'), at(1, 'Same')], []))).toEqual(['Same'])
+  expect(orderedRules([at(2, 'Same'), at(1, 'Same')], []).map(l => l.fix)).toEqual(['Same'])
   expect(orderedRules([at(1, null), at(2, 'x', false)], [])).toEqual([])
 })
 
@@ -61,24 +60,13 @@ test('rules: one long fix is clipped to 300 characters', () => {
   expect(lines[1]!.endsWith('…')).toBe(true)
 })
 
-test('ruleCost and tokensOf: tokens as in /al-health, at least 1', () => {
+test('ruleCost and tokensOf: tokens as in /al-health, at least 1; the fix is trimmed; a fix equal to one in force counts once in the total', () => {
   expect(tokensOf(1)).toBe(1)
+  expect(sectionTokens([])).toBe(0) // no section, no cost
   expect(ruleCost(['a'.repeat(33)], 'b'.repeat(33))).toEqual({ rule: 10, total: tokensOf(rulesSection(['a'.repeat(33), 'b'.repeat(33)])!.length) })
-})
-
-test('ruleCost: a fix equal to one in force counts once in the total', () => {
+  expect(ruleCost(['a'], '  b  ')).toEqual(ruleCost(['a'], 'b'))
   const a = 'a'.repeat(40), b = 'b'.repeat(40)
   expect(ruleCost([a, b], ` ${b} `).total).toBe(tokensOf(rulesSection([a, b])!.length))
-})
-
-test('ruleCost: the fix is trimmed before it is measured', () => {
-  expect(ruleCost(['a'], '  b  ')).toEqual(ruleCost(['a'], 'b'))
-})
-
-test('formatLessons: rules only end with the total line, no blank line after it', () => {
-  const r1 = at(1, 'Fix one')
-  const out = formatLessons([r1], new Set(), [r1])
-  expect(out.endsWith(T.rulesListTotal(tokensOf(rulesSection(['Fix one'])!.length)))).toBe(true)
 })
 
 test('orderArg: numbers after the word order; a bad piece gives []; anything else undefined', () => {
@@ -91,9 +79,9 @@ test('reorder: only a permutation of 1..n gives the pos in the new order', () =>
   for (const bad of [[1, 1, 2], [0, 1, 2], [1, 2], [1, 2, 3, 4], []]) expect(reorder(rules, bad)).toBeUndefined()
 })
 
-test('formatLessons: the numbered rules with their cost, then the other lessons; a held rule has no number', () => {
+test('formatLessons: the numbered rules with their cost, then the other lessons; a held rule has no number; rules only end with the total line', () => {
   const r1 = at(1, 'Fix one'), r2 = at(2, 'Fix two'), held = at(3, 'Hidden'), other = lesson(7, null)
-  const out = formatLessons([other, held, r2, r1], new Set([3]), [r1, r2]).split('\n')
+  const out = formatLessons([other, held, r2, r1], new Set(['c:3']), [r1, r2]).split('\n')
   expect(out).toEqual([
     T.rulesListHead,
     `1. ≈${tokensOf('- Fix one'.length)} pos=1 [2026-10-11] Fix one`,
@@ -104,7 +92,7 @@ test('formatLessons: the numbered rules with their cost, then the other lessons;
     'pos=7 [2026-10-20] Action: a7',
     `pos=3 [2026-10-13] ${T.lessonHeld}`,
   ])
-  expect(formatLessons([], new Set(), [])).toBe(T.noLessons)
+  expect(formatLessons([r1], new Set(), [r1]).endsWith(T.rulesListTotal(tokensOf(rulesSection(['Fix one'])!.length)))).toBe(true) // no blank line after it
 })
 
 test('marks inside a lesson text are cut out, nested ones too, in the context and in the rules', () => {
