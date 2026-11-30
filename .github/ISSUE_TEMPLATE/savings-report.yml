@@ -1,0 +1,80 @@
+name: Savings report
+description: Share your numbers from /al-stats, so the savings are not one person's count
+title: "[savings] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing. The numbers on the project page come from one person's work. Yours make them worth more.
+
+        Run `/al-stats 7` (or another number of days) in Claude Code and copy the numbers from the table it prints. Only numbers, please. Leave out the title line (it has your computer's name), project names, paths and the text of your chats.
+  - type: input
+    id: weeks
+    attributes:
+      label: How long have you used Alethite?
+      placeholder: "3 weeks"
+    validations:
+      required: true
+  - type: input
+    id: days
+    attributes:
+      label: Days measured (the number you gave /al-stats)
+      placeholder: "7"
+    validations:
+      required: true
+  - type: input
+    id: usd
+    attributes:
+      label: "$ per owner message (the \"now\" column)"
+      placeholder: "$1.47"
+    validations:
+      required: true
+  - type: input
+    id: rewrite
+    attributes:
+      label: Share of cache rewrites in all costs
+      placeholder: "3.7%"
+    validations:
+      required: true
+  - type: input
+    id: idle
+    attributes:
+      label: Of them after a pause of 60 min or more
+      placeholder: "2.5%"
+  - type: input
+    id: context
+    attributes:
+      label: Median context of a main session
+      placeholder: "180,000"
+  - type: input
+    id: subagents
+    attributes:
+      label: Subagents in the period, lean ones, saved
+      description: From the line that starts with "Subagents in the period".
+      placeholder: "231, 214 lean, $27.37"
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Your plan
+      options:
+        - Pro
+        - Max 5x
+        - Max 20x
+        - Team or Enterprise
+        - API key
+        - Other
+  - type: input
+    id: model
+    attributes:
+      label: Model you use most
+      placeholder: "opus"
+  - type: textarea
+    id: before
+    attributes:
+      label: Your own "before", if you have it
+      description: The same numbers for your work before Alethite, and how you got them. Leave it empty if you don't have them. The "baseline" column of /al-stats is the author's numbers, not yours.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: How you work (long chats, many subagents, several computers), or what looked odd in the numbers.
