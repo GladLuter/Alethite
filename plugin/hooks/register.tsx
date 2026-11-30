@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -392,14 +392,16 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
     if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
     for (const pos of [...(old ?? []), ...(isFirst ? fresh.map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
-    if (!isFirst) for (const l of fresh) if (!rulesAsked.has(l.pos)) (rulesAsked.add(l.pos), askChain = askChain.then(() => askRule($, l)))
+    if (!isFirst) for (const l of fresh) if (!rulesAsked.has(l.pos)) (rulesAsked.add(l.pos), askChain = askChain.then(() => askRule($, l, list)))
   } catch {} // the list matters more than the notice
 }
-const askRule = async ($: EngineInterface, l: Lesson) => {
+const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
   try {
     const key = `rulesSeen:${l.pos}`
     if ((await $.store.get(key)) !== undefined) return // another chat answered already
-    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(l.fix ?? l.text)), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined)
+    const fix = l.fix ?? l.text
+    const cost = ruleCost((await rulesOf($, list)).map(r => r.fix!), fix) // the asked rule is not accepted yet: not among them
+    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined)
     if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) await $.store.set(key, answer === T.ruleSyncYes)
   } catch {}
 }
@@ -998,7 +1000,7 @@ export const register: Register = (on, options) => {
       const embedCmd = `& "${python}" "${$.plugin.root}/scripts/cg.py" --lang ${language()} embed --model ${embedModel} --max-seconds 100000`
       const counts = await sumCounts($)
       const lessons = { count: lessonList.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
-      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0, left: 0 }
+      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0 }
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
       return {
         text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
@@ -1140,11 +1142,12 @@ export const register: Register = (on, options) => {
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
-        const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
+        const cost = ruleCost((await rulesOf($, lessonList)).map(l => l.fix!), input.fix)
+        const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
       }
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
-      let stale = false // the list could not be re-read: the new rule is missing from it and the count of rules that do not fit is without it
+      let stale = false // the list could not be re-read: the new rule is missing from it
       try {
         lessonList = await lessonsOf($, python)
       } catch {
@@ -1153,7 +1156,7 @@ export const register: Register = (on, options) => {
       if (!r.new) return T.lessonKnown
       if (input.scope === 'all') {
         if (!stale) await noteRules($, lessonList)
-        const g = { left: 0, isOn: isLessonsOn, stale }
+        const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
         return T.lessonSaved(String(r.text), g)
       }

@@ -197,15 +197,15 @@ export const uk: Partial<Texts> = {
       : `Урок збережено:\n${text}`,
   lessonKnown: 'Цей урок уже збережено.',
   lessonSaveFailed: (msg: string) => `Урок не збережено: ${msg}`,
-  ruleAsk: (text: string) => `${text}\n\nЗберегти це правило для всіх проєктів, щоб воно приходило в кожен чат на всіх ваших комп'ютерах?`,
+  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЦе правило ≈ ${c.rule} токенів. Усі правила разом стануть ≈ ${c.total} токенів у кожному нагадуванні (на початку чату, після /compact і раз на 20 тис. токенів). Зберегти його для всіх проєктів, щоб воно приходило в кожен чат на всіх ваших комп'ютерах?`,
   ruleAskYes: 'Так, зберегти',
   ruleAskNo: 'Ні',
-  ruleSyncAsk: (text: string) => `${text}\n\nЦе правило прийшло з іншого комп'ютера. Застосовувати його в усіх чатах цього комп'ютера?`,
+  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЦе правило прийшло з іншого комп'ютера, ≈ ${c.rule} токенів. Усі правила разом стануть ≈ ${c.total} токенів у кожному нагадуванні (на початку чату, після /compact і раз на 20 тис. токенів). Застосовувати його в усіх чатах цього комп'ютера?`,
   ruleSyncYes: 'Так, застосовувати',
   ruleDeclined: 'Власник не погодився зберігати це правило для всіх проєктів. Нічого не збережено.',
-  lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
+  lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
-      ? `урок збережено для всіх проєктів${g.isOn ? ', приходитиме в кожен чат' : ' (нагадування вимкнено, налаштування «Lessons»)'}: ${action}${g.stale ? ' (список правил не вдалося перечитати, /al-lessons перечитає його)' : g.left > 0 ? ` (старих більше не вміщується: ${g.left})` : ''}`
+      ? `урок збережено для всіх проєктів${g.isOn ? ', приходитиме в кожен чат' : ' (нагадування вимкнено, налаштування «Lessons»)'}: ${action}${g.stale ? ' (список правил не вдалося перечитати, /al-lessons перечитає його)' : ''}`
       : `урок збережено: ${action}`,
   lessonGlobalMark: '[усі проєкти] ',
   lessonHeld: "[правило з іншого комп'ютера, тут не прийняте, текст приховано: /al-lessons forget <pos> видалить його тут і на іншому комп'ютері]",
@@ -236,9 +236,9 @@ export const uk: Partial<Texts> = {
       ? `Уроки: у цьому проєкті ${count}; показано з повідомленням ${shown} разів (~${Math.round(chars / 3.5)} токенів загалом), команд зупинено ${stopped}`
       : `Уроки: у цьому проєкті ${count}; нагадування вимкнено (налаштування «Lessons»)`,
 
-  healthRules: (global: number, rules: number, chars: number, left: number, on: boolean) =>
+  healthRules: (global: number, rules: number, chars: number, on: boolean) =>
     on
-      ? `Уроки для всіх проєктів: ${global}; нагадувань надіслано ${rules} (~${Math.round(chars / 3.5)} токенів загалом)${left > 0 ? `, не вміщується ${left}` : ''}`
+      ? `Уроки для всіх проєктів: ${global}; нагадувань надіслано ${rules} (~${Math.round(chars / 3.5)} токенів загалом)`
       : `Уроки для всіх проєктів: ${global}; нагадування вимкнено (налаштування «Lessons»)`,
 
   // the background job (stage 4)

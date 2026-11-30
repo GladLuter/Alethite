@@ -194,15 +194,15 @@ export const ru: Partial<Texts> = {
       : `Урок сохранён:\n${text}`,
   lessonKnown: 'Этот урок уже сохранён.',
   lessonSaveFailed: (msg: string) => `Урок не сохранён: ${msg}`,
-  ruleAsk: (text: string) => `${text}\n\nСохранить это правило для всех проектов, чтобы оно приходило в каждый чат на всех ваших компьютерах?`,
+  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЭто правило ≈ ${c.rule} токенов. Все правила вместе станут ≈ ${c.total} токенов в каждом напоминании (в начале чата, после /compact и раз в 20 тыс. токенов). Сохранить его для всех проектов, чтобы оно приходило в каждый чат на всех ваших компьютерах?`,
   ruleAskYes: 'Да, сохранить',
   ruleAskNo: 'Нет',
-  ruleSyncAsk: (text: string) => `${text}\n\nЭто правило пришло с другого компьютера. Применять его во всех чатах этого компьютера?`,
+  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЭто правило пришло с другого компьютера, ≈ ${c.rule} токенов. Все правила вместе станут ≈ ${c.total} токенов в каждом напоминании (в начале чата, после /compact и раз в 20 тыс. токенов). Применять его во всех чатах этого компьютера?`,
   ruleSyncYes: 'Да, применять',
   ruleDeclined: 'Владелец не согласился сохранять это правило для всех проектов. Ничего не сохранено.',
-  lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
+  lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
-      ? `урок сохранён для всех проектов${g.isOn ? ', будет приходить в каждый чат' : ' (напоминания выключены, настройка «Lessons»)'}: ${action}${g.stale ? ' (список правил не удалось перечитать, /al-lessons перечитает его)' : g.left > 0 ? ` (старых больше не влезает: ${g.left})` : ''}`
+      ? `урок сохранён для всех проектов${g.isOn ? ', будет приходить в каждый чат' : ' (напоминания выключены, настройка «Lessons»)'}: ${action}${g.stale ? ' (список правил не удалось перечитать, /al-lessons перечитает его)' : ''}`
       : `урок сохранён: ${action}`,
   lessonGlobalMark: '[все проекты] ',
   lessonHeld: '[правило с другого компьютера, здесь не принято, текст скрыт: /al-lessons forget <pos> удалит его здесь и на другом компьютере]',
@@ -233,9 +233,9 @@ export const ru: Partial<Texts> = {
       ? `Уроки: в этом проекте ${count}; показаны с сообщением ${shown} раз (~${Math.round(chars / 3.5)} токенов всего), команд остановлено ${stopped}`
       : `Уроки: в этом проекте ${count}; напоминания выключены (настройка «Lessons»)`,
 
-  healthRules: (global: number, rules: number, chars: number, left: number, on: boolean) =>
+  healthRules: (global: number, rules: number, chars: number, on: boolean) =>
     on
-      ? `Уроки для всех проектов: ${global}; напоминаний отправлено ${rules} (~${Math.round(chars / 3.5)} токенов всего)${left > 0 ? `, не влезает ${left}` : ''}`
+      ? `Уроки для всех проектов: ${global}; напоминаний отправлено ${rules} (~${Math.round(chars / 3.5)} токенов всего)`
       : `Уроки для всех проектов: ${global}; напоминания выключены (настройка «Lessons»)`,
 
   // the background job (stage 4)

@@ -196,15 +196,15 @@ export const en = {
       : `Lesson saved:\n${text}`,
   lessonKnown: 'This lesson is saved already.',
   lessonSaveFailed: (msg: string) => `The lesson was not saved: ${msg}`,
-  ruleAsk: (text: string) => `${text}\n\nSave this rule for all projects, so that it comes in every chat on all your computers?`,
+  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every reminder (at the start of a chat, after /compact and once every 20k tokens). Save it for all projects, so that it comes in every chat on all your computers?`,
   ruleAskYes: 'Yes, save it',
   ruleAskNo: 'No',
-  ruleSyncAsk: (text: string) => `${text}\n\nThis rule came from another computer. Apply it in every chat on this computer?`,
+  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every reminder (at the start of a chat, after /compact and once every 20k tokens). Apply it in every chat on this computer?`,
   ruleSyncYes: 'Yes, apply it',
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
-  lessonToast: (action: string, g?: { left: number; isOn: boolean; stale: boolean }) =>
+  lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
-      ? `lesson saved for all projects${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : g.left > 0 ? ` (${g.left} older no longer fit)` : ''}`
+      ? `lesson saved for all projects${g.isOn ? ', it will come in every chat' : ' (reminders are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
   lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it here and on the other computer]',
@@ -235,9 +235,9 @@ export const en = {
       ? `Lessons: ${count} in this project; shown with a message ${shown} times (~${Math.round(chars / 3.5)} tokens in all), commands stopped ${stopped} times`
       : `Lessons: ${count} in this project; brought back: off (setting "Lessons")`,
 
-  healthRules: (global: number, rules: number, chars: number, left: number, on: boolean) =>
+  healthRules: (global: number, rules: number, chars: number, on: boolean) =>
     on
-      ? `Lessons for all projects: ${global}; reminders sent ${rules} (~${Math.round(chars / 3.5)} tokens in all)${left > 0 ? `, ${left} do not fit` : ''}`
+      ? `Lessons for all projects: ${global}; reminders sent ${rules} (~${Math.round(chars / 3.5)} tokens in all)`
       : `Lessons for all projects: ${global}; reminders: off (setting "Lessons")`,
 
   // the background job (stage 4)

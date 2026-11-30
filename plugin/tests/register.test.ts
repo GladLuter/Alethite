@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
-import { END, START } from '../hooks/lessons'
+import { END, START, ruleCost, ruleLine } from '../hooks/lessons'
 import { bgRow } from '../hooks/bg'
 import type { BgRun } from '../types'
 import { price } from '../hooks/guard'
@@ -1552,19 +1552,19 @@ test('lesson_save scope all: the answer, the toast and the args', async ($, on) 
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
   expect(ofCg(m, 'lesson-save')[0]!.argv).toEqual(['lesson-save', '--cwd', 'C:/w', '--model', 'embeddinggemma', '--action=x', '--symptom=y', '--cause=z', '--fix=f', '--scope=all'])
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z', { isOn: true, stale: false }) })
-  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { left: 0, isOn: true, stale: false }))])
+  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { isOn: true, stale: false }))])
 })
 
-test('global lessons: rules that no longer fit show in the save toast and in /al-health', async ($, on) => {
+test('global lessons: the save toast and /al-health carry no count of rules that do not fit', async ($, on) => {
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => ({ result: { answers: { [e.questions[0].question]: T.ruleAskYes } } })) // $.ui.ask is a tool.call of AskUserQuestion
   const long = (id: number, c: string) => ({ ...rule, id, pos: id, fix: c.repeat(300) })
   const { m } = await lessonRig($, on, [], [long(8, 'a'), long(9, 'b'), long(10, 'c'), long(11, 'd')]) // 4 x 302: all fit
   await typed($, 'да')
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
-  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { left: 0, isOn: true, stale: false }))])
+  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { isOn: true, stale: false }))])
   const counts = m.store.get('lessonCounts:id') as Record<string, number>
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(4, 1, counts.rulesChars!, 0, true))
+  expect(text).toContain(T.healthRules(4, 1, counts.rulesChars!, true))
 })
 
 test('lesson_save scope all: a failed re-read of the list keeps the old list and the answer and the toast say so', async ($, on) => {
@@ -1575,7 +1575,7 @@ test('lesson_save scope all: a failed re-read of the list keeps the old list and
   await ($ as any).command.run({ command: 'al-lessons', args: '' })
   broken = true
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
-  const g = { left: 0, isOn: true, stale: true }
+  const g = { isOn: true, stale: true }
   expect(r).toEqual({ result: T.lessonSaved('Action: x', g) })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x', g))])
   expect(T.lessonToast('Action: x', g)).not.toBe(T.lessonToast('Action: x', { ...g, stale: false }))
@@ -1585,7 +1585,7 @@ test('lesson_save scope all with lessons off does not promise the rule will come
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => ({ result: { answers: { [e.questions[0].question]: T.ruleAskYes } } })) // $.ui.ask is a tool.call of AskUserQuestion
   const { m } = await lessonRig($, on, [], [rule])
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
-  const g = { left: 0, isOn: false, stale: false }
+  const g = { isOn: false, stale: false }
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z', g) })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', g))])
   expect(T.lessonSaved('t', g)).not.toBe(T.lessonSaved('t', { ...g, isOn: true }))
@@ -1601,7 +1601,7 @@ const settle = async () => {
   for (let i = 0; i < 2000; i++) await Promise.resolve()
 }
 const seen = () => new Map<string, unknown>([['rulesSeen:init', true]]) // not the first run
-const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian')
+const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian')) // the rule itself is not accepted yet: not among the fixes
 const foreign = { ...rule, from: 'PC-2' } // from the other computer
 
 test('global lessons: a rule that the sync brought from the other computer is asked about once, Yes lets it into the chats', async ($, on) => {
@@ -1706,7 +1706,7 @@ test('global lessons: an answer another chat gave while the dialog was open is n
 })
 
 test('global lessons: an open dialog never blocks lesson_save', async ($, on) => {
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (e.questions[0].question === T.ruleAsk('f') ? { result: { answers: { [e.questions[0].question]: T.ruleAskYes } } } : new Promise(() => {}))) // the rule-sync question never answers
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (e.questions[0].question === T.ruleAsk('f', ruleCost([], 'f')) ? { result: { answers: { [e.questions[0].question]: T.ruleAskYes } } } : new Promise(() => {}))) // the rule-sync question never answers
   const { m } = await lessonRig($, on, [], [foreign], { store: seen() })
   await settle()
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
@@ -1828,14 +1828,14 @@ test('/al-health shows the rules line', async ($, on) => {
   expect(counts.rules).toBe(1)
   expect(counts.rulesChars).toBeGreaterThan(0)
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(1, 1, counts.rulesChars!, 0, true))
+  expect(text).toContain(T.healthRules(1, 1, counts.rulesChars!, true))
   expect(text).toContain(T.healthLessons(0, 0, 0, 0, true))
 })
 
 test('/al-health: with lessons off the rules line says the reminders are off', { options: { lessons: false } }, async ($, on) => {
   await lessonRig($, on, [], [rule])
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(1, 0, 0, 0, false))
+  expect(text).toContain(T.healthRules(1, 0, 0, false))
 })
 
 // ---- the background job (stage 4) ----
@@ -2956,12 +2956,24 @@ test('a rule for all projects is saved only on Yes', async ($, on) => {
   expect(asked).toHaveLength(3) // a project lesson asks nothing
 })
 
+test('the rule dialogs price the rule over the rules in force here, the asked one not among them', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const list: object[] = [rule]
+  const { m } = await lessonRig($, on, [], list, { store: seen() })
+  await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'f', scope: 'all' })
+  expect(asked).toEqual([T.ruleAsk(ruleLine('f'), ruleCost(['Answer in Ukrainian'], 'f'))])
+  list.push({ ...rule, id: 9, pos: 5, fix: 'Other', text: 'Fix: Other', from: 'PC-2' })
+  await m.clock.advance(600_000)
+  await settle()
+  expect(asked.at(-1)).toBe(T.ruleSyncAsk('Other', ruleCost(['Answer in Ukrainian'], 'Other')))
+})
+
 test('the rule question holds the rule as a chat reads it and ends with the question', async ($, on) => {
   const asked: string[] = []
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), { result: { answers: { [e.questions[0].question]: T.ruleAskNo } } }))
   await lessonRig($, on)
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'x'.repeat(400), scope: 'all' })
-  expect(asked).toEqual([T.ruleAsk(`${'x'.repeat(299)}…`)])
+  expect(asked).toEqual([T.ruleAsk(`${'x'.repeat(299)}…`, ruleCost([], 'x'.repeat(400)))])
   expect(asked[0]!.endsWith('?')).toBe(true)
 })
 
