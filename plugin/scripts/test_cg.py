@@ -28,6 +28,7 @@ import texts
 import vectors
 from test_encrypt import FakeUI
 from test_job import Scheduler
+from test_memdb import LEAK
 from test_texts import use_lang
 from texts import t
 from transcripts import project_key
@@ -527,10 +528,9 @@ class CgTest(unittest.TestCase):
         self.assertEqual(out['embed'], {'skipped': 'battery'})  # the next step ran
 
     def test_index_sweeps_the_secrets_out_of_imported_rows_once(self):  # an index synced before the sweep existed
-        leak = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'
         os.makedirs(self.projects)
         conn = memdb.connect(self.db)
-        rid = conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', 1, ?, 'owner')", (leak, TS)).lastrowid
+        rid = conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', 1, ?, 'owner')", (LEAK, TS)).lastrowid
         conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, 'X', 'owner', 'h', 0, 'NOTEBOOK')", (rid,))
         conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'HOMEPC')")
         conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")

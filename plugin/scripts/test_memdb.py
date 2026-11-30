@@ -15,6 +15,7 @@ from texts import t
 from transcripts import project_key
 
 TS = '2026-10-13T10:00:00.000Z'
+LEAK = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'  # a secret the import filter masks
 KEY = bytes(range(32))
 dpapi = unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
 
@@ -775,22 +776,16 @@ class MemdbTest(unittest.TestCase):
         self.add_imported('B', 9)  # taken back from our own folder: ours too
         self.assertEqual(owner_count(self.conn, '2026-10-01', machine='B'), 4)
 
-    def test_sweep_imports_waits_until_sync_has_named_this_computer(self):  # an index synced by 0.9.1 or older has no name yet
-        leak = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'
-        for i, origin in enumerate(('NOTEBOOK', 'HOMEPC')):  # HOMEPC: ours, read back from our own folder
-            rid = self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, 'owner')", (leak, 'X%d' % i, i, TS)).lastrowid
-            self.conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, ?, ?, ?, 0, ?)', (rid, 'X%d' % i, 'owner', 'h%d' % i, origin))
-        memdb.sweep_imports(self.conn)
-        self.assertEqual(self.conn.execute('SELECT count(*) FROM chunks WHERE text = ?', (leak,)).fetchone(), (2,))  # nobody is known to be ours: none masked
-        self.assertIsNone(memdb.meta(self.conn, 'import_sweep'))  # and it tries again
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'HOMEPC')")
-        memdb.sweep_imports(self.conn)
-        self.assertEqual(self.conn.execute('SELECT conv FROM chunks WHERE text = ?', (leak,)).fetchall(), [('X1',)])
+    def test_sweep_imports_takes_this_computers_name_when_the_index_has_none(self):  # an index synced by 0.9.1 or older, sync off
+        self.add_imported('NOTEBOOK', 0, LEAK)
+        self.add_imported('HOMEPC', 1, LEAK)  # ours, read back from our own folder
+        memdb.sweep_imports(self.conn, 'HOMEPC')
+        self.assertEqual(self.conn.execute('SELECT pos FROM chunks WHERE text = ?', (LEAK,)).fetchall(), [(101,)])
         self.assertEqual(memdb.meta(self.conn, 'import_sweep'), '1')
 
-    def add_imported(self, origin, i):
+    def add_imported(self, origin, i, text=None):
         rid = self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', ?, '2026-10-14T10:00:00.000Z', 'owner')",
-                                ('чужое%d' % i, 100 + i)).lastrowid
+                                (text or 'чужое%d' % i, 100 + i)).lastrowid
         self.conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, ?, ?, ?, 0, ?)', (rid, 'X', 'owner', 'h%d' % i, origin))
 
 

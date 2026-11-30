@@ -690,7 +690,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         # for memdb.forget_key: a record read back from our own folder (origin our name) is in our batches as well
         if memdb.meta(conn, 'machine') != machine:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', ?)", (machine,))
-        memdb.sweep_imports(conn)  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
+        memdb.sweep_imports(conn, machine)  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and os.path.isdir(os.path.join(sync_dir, d)))
         except OSError as e:

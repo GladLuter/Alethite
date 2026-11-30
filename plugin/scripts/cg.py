@@ -44,8 +44,9 @@ def _session(s):
 
 
 def _index(a):
+    import sync
     conn = memdb.connect(a.db)
-    memdb.sweep_imports(conn)
+    memdb.sweep_imports(conn, sync.machine_name())
     return memdb.update(conn, a.projects, a.rebuild)
 
 
@@ -213,7 +214,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
     if broken:
         out['errors'].append({'where': 'settings', 'error': broken})
     try:
-        memdb.sweep_imports(conn)
+        import sync
+        memdb.sweep_imports(conn, sync.machine_name())
         u = memdb.update(conn, a.projects)
         out['index'] = {'rows': u['rows'], 'errors': len(u['errors'])}
     except Exception as e:
