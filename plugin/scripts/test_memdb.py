@@ -782,6 +782,15 @@ class MemdbTest(unittest.TestCase):
         memdb.sweep_imports(self.conn, 'HOMEPC')
         self.assertEqual(self.conn.execute('SELECT pos FROM chunks WHERE text = ?', (LEAK,)).fetchall(), [(101,)])
         self.assertEqual(memdb.meta(self.conn, 'import_sweep'), '1')
+        self.assertEqual(memdb.meta(self.conn, 'machine'), 'HOMEPC')
+
+    def test_sweep_imports_names_this_computer_also_when_the_sweep_ran_before(self):  # swept by 0.11.0, still without meta.machine
+        memdb.sweep_imports(self.conn, 'HOMEPC')
+        self.conn.execute("DELETE FROM meta WHERE key = 'machine'")
+        self.add_imported('HOMEPC', 2)  # our own rule read back from our folder
+        memdb.sweep_imports(self.conn, 'HOMEPC')
+        self.assertEqual(memdb.meta(self.conn, 'machine'), 'HOMEPC')
+        self.assertIsNone(self.conn.execute("SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE hash = 'h2'").fetchone()[0])
 
     def add_imported(self, origin, i, text=None):
         rid = self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', ?, '2026-10-14T10:00:00.000Z', 'owner')",

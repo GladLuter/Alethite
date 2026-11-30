@@ -165,14 +165,15 @@ def connect(path=None, home=None):
 
 def sweep_imports(conn, machine):
     """0.11, once: text taken in from another computer before imports went through redact is masked in place. Keys and vectors stay, so the
-    sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder: meta.machine, else `machine`, the name
-    of this computer, for an index synced by 0.9.1 or older) are never touched. The vectors
+    sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder: meta.machine, which an index synced by 0.9.1 or older
+    gets here from `machine`, the name of this computer) are never touched. The vectors
     of a masked row go (they were made from the raw text; embed_pending makes new ones). The scan runs before the write lock is taken."""
+    conn.execute("INSERT OR IGNORE INTO meta VALUES('machine', ?)", (machine,))  # also when swept before: lessons.py and forget_key read the same name; a sync overwrites it
     if meta(conn, 'import_sweep') == '1':
         return
     masked = []
     for rid, text in conn.execute("SELECT c.rowid, c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.origin IS NOT NULL "
-                                  "AND k.origin IS NOT COALESCE((SELECT value FROM meta WHERE key = 'machine'), ?)", (machine,)).fetchall():
+                                  "AND k.origin IS NOT (SELECT value FROM meta WHERE key = 'machine')").fetchall():
         new = redact(text)
         if new != text:
             masked.append((new, rid, text))
