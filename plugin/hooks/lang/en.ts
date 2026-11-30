@@ -209,6 +209,9 @@ export const en = {
   lessonGlobalMark: '[all projects] ',
   lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it here and on the other computer]',
   rulesIntro: "Alethite: rules saved for all projects (/al-lessons lists them). Follow them unless the owner's messages or permissions say otherwise.",
+  rulesListHead: 'Rules for all projects, in the order of the reminder (change: /al-lessons order <numbers>):',
+  rulesListTotal: (n: number) => `Total ≈ ${n} tokens in every reminder.`,
+  lessonsListHead: 'Other lessons:',
   lessonsIntro: 'Alethite: lessons of this project that may concern this message. Check them before acting; ignore what is unrelated.',
   lessonGate: (lesson: string, isGlobal: boolean) =>
     `Alethite stopped this command once: it holds the trigger of a lesson ${isGlobal ? 'for all projects' : 'of this project'}. ${lesson}. If the lesson does not apply now, run the command again and it passes.`,

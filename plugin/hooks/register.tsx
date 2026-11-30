@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderedRules, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -993,7 +993,7 @@ export const register: Register = (on, options) => {
       const embedCmd = `& "${python}" "${$.plugin.root}/scripts/cg.py" --lang ${language()} embed --model ${embedModel} --max-seconds 100000`
       const counts = await sumCounts($)
       const lessons = { count: lessonList.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
-      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0, left: rulesContext(await usable($, lessonList)).left }
+      const rules = { global: lessonList.filter(l => l.global).length, rules: counts.rules ?? 0, chars: counts.rulesChars ?? 0, left: 0 }
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
       return {
         text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
@@ -1148,7 +1148,7 @@ export const register: Register = (on, options) => {
       if (!r.new) return T.lessonKnown
       if (input.scope === 'all') {
         if (!stale) await noteRules($, lessonList)
-        const g = { left: rulesContext(await usable($, lessonList)).left, isOn: isLessonsOn, stale }
+        const g = { left: 0, isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
         return T.lessonSaved(String(r.text), g)
       }
@@ -1197,8 +1197,9 @@ export const register: Register = (on, options) => {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
       if (pos === null) {
-        const ok = new Set(await usable($, lessonList))
-        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos))) }
+        const okList = await usable($, lessonList)
+        const ok = new Set(okList)
+        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos)), orderedRules(okList, [])) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
@@ -1263,7 +1264,7 @@ export const register: Register = (on, options) => {
       const id = await $.session.id()
       const size = ((await $.store.get(`turn:${id}`)) as { tokens: number | null } | undefined)?.tokens ?? null
       const { due, mark } = rulesDue(rulesAt.get(id), size, RULES_EVERY)
-      const rules = due ? rulesContext(await usable($, lessonList)).block : undefined
+      const rules = due ? rulesContext(orderedRules(await usable($, lessonList), []).map(l => l.fix!)) : undefined
       if (!due || rules !== undefined) rulesAt.set(id, mark) // due with nothing to say yet (the list not read): ask again on the next message
       if (rules !== undefined) {
         blocks.push(rules)

@@ -1558,13 +1558,13 @@ test('lesson_save scope all: the answer, the toast and the args', async ($, on) 
 test('global lessons: rules that no longer fit show in the save toast and in /al-health', async ($, on) => {
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => ({ result: { answers: { [e.questions[0].question]: T.ruleAskYes } } })) // $.ui.ask is a tool.call of AskUserQuestion
   const long = (id: number, c: string) => ({ ...rule, id, pos: id, fix: c.repeat(300) })
-  const { m } = await lessonRig($, on, [], [long(8, 'a'), long(9, 'b'), long(10, 'c'), long(11, 'd')]) // 4 x 302 > RULES_CHARS: three fit
+  const { m } = await lessonRig($, on, [], [long(8, 'a'), long(9, 'b'), long(10, 'c'), long(11, 'd')]) // 4 x 302: all fit
   await typed($, 'да')
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
-  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { left: 1, isOn: true, stale: false }))])
+  expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { left: 0, isOn: true, stale: false }))])
   const counts = m.store.get('lessonCounts:id') as Record<string, number>
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(4, 1, counts.rulesChars!, 1, true))
+  expect(text).toContain(T.healthRules(4, 1, counts.rulesChars!, 0, true))
 })
 
 test('lesson_save scope all: a failed re-read of the list keeps the old list and the answer and the toast say so', async ($, on) => {
@@ -1738,7 +1738,7 @@ test('/al-lessons: a rule from the other computer not accepted here shows its po
   await lessonRig($, on, [], [foreign, { ...rule, pos: 3, from: null }], { store: seen() })
   await settle()
   const lines = (await ($ as any).command.run({ command: 'al-lessons', args: '' })).text.split('\n')
-  expect(lines[0]).toBe(`pos=${foreign.pos} [2026-10-21 PC-2] ${T.lessonHeld}`)
+  expect(lines.at(-1)).toBe(`pos=${foreign.pos} [2026-10-21 PC-2] ${T.lessonHeld}`) // the held one is below the numbered rules, without a number
   expect(lines[1]).toContain('Answer in Ukrainian') // the own rule keeps its text
 })
 
