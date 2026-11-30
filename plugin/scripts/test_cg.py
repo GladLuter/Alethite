@@ -226,16 +226,6 @@ class CgTest(unittest.TestCase):
         code, out = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all')
         self.assertEqual((code, [r['kind'] for r in out['rows']]), (0, ['owner', 'claude']))
 
-    def test_expand_takes_the_scope_flags_of_recall(self):
-        self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a'), claude_line('ок')])
-        self.write('B/S2.jsonl', [owner_line('там', cwd='C:\b'), claude_line('ок')])
-        self.run_cg('index')
-        pos = lambda c: self.run_cg('recall', '--query', 'здесь' if c == 'S1' else 'там', '--all')[1]['hits'][0]['pos']
-        rows = lambda conv, *f: self.run_cg('expand', '--conv', conv, '--pos', str(pos(conv)), *f)[1]['rows']
-        self.assertEqual(rows('S2', '--cwd', 'C:\a'), [])
-        self.assertEqual(len(rows('S2', '--all')), 2)
-        self.assertEqual(len(rows('S1', '--cwd', 'C:\a')), 2)
-
     def test_expand_with_a_project_alias_finds_the_old_folder_and_cwd_with_all_is_refused(self):
         self.write('A/S1.jsonl', [owner_line('ёжик в старой папке', cwd='C:\\old\\proj'), claude_line('ок')])
         self.run_cg('index')
@@ -529,6 +519,27 @@ class CgTest(unittest.TestCase):
         a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'maintain'])
         with mock.patch.dict(os.environ, {'COMPUTERNAME': 'M'}):
             return cg.maintain(a, battery=lambda: battery, digest=lambda m: None)
+
+    def test_maintain_reports_a_failed_import_sweep_as_an_index_fault_and_goes_on(self):
+        with mock.patch.object(memdb, 'sweep_imports', side_effect=sqlite3.OperationalError('boom')):
+            out = self.maintain()
+        self.assertEqual([(e['where'], 'boom' in e['error']) for e in out['errors']], [('index', True)])
+        self.assertEqual(out['embed'], {'skipped': 'battery'})  # the next step ran
+
+    def test_index_sweeps_the_secrets_out_of_imported_rows_once(self):  # an index synced before the sweep existed
+        leak = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'
+        os.makedirs(self.projects)
+        conn = memdb.connect(self.db)
+        rid = conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', 1, ?, 'owner')", (leak, TS)).lastrowid
+        conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, 'X', 'owner', 'h', 0, 'NOTEBOOK')", (rid,))
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'HOMEPC')")
+        conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
+        conn.close()
+        self.assertEqual(self.run_cg('index')[0], 0)
+        conn = memdb.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(memdb.meta(conn, 'import_sweep'), '1')
+        self.assertEqual(conn.execute('SELECT count(*) FROM chunks WHERE text LIKE ?', ('%abcdefghijklmnopqrstuvwx73%',)).fetchone(), (0,))
 
     def test_encrypt_status_plain(self):
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])

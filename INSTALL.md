@@ -360,9 +360,9 @@ Alethite ships six agent types. Each starts with only the tools it needs, so a h
 | `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
 | `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11.3k |
 | `resident` (expensive) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
-| `browser` | Claude in Chrome, the desktop's built-in browser, Read | sonnet | 5.2k |
+| `browser` | Claude in Chrome, the desktop's built-in browser, Read | sonnet | 5.1k |
 
-`browser` operates a web browser, so pages and screenshots stay out of the main chat. It needs a session connected to Chrome. The start of 5,168 tokens was measured on 2026-11-24 in a headless probe. When several browsers are connected and the task names none, it lists them and stops.
+`browser` operates a web browser, so pages and screenshots stay out of the main chat. It needs a session connected to Chrome. The start of 5,138 tokens was measured on 2026-11-24 in a headless probe. When several browsers are connected and the task names none, it lists them and stops.
 
 The table was tested on Windows. The types with `PowerShell` in their tools were not tried elsewhere.
 

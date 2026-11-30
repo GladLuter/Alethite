@@ -845,13 +845,17 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('zq-0123456789', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
 
     LEAK = 'ключ sk-abcdefghijklmnopqrstuvwx73 тут'
+    LEAK_VECS = "SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"
 
-    def leak_from_b(self):
-        """The laptop's batch carries a text its own (older) filter let through."""
+    def leak_from_b(self, old_import=False):
+        """The laptop's batch carries a text its own (older) filter let through; `old_import`: A takes it in before the filter too."""
         self.b.say('SL', self.LEAK, 'ок')
         with mock.patch.object(memdb, 'redact', lambda t: t):
             self.ready(self.b)
         self.assertEqual(self.b.sync()['errors'], [])
+        if old_import:
+            with mock.patch.object(memdb, 'redact', lambda t: t):
+                self.a.sync()
 
     def test_import_masks_a_secret_and_the_senders_forget_still_finds_it(self):
         self.leak_from_b()
@@ -867,15 +871,12 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE conv = 'SL' AND text LIKE '%тут'"), 0)
 
     def test_sweep_masks_old_imported_rows_once_and_leaves_ours(self):
-        self.leak_from_b()
-        with mock.patch.object(memdb, 'redact', lambda t: t):  # an import of before the filter
-            self.a.sync()
+        self.leak_from_b(old_import=True)  # an import of before the filter
         self.a.say('SO', self.LEAK, 'ок')
         with mock.patch.object(memdb, 'redact', lambda t: t):
             self.a.index()
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = ?", self.LEAK), 2)
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.conn.commit()
         self.a.open()
         self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.LEAK), 2)  # connect() does not sweep
         self.a.sync()
@@ -909,23 +910,19 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.sync()['errors'], [])
 
     def test_sweep_does_not_overwrite_a_row_changed_since_the_scan_and_tries_again(self):
-        self.leak_from_b()
-        with mock.patch.object(memdb, 'redact', lambda t: t):
-            self.a.sync()
+        self.leak_from_b(old_import=True)
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.conn.commit()
         real = memdb.redact
 
         def redact_then_change(text):  # another process rewrites the row after the scan read it
             if text == self.LEAK:
                 self.a.conn.execute("UPDATE chunks SET text = 'changed' WHERE text = ?", (text,))
-                self.a.conn.commit()
             return real(text)
         with mock.patch.object(memdb, 'redact', redact_then_change):
-            memdb._sweep_imports(self.a.conn)
+            memdb.sweep_imports(self.a.conn)
         self.assertEqual(self.a.q("SELECT count(*) FROM chunks WHERE text = 'changed'"), 1)  # not overwritten
         self.assertIsNone(memdb.meta(self.a.conn, 'import_sweep'))  # the next open retries
-        memdb._sweep_imports(self.a.conn)
+        memdb.sweep_imports(self.a.conn)
         self.assertEqual(memdb.meta(self.a.conn, 'import_sweep'), '1')
 
     def test_sweep_leaves_a_row_whose_origin_is_our_own_name(self):
@@ -935,29 +932,24 @@ class SyncTest(unittest.TestCase):
         self.a.sync()  # sets meta.machine
         self.a.conn.execute("UPDATE keys SET origin = 'HOMEPC' WHERE conv = 'SO'")
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.conn.commit()
         self.a.sync()
         self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.LEAK), 1)
 
     def test_sweep_drops_the_vector_of_a_masked_row_and_the_embedder_redoes_it(self):
-        self.leak_from_b()
-        with mock.patch.object(memdb, 'redact', lambda t: t):
-            self.a.sync()
-        sl = "SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"
-        self.assertGreater(self.a.q(sl), 0)
+        self.leak_from_b(old_import=True)
+        self.assertGreater(self.a.q(self.LEAK_VECS), 0)
         self.a.conn.execute("DELETE FROM meta WHERE key = 'import_sweep'")
-        self.a.conn.commit()
         self.a.sync()
-        self.assertEqual(self.a.q(sl), 0)
+        self.assertEqual(self.a.q(self.LEAK_VECS), 0)
         self.a.embed()
-        self.assertGreater(self.a.q(sl), 0)
+        self.assertGreater(self.a.q(self.LEAK_VECS), 0)
         self.assertFalse([x for x in self.a.embedded if 'abcdefghijklmnopqrstuvwx73' in x])
 
     def test_import_takes_no_peer_vector_for_a_masked_row(self):
         self.leak_from_b()
-        self.assertGreater(self.b.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)
+        self.assertGreater(self.b.q(self.LEAK_VECS), 0)
         self.a.sync()
-        self.assertEqual(self.a.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)
+        self.assertEqual(self.a.q(self.LEAK_VECS), 0)
         self.a.embed()
         self.assertFalse([x for x in self.a.embedded if 'abcdefghijklmnopqrstuvwx73' in x])
         self.assertGreater(self.a.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"), 0)

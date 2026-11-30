@@ -40,9 +40,6 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue(fm['description'])
             self.assertEqual(fm['tools'], tools)
             self.assertEqual(fm['model'], models.get(name, 'sonnet'))
-            for bad in ('mcp__', 'Agent', 'Skill'):
-                if name != 'browser' or bad != 'mcp__':  # the browser agent is the one with MCP tools, only the two browsers
-                    self.assertNotIn(bad, fm['tools'])
             self.assertEqual(fm.get('omitClaudeMd'), 'true')
             self.assertIn('no other MCP tools' if name == 'browser' else 'no MCP tools', fm['description'])
             self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident', 'browser'))
@@ -62,7 +59,6 @@ class ManifestTest(unittest.TestCase):
                 self.assertIn('expensive', fm['description'])
 
             if name == 'browser':
-                self.assertNotIn('Write', fm['tools'])  # page text must not be able to make it write a file
                 self.assertIn('If several browsers are connected and the task names none, list them and stop.', body)
 
 

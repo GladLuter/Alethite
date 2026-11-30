@@ -160,13 +160,17 @@ def connect(path=None, home=None):
         _migrate(conn, home)
     if meta(conn, 'forget_sweep') != '1':
         _sweep_forgets(conn)
-    return conn  # no _sweep_imports here: a short caller could be killed mid-scan; index, maintain and sync run it
+    return conn  # no sweep_imports here: index, maintain and sync run it
 
 
-def _sweep_imports(conn):
+def sweep_imports(conn):
     """0.11, once: text taken in from another computer before imports went through redact is masked in place. Keys and vectors stay, so the
     sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder) are never touched. The vectors
     of a masked row go (they were made from the raw text; embed_pending makes new ones). The scan runs before the write lock is taken."""
+    if meta(conn, 'import_sweep') == '1':
+        return
+    if meta(conn, 'machine') is None and conn.execute('SELECT 1 FROM keys WHERE origin IS NOT NULL LIMIT 1').fetchone():
+        return  # synced by 0.9.1 or older: no name yet, our own rows read back would look foreign; sync sets it before it sweeps
     masked = []
     for rid, text in conn.execute("SELECT c.rowid, c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.origin IS NOT NULL "
                                   "AND k.origin IS NOT (SELECT value FROM meta WHERE key = 'machine')").fetchall():
