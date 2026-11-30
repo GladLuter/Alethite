@@ -1768,6 +1768,59 @@ test('recall: a lesson of the other computer that is held here does not reach th
   expect(r).toContain('pos=3')
 })
 
+// ---- the owner's order of the rules ----
+const ruleA = { ...rule, id: 21, pos: 11, ts: '2026-10-21T10:00:00.000Z', fix: 'Rule A' }
+const ruleB = { ...rule, id: 22, pos: 12, ts: '2026-10-22T10:00:00.000Z', fix: 'Rule B' }
+const remindOf = (c: string[]) => (c[0] ?? '').split('\n').filter(l => l.startsWith('- '))
+
+test('rules order: the reminder carries every rule, even 5 x 300 chars, oldest first without an order', async ($, on) => {
+  const long = [1, 2, 3, 4, 5].map(i => ({ ...rule, id: 30 + i, pos: 20 + i, ts: `2026-10-2${i}T10:00:00.000Z`, fix: `${i}`.repeat(300) }))
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], long, { context: contexts })
+  withSize(m, 50_000)
+  await typed($, 'да')
+  expect(remindOf(contexts.at(-1)!)).toEqual(long.map(l => `- ${l.fix}`))
+})
+
+test('rules order: /al-lessons order 2 1 stores the pos, shows the list, the next reminder follows it, a new rule goes last', async ($, on) => {
+  const list: object[] = [ruleA, ruleB]
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], list, { context: contexts })
+  const text = (await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })).text as string
+  expect(m.store.get('rulesOrder')).toEqual([12, 11])
+  expect(text.startsWith(`${T.rulesOrdered}\n\n`)).toBe(true)
+  expect(text.indexOf('Rule B')).toBeLessThan(text.indexOf('Rule A'))
+  withSize(m, 50_000)
+  await typed($, 'да')
+  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule B', '- Rule A'])
+  list.push({ ...rule, id: 23, pos: 13, ts: '2026-10-23T10:00:00.000Z', fix: 'Rule C' })
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  withSize(m, 10_000)
+  await typed($, 'да')
+  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule B', '- Rule A', '- Rule C'])
+})
+
+test('rules order: garbage leaves rulesOrder alone and answers with the refusal and the list', async ($, on) => {
+  const { m } = await lessonRig($, on, [], [ruleA, ruleB])
+  for (const args of ['order 1 1', 'order', 'order 0 2', 'order 1 x', 'order 1 2 3']) {
+    const text = (await ($ as any).command.run({ command: 'al-lessons', args })).text as string
+    expect(text.startsWith(`${T.rulesOrderBad(2)}\n\n`)).toBe(true)
+    expect(text).toContain('Rule A')
+  }
+  expect(m.store.has('rulesOrder')).toBe(false)
+})
+
+const remindWith = async ($: any, on: any, store: Map<string, unknown>) => {
+  const contexts: string[][] = []
+  const { m } = await lessonRig($, on, [], [ruleB, ruleA], { context: contexts, store })
+  withSize(m, 50_000)
+  await typed($, 'да')
+  expect(remindOf(contexts.at(-1)!)).toEqual(['- Rule A', '- Rule B'])
+}
+
+test('rules order: a store that throws on rulesOrder still gives every rule oldest first', async ($, on) => remindWith($, on, refusing('rulesOrder')))
+test('rules order: a rulesOrder that is junk gives every rule oldest first', async ($, on) => remindWith($, on, new Map<string, unknown>([['rulesOrder', 'x']])))
+
 test('/al-health shows the rules line', async ($, on) => {
   const { m } = await lessonRig($, on, [], [rule])
   await typed($, 'да')

@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderedRules, plain, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleLine, RULES_EVERY, rulesContext, rulesDue, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -410,6 +410,11 @@ const usable = async ($: EngineInterface, list: readonly Lesson[]) => {
   const ok = new Set<number>()
   for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => undefined)) === true) ok.add(l.pos)
   return list.filter(l => !foreign(l) || ok.has(l.pos))
+}
+// The rules for all projects in the owner's order; a store that fails or holds junk gives the default order, the rules stay.
+const rulesOf = async ($: EngineInterface, list: readonly Lesson[]) => {
+  const saved = await Promise.resolve().then(() => $.store.get('rulesOrder')).catch(() => undefined)
+  return orderedRules(await usable($, list), Array.isArray(saved) && saved.every(n => typeof n === 'number') ? saved : [])
 }
 
 // The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
@@ -1191,16 +1196,23 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
-    const pos = forgetArg(e.args)
+    const nums = orderArg(e.args)
+    const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
-      if (pos === null) {
-        const okList = await usable($, lessonList)
-        const ok = new Set(okList)
-        return { text: formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos)), orderedRules(okList, [])) }
+      const listed = async () => {
+        const ok = new Set(await usable($, lessonList))
+        return formatLessons(lessonList, new Set(lessonList.filter(l => !ok.has(l)).map(l => l.pos)), await rulesOf($, lessonList))
       }
+      if (nums) {
+        const rules = await rulesOf($, lessonList)
+        const order = reorder(rules, nums)
+        if (order) await $.store.set('rulesOrder', order)
+        return { text: `${order ? T.rulesOrdered : T.rulesOrderBad(rules.length)}\n\n${await listed()}` }
+      }
+      if (pos === null) return { text: await listed() }
       const lesson = lessonList.find(l => l.pos === pos)
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
@@ -1264,7 +1276,7 @@ export const register: Register = (on, options) => {
       const id = await $.session.id()
       const size = ((await $.store.get(`turn:${id}`)) as { tokens: number | null } | undefined)?.tokens ?? null
       const { due, mark } = rulesDue(rulesAt.get(id), size, RULES_EVERY)
-      const rules = due ? rulesContext(orderedRules(await usable($, lessonList), []).map(l => l.fix!)) : undefined
+      const rules = due ? rulesContext((await rulesOf($, lessonList)).map(l => l.fix!)) : undefined
       if (!due || rules !== undefined) rulesAt.set(id, mark) // due with nothing to say yet (the list not read): ask again on the next message
       if (rules !== undefined) {
         blocks.push(rules)
