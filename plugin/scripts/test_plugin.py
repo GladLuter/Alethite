@@ -26,7 +26,7 @@ class ManifestTest(unittest.TestCase):
             'scout': 'Read, Grep, Glob',
             'researcher': 'Read, Grep, Glob, WebSearch, WebFetch',
             'resident': 'Read, Grep, Glob, Bash, PowerShell',
-            'browser': 'Read, ToolSearch, mcp__claude-in-chrome, mcp__Claude_Browser',
+            'browser': 'ToolSearch, mcp__claude-in-chrome, mcp__Claude_Browser',
         }
         models = {'scout': 'haiku'}
         for name, tools in want.items():

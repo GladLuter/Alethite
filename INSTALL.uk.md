@@ -360,7 +360,7 @@ Alethite постачає шість типів агентів. Кожен ст�
 | `reviewer` | Read, Grep, Glob, Bash, PowerShell | sonnet | 10,8 тис. |
 | `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11,3 тис. |
 | `resident` (дорогий) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10,8 тис. |
-| `browser` | Claude in Chrome, вбудований браузер десктопа, Read | sonnet | 5,1 тис. |
+| `browser` | Claude in Chrome, вбудований браузер десктопа | sonnet | 5,1 тис. |
 
 `browser` веде браузер, тому сторінки й скриншоти не потрапляють у головний чат. Йому потрібна сесія, підключена до Chrome. Старт 5 138 токенів виміряно 24 листопада 2026 у пробі без вікна. Якщо підключено кілька браузерів і завдання жодного не назвало, він перелічує їх і зупиняється.
 
