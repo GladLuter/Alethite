@@ -1409,6 +1409,17 @@ test('/al-lessons forget: a rule for all projects says when it leaves this chat,
   expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(1))
 })
 
+test('/al-lessons forget: a rule held back from this computer gets no note', async ($, on) => {
+  answering(on, undefined) // never answered: the rule stays held
+  await lessonRig($, on, [], [{ ...rule, from: 'PC-2' }], { store: new Map<string, unknown>([['rulesSeen:init', true]]) })
+  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+})
+
+test('/al-lessons forget: lessons off, a rule for all projects gets no note', { options: { lessons: false } }, async ($, on) => {
+  await lessonRig($, on, [], [rule])
+  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+})
+
 test('/al-lessons order with no rules for all projects: its own text, not "1 to 0"', async ($, on) => {
   await lessonRig($, on, [], [lesson])
   const { text } = await ($ as any).command.run({ command: 'al-lessons', args: 'order 1' })
@@ -1541,11 +1552,33 @@ test('rules section: the pin is in the store: a reload keeps the old text, a com
   expect(store.get('rulesShown:id')).toBe(rulesText())
 })
 
-test('rules section: a chat without rules is pinned as null', async ($, on) => {
+test('rules section: a chat without rules is pinned as an empty string', async ($, on) => {
   const store = new Map<string, unknown>()
   await lessonRig($, on, [], [lesson], { store })
   expect(await rulesSectionOf($)).toBeUndefined()
-  expect(store.get('rulesShown:id')).toBeNull()
+  expect(store.get('rulesShown:id')).toBe('')
+})
+
+test('rules section: a no-rules pin in memory holds when the store refuses the read and a rule comes later', async ($, on) => {
+  const list: object[] = [lesson]
+  await lessonRig($, on, [], list, { store: refusing('rulesShown:id') })
+  expect(await rulesSectionOf($)).toBeUndefined()
+  list.push(rule)
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await settle()
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('rules section: a reload keeps a no-rules chat without the section after a rule was added', async ($, on) => {
+  await lessonRig($, on, [], [rule], { store: new Map<string, unknown>([['rulesShown:id', '']]) })
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('rules section: with lessons off an open chat keeps its pinned section, a new chat has none', { options: { lessons: false } }, async ($, on) => {
+  await lessonRig($, on, [], [rule], { store: new Map<string, unknown>([['rulesShown:id', 'OLD TEXT']]) })
+  expect((await rulesSectionOf($))!.text).toBe('OLD TEXT')
+  ids.now = 'other'
+  expect(await rulesSectionOf($)).toBeUndefined()
 })
 
 test('rules section: a pin the store refuses to read counts as not pinned', async ($, on) => {

@@ -230,8 +230,8 @@ export const en = {
   rulesOrdered: 'The order of the rules was saved. It takes effect from the next chat or after /compact.',
   rulesOrderBad: (n: number) => `The order was not changed: give every number from 1 to ${n}, each once.`,
   rulesOrderNone: 'There are no rules for all projects to put in order.',
-  ruleForgottenLater: 'The rule stays in the system prompt of this chat until the next chat or /compact.',
-  cgLessonsForgotten:(n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
+  ruleForgottenLater: 'The rule stays in the system prompt of the chats already open until a new chat or /compact.',
+  cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Lessons: ${count} in this project; shown with a message ${shown} times (~${Math.round(chars / 3.5)} tokens in all), commands stopped ${stopped} times`

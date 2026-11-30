@@ -478,7 +478,7 @@ const pruneTurns = async ($: EngineInterface) => {
   for (const [k] of ats.sort((a, b) => a[1] - b[1]).slice(0, keys.length - KEEP_TURNS)) {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
-    const own =`lessonCounts:${k.slice('turn:'.length)}`
+    const own = `lessonCounts:${k.slice('turn:'.length)}`
     const mine = (await $.store.get(own)) as Counts | undefined
     if (mine === undefined) continue
     const total = ((await $.store.get('lessonCounts')) as Counts | undefined) ?? {}
@@ -1245,9 +1245,10 @@ export const register: Register = (on, options) => {
         return { text: head + formatLessons(lessonList, new Set(lessonList.filter(l => !ok.includes(l)).map(l => l.pos)), orderedRules(ok, order)) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
+      const wasInForce = !!lesson?.global && isLessonsOn && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
       const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
       lessonList = await lessonsOf($, python)
-      return { text: T.cgLessonsForgotten(n) + (n && lesson?.global ? ` ${T.ruleForgottenLater}` : '') }
+      return { text: T.cgLessonsForgotten(n) + (n && wasInForce ? ` ${T.ruleForgottenLater}` : '') }
     } catch (err) {
       return await failedCmd($, 'al-lessons', err)
     }
@@ -1400,12 +1401,16 @@ export const register: Register = (on, options) => {
     const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }]
     let rules: string | undefined
     try {
-      if (isLessonsOn) {
+      {
         const id = await $.session.id()
-        // the pin: in memory, else from the store (it outlives /reload-plugins); a store that fails reads as not pinned
-        const pinned = rulesShown.get(id) ?? ((await $.store.get(`rulesShown:${id}`).catch(() => undefined)) as string | null | undefined)
+        // the pin, whatever the setting: in memory (null: no rules), else from the store (it outlives /reload-plugins; '' is no rules); a store that fails reads as not pinned
+        let pinned: string | null | undefined = rulesShown.has(id) ? rulesShown.get(id) : undefined
+        if (pinned === undefined) {
+          const kept = await $.store.get(`rulesShown:${id}`).catch(() => undefined)
+          if (typeof kept === 'string') pinned = kept || null
+        }
         if (pinned !== undefined) (rulesShown.set(id, pinned), (rules = pinned ?? undefined))
-        else {
+        else if (isLessonsOn) {
           // the first read and the notice of the rules a sync brought (their keys) come first, together within 5 s
           await within(
             $,
@@ -1422,7 +1427,7 @@ export const register: Register = (on, options) => {
           rules = rulesSection((await rulesOf($, lessonList, () => (isPartial = true))).map(l => l.fix!))
           if (!isPartial) {
             rulesShown.set(id, rules ?? null)
-            await $.store.set(`rulesShown:${id}`, rules ?? null).catch(() => {}) // not kept: the next load computes it again
+            await $.store.set(`rulesShown:${id}`, rules ?? '').catch(() => {}) // not kept: the next load computes it again
           }
         }
       }
