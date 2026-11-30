@@ -72,13 +72,24 @@ test('an armed picker lasts one turn', async ($, on) => {
 })
 
 const plainButtons = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((b: { props: { plain?: boolean } }) => b.props.plain === true)
-test('every band Button is plain, a line high: on a desktop none sits on the row below', async ($, on) => {
+test('the collapsed row is plain, a line high; on a desktop the New worker buttons are outlined', async ($, on) => {
   wire(on, [], () => ({ value: usage }))
   await ($ as any).command.run({ command: 'al-band', args: '' })
   const ui = await $.ui.mount({ plugin: 'alethite', surface: 'desktop', component: 'AbovePrompt', props } as never)
   expect(await plainButtons(ui)).toEqual([true, true])
+  expect((await ui.findAll({ type: 'Text' })).filter((t: any) => t.props.color === 'ide')).toHaveLength(2)
   await ui.press({ key: 'launch' })
   expect(await plainButtons(ui)).toEqual([true, true, true])
+  const frames = (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props.borderStyle === 'round' && b.props.borderColor === 'ide')
+  expect(frames).toHaveLength(3)
+})
+
+test('on a terminal the New worker buttons are native, not plain', async ($, on) => {
+  wire(on, [], () => ({ value: usage }))
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  const ui = await $.ui.mount({ plugin: 'alethite', surface: 'terminal', component: 'AbovePrompt', props } as never)
+  await ui.press({ key: 'launch' })
+  expect(await plainButtons(ui)).toEqual([false, false, false])
 })
 
 test('while the model works the row stays without New worker', async ($, on) => {

@@ -722,6 +722,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
   // null: a throw or a 'failed' before /clear launched nothing, the delayed wait goes back (once, see fireDue)
   return outcome === 'failed' && !isCleared ? null : outcome !== undefined || isCleared ? true : null
 }
+const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1410,9 +1411,20 @@ export const register: Register = (on, options) => {
     // flat, as ponytail's band: a line high, so a desktop button no longer sits on the row below; the color tells it from text
     const act = (key: string, label: string, onPress: () => unknown) => (
       <Button key={key} plain onPress={onPress}>
-        <Text color="suggestion">{label}</Text>
+        <Text color={BUTTON_COLOR}>{label}</Text>
       </Button>
     )
+    // in the frame no row sits below, so a taller button is fine; the collapsed row and Details stay plain, a line high, so the run row's × never lands on them
+    const framed = (key: string, label: string, onPress: () => unknown) =>
+      e.surface === 'desktop' ? (
+        <Box key={`frame-${key}`} borderStyle="round" borderColor={BUTTON_COLOR} paddingX={1}>
+          {act(key, label, onPress)}
+        </Box>
+      ) : (
+        <Button key={key} onPress={onPress}>
+          <Text color={BUTTON_COLOR}>{label}</Text>
+        </Button>
+      )
     const Svg = e.surface === 'desktop' && 'Svg' in els ? els.Svg : null // the `in` narrows the union for the types
     const rule = Svg && <Svg source={RULE_SVG} alt="—" />
     // the band above the prompt is one area for every mod: ours is a row or a frame of its own, and what the mods beneath draw stays under it
@@ -1432,27 +1444,27 @@ export const register: Register = (on, options) => {
           await $.store.set(`delayed:${await $.session.id()}`, model ? { at, model } : { at }) // the time printed on the button; the chat that is open now (a /clear may have come)
           await update($, delayedAt, () => at)
         })
-      const cancel = act('cancel', T.cancel, () => disarm($))
+      const cancel = framed('cancel', T.cancel, () => disarm($))
       const menu =
         typeof level === 'number' ? (
           <>
             <Text dimColor>{whenOf(level)}</Text>
             <Box gap={1} flexWrap="wrap">
-              {act('model', T.currentModel, () => setWait(level))}
-              {(['opus', 'sonnet'] as const).map(model => act(`model-${model}`, model, () => setWait(level, model)))}
+              {framed('model', T.currentModel, () => setWait(level))}
+              {(['opus', 'sonnet'] as const).map(model => framed(`model-${model}`, model, () => setWait(level, model)))}
               {cancel}
             </Box>
           </>
         ) : level === 'time' ? (
           <Box gap={1} flexWrap="wrap">
-            {times.map((t, i) => act(`at-${i + 1}`, whenOf(t), () => update($, afterLevel, () => t)))}
+            {times.map((t, i) => framed(`at-${i + 1}`, whenOf(t), () => update($, afterLevel, () => t)))}
             {cancel}
           </Box>
         ) : (
           <Box gap={1} flexWrap="wrap">
-            {act('send', T.sendNow, () => startWorker($, python, 'send', compression))}
-            {act('pick', T.pickInMenu, () => startWorker($, python, 'fill', compression))}
-            {times.length > 0 && act('after', T.afterResetMenu, () => update($, afterLevel, () => (times.length > 1 ? 'time' : times[0])))}
+            {framed('send', T.sendNow, () => startWorker($, python, 'send', compression))}
+            {framed('pick', T.pickInMenu, () => startWorker($, python, 'fill', compression))}
+            {times.length > 0 && framed('after', T.afterResetMenu, () => update($, afterLevel, () => (times.length > 1 ? 'time' : times[0])))}
             {cancel}
           </Box>
         )
