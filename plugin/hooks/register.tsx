@@ -1414,17 +1414,12 @@ export const register: Register = (on, options) => {
         <Text color={BUTTON_COLOR}>{label}</Text>
       </Button>
     )
-    // in the frame no row sits below, so a taller button is fine; the collapsed row and Details stay plain, a line high, so the run row's × never lands on them
-    const framed = (key: string, label: string, onPress: () => unknown) =>
-      e.surface === 'desktop' ? (
-        <Box key={`frame-${key}`} borderStyle="round" borderColor={BUTTON_COLOR} paddingX={1}>
-          {act(key, label, onPress)}
-        </Box>
-      ) : (
-        <Button key={key} onPress={onPress}>
-          <Text color={BUTTON_COLOR}>{label}</Text>
-        </Button>
-      )
+    // in the frame no row sits below, so a native button (taller than a line, with its background) is fine; the collapsed row and Details stay plain, a line high, so the run row's × never lands on them
+    const framed = (key: string, label: string, onPress: () => unknown) => (
+      <Button key={key} onPress={onPress}>
+        <Text color={BUTTON_COLOR}>{label}</Text>
+      </Button>
+    )
     const Svg = e.surface === 'desktop' && 'Svg' in els ? els.Svg : null // the `in` narrows the union for the types
     const rule = Svg && <Svg source={RULE_SVG} alt="—" />
     // the band above the prompt is one area for every mod: ours is a row or a frame of its own, and what the mods beneath draw stays under it
