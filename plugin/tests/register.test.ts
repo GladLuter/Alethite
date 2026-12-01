@@ -3419,9 +3419,8 @@ test('the step time of the chat before /clear is not shown for the new one', asy
 test('a subagent step does not move the cache clock', async ($, on) => {
   stepHook(on)
   const statuses: (string | undefined)[] = []
-  ids.now = 'id'
   await started($, on, () => noTurn(), statuses)
-  ids.now = 'sub-chat'
+  ids.now = 'sub-chat' // stepAt is module-wide: another chat's id keeps an earlier test's step out
   for await (const _ of stepOf($, { agentId: 'a' })) void _
   await ($ as any).command.run({ command: 'al-band', args: '' })
   expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheUnknown))
