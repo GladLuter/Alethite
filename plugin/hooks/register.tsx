@@ -514,6 +514,9 @@ const pruneTurns = async ($: EngineInterface) => {
 // chats whose size was already asked of cg.py in this load, so a failure is not retried on every tick
 const asked = new Set<string>()
 
+// The start of the latest request of the main chat's turn: the cache lifetime counts from it, not from the turn's end (a few seconds on).
+let stepAt: { id: string; turn: string; at: number } | undefined
+
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
@@ -542,7 +545,8 @@ const refresh = async ($: EngineInterface, python: string) => {
     now,
     // a resumed chat has no live token count until its first reply, so fall back to the last one stored
     tokens: usage.context.tokens ?? rec?.tokens ?? null,
-    at: rec?.at ?? null,
+    // the turn's request already refreshed the cache though the turn is still running
+    at: stepAt?.id === id ? Math.max(rec?.at ?? 0, stepAt.at) : rec?.at ?? null,
     cost: usage.cost?.usd ?? null,
     limits,
   }
@@ -986,13 +990,11 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // The start of the latest request of the main chat's turn: the cache lifetime counts from it, not from the turn's end (a few seconds on).
-  let stepAt: { turn: string; at: number } | undefined
   on('turn.step', async function* ($, e, next) {
-    const at = e.agentId === undefined ? $.clock.now().catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
+    const at = e.agentId === undefined ? Promise.all([$.session.id(), $.clock.now()]).catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
     const r = yield* next(e)
     const t = await at
-    if (t !== undefined) stepAt = { turn: e.turnId, at: t }
+    if (t !== undefined) stepAt = { id: t[0], turn: e.turnId, at: t[1] }
     return r
   })
 

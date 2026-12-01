@@ -3391,6 +3391,42 @@ test('the cache clock is the start of the last request of the turn, not its end'
   expect(m.store.get('turn:id')).toMatchObject({ at: 10_000_000_000 })
 })
 
+const stepOf = ($: any, over: object = {}) => ($ as any).turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1, ...over })
+const stepHook = (on: any) =>
+  on('turn.step', async function* () {
+    return { turnId: 't', index: 0, answer: '', toolUses: [], stopReason: null, usage: null }
+  })
+
+test('a new chat shows its cache from its first request, before the turn ends', async ($, on) => {
+  stepHook(on)
+  const statuses: (string | undefined)[] = []
+  await started($, on, () => noTurn(), statuses)
+  for await (const _ of stepOf($)) void _
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheLeft(60)))
+})
+
+test('the step time of the chat before /clear is not shown for the new one', async ($, on) => {
+  stepHook(on)
+  const statuses: (string | undefined)[] = []
+  await started($, on, () => noTurn(), statuses)
+  for await (const _ of stepOf($)) void _
+  ids.now = 'new'
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheUnknown))
+})
+
+test('a subagent step does not move the cache clock', async ($, on) => {
+  stepHook(on)
+  const statuses: (string | undefined)[] = []
+  ids.now = 'id'
+  await started($, on, () => noTurn(), statuses)
+  ids.now = 'sub-chat'
+  for await (const _ of stepOf($, { agentId: 'a' })) void _
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheUnknown))
+})
+
 // the band's rows come in the order the plugins loaded: our row goes last, right above the prompt
 const bandRow = (plugin: string) => ({ plugin, tree: { type: 'Text', children: [plugin] } })
 const bandRows = async ($: any, on: any, rows: unknown[]) => {
