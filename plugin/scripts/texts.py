@@ -179,6 +179,10 @@ EN = {
     'bg_empty': 'the background run was not started: the name and the command must not be empty',
     'bg_bad_status_file': 'the background run was not started: the status file must be an absolute path',
     'bg_not_started': 'the background run failed: the wrapper did not start, run folder {dir}',
+    'bg_bad_report': 'the background run was not started: report must be now or end',
+    'bg_bad_expected': 'the background run was not started: expected_minutes must be a number above 0',
+    'bg_bad_order': 'the queue was not changed: the order must list every waiting job once',
+    'bg_bad_remove': 'the queue was not changed: there is no such waiting job',
 }
 
 RU = {
@@ -350,6 +354,10 @@ RU = {
     'bg_empty': 'фоновый запуск не начат: имя и команда не должны быть пустыми',
     'bg_bad_status_file': 'фоновый запуск не начат: файл статуса должен быть абсолютным путём',
     'bg_not_started': 'фоновый запуск не удался: обёртка не стартовала, папка запуска {dir}',
+    'bg_bad_report': 'фоновый запуск не начат: report должен быть now или end',
+    'bg_bad_expected': 'фоновый запуск не начат: expected_minutes должно быть числом больше 0',
+    'bg_bad_order': 'очередь не изменена: порядок должен назвать каждое ждущее задание один раз',
+    'bg_bad_remove': 'очередь не изменена: такого ждущего задания нет',
 }
 
 UK = {
@@ -521,6 +529,10 @@ UK = {
     'bg_empty': 'фоновий запуск не розпочато: назва і команда не повинні бути порожніми',
     'bg_bad_status_file': 'фоновий запуск не розпочато: файл статусу має бути абсолютним шляхом',
     'bg_not_started': 'фоновий запуск не вдався: обгортка не стартувала, тека запуску {dir}',
+    'bg_bad_report': 'фоновий запуск не розпочато: report має бути now або end',
+    'bg_bad_expected': 'фоновий запуск не розпочато: expected_minutes має бути числом більше 0',
+    'bg_bad_order': 'чергу не змінено: порядок має назвати кожне чекаюче завдання один раз',
+    'bg_bad_remove': 'чергу не змінено: такого чекаючого завдання немає',
 }
 
 TABLES = {'en': EN, 'ru': RU, 'uk': UK}

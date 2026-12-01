@@ -4,6 +4,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -20,61 +21,67 @@ class BgTest(unittest.TestCase):
         args.update(kw)
         return bg.start(self.tmp, **args)
 
-    def finished(self, d):
-        path = os.path.join(d, 'exit.json')
-        end = time.monotonic() + 15
-        while not os.path.exists(path) and time.monotonic() < end:
-            time.sleep(0.1)
-        while bg.alive(d) and time.monotonic() < end:  # the wrapper drops its lock when the process exits, after exit.json
+    def q(self, chain):
+        return bg._read(chain)
+
+    def put(self, chain, q):
+        with open(os.path.join(chain, 'queue.json'), 'w', encoding='utf-8') as f:
+            json.dump(q, f)
+
+    def finished(self, chain):
+        """The chain is closed and its wrapper has dropped the lock."""
+        end = time.monotonic() + 30
+        while time.monotonic() < end and (not self.q(chain)['closed'] or bg.alive(chain)):
             time.sleep(0.05)
-        with open(path, encoding='utf-8') as f:
-            return json.load(f)
+        return self.q(chain)
+
+    def idle(self, *cmds):
+        """A chain whose wrapper never ran: every job waits."""
+        with mock.patch('bg._launch', return_value=1):
+            r = self.start(cmds[0])
+            for c in cmds[1:]:
+                self.start(c, chain=r['chain'])
+        return r['chain']
 
     def test_start_fails_when_the_wrapper_does_not_start(self):
         with mock.patch('bg.spawn_detached', return_value=1):
             with mock.patch('bg.os.kill') as kill, self.assertRaises(RuntimeError):
                 self.start('echo ok')
-        kill.assert_called_once_with(1, signal.SIGTERM)  # an ended wrapper never started the command
+        kill.assert_called_once_with(1, signal.SIGTERM)  # a wrapper that never held the lock ran nothing
 
     def test_start_returns_at_once(self):
         t0 = time.monotonic()
         r = self.start('ping -n 6 127.0.0.1 >nul')
         self.assertLess(time.monotonic() - t0, 2)
-        self.assertTrue(bg.alive(r['dir']))
-        self.finished(r['dir'])
+        self.assertTrue(bg.alive(r['chain']))
+        self.finished(r['chain'])
 
     def test_exit_code_and_log(self):
         arg = os.path.join(self.tmp, 'arg.txt')  # the command line reaches the command intact; cmd's own echo into the log is lossy (OEM page)
         py = "import sys; open(r'%s', 'w', encoding='utf-8').write(sys.argv[1])" % arg
         r = self.start('"%s" -c "%s" привет & echo ok & exit 2' % (sys.executable, py))
-        self.assertEqual(self.finished(r['dir'])['code'], 2)
+        self.assertEqual(self.finished(r['chain'])['jobs'][0]['code'], 2)
         with open(arg, encoding='utf-8') as f:
             self.assertEqual(f.read(), 'привет')
         self.assertIn(b'ok', open(r['log'], 'rb').read())
-        self.assertFalse(os.path.exists(os.path.join(r['dir'], 'exit.json.tmp')))
-        self.assertFalse(bg.alive(r['dir']))
+        self.assertFalse(os.path.exists(os.path.join(r['chain'], 'queue.json.tmp')))
+        self.assertFalse(bg.alive(r['chain']))
 
     def test_zero_exit(self):
-        self.assertEqual(self.finished(self.start('echo ok')['dir'])['code'], 0)
+        self.assertEqual(self.finished(self.start('echo ok')['chain'])['jobs'][0]['code'], 0)
 
     def test_bad_input(self):
-        for kw in ({'cwd': os.path.join(self.tmp, 'none')}, {'if_cold': 'later'}, {'status_file': 'rel.txt'}, {'name': ''}, {'command': ' '}):
+        for kw in ({'cwd': os.path.join(self.tmp, 'none')}, {'if_cold': 'later'}, {'status_file': 'rel.txt'}, {'name': ''}, {'command': ' '},
+                   {'report': 'later'}, {'expected_minutes': 0}, {'expected_minutes': -1}, {'expected_minutes': 'x'}):
             with self.assertRaises(ValueError, msg=kw):
                 self.start('echo ok', **kw)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'bg')))
 
-    def test_lock_failure_is_recorded(self):
-        d = os.path.join(self.tmp, 'run')
-        os.makedirs(d)
-        with mock.patch('bg.msvcrt.locking', side_effect=OSError('busy')):
-            bg.wrap(d)
-        with open(os.path.join(d, 'exit.json'), encoding='utf-8') as f:
-            r = json.load(f)
-        self.assertIsNone(r['code'])
-        self.assertIn('busy', r['error'])
-        with open(os.path.join(d, 'log.txt'), encoding='utf-8') as f:
-            self.assertIn('busy', f.read())
-        self.assertFalse(bg.alive(d))
+    def test_job_fields(self):
+        r = self.start('echo ok', report='now', expected_minutes=2.5, status_file=os.path.join(self.tmp, 'st.txt'))
+        j = self.finished(r['chain'])['jobs'][0]
+        self.assertEqual((j['id'], j['report'], j['expected_minutes'], j['state'], j['error']), (1, 'now', 2.5, 'done', None))
+        self.assertEqual((j['dir'], j['log']), (os.path.join(r['chain'], '1'), os.path.join(r['chain'], '1', 'log.txt')))
 
     def test_prune_old(self):
         old, new = (os.path.join(self.tmp, 'bg', n) for n in ('old', 'new'))
@@ -82,8 +89,153 @@ class BgTest(unittest.TestCase):
             os.makedirs(d)
             t = time.time() - days * 86400
             os.utime(d, (t, t))
-        self.finished(self.start('echo ok')['dir'])
+        self.finished(self.start('echo ok')['chain'])
         self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
+
+    def test_second_start_queues_while_running(self):
+        r1 = self.start('ping -n 4 127.0.0.1 >nul')
+        self.assertEqual((r1['queued'], r1['position'], r1['job']), (False, 0, 1))
+        r2 = self.start('echo two', chain=r1['chain'])
+        self.assertEqual((r2['queued'], r2['position'], r2['chain'], r2['job'], r2['pid']), (True, 1, r1['chain'], 2, None))
+        self.assertEqual(self.q(r1['chain'])['jobs'][1]['state'], 'waiting')
+        self.finished(r1['chain'])
+
+    def test_chain_runs_jobs_in_order_and_closes(self):
+        out = os.path.join(self.tmp, 'out.txt')
+        r = self.start('ping -n 2 127.0.0.1 >nul & echo a>>"%s"' % out)
+        self.start('echo b>>"%s"' % out, chain=r['chain'])
+        self.start('echo c>>"%s"' % out, chain=r['chain'])
+        q = self.finished(r['chain'])
+        self.assertEqual([j['state'] for j in q['jobs']], ['done'] * 3)
+        self.assertEqual([j['code'] for j in q['jobs']], [0, 0, 0])
+        self.assertLessEqual(q['jobs'][0]['ended'], q['jobs'][1]['started'])
+        with open(out) as f:
+            self.assertEqual(f.read().split(), ['a', 'b', 'c'])
+        self.assertTrue(os.path.exists(q['jobs'][2]['log']))
+
+    def test_job_added_at_close_runs_once(self):
+        d = self.idle('echo first')
+        out = os.path.join(self.tmp, 'late.txt')
+        real, seen, added = bg._read, [], []
+
+        def read(chain):
+            q = real(chain)
+            if not seen and not any(j['state'] == 'waiting' for j in q['jobs']):  # the wrapper has just seen "no waiting"
+                t = threading.Thread(target=lambda: added.append(self.start('echo x>>"%s"' % out, chain=d)))
+                t.start()
+                seen.append(t)
+                time.sleep(0.5)  # the start waits on queue.lock until the wrapper has closed the chain
+            return q
+
+        with mock.patch('bg._read', read):
+            bg.wrap(d)
+        seen[0].join()
+        r = added[0]
+        self.assertFalse(r['queued'])  # closed: a new chain
+        self.assertNotEqual(r['chain'], d)
+        self.finished(r['chain'])
+        with open(out) as f:
+            self.assertEqual(f.read().split(), ['x'])
+        self.assertEqual(len(self.q(d)['jobs']), 1)
+
+    def test_failed_job_does_not_stop_queue(self):
+        gone = os.path.join(self.tmp, 'gone')
+        os.makedirs(gone)
+        r = self.start('ping -n 2 127.0.0.1 >nul & exit 3')
+        self.start('echo no', chain=r['chain'], cwd=gone)
+        self.start('echo yes', chain=r['chain'])
+        shutil.rmtree(gone)
+        jobs = self.finished(r['chain'])['jobs']
+        self.assertEqual([j['state'] for j in jobs], ['done'] * 3)
+        self.assertEqual((jobs[0]['code'], jobs[0]['error']), (3, None))
+        self.assertIsNone(jobs[1]['code'])
+        self.assertTrue(jobs[1]['error'])
+        self.assertEqual(jobs[2]['code'], 0)
+
+    def test_order_and_remove_with_rev(self):
+        d = self.idle('a', 'b', 'c', 'd')
+        r = bg.queue_edit(d, 'list')
+        self.assertEqual([j['id'] for j in r['waiting']], [1, 2, 3, 4])
+        self.assertEqual(r['waiting'][0]['report'], 'end')
+        r = bg.queue_edit(d, 'order', rev=r['rev'], ids=[3, 1, 4, 2])
+        self.assertFalse(r['stale'])
+        self.assertEqual([j['id'] for j in r['waiting']], [3, 1, 4, 2])
+        self.assertEqual([j['id'] for j in self.q(d)['jobs'] if j['state'] == 'waiting'], [3, 1, 4, 2])
+        rev = r['rev']
+        r = bg.queue_edit(d, 'remove', rev=rev, id=1)
+        self.assertEqual(([j['id'] for j in r['waiting']], r['rev'] > rev), ([3, 4, 2], True))
+        for bad in ([3, 4], [3, 4, 2, 2], [3, 4, 2, 9]):
+            with self.assertRaises(ValueError):
+                bg.queue_edit(d, 'order', rev=r['rev'], ids=bad)
+        with self.assertRaises(ValueError):
+            bg.queue_edit(d, 'remove', rev=r['rev'], id=1)
+
+    def test_stale_rev_changes_nothing(self):
+        d = self.idle('a', 'b')
+        rev = bg.queue_edit(d, 'list')['rev']
+        for kw in ({'action': 'order', 'ids': [2, 1]}, {'action': 'remove', 'id': 1}):
+            r = bg.queue_edit(d, rev=rev - 1, **kw)
+            self.assertEqual((r['stale'], r['rev'], [j['id'] for j in r['waiting']]), (True, rev, [1, 2]))
+
+    def test_resume_marks_running_lost_and_runs_waiting(self):
+        d = self.idle('echo a', 'echo b')
+        q = self.q(d)
+        q['jobs'][0]['state'] = 'running'
+        self.put(d, q)
+        self.assertEqual(bg.resume(d, False), {'resumed': True, 'alive': False, 'stopped': False})
+        q = self.finished(d)
+        self.assertEqual([j['state'] for j in q['jobs']], ['lost', 'done'])
+        self.assertTrue(q['jobs'][0]['ended'])
+        self.assertEqual(bg.resume(d, False), {'resumed': False, 'alive': False, 'stopped': False})  # nothing waits: stays closed
+
+    def test_resume_of_a_live_chain_does_nothing(self):
+        r = self.start('ping -n 3 127.0.0.1 >nul')
+        self.assertEqual(bg.resume(r['chain'], False), {'resumed': False, 'alive': True, 'stopped': False})
+        self.finished(r['chain'])
+
+    def test_start_into_a_dead_chain_resumes_it(self):
+        d = self.idle('echo a')
+        r = self.start('echo b', chain=d)
+        self.assertEqual((r['queued'], r['job']), (True, 2))
+        self.assertIsNotNone(r['pid'])
+        self.assertEqual([j['state'] for j in self.finished(d)['jobs']], ['done', 'done'])
+
+    def test_auto_resume_twice_in_a_row_stops(self):
+        d = self.idle('echo a')
+        with mock.patch('bg._launch', return_value=1) as launch:
+            self.assertEqual(bg.resume(d, True), {'resumed': True, 'alive': False, 'stopped': False})
+            self.assertEqual(bg.resume(d, True), {'resumed': False, 'alive': False, 'stopped': True})
+            self.assertEqual(launch.call_count, 1)
+        self.assertTrue(self.q(d)['auto_restarted'])
+
+    def test_clean_finish_resets_auto_restarted(self):
+        d = self.idle('echo a')
+        bg.resume(d, True)
+        self.assertFalse(self.finished(d)['auto_restarted'])
+
+    def test_only_one_of_two_resumes_starts(self):
+        d = self.idle('ping -n 3 127.0.0.1 >nul')
+        res = []
+        ts = [threading.Thread(target=lambda: res.append(bg.resume(d, False))) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(sorted(r['resumed'] for r in res), [False, True])
+        self.finished(d)
+
+    def test_prune_keeps_chain_with_waiting(self):
+        d = self.idle('echo a')
+        t = time.time() - 9 * 86400
+        os.utime(d, (t, t))
+        self.finished(self.start('echo ok')['chain'])
+        self.assertTrue(os.path.exists(d))
+        q = self.q(d)
+        q['jobs'][0]['state'] = 'done'
+        self.put(d, q)
+        os.utime(d, (t, t))
+        self.finished(self.start('echo ok')['chain'])
+        self.assertFalse(os.path.exists(d))
 
 
 if __name__ == '__main__':

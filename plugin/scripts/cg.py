@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'maintain-detached')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -467,7 +467,7 @@ def _stats(a):
 
 def _bg_start(a):
     import bg
-    return bg.start(os.path.dirname(a.db), a.session, a.name, a.command, a.cwd, a.status_file, a.if_cold)
+    return bg.start(os.path.dirname(a.db), a.session, a.name, a.command, a.cwd, a.status_file, a.if_cold, a.report, a.expected_minutes, a.chain)
 
 
 def _maintain_detached(a):
@@ -476,6 +476,16 @@ def _maintain_detached(a):
         return {'started': False}
     bg.spawn_detached([sys.executable, os.path.abspath(__file__), 'maintain'])  # maintain's own lock (wait 0) turns away a second run
     return {'started': True}
+
+
+def _bg_resume(a):
+    import bg
+    return bg.resume(a.chain, a.auto)
+
+
+def _bg_queue(a):
+    import bg
+    return bg.queue_edit(a.chain, a.action, a.rev, a.ids, a.id)
 
 
 def _bg_alive(a):
@@ -588,6 +598,18 @@ def _parser():
     for flag in ('session', 'name', 'cwd', 'if-cold', 'command'):
         s.add_argument('--' + flag, required=True)
     s.add_argument('--status-file')
+    s.add_argument('--report', default='end')
+    s.add_argument('--expected-minutes', type=float)
+    s.add_argument('--chain')
+    s = add('bg-resume', _bg_resume)
+    s.add_argument('--chain', required=True)
+    s.add_argument('--auto', action='store_true')
+    s = add('bg-queue', _bg_queue)
+    s.add_argument('--chain', required=True)
+    s.add_argument('action', choices=('list', 'order', 'remove'))
+    s.add_argument('--rev', type=int)
+    s.add_argument('--ids', type=lambda v: [int(x) for x in v.split(',') if x])
+    s.add_argument('--id', type=int)
     add('bg-alive', _bg_alive).add_argument('--dir', required=True)
     add('maintain-detached', _maintain_detached)
     s = add('forget', _forget)

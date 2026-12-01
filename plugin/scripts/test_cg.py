@@ -575,6 +575,7 @@ class CgTest(unittest.TestCase):
         self.addCleanup(gc.collect)
         with mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
             self.main_json('--lang', 'ru', 'sync', '--sync-dir', share, '--machine', 'M')  # an open history in the folder, for `on` to leave
+            gc.collect()  # the sync above leaves an index connection to the collector; `on` needs it closed
             with mock.patch('dialogs.WindowsUI', lambda: FakeUI([True, True, False])):  # code saved, the open copy goes, the old data stays
                 self.assertEqual(self.main_json(*on)[1]['notes'], [t('note_old_share_kept')])
             self.assertEqual(notes(), [t('note_old_share_kept')])
@@ -1699,14 +1700,31 @@ class BgCommandsTest(unittest.TestCase):
             return code, json.loads(out.buffer.getvalue().decode('utf-8'))
 
         code, r = call('bg-start', '--session', 's', '--name', 'n', '--cwd', tmp, '--if-cold', 'show', '--command', 'echo ok')
-        self.assertEqual((code, sorted(r)), (0, ['dir', 'log', 'pid']))
-        self.assertEqual(os.path.dirname(os.path.dirname(r['dir'])), tmp)
+        self.assertEqual((code, sorted(r)), (0, ['chain', 'job', 'log', 'pid', 'position', 'queued']))
+        self.assertEqual(os.path.dirname(os.path.dirname(r['chain'])), tmp)
         end = time.monotonic() + 15
-        while not os.path.exists(os.path.join(r['dir'], 'exit.json')) and time.monotonic() < end:
-            time.sleep(0.1)
-        while call('bg-alive', '--dir', r['dir'])[1]['alive'] and time.monotonic() < end:  # the lock goes when the wrapper process exits
+        while call('bg-alive', '--dir', r['chain'])[1]['alive'] and time.monotonic() < end:  # the lock goes when the wrapper process exits
             time.sleep(0.05)
-        self.assertEqual(call('bg-alive', '--dir', r['dir']), (0, {'alive': False}))
+        self.assertEqual(call('bg-alive', '--dir', r['chain']), (0, {'alive': False}))
+        code, q = call('bg-queue', '--chain', r['chain'], 'list')
+        self.assertEqual((code, q['waiting'], q['stale']), (0, [], False))
+        self.assertEqual(call('bg-resume', '--chain', r['chain']), (0, {'resumed': False, 'alive': False, 'stopped': False}))
+
+    def test_bg_queue_flags(self):
+        p = cg._parser()
+        a = p.parse_args(['bg-start', '--session', 's', '--name', 'n', '--cwd', 'c', '--if-cold', 'show', '--command', 'x',
+                          '--report', 'now', '--expected-minutes', '2.5', '--chain', 'C'])
+        self.assertEqual((a.report, a.expected_minutes, a.chain), ('now', 2.5, 'C'))
+        a = p.parse_args(['bg-start', '--session', 's', '--name', 'n', '--cwd', 'c', '--if-cold', 'show', '--command', 'x'])
+        self.assertEqual((a.report, a.expected_minutes, a.chain), ('end', None, None))
+        a = p.parse_args(['bg-resume', '--chain', 'C', '--auto'])
+        self.assertEqual((a.chain, a.auto), ('C', True))
+        a = p.parse_args(['bg-queue', '--chain', 'C', 'order', '--rev', '4', '--ids', '3,1,2'])
+        self.assertEqual((a.action, a.rev, a.ids), ('order', 4, [3, 1, 2]))
+        a = p.parse_args(['bg-queue', '--chain', 'C', 'remove', '--rev', '4', '--id', '2'])
+        self.assertEqual((a.action, a.id), ('remove', 2))
+        for c in ('bg-resume', 'bg-queue'):
+            self.assertIn(c, cg.INDEX_FREE)
 
     def test_maintain_detached(self):
         tmp = tempfile.mkdtemp()
