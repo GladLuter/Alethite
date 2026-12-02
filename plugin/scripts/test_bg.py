@@ -102,10 +102,9 @@ class BgTest(unittest.TestCase):
 
     def test_chain_runs_jobs_in_order_and_closes(self):
         out = os.path.join(self.tmp, 'out.txt')
-        r = self.start('ping -n 2 127.0.0.1 >nul & echo a>>"%s"' % out)
-        self.start('echo b>>"%s"' % out, chain=r['chain'])
-        self.start('echo c>>"%s"' % out, chain=r['chain'])
-        q = self.finished(r['chain'])
+        d = self.idle('echo a>>"%s"' % out, 'echo b>>"%s"' % out, 'echo c>>"%s"' % out)
+        bg.resume(d, False)
+        q = self.finished(d)
         self.assertEqual([j['state'] for j in q['jobs']], ['done'] * 3)
         self.assertEqual([j['code'] for j in q['jobs']], [0, 0, 0])
         self.assertLessEqual(q['jobs'][0]['ended'], q['jobs'][1]['started'])
@@ -120,10 +119,10 @@ class BgTest(unittest.TestCase):
 
         def read(chain):
             q = real(chain)
-            if not seen and not any(j['state'] == 'waiting' for j in q['jobs']):  # the wrapper has just seen "no waiting"
+            if not seen and not any(j['state'] in ('waiting', 'running') for j in q['jobs']):  # only _take's read: "no waiting", before closed
                 t = threading.Thread(target=lambda: added.append(self.start('echo x>>"%s"' % out, chain=d)))
-                t.start()
                 seen.append(t)
+                t.start()
                 time.sleep(0.5)  # the start waits on queue.lock until the wrapper has closed the chain
             return q
 
@@ -141,16 +140,47 @@ class BgTest(unittest.TestCase):
     def test_failed_job_does_not_stop_queue(self):
         gone = os.path.join(self.tmp, 'gone')
         os.makedirs(gone)
-        r = self.start('ping -n 2 127.0.0.1 >nul & exit 3')
-        self.start('echo no', chain=r['chain'], cwd=gone)
-        self.start('echo yes', chain=r['chain'])
+        d = self.idle('exit 3')
+        with mock.patch('bg._launch', return_value=1):
+            self.start('echo no', chain=d, cwd=gone)
+            self.start('echo yes', chain=d)
         shutil.rmtree(gone)
-        jobs = self.finished(r['chain'])['jobs']
+        bg.resume(d, False)
+        jobs = self.finished(d)['jobs']
         self.assertEqual([j['state'] for j in jobs], ['done'] * 3)
         self.assertEqual((jobs[0]['code'], jobs[0]['error']), (3, None))
         self.assertIsNone(jobs[1]['code'])
         self.assertTrue(jobs[1]['error'])
         self.assertEqual(jobs[2]['code'], 0)
+
+    def test_enqueue_after_remove_gets_a_fresh_id(self):
+        d = self.idle('echo a', 'echo b', 'echo c')
+        bg.queue_edit(d, 'remove', rev=bg.queue_edit(d, 'list')['rev'], id=2)
+        r = self.start('echo d', chain=d)  # the chain is dead: this resumes it
+        self.assertEqual(r['job'], 4)
+        q = self.finished(d)
+        self.assertEqual([(j['id'], j['state']) for j in q['jobs']], [(1, 'done'), (3, 'done'), (4, 'done')])
+        self.assertEqual(len({j['dir'] for j in q['jobs']}), 3)
+
+    def test_order_on_an_empty_queue_is_a_clean_noop(self):
+        d = self.idle('echo a')
+        q = self.q(d)
+        q['jobs'][0]['state'] = 'done'
+        self.put(d, q)
+        r = bg.queue_edit(d, 'order', rev=q['rev'], ids=None)
+        self.assertEqual(r['waiting'], [])
+
+    def test_failed_launch_takes_the_job_back(self):
+        err = RuntimeError('x')
+        with mock.patch('bg._launch', side_effect=err), self.assertRaises(RuntimeError):
+            self.start('echo new')
+        self.assertEqual(os.listdir(os.path.join(self.tmp, 'bg')), [])  # no orphan chain folder
+        d = self.idle('echo a')
+        with mock.patch('bg._launch', side_effect=err), self.assertRaises(RuntimeError):
+            self.start('echo b', chain=d)
+        q = self.q(d)
+        self.assertEqual([j['id'] for j in q['jobs']], [1])
+        self.assertFalse(os.path.exists(os.path.join(d, '2')))
 
     def test_order_and_remove_with_rev(self):
         d = self.idle('a', 'b', 'c', 'd')

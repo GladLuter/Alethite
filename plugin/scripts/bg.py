@@ -157,7 +157,7 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
             raise ValueError(texts.t(key))
 
     def add(q, d):
-        n = len(q['jobs']) + 1
+        n = max((j['id'] for j in q['jobs']), default=0) + 1  # not len(): a remove leaves a gap
         jd = os.path.join(d, str(n))
         os.makedirs(jd, exist_ok=True)
         q['jobs'].append(dict(id=n, name=name, command=command, cwd=cwd, status_file=status_file, if_cold=if_cold, report=report,
@@ -171,7 +171,14 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
             if not q['closed']:  # the wrapper sets closed under this same lock: a job is either seen by it or goes to a new chain
                 j = add(q, chain)
                 _write(chain, q)
-                pid = _resume(chain, _read(chain), False)[1]  # a dead wrapper: this is the owner continuing by hand
+                try:
+                    pid = _resume(chain, _read(chain), False)[1]  # a dead wrapper: this is the owner continuing by hand
+                except RuntimeError:  # the launch failed: take the job back, or a retry would run it twice
+                    q = _read(chain)
+                    q['jobs'] = [x for x in q['jobs'] if x['id'] != j['id']]
+                    _write(chain, q)
+                    shutil.rmtree(j['dir'], ignore_errors=True)
+                    raise
                 return {'queued': True, 'position': len(_waiting(_read(chain))), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
     _prune(base)
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -180,7 +187,12 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
     q = {'rev': 0, 'closed': False, 'auto_restarted': False, 'jobs': []}
     j = add(q, d)
     _write(d, q)
-    return {'queued': False, 'position': 0, 'chain': d, 'job': j['id'], 'log': j['log'], 'pid': _launch(d)}
+    try:
+        pid = _launch(d)
+    except RuntimeError:  # nobody knows this folder: do not leave a waiting job behind
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    return {'queued': False, 'position': 0, 'chain': d, 'job': j['id'], 'log': j['log'], 'pid': pid}
 
 
 def queue_edit(chain, action, rev=None, ids=None, id=None):
@@ -192,7 +204,7 @@ def queue_edit(chain, action, rev=None, ids=None, id=None):
             if sorted(ids or []) != sorted(j['id'] for j in w):
                 raise ValueError(texts.t('bg_bad_order'))
             by = {j['id']: j for j in w}
-            it = iter(ids)
+            it = iter(ids or [])
             q['jobs'] = [by[next(it)] if j['state'] == 'waiting' else j for j in q['jobs']]
             _write(chain, q)
         elif not stale and action == 'remove':
