@@ -1,5 +1,28 @@
 // The record `bg:<session id>` in the store: a background run of that chat.
-export type BgRun = { dir: string; name: string; pid: number; started: number; log: string; statusFile?: string; ifCold: 'show' | 'new_worker'; ended?: { code: number | null; at: number; lost?: true } }
+export type BgRunV1 = { dir: string; name: string; pid: number; started: number; log: string; statusFile?: string; ifCold: 'show' | 'new_worker'; ended?: { code: number | null; at: number; lost?: true } }
+
+// queue.json of a chain of jobs (plugin/scripts/bg.py), the keys as in the file; times are ISO strings.
+export type BgJob = {
+  id: number
+  name: string
+  command: string
+  cwd: string
+  status_file: string | null
+  if_cold: 'show' | 'new_worker'
+  report: 'now' | 'end'
+  expected_minutes: number | null
+  state: 'waiting' | 'running' | 'done' | 'lost'
+  dir: string
+  log: string
+  started: string | null
+  ended: string | null
+  code: number | null
+  error: string | null
+}
+export type BgQueue = { rev: number; closed: boolean; auto_restarted: boolean; jobs: BgJob[] }
+// The record `bg:<session id>` of 0.12: the chain's folder and which job results were already passed on.
+export type BgChain = { chain: string; delivered: number[]; toasted?: number[] }
+export type BgRecord = BgChain | BgRunV1
 
 // What refresh() last measured, kept in $.state; the band draws from it and from Info.
 export type Snap = {
@@ -41,7 +64,7 @@ declare module 'claude-code' {
       isDetails: boolean
       delayedAt: number | null
       // this chat's background run as the band shows it
-      bgView: { run: BgRun; last: string } | null
+      bgView: { run: BgRunV1; last: string } | null
     }
   }
 }

@@ -313,6 +313,8 @@ export const uk: Partial<Texts> = {
   bgNote: (name: string, end: string, code: string, log: string) => `Alethite: фоновий процес «${name}» завершився ${end}, код ${code}. Лог: ${log}. Перевір результат.`,
   bgHandoffNote: (name: string, started: string, status: string, log: string) => `Фоновий процес «${name}» ще триває в старому чаті (запущено ${started}).${status ? ` Файл статусу: ${status}.` : ''} Лог: ${log}. Коли він завершиться, Alethite повідомить тут. За потреби зазирни в лог.`,
   bgUnknown: 'невідомо',
+  bgMore: (n: number) => `ще ${n} у черзі`,
+  bgStopped: (n: number) => `черга стала, чекають ${n}`,
   bgFinishFailed: (name: string, why: string) => `Фоновий процес «${name}» завершився, але Alethite не зміг передати це далі (${why}). Результат лишається в рядку смуги.`,
   bgNotLaunched: 'новий працівник не запущений',
   turnStarted: 'тим часом почався хід, новий працівник не запущений',

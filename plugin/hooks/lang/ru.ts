@@ -310,6 +310,8 @@ export const ru: Partial<Texts> = {
   bgNote: (name: string, end: string, code: string, log: string) => `Alethite: фоновый процесс «${name}» закончился ${end}, код ${code}. Лог: ${log}. Проверь результат.`,
   bgHandoffNote: (name: string, started: string, status: string, log: string) => `Фоновый процесс «${name}» ещё идёт в старом чате (запущен ${started}).${status ? ` Файл статуса: ${status}.` : ''} Лог: ${log}. Когда он закончится, Alethite сообщит здесь. При нужде загляни в лог.`,
   bgUnknown: 'неизвестно',
+  bgMore: (n: number) => `ещё ${n} в очереди`,
+  bgStopped: (n: number) => `очередь стала, ждут ${n}`,
   bgFinishFailed: (name: string, why: string) => `Фоновый процесс «${name}» закончился, но Alethite не смог передать это дальше (${why}). Результат остаётся в строке полосы.`,
   bgNotLaunched: 'новый работник не запущен',
   turnStarted: 'тем временем начался ход, новый работник не запущен',

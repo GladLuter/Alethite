@@ -312,6 +312,8 @@ export const en = {
   bgNote: (name: string, end: string, code: string, log: string) => `Alethite: the background process "${name}" ended ${end} with exit code ${code}. Log: ${log}. Check the result.`,
   bgHandoffNote: (name: string, started: string, status: string, log: string) => `The background process "${name}" is still running in the old chat (started ${started}).${status ? ` Status file: ${status}.` : ''} Log: ${log}. When it ends, Alethite reports here. Check the log if needed.`,
   bgUnknown: 'unknown',
+  bgMore: (n: number) => `${n} more in the queue`,
+  bgStopped: (n: number) => `queue stopped, ${n} waiting`,
   bgFinishFailed: (name: string, why: string) => `Background process "${name}" ended, but Alethite could not pass it on (${why}). The result stays in the band row.`,
   bgNotLaunched: 'a New worker was not started',
   turnStarted: 'a turn started meanwhile, a New worker was not started',

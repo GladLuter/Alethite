@@ -106,9 +106,24 @@ export const orderArg = (args: string) => {
   return parts.every(p => /^\d+$/.test(p)) ? parts.map(Number) : []
 }
 
-// The pos of `rules` in the order `nums` names (1-based), only when `nums` holds each number 1..n once.
-export const reorder = (rules: readonly Lesson[], nums: readonly number[]) =>
-  nums.length === rules.length && nums.length > 0 && new Set(nums).size === nums.length && nums.every(n => n >= 1 && n <= rules.length) ? nums.map(n => rules[n - 1]!.pos) : undefined
+// `items` in the order `nums` names (1-based), only when `nums` holds each number 1..n once.
+export const reorder = <T>(items: readonly T[], nums: readonly number[]) =>
+  nums.length === items.length && nums.length > 0 && new Set(nums).size === nums.length && nums.every(n => n >= 1 && n <= items.length) ? nums.map(n => items[n - 1]!) : undefined
+
+// What the lessons cost this chat, for the "Lessons" tile: the pinned rules by their `- ` lines, the shown lessons by the lines lessonContext sends.
+export type LessonsView = { isOn: boolean; rules: number; rulesTokens: number; project: number; shown: number; shownTokens: number; stopped: number }
+export const lessonsView = (isOn: boolean, pinned: string | null | undefined, project: readonly Lesson[], shownIds: ReadonlySet<number>, stopped: number): LessonsView => {
+  const shown = project.filter(l => shownIds.has(l.id))
+  return {
+    isOn,
+    rules: pinned ? pinned.split('\n').filter(l => l.startsWith('- ')).length : 0,
+    rulesTokens: pinned ? tokensOf(pinned.length) : 0,
+    project: project.length,
+    shown: shown.length,
+    shownTokens: shown.reduce((n, l) => n + tokensOf(`- ${clip(plain(l.text))}`.length), 0),
+    stopped,
+  }
+}
 
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 

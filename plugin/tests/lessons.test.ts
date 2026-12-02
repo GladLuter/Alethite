@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
+import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -75,7 +75,8 @@ test('orderArg: numbers after the word order; a bad piece gives []; anything els
 
 test('reorder: only a permutation of 1..n gives the pos in the new order', () => {
   const rules = [at(10), at(20), at(30)]
-  expect(reorder(rules, [2, 3, 1])).toEqual([20, 30, 10])
+  expect(reorder(rules, [2, 3, 1])?.map(r => r.pos)).toEqual([20, 30, 10])
+  expect(reorder(['a', 'b'], [2, 1])).toEqual(['b', 'a'])
   for (const bad of [[1, 1, 2], [0, 1, 2], [1, 2], [1, 2, 3, 4], []]) expect(reorder(rules, bad)).toBeUndefined()
 })
 
@@ -116,4 +117,13 @@ test('a lesson text is cut on a whole character', () => {
   const text = `${'a'.repeat(1999)}😀tail`
   const arg = lessonsMatchArgs(text, 'C:/w', 'm', 0.4, 2).find(a => a.startsWith('--text='))!
   expect(arg).toBe(`--text=${'a'.repeat(1999)}😀`)
+})
+
+test('lessonsView: rules by their lines, shown lessons by the lines lessonContext sends', () => {
+  const project = [lesson(1, null), lesson(2, null), lesson(3, null)]
+  const pinned = '## head\n- one\n- two\nplain'
+  const v = lessonsView(true, pinned, project, new Set([2, 3, 9]), 1)
+  expect(v).toEqual({ isOn: true, rules: 2, rulesTokens: tokensOf(pinned.length), project: 3, shown: 2, shownTokens: tokensOf('- Action: a2'.length) + tokensOf('- Action: a3'.length), stopped: 1 })
+  expect(lessonsView(false, null, [], new Set(), 0)).toEqual({ isOn: false, rules: 0, rulesTokens: 0, project: 0, shown: 0, shownTokens: 0, stopped: 0 })
+  expect(lessonsView(true, '', project, new Set(), 0).rules).toBe(0)
 })

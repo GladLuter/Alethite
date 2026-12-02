@@ -5,8 +5,8 @@ import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
-import { bgRow } from '../hooks/bg'
-import type { BgRun } from '../types'
+import { bgRowV1 } from '../hooks/bg'
+import type { BgRunV1 } from '../types'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
 
@@ -3511,7 +3511,7 @@ test('the 30 s tick starts no process; the row shows the last full line of the s
   const before = bgVerbs(m).length
   await m.clock.advance(30_000)
   expect(bgVerbs(m).length).toBe(before)
-  expect(await bgTexts(ui)).toEqual([bgRow(bgRun() as BgRun, 'epoch 3 loss 0.4', NOW + 30_000).text])
+  expect(await bgTexts(ui)).toEqual([bgRowV1(bgRun() as BgRunV1, 'epoch 3 loss 0.4', NOW + 30_000).text])
 })
 
 test('the row says a dash when there is no status file', async ($, on) => {
@@ -3542,7 +3542,7 @@ test('exit.json appears: the record gets the end with the code from the file', a
   const { m, fs, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 3, ended: '2026-11-23T10:00:00Z' })
   await m.clock.advance(30_000)
-  expect((m.store.get('bg:id') as BgRun).ended).toEqual({ code: 3, at: Date.parse('2026-11-23T10:00:00Z') })
+  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 3, at: Date.parse('2026-11-23T10:00:00Z') })
   expect((await bgTexts(ui))[0]).toContain(T.bgExit(3))
 })
 
@@ -3551,7 +3551,7 @@ test('the 600 s tick asks bg-alive; dead and no exit.json means lost', async ($,
   fs.alive = false
   await m.clock.advance(600_000)
   expect(bgVerbs(m).some(r => r.argv[0] === 'bg-alive' && r.argv.includes(`--dir=${BG_DIR}`))).toBe(true)
-  expect((m.store.get('bg:id') as BgRun).ended).toMatchObject({ code: null, lost: true })
+  expect((m.store.get('bg:id') as BgRunV1).ended).toMatchObject({ code: null, lost: true })
 })
 
 test('dead but exit.json is there: the code from the file wins over lost', async ($, on) => {
@@ -3559,7 +3559,7 @@ test('dead but exit.json is there: the code from the file wins over lost', async
   fs.alive = false
   fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
   await m.clock.advance(600_000)
-  expect((m.store.get('bg:id') as BgRun).ended).toEqual({ code: 0, at: Date.parse('2026-11-23T10:00:00Z') })
+  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 0, at: Date.parse('2026-11-23T10:00:00Z') })
 })
 
 test('bg-alive: exit.json appears while it runs, the real code stays', async ($, on) => {
@@ -3567,7 +3567,7 @@ test('bg-alive: exit.json appears while it runs, the real code stays', async ($,
   fs.alive = false
   fs.onAlive = () => { fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 5, ended: '2026-11-23T10:00:00Z' }) }
   await m.clock.advance(600_000)
-  expect((m.store.get('bg:id') as BgRun).ended).toEqual({ code: 5, at: Date.parse('2026-11-23T10:00:00Z') })
+  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 5, at: Date.parse('2026-11-23T10:00:00Z') })
 })
 
 test('bg-alive: the record is removed while it runs, it is not recreated', async ($, on) => {
@@ -3582,7 +3582,7 @@ test('exit.json that is not valid JSON: the run is lost, not running forever', a
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.files[`${BG_DIR}/exit.json`] = '{broken'
   await m.clock.advance(30_000)
-  expect((m.store.get('bg:id') as BgRun).ended).toMatchObject({ code: null, lost: true })
+  expect((m.store.get('bg:id') as BgRunV1).ended).toMatchObject({ code: null, lost: true })
 })
 
 test('overlapping watches: one toast for another chat run', async ($, on) => {
@@ -3710,7 +3710,7 @@ test('a cold cache with "show": nothing is sent, the row says it ended, the next
   const contexts = state.contexts
   await m.clock.advance(30_000)
   expect(bgSent(log)).toEqual([])
-  expect(await bgTexts(ui)).toEqual([bgRow(bgRun({ ended: ENDED }) as BgRun, 'epoch 3 done', NOW + 30_000).text])
+  expect(await bgTexts(ui)).toEqual([bgRowV1(bgRun({ ended: ENDED }) as BgRunV1, 'epoch 3 done', NOW + 30_000).text])
   await typed($, 'привет')
   const note = [START, T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW + 30_000), '0', `${BG_DIR}/log.txt`), END].join('\n')
   expect(contexts).toEqual([[note]])
