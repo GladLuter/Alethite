@@ -24,7 +24,7 @@ export const lastLine = (text: string) => {
   return line ? line.slice(0, 80) : '—'
 }
 
-const minutes = (from: number, to: number) => Math.max(0, Math.floor((to - from) / 60_000))
+const minutes = (from: number, to: number) => Math.max(0, Math.floor((to - from) / 60_000)) || 0 // NaN (bad date) is 0
 
 // The 0.11 row of one run, kept for the records of that version.
 export const bgRowV1 = (run: BgRunV1, last: string, now: number): { text: string; tone?: 'error' | 'warning' } => {
@@ -58,11 +58,12 @@ export const asQueue = (rec: BgRunV1, exit: { code: number | null; ended: string
 
 // How far a job is: `N/M`, then `N%`, then the time against `expected_minutes` (approximate, never full while it runs).
 export const progressOf = (job: BgJob, lastLine: string, now: number): { share: number; isApprox: boolean } | null => {
-  const r = /(\d+)\s*\/\s*(\d+)/.exec(lastLine)
+  const r = /(?<![\d/.-])(\d+)\s*\/\s*(\d+)(?![\d/.-])/.exec(lastLine)
   if (r && Number(r[2]) > 0) return { share: Math.min(1, Number(r[1]) / Number(r[2])), isApprox: false }
-  const p = /(\d+(?:\.\d+)?)\s*%/.exec(lastLine)
-  if (p) return { share: Math.min(1, Number(p[1]) / 100), isApprox: false }
-  if (job.expected_minutes && job.started) return { share: Math.min(0.95, (now - Date.parse(job.started)) / (job.expected_minutes * 60_000)), isApprox: true }
+  const p = /(\d+(?:[.,]\d+)?)\s*%/.exec(lastLine)
+  if (p) return { share: Math.min(1, Number(p[1]!.replace(',', '.')) / 100), isApprox: false }
+  const t = job.started ? Date.parse(job.started) : NaN
+  if (job.expected_minutes && !Number.isNaN(t)) return { share: Math.max(0, Math.min(0.95, (now - t) / (job.expected_minutes * 60_000))), isApprox: true }
   return null
 }
 
@@ -74,7 +75,7 @@ export const progressBar = (share: number) => {
 // Ended and not yet passed on: "now" ones at once, "end" ones only when the queue is over.
 export const readyBatches = (q: BgQueue, delivered: readonly number[], isAlive: boolean): { now: BgJob[]; end: BgJob[] } => {
   const ended = q.jobs.filter(j => (j.state === 'done' || j.state === 'lost') && !delivered.includes(j.id))
-  const isOver = q.closed || (!isAlive && !q.jobs.some(j => j.state === 'waiting'))
+  const isOver = q.closed || (!isAlive && !q.jobs.some(j => j.state === 'waiting' || j.state === 'running'))
   return { now: ended.filter(j => j.report === 'now'), end: isOver ? ended.filter(j => j.report === 'end') : [] }
 }
 
@@ -105,6 +106,7 @@ export const bgRow = (q: BgQueue, last: string, now: number, isAlive: boolean): 
   const ended = q.jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
   if (!ended) return { text: waiting[0] ? [`⏳ ${waiting[0].name}`, ...more].join(' · ') : '' }
   const end = T.bgEndedAt(when(ended.ended!, now))
-  if (ended.state === 'lost' || ended.code === null) return { text: `? ${ended.name} · ${end} · ${last} · ${T.bgLost}`, tone: 'warning' }
-  return ended.code === 0 ? { text: `✓ ${ended.name} · ${end} · ${last} · ${T.bgExit(0)}` } : { text: `✗ ${ended.name} · ${end} · ${last} · ${T.bgExit(ended.code)}`, tone: 'error' }
+  const tail = more.map(m => ` · ${m}`).join('')
+  if (ended.state === 'lost' || ended.code === null) return { text: `? ${ended.name} · ${end} · ${last} · ${T.bgLost}${tail}`, tone: 'warning' }
+  return ended.code === 0 ? { text: `✓ ${ended.name} · ${end} · ${last} · ${T.bgExit(0)}${tail}` } : { text: `✗ ${ended.name} · ${end} · ${last} · ${T.bgExit(ended.code)}${tail}`, tone: 'error' }
 }

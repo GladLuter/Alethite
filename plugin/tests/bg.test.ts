@@ -135,3 +135,22 @@ test('bgRow: a stopped queue, and the last ended job', () => {
   expect(bgRow(queue([fin(1, { code: 4 })], { closed: true }), 'x', now, true)).toMatchObject({ tone: 'error' })
   expect(bgRow(queue([fin(1, { state: 'lost', code: null })], { closed: true }), 'x', now, true)).toMatchObject({ tone: 'warning' })
 })
+test('readyBatches: a dead queue with a running job is not over', () => {
+  expect(readyBatches(queue([fin(2), job({ id: 5, state: 'running' })]), [], false).end).toEqual([])
+})
+test('progressOf: decimal comma, no false N/M from dates or paths', () => {
+  expect(progressOf(job(), 'got 45,5%', now)).toEqual({ share: 0.455, isApprox: false })
+  expect(progressOf(job(), 'on 2026-12/01', now)).toBeNull()
+  expect(progressOf(job(), 'on 3/4/2026', now)).toBeNull()
+  expect(progressOf(job(), 'a/12/40', now)).toBeNull()
+  expect(progressOf(job(), 'step 12/40', now)).toEqual({ share: 0.3, isApprox: false })
+})
+test('progressOf: bad or future started', () => {
+  expect(progressOf(job({ expected_minutes: 24, started: 'nope' }), 'x', now)).toBeNull()
+  expect(progressOf(job({ expected_minutes: 24, started: iso(now + 60_000) }), 'x', now)).toEqual({ share: 0, isApprox: true })
+  expect(bgRow(queue([job({ started: 'nope' })]), 'x', now, true).text).not.toContain('NaN')
+})
+test('bgRow: between two jobs the ended line keeps the queue count', () => {
+  const r = bgRow(queue([fin(1), job({ id: 2, state: 'waiting' })]), 'x', now, true)
+  expect(r.text.endsWith(` · ${T.bgMore(1)}`)).toBe(true)
+})
