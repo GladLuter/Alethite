@@ -5,7 +5,7 @@ import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
-import { bgRowV1 } from '../hooks/bg'
+import { bgRowV1, queueText } from '../hooks/bg'
 import type { BgRunV1 } from '../types'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
@@ -414,6 +414,7 @@ test('memory tools: all in the prompt, not behind ToolSearch', async ($, on) => 
     ['recall_more', false, T.recallMoreDescription],
     ['lesson_save', false, T.lessonSaveDescription],
     ['background_run', false, T.bgDescription],
+    ['background_queue', false, T.bgQueueDescription],
   ])
   // stage 4: how to search for an error is told by the parameters, the description stays short
   expect(m.specs[0].inputSchema.properties.query.description).toBe(T.recallQuery)
@@ -620,7 +621,7 @@ test('exactly ten commands are registered, all al-*, none cg-*', async ($, on) =
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   wire(on, [], () => ({ value: usage }))
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
-  expect(names).toEqual(['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup'])
+  expect(names).toEqual(['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'])
   expect(names.filter(n => n.startsWith('cg-'))).toEqual([])
 })
 
@@ -649,7 +650,7 @@ test('session.start: a refused registration leaves the status line, the timers a
   expect(statuses.at(-1)!.startsWith(T.statusError(''))).toBe(true) // ...and the refusal is the last word
   expect(statuses.at(-1)).toContain('schema refused')
   expect(store.get('lastError')).toMatchObject({ where: 'register', msg: expect.stringContaining('schema refused') })
-  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run'] }) // every tool was tried, the commands went through
+  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'background_queue'] }) // every tool was tried, the commands went through
   await clock.advance(30_000) // the timers run
   expect(statuses.at(-1)).toMatch(/^ctx /)
 })
@@ -932,7 +933,7 @@ test('language ru: the mod speaks Russian to the owner and to the model, and so 
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'ru'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(ru.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription])
+  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.bgQueueDescription])
   expect((await ($ as any).prompt.compose(facts)).sections).toEqual([{ id: 'alethite:lean-agents', text: ru.leanRule, scope: 'session' }, { id: 'alethite:memory-rule', text: ru.memoryRule, scope: 'session' }])
 })
 
@@ -949,7 +950,7 @@ test('language uk: Ukrainian to the owner and to the model, and to cg.py', { opt
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'uk'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(uk.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription])
+  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.bgQueueDescription])
 })
 
 test('a language the mod does not know is English', { options: { language: 'xx' } }, async ($, on) => {
@@ -3456,14 +3457,17 @@ test('the band keeps its order when we have no row', async ($, on) => {
 const BG_DIR = 'C:/bg/r1'
 const BG_STATUS = 'C:/w/status.txt'
 const bgRun = (over: object = {}) => ({ dir: BG_DIR, name: 'train', pid: 7, started: NOW - 5 * 60_000, log: `${BG_DIR}/log.txt`, statusFile: BG_STATUS, ifCold: 'show', ...over })
+const QF = `${BG_DIR}/queue.json`
+const jb = (id: number, over: object = {}) => ({ id, name: 'train', command: 'x', cwd: 'C:/w', status_file: null, if_cold: 'show', report: 'end', expected_minutes: null, state: 'done', dir: `${BG_DIR}/${id}`, log: `${BG_DIR}/${id}/log.txt`, started: new Date(NOW - 600_000).toISOString(), ended: new Date(NOW - 60_000).toISOString(), code: 0, error: null, ...over })
+const qs = (jobs: object[], over: object = {}) => JSON.stringify({ rev: 1, closed: false, auto_restarted: false, jobs, ...over })
 const bgCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__background_run', name: 'train', command: 'python train.py', if_cold: 'show', ...over })
 const bgVerbs = (m: { runs: { argv: string[] }[] }) => m.runs.filter(r => verb(r.argv)[0]!.startsWith('bg-'))
 const norm = (p: string) => p.replace(/\\/g, '/') // the engine may hand paths back with backslashes
 const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files: Record<string, string> = {}, answerUsage: () => unknown = () => ({ value: usage }), init: object = {}) => {
-  const fs = { pending: 0, files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, onAlive: undefined as (() => void) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
+  const fs = { pending: 0, files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, onAlive: undefined as (() => void) | undefined, start: undefined as object | undefined, resume: undefined as object | undefined, queue: undefined as ((argv: string[]) => object) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: norm(e.path) in fs.files }))
   on('fs.read', async (_: unknown, e: { path: string }) => (fs.pending++, await fs.gate, fs.pending--, fs.readError ? { deny: fs.readError } : norm(e.path) in fs.files ? { value: fs.files[norm(e.path)] } : { deny: 'ENOENT' }))
-  const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? (fs.onAlive?.(), ran(JSON.stringify({ alive: fs.alive }))) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify({ dir: BG_DIR, pid: 7, log: `${BG_DIR}/log.txt` }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
+  const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? (fs.onAlive?.(), ran(JSON.stringify({ alive: fs.alive }))) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
   const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
   return { m, fs, ui: await $.ui.mount(UI) }
 }
@@ -3482,13 +3486,15 @@ test('background_run: a run that has not ended refuses a second one, with its na
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
-  const { m, ui } = await runRig($, on)
+  const { m, ui } = await runRig($, on, new Map(), { [QF]: qs([jb(1, { state: 'running', ended: null, code: null })]) })
   const r = await bgCall($, { status_file: BG_STATUS, cwd: 'C:/x' })
   expect(r).toEqual({ result: T.bgStarted('train', `${BG_DIR}/log.txt`) })
   const a = bgVerbs(m)[0]!.argv
   expect(a[0]).toBe('bg-start')
   expect(a).toEqual(expect.arrayContaining(['--session=id', '--name=train', '--cwd=C:/x', '--if-cold=show', '--command=python train.py', `--status-file=${BG_STATUS}`]))
-  expect(m.store.get('bg:id')).toEqual({ dir: BG_DIR, name: 'train', pid: 7, started: NOW, log: `${BG_DIR}/log.txt`, statusFile: BG_STATUS, ifCold: 'show' })
+  expect(a).toEqual(expect.arrayContaining(['--report=end']))
+  expect(a.some(x => x.startsWith('--chain=') || x.startsWith('--expected-minutes='))).toBe(false)
+  expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
   expect(await bgTexts(ui)).toHaveLength(1) // the row is there at once
 })
 
@@ -3624,6 +3630,7 @@ test("another chat's run ends: one toast ever, no prompt", async ($, on) => {
 test('a watch asked meanwhile: one toast, one more pass shows the run started meanwhile', async ($, on) => {
   const { m, fs, ui } = await runRig($, on, new Map([['bg:other', bgRun({ name: 'far' })]]))
   fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
+  fs.files[QF] = qs([jb(1, { name: 'late', state: 'running', ended: null, code: null })])
   let release!: () => void
   fs.gate = new Promise<void>(r => (release = r))
   const first = m.clock.advance(30_000) // its watch blocks on the read of exit.json
@@ -4023,8 +4030,260 @@ test('background_run: an ended run that nobody was told of is reported with the 
   const r = await bgCall($)
   expect(r).toEqual({ result: `${T.bgStarted('train', `${BG_DIR}/log.txt`)}\n${T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW), '0', `${BG_DIR}/log.txt`)}` })
   expect(m.store.has('delayed:id')).toBe(false) // the finish wait would tell the same result again
-  expect(m.store.get('bg:id')).toMatchObject({ pid: 7 })
+  expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
 })
+// ---- the queue of 0.12: chains in the store, queue.json on the disk ----
+const RUNNING = { state: 'running', ended: null, code: null }
+const WAITING = { state: 'waiting', ended: null, code: null }
+const wl = (...n: number[]) => n.map(id => ({ id, name: `j${id}`, report: 'end' as const, expected_minutes: null }))
+const chainRig = async ($: any, on: any, jobs: object[], o: { delivered?: number[]; closed?: boolean; at?: number | null } = {}) => {
+  const log: string[] = []
+  const state = box(on, 'мой текст', log)
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: o.delivered ?? [] }], ['turn:id', { at: o.at === undefined ? WARM : o.at, tokens: 1000 }]])
+  const r = await runRig($, on, store, { [QF]: qs(jobs, { closed: o.closed ?? false }) })
+  return { ...r, log, state, store }
+}
+const told = (log: string[]) => log.filter(l => l.startsWith('submit') && !l.startsWith('submit h'))
+
+test('background_run: a second call queues behind the running one, the chain goes to cg.py, the answer is the place', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING)])
+  fs.start = { queued: true, position: 2, chain: BG_DIR, job: 3, log: `${BG_DIR}/3/log.txt`, pid: 7 }
+  const r = await bgCall($, { name: 'next', report: 'now', expected_minutes: 30 })
+  expect(r).toEqual({ result: T.bgQueued('next', 2, `${BG_DIR}/3/log.txt`) })
+  expect(bgVerbs(m).find(v => v.argv[0] === 'bg-start')!.argv).toEqual(expect.arrayContaining([`--chain=${BG_DIR}`, '--report=now', '--expected-minutes=30']))
+  expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
+})
+
+test('background_run: a bad report or expected_minutes starts nothing', async ($, on) => {
+  const { m } = await runRig($, on)
+  expect(await bgCall($, { report: 'later' })).toEqual({ deny: T.bgBadInput })
+  expect(await bgCall($, { expected_minutes: 'soon' })).toEqual({ deny: T.bgBadInput })
+  expect(bgVerbs(m)).toEqual([])
+})
+
+test('background_run: the results a finished chain never told go in the answer, once, and the new chain starts clean', async ($, on) => {
+  const { fs, store } = await chainRig($, on, [jb(1, { name: 'old' }), jb(2, { name: 'older' })], { closed: true, delivered: [2] })
+  store.set('delayed:id', { at: NOW + 1000, text: 'финиш', ids: [1] })
+  fs.start = { queued: false, position: 0, chain: 'C:/bg/r9', job: 1, log: 'C:/bg/r9/1/log.txt', pid: 7 }
+  const r = (await bgCall($, { name: 'next' })) as { result: string }
+  expect(r.result).toContain(T.bgStarted('next', 'C:/bg/r9/1/log.txt'))
+  expect(r.result).toContain('"old"')
+  expect(r.result).not.toContain('"older"') // told before
+  expect(store.get('bg:id')).toEqual({ chain: 'C:/bg/r9', delivered: [] })
+  expect(store.has('delayed:id')).toBe(false)
+})
+
+test('a chain with report now: the result wakes the agent at once while the queue still runs, once', async ($, on) => {
+  const { m, log, store } = await chainRig($, on, [jb(1, { name: 'quick', report: 'now' }), jb(2, RUNNING), jb(3, WAITING)])
+  await m.clock.advance(30_000)
+  await m.clock.advance(60_000)
+  await until(() => told(log).length === 1)
+  expect(told(log)[0]).toContain('quick')
+  await until(() => (store.get('bg:id') as { delivered: number[] }).delivered.includes(1))
+  await m.clock.advance(60_000)
+  expect(told(log)).toHaveLength(1)
+  expect(store.has('bg:id')).toBe(true) // the queue goes on
+})
+
+test('two report end results: nothing while the queue runs, one message after it is over, the record goes', async ($, on) => {
+  const { m, fs, log, store } = await chainRig($, on, [jb(1, { name: 'first' }), jb(2, { name: 'second' }), jb(3, RUNNING)])
+  await m.clock.advance(30_000)
+  await m.clock.advance(60_000)
+  expect(told(log)).toEqual([])
+  fs.files[QF] = qs([jb(1, { name: 'first' }), jb(2, { name: 'second' }), jb(3, { name: 'third' })], { closed: true })
+  await m.clock.advance(30_000)
+  await until(() => told(log).length === 1)
+  expect(told(log)[0]).toContain('first')
+  expect(told(log)[0]).toContain('second')
+  expect(told(log)[0]).toContain('third')
+  await until(() => !store.has('bg:id'))
+  await m.clock.advance(60_000)
+  expect(told(log)).toHaveLength(1)
+})
+
+test('a cold cache and one job that asked for new_worker: the whole batch goes to a new worker', async ($, on) => {
+  const { m, log, state, store } = await chainRig($, on, [jb(1), jb(2, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  state.nextId = 'new'
+  await m.clock.advance(30_000)
+  await until(() => log.filter(l => l.startsWith(`submit`)).length === 1)
+  expect(log[0]).toBe('/clear')
+  expect(log.filter(l => l.startsWith(`submit`))[0]).toContain(jb(1).log)
+  expect(log.filter(l => l.startsWith(`submit`))[0]).toContain(jb(2).log)
+  expect(store.has('bg:id')).toBe(false)
+  expect(store.has('bg:new')).toBe(false) // all told and the chain is over
+})
+
+test('a cold cache and show: the next owner message carries the note of what is ready, once', async ($, on) => {
+  const { m, state, store } = await chainRig($, on, [jb(1, { name: 'a' }), jb(2, { name: 'b', report: 'now' }), jb(3, RUNNING)], { at: COLD })
+  const contexts = state.contexts
+  await m.clock.advance(30_000)
+  await typed($, 'привет')
+  expect(contexts[0]).toHaveLength(1) // only the "now" one is ready: the other waits for the end of the queue
+  expect(contexts[0]![0]).toContain('"b"')
+  expect(contexts[0]![0]).not.toContain('"a"')
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([2])
+  await typed($, 'ещё')
+  expect(contexts[1]).toEqual([])
+})
+
+test('a dropped owner message leaves the chain notes for the next one', async ($, on) => {
+  const { m, state, store } = await chainRig($, on, [jb(1, { name: 'b', report: 'now' }), jb(2, RUNNING)], { at: COLD })
+  await m.clock.advance(30_000)
+  state.drop = 'no'
+  await typed($, 'drop')
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([])
+  state.drop = undefined
+  await typed($, 'again')
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
+})
+
+test('a 0.11 record running at load is watched, ends and is delivered as before', async ($, on) => {
+  const log: string[] = []
+  box(on, 'мой текст', log)
+  const store = new Map<string, unknown>([['bg:id', bgRun()], ['turn:id', { at: WARM, tokens: 1000 }]])
+  const { m, fs } = await runRig($, on, store, { [BG_STATUS]: 'epoch 1\n' })
+  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
+  await m.clock.advance(30_000)
+  await m.clock.advance(60_000)
+  await until(() => told(log).length === 1)
+  expect(told(log)[0]).toContain('train')
+  await until(() => !store.has('bg:id'))
+})
+
+test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and a toast says so', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, { name: 'lost', state: 'lost', code: null }), jb(2, WAITING)])
+  fs.alive = false
+  fs.resume = { resumed: true, alive: false, stopped: false }
+  await m.clock.advance(600_000)
+  const r = bgVerbs(m).find(v => v.argv[0] === 'bg-resume')!
+  expect(r.argv).toEqual(['bg-resume', `--chain=${BG_DIR}`, '--auto'])
+  expect(m.toasts.some(t => t.includes(T.bgResumed(1)))).toBe(true)
+})
+
+test('the 600 s tick: a living chain is left alone; a stopped one gives no toast', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, WAITING)])
+  await m.clock.advance(600_000)
+  expect(bgVerbs(m).some(v => v.argv[0] === 'bg-resume')).toBe(false)
+  fs.alive = false
+  fs.resume = { resumed: false, alive: false, stopped: true }
+  await m.clock.advance(600_000)
+  expect(m.toasts.filter(t => t === T.bgResumed(1))).toEqual([])
+})
+
+test('the 30 s tick asks no bg-alive for a chain', async ($, on) => {
+  const { m } = await chainRig($, on, [jb(1, RUNNING)])
+  const before = bgVerbs(m).length
+  await m.clock.advance(3 * 30_000)
+  expect(bgVerbs(m).length).toBe(before)
+})
+
+test('/al-bg: the list numbers the waiting jobs; order with a stale rev refuses and shows the fresh list', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = a => (a.includes('list') ? { rev: 4, waiting: wl(2, 3), stale: false } : { rev: 5, waiting: wl(3, 2, 7), stale: true })
+  const list = await ($ as any).command.run(typedCmd('al-bg'))
+  expect(list.text).toBe(queueText(wl(2, 3)))
+  const r = await ($ as any).command.run(typedCmd('al-bg', 'order 2 1'))
+  expect(bgVerbs(m).find(v => v.argv.includes('order'))!.argv).toEqual(expect.arrayContaining(['--rev=4', '--ids=3,2']))
+  expect(r.text).toBe(`${T.bgQueueStale}\n${queueText(wl(3, 2, 7))}`)
+})
+
+test('/al-bg order with a good rev says the new order; wrong numbers touch nothing; no list yet asks for it first', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = a => (a.includes('order') ? { rev: 5, waiting: wl(3, 2), stale: false } : { rev: 4, waiting: wl(2, 3), stale: false })
+  const early = await ($ as any).command.run(typedCmd('al-bg', 'order 2 1'))
+  expect(early.text).toBe(`${T.bgQueueStale}\n${queueText(wl(2, 3))}`) // no list was shown yet
+  expect(bgVerbs(m).some(v => v.argv.includes('order'))).toBe(false)
+  const bad = await ($ as any).command.run(typedCmd('al-bg', 'order 1 1'))
+  expect(bad.text).toContain(T.bgOrderBad(2))
+  expect(bgVerbs(m).some(v => v.argv.includes('order'))).toBe(false)
+  const ok = await ($ as any).command.run(typedCmd('al-bg', 'order 2 1'))
+  expect(ok.text).toBe(`${T.bgOrdered}\n${queueText(wl(3, 2))}`)
+})
+
+test('background_queue remove: the number of the last list becomes the id; a number out of the list is refused', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = a => (a.includes('remove') ? { rev: 5, waiting: wl(2), stale: false } : { rev: 4, waiting: wl(2, 3), stale: false })
+  const call = (o: object) => $.tool.call({ tool: 'mcp__alethite__background_queue', ...o })
+  expect(await call({ action: 'list' })).toEqual({ result: queueText(wl(2, 3)) })
+  expect(await call({ action: 'remove', n: 5 })).toEqual({ result: `${T.bgRemoveBad(2)}\n${queueText(wl(2, 3))}` })
+  expect(await call({ action: 'remove', n: 2 })).toEqual({ result: `${T.bgRemoved('j3')}\n${queueText(wl(2))}` })
+  expect(bgVerbs(m).find(v => v.argv.includes('remove'))!.argv).toEqual(expect.arrayContaining(['--rev=4', '--id=3']))
+  expect(await call({ action: 'list', agentId: AG })).toEqual({ deny: T.bgSubagent })
+})
+
+test('/al-bg without a chain says there is none; resume goes to cg.py', async ($, on) => {
+  const { m } = await runRig($, on)
+  expect(await ($ as any).command.run(typedCmd('al-bg'))).toEqual({ text: T.bgNoQueue })
+  expect(await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'list' })).toEqual({ result: T.bgNoQueue })
+  expect(bgVerbs(m)).toEqual([])
+})
+
+test('/al-bg resume asks cg.py; a wrong word shows the usage', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, { state: 'lost', code: null }), jb(2, WAITING)])
+  fs.resume = { resumed: true, alive: false, stopped: false }
+  expect(await ($ as any).command.run(typedCmd('al-bg', 'resume'))).toEqual({ text: T.bgResumeDone })
+  expect(bgVerbs(m).find(v => v.argv[0] === 'bg-resume')!.argv).toEqual(['bg-resume', `--chain=${BG_DIR}`])
+  expect(await ($ as any).command.run(typedCmd('al-bg', 'what'))).toEqual({ text: T.cgBgUsage })
+})
+
+test('a new worker by the button: the handoff says the ready result and what runs, the record moves with those told, no second telling', async ($, on) => {
+  const { m, ui, log, state, store } = await chainRig($, on, [jb(1, { name: 'quick', report: 'now' }), jb(2, { name: 'slow', ...RUNNING }), jb(3, WAITING)], { at: COLD })
+  state.nextId = 'new'
+  await ui.press({ key: 'launch' })
+  await ui.press({ key: 'send' })
+  await until(() => store.has('bg:new'))
+  const note = ofCg(m, 'handoff')[0]!.argv.find((a: string) => a.startsWith('--note='))!
+  expect(note).toContain('"quick"')
+  expect(note).toContain('"slow"')
+  expect(note).toContain(T.bgHandoffWaiting(1))
+  expect(store.has('bg:id')).toBe(false)
+  expect(store.get('bg:new')).toEqual({ chain: BG_DIR, delivered: [1] })
+  await m.clock.advance(3 * 30_000)
+  expect(told(log)).toEqual([])
+})
+
+test('the x on the row: the ended jobs are marked told, the queue and its waiting jobs go on', async ($, on) => {
+  const { m, ui, store } = await chainRig($, on, [jb(1, { name: 'first', report: 'end' }), jb(2, { name: 'cur', ...RUNNING }), jb(3, WAITING)], { at: COLD })
+  await m.clock.advance(30_000)
+  await ui.press({ key: 'bg-remove' })
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [1] })
+  expect(bgVerbs(m).some(v => v.argv[0] === 'bg-queue')).toBe(false)
+})
+
+test('the x on a finished chain removes the record', async ($, on) => {
+  const { m, ui, store } = await chainRig($, on, [jb(1)], { closed: true, at: COLD })
+  await m.clock.advance(30_000)
+  await ui.press({ key: 'bg-remove' })
+  expect(store.has('bg:id')).toBe(false)
+})
+
+test("another chat's chain: one toast per ended job, never again", async ($, on) => {
+  const log: string[] = []
+  box(on, '', log)
+  const { m, fs } = await runRig($, on, new Map([['bg:other', { chain: BG_DIR, delivered: [] }]]), { [QF]: qs([jb(1, { name: 'far1' }), jb(2, RUNNING)]) })
+  await m.clock.advance(3 * 30_000)
+  expect(m.toasts.filter(t => t.includes('far1'))).toHaveLength(1)
+  fs.files[QF] = qs([jb(1, { name: 'far1' }), jb(2, { name: 'far2' })], { closed: true })
+  await m.clock.advance(3 * 30_000)
+  expect(m.toasts.filter(t => t.includes('far1'))).toHaveLength(1)
+  expect(m.toasts.filter(t => t.includes('far2'))).toHaveLength(1)
+  expect((m.store.get('bg:other') as { toasted: number[] }).toasted).toEqual([1, 2])
+  expect(log).toEqual([])
+})
+
+test('session.start keeps a chain record whose queue is there and drops one whose queue is gone', async ($, on) => {
+  const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }]]), { [QF]: qs([jb(1, RUNNING)]) })
+  expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:a'])
+})
+
+test('the row of a chain says the running job and the rest of the queue', async ($, on) => {
+  const { m, ui } = await chainRig($, on, [jb(1, { name: 'train', ...RUNNING, started: new Date(NOW - 5 * 60_000).toISOString() }), jb(2, WAITING)])
+  await m.clock.advance(30_000)
+  const row = (await bgTexts(ui))[0]!
+  expect(row).toContain('train')
+  expect(row).toContain(T.bgMore(1))
+})
+
 // the owner's order on both surfaces: title -> shield, short saving, no saving, no size, short price, no price, no cache
 const rowAt = async ($: any, surface: string, bodyColumns: number) => texts(await $.ui.mount({ ...(UI as object), surface, props: { ...props, bodyColumns } } as never))
 test('terminal row at 80, 60, 45, 36 columns: the tokens go in the owner order', async ($, on) => {

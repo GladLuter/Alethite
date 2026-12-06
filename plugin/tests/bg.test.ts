@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { asQueue, batchIfCold, batchText, bgRow, bgRowV1, endNote, finishAction, finishText, lastLine, progressBar, progressOf, readyBatches } from '../hooks/bg'
+import { asQueue, batchIfCold, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, endNote, finishAction, finishText, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
 import type { BgJob, BgQueue, BgRunV1 } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
@@ -153,4 +153,54 @@ test('progressOf: bad or future started', () => {
 test('bgRow: between two jobs the ended line keeps the queue count', () => {
   const r = bgRow(queue([fin(1), job({ id: 2, state: 'waiting' })]), 'x', now, true)
   expect(r.text.endsWith(` · ${T.bgMore(1)}`)).toBe(true)
+})
+
+// ---- task 3: what the wiring decides ----
+const qjob = (over: Partial<BgJob> = {}): BgJob => ({ id: 1, name: 'a', command: '', cwd: '', status_file: null, if_cold: 'show', report: 'end', expected_minutes: null, state: 'done', dir: 'd', log: 'C:/l.log', started: new Date(now - 600_000).toISOString(), ended: new Date(now - 60_000).toISOString(), code: 0, error: null, ...over })
+const qof = (jobs: BgJob[], over: Partial<BgQueue> = {}): BgQueue => ({ rev: 1, closed: false, auto_restarted: false, jobs, ...over })
+
+test('isChain: only a record with a chain path', () => {
+  expect(isChain({ chain: 'C:/c', delivered: [] })).toBe(true)
+  expect(isChain({ chain: 5 } as never)).toBe(false)
+  expect(isChain(run())).toBe(false)
+  expect(isChain(undefined)).toBe(false)
+})
+
+test('chainDone: over and every ended job told; a waiting or running job keeps it', () => {
+  const a = qjob({ id: 1 })
+  expect(chainDone(qof([a], { closed: true }), [1], true)).toBe(true)
+  expect(chainDone(qof([a], { closed: true }), [], true)).toBe(false)
+  expect(chainDone(qof([a, qjob({ id: 2, state: 'waiting', ended: null })]), [1], true)).toBe(false)
+  expect(chainDone(qof([a]), [1], false)).toBe(true) // the wrapper is gone and nothing is left to run
+  expect(chainDone(qof([a]), [1], true)).toBe(false) // alive, not closed yet
+})
+
+test('jobNote: the end of one job as the owner-message note says it', () => {
+  expect(jobNote(qjob({ code: 2 }), now)).toBe(T.bgNote('a', when(new Date(now - 60_000).toISOString(), now), '2', 'C:/l.log'))
+  expect(jobNote(qjob({ state: 'lost', code: null }), now)).toContain(T.bgUnknown)
+})
+
+test('chainNote: ready results, what runs and how many wait', () => {
+  const r = qjob({ id: 1 })
+  const q = qof([r, qjob({ id: 2, name: 'b', state: 'running', ended: null, code: null, status_file: 'C:/s.txt' }), qjob({ id: 3, state: 'waiting', ended: null }), qjob({ id: 4, state: 'waiting', ended: null })])
+  const t = chainNote(q, [r], now)
+  expect(t).toContain(jobNote(r, now))
+  expect(t).toContain(T.bgHandoffNote('b', when(new Date(now - 600_000).toISOString(), now), 'C:/s.txt', 'C:/l.log'))
+  expect(t).toContain(T.bgHandoffWaiting(2))
+  expect(chainNote(qof([r], { closed: true }), [], now)).toBe('')
+})
+
+test('bgArg: the /al-bg words', () => {
+  expect(bgArg('')).toEqual({ action: 'list' })
+  expect(bgArg('order 3 1 2')).toEqual({ action: 'order', nums: [3, 1, 2] })
+  expect(bgArg('order x')).toEqual({ action: 'order', nums: [] })
+  expect(bgArg('remove 2')).toEqual({ action: 'remove', n: 2 })
+  expect(bgArg('resume')).toEqual({ action: 'resume' })
+  expect(bgArg('remove')).toBeNull()
+  expect(bgArg('what')).toBeNull()
+})
+
+test('queueText: numbered waiting jobs, none says so', () => {
+  expect(queueText([])).toBe(T.bgQueueEmpty)
+  expect(queueText([{ id: 7, name: 'x', report: 'now', expected_minutes: 30 }, { id: 9, name: 'y', report: 'end', expected_minutes: null }])).toBe(`1. ${T.bgQueueLine('x', 'now', 30)}\n2. ${T.bgQueueLine('y', 'end', null)}`)
 })

@@ -1,7 +1,8 @@
 // Pure decisions for background runs: what to do when one ends, and what the band row and the finish message say.
-import type { BgJob, BgQueue, BgRunV1, Snap } from '../types'
+import type { BgChain, BgJob, BgQueue, BgRecord, BgRunV1, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
+import { orderArg } from './lessons'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
@@ -110,3 +111,33 @@ export const bgRow = (q: BgQueue, last: string, now: number, isAlive: boolean): 
   if (ended.state === 'lost' || ended.code === null) return { text: `? ${ended.name} · ${end} · ${last} · ${T.bgLost}${tail}`, tone: 'warning' }
   return ended.code === 0 ? { text: `✓ ${ended.name} · ${end} · ${last} · ${T.bgExit(0)}${tail}` } : { text: `✗ ${ended.name} · ${end} · ${last} · ${T.bgExit(ended.code)}${tail}`, tone: 'error' }
 }
+
+export const isChain = (rec: BgRecord | undefined | null): rec is BgChain => typeof (rec as BgChain | undefined)?.chain === 'string'
+
+// The chain is over and every job that ended was told: its record can go.
+export const chainDone = (q: BgQueue, delivered: readonly number[], isAlive: boolean) =>
+  (q.closed || (!isAlive && !q.jobs.some(j => j.state === 'waiting' || j.state === 'running'))) && q.jobs.every(j => (j.state !== 'done' && j.state !== 'lost') || delivered.includes(j.id))
+
+// The end of one job as a note in the owner's message (cold cache, "show").
+export const jobNote = (j: BgJob, now: number) => T.bgNote(j.name, when(j.ended ?? new Date(now).toISOString(), now), j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code), j.log)
+
+// What a new worker's handoff says of a chain: the results ready and not carried by the finish text, the job that runs, how many wait.
+export const chainNote = (q: BgQueue, ready: BgJob[], now: number) => {
+  const running = q.jobs.filter(j => j.state === 'running').map(j => T.bgHandoffNote(j.name, when(j.started ?? new Date(now).toISOString(), now), j.status_file ?? '', j.log))
+  const waiting = q.jobs.filter(j => j.state === 'waiting').length
+  return [...ready.map(j => jobNote(j, now)), ...running, ...(waiting ? [T.bgHandoffWaiting(waiting)] : [])].join(' ')
+}
+
+// `/al-bg` words: nothing is the list; null is a mistake.
+export const bgArg = (args: string) => {
+  const nums = orderArg(args)
+  if (nums) return { action: 'order' as const, nums }
+  const w = args.trim().split(/\s+/).filter(Boolean)
+  if (w.length === 0) return { action: 'list' as const }
+  if (w.length === 1 && w[0] === 'resume') return { action: 'resume' as const }
+  if (w.length === 2 && w[0] === 'remove' && /^\d+$/.test(w[1]!)) return { action: 'remove' as const, n: Number(w[1]) }
+  return null
+}
+
+export const queueText = (waiting: { id: number; name: string; report: 'now' | 'end'; expected_minutes: number | null }[]) =>
+  waiting.length ? waiting.map((j, i) => `${i + 1}. ${T.bgQueueLine(j.name, j.report, j.expected_minutes)}`).join('\n') : T.bgQueueEmpty

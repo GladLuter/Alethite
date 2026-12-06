@@ -64,7 +64,7 @@ declare module 'claude-code' {
       isDetails: boolean
       delayedAt: number | null
       // this chat's background run as the band shows it
-      bgView: { run: BgRunV1; last: string } | null
+      bgView: { q: BgQueue; last: string; isAlive: boolean; v1?: BgRunV1 } | null
     }
   }
 }
