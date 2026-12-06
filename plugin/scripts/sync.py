@@ -795,11 +795,13 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         if memdb.meta(conn, 'machine') != machine:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', ?)", (machine,))
         memdb.sweep_imports(conn, machine)  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
-        if not key and memdb.meta(conn, 'open_backfill') != '1':
-            # once: lessons and rules imported before they were held came from an open share (the key, not own_sealed, tells: that mark may be unset on an index from before it)
+        if memdb.meta(conn, 'open_backfill') != '1':
+            # once, at the first sync after the upgrade whatever the key (a run without it later must not backfill an index that synced with it):
+            # lessons and rules imported before they were held came from an open share (the key, not own_sealed, tells: that mark may be unset on an index from before it)
             conn.execute('BEGIN IMMEDIATE')
             with conn:
-                conn.execute("UPDATE keys SET open = 1 WHERE cls = 'lesson' AND origin IS NOT NULL")
+                if not key:
+                    conn.execute("UPDATE keys SET open = 1 WHERE cls = 'lesson' AND origin IS NOT NULL")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('open_backfill', '1')")
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and _real(os.path.join(sync_dir, d), True))

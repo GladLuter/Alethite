@@ -1936,6 +1936,16 @@ class HeldTest(OwnFolderForgeTest):
         self.b.sync(key=self.key, cipher='cryptography')
         self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
 
+    def test_a_run_without_the_key_later_does_not_hold_what_synced_with_it(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync(key=self.key, cipher='cryptography')  # the first check after the upgrade: done, whatever the key
+        self.b.sync()  # the key went missing once
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
+
     def test_a_second_answer_does_not_overwrite_the_first(self):
         self.a.fact('f.md', 'body')
         self.a.sync()

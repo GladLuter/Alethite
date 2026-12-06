@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -439,7 +439,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
     const accepted = await rulesOf($, list)
     const rules = todo.filter(l => l.global && l.fix !== null)
     const lines = [
-      ...todo.map(l => (l.global && l.fix !== null ? T.heldLine('rule', l.from, forgetPreview([l.fix]), ruleCost(accepted, l.fix).rule) : T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text])))),
+      ...todo.map(l => (l.global && l.fix !== null ? T.heldLine('rule', l.from, forgetPreview([l.fix]), ruleCost(accepted, l.fix).rule) : T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text], LESSON_CHARS)))),
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null

@@ -437,7 +437,7 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
         if used > budget:
             break
         keep.append(i)
-    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i])) for i in sorted(keep)]  # open, hash: for the mod to hide a held lesson
+    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i]), open=bool(rows[i][4])) for i in sorted(keep)]  # open, hash: for the mod to hide a held lesson
 
 
 def owner_count(conn, since, until=None, machine=None):

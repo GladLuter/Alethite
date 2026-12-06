@@ -13,7 +13,7 @@ export const FIELDS = ['action', 'symptom', 'cause', 'fix', 'trigger'] as const
 export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
 export const RULES_CONV = 'lessons-df58248c414f' // lessons.py conv_of(GLOBAL): the one conversation of the rules for all projects (test_lessons checks it)
-const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
+export const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
 const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
 // Each value one `--field=…` item: one starting with `-` must not be read as a flag. An empty or a non-text value is left out, and
@@ -61,7 +61,10 @@ export const plain = (text: string) => {
 // The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters, cut on whole characters.
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g // all but the newline, which `plain` turns into " | "
-export const forgetPreview = (texts: readonly string[]) => Array.from(plain(texts.join('\n').replace(CONTROL, ''))).slice(0, 300).join('')
+export const forgetPreview = (texts: readonly string[], max = 300) => {
+  const all = Array.from(plain(texts.join('\n').replace(CONTROL, '')))
+  return all.length <= max ? all.join('') : `${all.slice(0, max).join('')}…(${all.length})` // a cut text says so and how long it is
+}
 
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')

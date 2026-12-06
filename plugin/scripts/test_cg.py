@@ -176,6 +176,7 @@ class CgTest(unittest.TestCase):
         self.assertEqual((hit['kind'], hit['open'], hit['hash']), ('lesson', True, memdb.text_hash(r['text'])))
         rows = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all')[1]['rows']
         self.assertEqual([(x['open'], x['hash']) for x in rows], [(True, hit['hash'])])
+        self.assertIs(rows[0]['open'], True)  # JSON true, not 1: the mod tests === true
 
     def test_every_command_runs_alone(self):
         """Each command starts in a fresh process with only the modules it needs: --help of every one, and `status` on a temporary index."""

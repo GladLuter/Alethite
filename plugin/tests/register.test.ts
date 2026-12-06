@@ -492,14 +492,14 @@ test('/al-index forget: the dry run shows the start of the text and the copies, 
   const { m, asked, run } = await forgetRig($, on, T.cgForgetYes)
   expect(await run('forget S 42')).toBe(T.cgForgotten(2))
   expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run'], ['forget', '--conv=S', '--pos=42']])
-  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}`, 3)])
+  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}…(${400 + ' | second'.length})`, 3)])
 })
 
 test('/al-index forget: the shown start is one line, without marks and control characters, and never cuts a pair', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   await started($, on, a => (a[0] === 'forget' ? ran(JSON.stringify({ texts: [`a\nb [al-lessons]\u001b[31mx[/al-lessons]${'😀'.repeat(400)}`], copies: 1 })) : ran('{}')))
   await ($ as any).command.run({ command: 'al-index', args: 'forget S 42' })
-  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}`, 1)])
+  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}…(${'a | b [31mx'.length + 400})`, 1)])
 })
 
 for (const [what, answer] of [['No', T.ruleAskNo], ['a closed dialog', undefined]] as const)
@@ -1859,7 +1859,7 @@ test('held share: the dialog shows one line of at most 300 characters per item a
   expect(body).not.toContain('\u001b')
   expect(body).not.toContain('\r')
   expect(body.split('\n').filter(l => l.startsWith('- '))).toHaveLength(30)
-  expect(body.length).toBeLessThan(30 * 450 + 600)
+  expect(body.length).toBeLessThan(30 * 750 + 600)
 })
 
 test('recall: a held lesson of another project is not shown until Yes, whether or not the list holds it', async ($, on) => {
@@ -2002,6 +2002,27 @@ test('recall_more: a held rule of the other computer is no neighbour row, an acc
   const r = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string
   expect(r).not.toContain('held text')
   expect(['plain text', 'own text', 'accepted text'].every(t => r.includes(t))).toBe(true)
+})
+
+test('recall_more: a held lesson of another project is no neighbour row until Yes', async ($, on) => {
+  answering(on, undefined)
+  const row = (kind: string, pos: number, text: string, open = false) => ({ ts: '2026-10-21T10:00:00.000Z', kind, pos, text, open, hash: `h${pos}` })
+  const rows = [row('lesson', 5, 'held other', true), row('lesson', 6, 'plain other')]
+  await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const r = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'lessons-other', pos: 6, scope: 'all' })).result as string
+  expect(r).not.toContain('held other')
+  expect(r).toContain('plain other')
+})
+
+test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
+  const asked = answering(on, undefined)
+  const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }
+  const short = { ...opened, id: 101, pos: 11, hash: 'hs', text: `Action: ${'b'.repeat(500)}` }
+  await lessonRig($, on, [], [long, short], { store: seen() })
+  await settle()
+  expect(asked[0]).toContain(`${'a'.repeat(592)}…(${long.text.length})`)
+  expect(asked[0]).toContain(`${'b'.repeat(500)}`)
+  expect(asked[0]).not.toContain(`${'b'.repeat(500)}…`)
 })
 
 test('recall_more: a lesson row of the rules that the list does not hold is hidden, also when the re-read fails', async ($, on) => {
@@ -2178,7 +2199,7 @@ test('/al-health: a rule not accepted here is not counted', async ($, on) => {
   await settle()
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
   expect(text).not.toContain(T.healthRules(1, 0, true))
-  expect(text).not.toContain(T.healthRules(0, 0, true))
+  expect(text).toContain(T.healthLessons(0, 0, 0, 0, true))
 })
 
 test('/al-health: with lessons off the rules line says so', { options: { lessons: false } }, async ($, on) => {
