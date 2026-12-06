@@ -165,6 +165,7 @@ test('Background tile: only with a run or a queue; 1 + K, the blue bar of the ru
   expect(t.value).toBe('1 + 5')
   expect(t.lines).toEqual([{ text: 'train' }, { text: '12/≈30 мин', meter: 0.3, meterTone: 'suggestion' }, { text: 'далее:' }, { text: 'n2' }, { text: 'n3' }, { text: 'n4' }, { text: '+2' }])
   expect(bg([running()]).lines[1]).toEqual({ text: '12 мин' }) // no share known: no bar
+  expect(bg([running({ started: 'garbage' })]).lines[1]).toEqual({ text: '0 мин' }) // a start time that does not parse is now, never NaN
   const end = bg([job(1, { name: 'done', state: 'done', code: 0, ended: new Date(now - 60_000).toISOString() }), job(2, { name: 'bad', state: 'done', code: 3, ended: new Date(now - 30_000).toISOString() })])
   expect([end.value, end.lines.map(l => l.text), end.lines[0]!.tone]).toEqual(['—', ['✗ bad', expect.stringMatching(/^в \d\d:\d\d$/)], 'error'])
   expect(bg([job(1, { name: 'x', state: 'lost', ended: new Date(now - 60_000).toISOString() })]).lines[0]).toEqual({ text: '? x', tone: 'warning' })

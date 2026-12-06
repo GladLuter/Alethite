@@ -150,7 +150,7 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
   const ended = jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
   const mark = ended && (ended.state === 'lost' || ended.code === null ? '?' : ended.code === 0 ? '✓' : '✗')
   const p = run && bg ? progressOf(run, bg.last, s.now) : null
-  const started = run?.started ? Date.parse(run.started) : s.now
+  const started = (run?.started && Date.parse(run.started)) || s.now // a start that does not parse is NaN: count from now
   const bgTile: Col[] = bg && (run || waiting.length || jobs.some(j => j.ended && !bg.delivered?.includes(j.id))) // else nothing is left to tell
     ? [{
         key: 'bg', label: label.bg, value: run || waiting.length ? `${run ? 1 : 0} + ${waiting.length}` : '—',
