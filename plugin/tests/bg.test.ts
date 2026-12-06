@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { asQueue, batchIfCold, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, endNote, finishAction, finishText, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
+import { asQueue, batchIfCold, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
 import type { BgJob, BgQueue, BgRunV1 } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
@@ -49,6 +49,8 @@ test('bgRow: running, failed, lost', () => {
   expect([bad.tone, bad.text.startsWith('✗')]).toEqual(['error', true])
   expect(bgRowV1(run({ ended: { code: null, at: now, lost: true } }), 'x', now).tone).toBe('warning')
 })
+const finishText = (r: BgRunV1, tail: string[], at: number) => batchText(asQueue(r).jobs, [tail], at) // a 0.11 run's finish text is the queue's, of one job
+const endNote = (r: BgRunV1, at: number) => jobNote(asQueue(r).jobs[0]!, at)
 test('finishText: name, code, log, at most 5 tail lines', () => {
   const t = finishText(run({ ended: { code: 3, at: now } }), ['1', '2', '3', '4', '5', '6', '7'], now)
   expect(t).toContain('job')
@@ -110,12 +112,12 @@ test('batchText: every job as finishText says it', () => {
   expect(t).not.toContain('\n1\n')
 })
 test('asQueue: a 0.11 record is a chain of one job', () => {
-  const r = asQueue(run({ statusFile: 'C:/s.txt' }), null, now)
+  const r = asQueue(run({ statusFile: 'C:/s.txt' }))
   expect(r).toMatchObject({ closed: false, jobs: [{ id: 1, name: 'job', state: 'running', report: 'now', status_file: 'C:/s.txt', log: 'C:/l.log', code: null, ended: null }] })
   expect(r.jobs[0]!.started).toBe(iso(now - 102 * 60_000))
-  const e = asQueue(run(), { code: 2, ended: iso(now) }, now)
+  const e = asQueue(run({ ended: { code: 2, at: now } }))
   expect([e.closed, e.jobs[0]!.state, e.jobs[0]!.code, e.jobs[0]!.ended]).toEqual([true, 'done', 2, iso(now)])
-  expect(asQueue(run(), { code: null, ended: iso(now), lost: true }, now).jobs[0]!.state).toBe('lost')
+  expect(asQueue(run({ ended: { code: null, at: now, lost: true } })).jobs[0]!.state).toBe('lost')
 })
 test('bgRow: running with a bar and the rest of the queue', () => {
   const q = queue([job({ expected_minutes: 24 }), job({ id: 2, state: 'waiting' }), job({ id: 3, state: 'waiting' })])
@@ -153,6 +155,16 @@ test('progressOf: bad or future started', () => {
 test('bgRow: between two jobs the ended line keeps the queue count', () => {
   const r = bgRow(queue([fin(1), job({ id: 2, state: 'waiting' })]), 'x', now, true)
   expect(r.text.endsWith(` · ${T.bgMore(1)}`)).toBe(true)
+})
+test('bgRow: before anything has started, the first waiting job is the one that comes, only the others are "more"', () => {
+  const w = (id: number) => job({ id, name: `w${id}`, state: 'waiting', started: null })
+  expect(bgRow(queue([w(1), w(2)]), 'x', now, true).text).toBe(`⏳ w1 · ${T.bgMore(1)}`)
+  expect(bgRow(queue([w(1)]), 'x', now, true).text).toBe('⏳ w1')
+})
+test('bgRow: a running job the owner removed with the x (told) draws no row, nor does an ended one that was told', () => {
+  expect(bgRow(queue([job({ id: 3 })]), 'x', now, true, [3])).toEqual({ text: '' })
+  expect(bgRow(queue([job({ id: 3 })]), 'x', now, true, [1]).text).toContain('⏳')
+  expect(bgRow(queue([fin(1), job({ id: 2, state: 'waiting' })]), 'x', now, true, [1]).text).toBe(`⏳ j`)
 })
 
 // ---- task 3: what the wiring decides ----

@@ -48,7 +48,7 @@ export const lessonsMatchArgs = (text: string, cwd: string, model: string, minSc
 ]
 
 export const oneLine = (text: string) => text.split('\n').join(' | ')
-const clip = (s: string, max = LESSON_CHARS) => (s.length <= max ? s : `${s.slice(0, max - 1)}…`)
+export const clip = (s: string, max = LESSON_CHARS) => (s.length <= max ? s : `${s.slice(0, max - 1)}…`)
 // One line without the marks the index cuts out (transcripts.py): a lesson text holding one would end the block early. Repeated, as cutting
 // one can join the pieces around it into another.
 const MARKS = /\[\/?(?:al|cg)-lessons\]/g

@@ -1,7 +1,8 @@
 // Pure side of the band: the one line, the Details columns and the desktop's card, the time for the delayed worker. No `$`, so the tests call it directly.
-import type { BgQueue, Info, Snap } from '../types'
-import { progressOf } from './bg'
+import type { BgView, Info, Snap } from '../types'
+import { endMark, lastEnded, minutes, progressOf } from './bg'
 import { cacheState, minutesLeft, price, size } from './guard'
+import { clip } from './lessons'
 import type { LessonsView } from './lessons'
 import { T } from './text'
 
@@ -107,7 +108,7 @@ const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: us
 const lines = (parts: string[], tone?: Hue): Line[] => parts.filter(Boolean).map(text => ({ text, tone }))
 
 // The Details columns, one source for the terminal's columns and the desktop's card (isTerm: the terminal's labels and the last handoff's sizes); a value that is not known leaves its line out. Every line is short, none joined, so no number is cut for width.
-export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: { q: BgQueue; last: string; isAlive: boolean; delivered?: number[] } | null): Col[] => {
+export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: BgView | null): Col[] => {
   const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
@@ -142,22 +143,20 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
       : lines([T.lessonsOff]),
   }
 
-  // a name is cut to the width of a terminal column (5 of them at 80), the numbers beside it are not
-  const clip = (name: string, room: number) => (name.length > room ? `${name.slice(0, room - 1)}…` : name)
+  // a name is cut to the width of a terminal column (5 of them at 80), the numbers beside it are not (clip)
   const jobs = bg?.q.jobs ?? []
   const run = jobs.find(j => j.state === 'running')
   const waiting = jobs.filter(j => j.state === 'waiting')
-  const ended = jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
-  const mark = ended && (ended.state === 'lost' || ended.code === null ? '?' : ended.code === 0 ? '✓' : '✗')
+  const ended = bg && lastEnded(bg.q)
+  const { mark, tone: endTone } = ended ? endMark(ended) : { mark: undefined, tone: undefined }
   const p = run && bg ? progressOf(run, bg.last, s.now) : null
-  const started = (run?.started && Date.parse(run.started)) || s.now // a start that does not parse is NaN: count from now
   const bgTile: Col[] = bg && (run || waiting.length || jobs.some(j => j.ended && !bg.delivered?.includes(j.id))) // else nothing is left to tell
     ? [{
         key: 'bg', label: label.bg, value: run || waiting.length ? `${run ? 1 : 0} + ${waiting.length}` : '—',
         lines: [
-          ...(run ? [{ text: clip(run.name, 14) }, { text: T.bgTime(Math.max(0, Math.floor((s.now - started) / 60_000)), run.expected_minutes), ...(p ? { meter: p.share, meterTone: 'suggestion' as const } : {}) }] : []),
+          ...(run ? [{ text: clip(run.name, 14) }, { text: T.bgTime(minutes(Date.parse(run.started ?? ''), s.now), run.expected_minutes), ...(p ? { meter: p.share, meterTone: 'suggestion' as const } : {}) }] : []),
           ...(waiting.length ? [{ text: T.bgNext }, ...waiting.slice(0, 3).map(j => ({ text: clip(j.name, 14) })), ...(waiting.length > 3 ? [{ text: `+${waiting.length - 3}` }] : [])] : []),
-          ...(ended ? [{ text: `${mark} ${clip(ended.name, 12)}`, tone: mark === '✗' ? ('error' as const) : mark === '?' ? ('warning' as const) : undefined }, { text: T.bgAt(when(ended.ended!, s.now)) }] : []),
+          ...(ended ? [{ text: `${mark} ${clip(ended.name, 12)}`, tone: endTone }, { text: T.bgAt(when(ended.ended!, s.now)) }] : []),
         ],
       }]
     : []

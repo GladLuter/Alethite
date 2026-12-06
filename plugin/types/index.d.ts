@@ -21,8 +21,12 @@ export type BgJob = {
 }
 export type BgQueue = { rev: number; closed: boolean; auto_restarted: boolean; jobs: BgJob[] }
 // The record `bg:<session id>` of 0.12: the chain's folder and which job results were already passed on.
-export type BgChain = { chain: string; delivered: number[]; toasted?: number[] }
+export type BgChain = { chain: string; delivered: number[]; shown?: number[] } // shown: results that go as the owner's note, never by launch or wait again (a cancel or a failure of one)
 export type BgRecord = BgChain | BgRunV1
+// What the band shows of this chat's background runs (v1: a 0.11 record, its row as it was).
+export type BgView = { q: BgQueue; last: string; isAlive: boolean; delivered?: number[]; v1?: BgRunV1 }
+// A waiting job as /al-bg and background_queue list it.
+export type BgWaiting = { id: number; name: string; report: 'now' | 'end'; expected_minutes: number | null }
 
 // What refresh() last measured, kept in $.state; the band draws from it and from Info.
 export type Snap = {
@@ -64,7 +68,7 @@ declare module 'claude-code' {
       isDetails: boolean
       delayedAt: number | null
       // this chat's background run as the band shows it
-      bgView: { q: BgQueue; last: string; isAlive: boolean; delivered?: number[]; v1?: BgRunV1 } | null
+      bgView: BgView | null
     }
   }
 }
