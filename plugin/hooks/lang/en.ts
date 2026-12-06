@@ -321,6 +321,8 @@ export const en = {
   bgNoQueue: 'There is no background queue in this chat.',
   bgQueueEmpty: 'No run is waiting in the queue.',
   bgQueueLine: (name: string, report: string, minutes: number | null) => `${name} (${report === 'now' ? 'result at once' : 'result at the end'}${minutes ? `, about ${minutes} min` : ''})`,
+  bgQueueBadAction: 'background_queue takes action list, order or remove.',
+  bgQueueNoList: 'No list was shown yet: the numbers mean nothing. The list now:',
   bgQueueStale: 'The queue changed since the list you saw: nothing was changed. The list now:',
   bgOrdered: 'The queue is in the new order:',
   bgOrderBad: (n: number) => (n ? `Give each of the numbers 1 to ${n} once, for example: order 3 1 2.` : 'No run is waiting, nothing to order.'),

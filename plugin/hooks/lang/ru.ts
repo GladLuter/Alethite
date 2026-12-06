@@ -319,6 +319,8 @@ export const ru: Partial<Texts> = {
   bgNoQueue: 'В этом чате нет фоновой очереди.',
   bgQueueEmpty: 'В очереди никто не ждёт.',
   bgQueueLine: (name: string, report: string, minutes: number | null) => `${name} (${report === 'now' ? 'итог сразу' : 'итог в конце'}${minutes ? `, около ${minutes} мин` : ''})`,
+  bgQueueBadAction: 'background_queue принимает action: list, order или remove.',
+  bgQueueNoList: 'Список ещё не показан, номера ничего не значат. Список сейчас:',
   bgQueueStale: 'Очередь изменилась после списка, который вы видели: ничего не изменено. Список сейчас:',
   bgOrdered: 'Очередь в новом порядке:',
   bgOrderBad: (n: number) => (n ? `Назовите каждый номер от 1 до ${n} по разу, например: order 3 1 2.` : 'Никто не ждёт, упорядочивать нечего.'),

@@ -613,7 +613,7 @@ test('toasts start with the mod name, once; status lines do not (the engine adds
   for (const t of m.toasts) expect(t).toMatch(/^Alethite: (?!.*Alethite)/s)
 })
 
-test('exactly ten commands are registered, all al-*, none cg-*', async ($, on) => {
+test('exactly eleven commands are registered, all al-*, none cg-*', async ($, on) => {
   const names: string[] = []
   on('command.register', (_: unknown, e: { name: string }) => (names.push(e.name), { value: { command: e.name } }))
   on('tool.register', () => ({ value: { tool: 'x' } }))
@@ -4151,7 +4151,7 @@ test('a 0.11 record running at load is watched, ends and is delivered as before'
 })
 
 test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and a toast says so', async ($, on) => {
-  const { m, fs } = await chainRig($, on, [jb(1, { name: 'lost', state: 'lost', code: null }), jb(2, WAITING)])
+  const { m, fs } = await chainRig($, on, [jb(1, { name: 'lost', state: 'lost', code: null }), jb(2, WAITING), jb(3, WAITING)])
   fs.alive = false
   fs.resume = { resumed: true, alive: false, stopped: false }
   await m.clock.advance(600_000)
@@ -4191,7 +4191,7 @@ test('/al-bg order with a good rev says the new order; wrong numbers touch nothi
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
   fs.queue = a => (a.includes('order') ? { rev: 5, waiting: wl(3, 2), stale: false } : { rev: 4, waiting: wl(2, 3), stale: false })
   const early = await ($ as any).command.run(typedCmd('al-bg', 'order 2 1'))
-  expect(early.text).toBe(`${T.bgQueueStale}\n${queueText(wl(2, 3))}`) // no list was shown yet
+  expect(early.text).toBe(`${T.bgQueueNoList}\n${queueText(wl(2, 3))}`) // no list was shown yet
   expect(bgVerbs(m).some(v => v.argv.includes('order'))).toBe(false)
   const bad = await ($ as any).command.run(typedCmd('al-bg', 'order 1 1'))
   expect(bad.text).toContain(T.bgOrderBad(2))
@@ -4267,7 +4267,7 @@ test("another chat's chain: one toast per ended job, never again", async ($, on)
   await m.clock.advance(3 * 30_000)
   expect(m.toasts.filter(t => t.includes('far1'))).toHaveLength(1)
   expect(m.toasts.filter(t => t.includes('far2'))).toHaveLength(1)
-  expect((m.store.get('bg:other') as { toasted: number[] }).toasted).toEqual([1, 2])
+  expect(m.store.get(`bgToasted:${BG_DIR}`)).toEqual([1, 2])
   expect(log).toEqual([])
 })
 
@@ -4301,4 +4301,47 @@ test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the pro
   expect(await rowAt($, 'desktop', 90)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
   expect(await rowAt($, 'desktop', 70)).toEqual(['🛡', cache, send, size, T.newWorker, T.details])
   expect(await rowAt($, 'desktop', 50)).toEqual(['🛡', cache, send, T.newWorker, T.details])
+})
+
+test('a chain new_worker send that drops after /clear starts no second launch', async ($, on) => {
+  const { m, log, state, store } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  state.nextId = 'new'
+  state.drop = 'no'
+  await m.clock.advance(30_000)
+  await until(() => store.has('bg:new'))
+  await m.clock.advance(3 * 30_000)
+  expect(log.filter(l => l === '/clear')).toHaveLength(1)
+})
+
+test("another chat's chain: a job its own chat has told is not toasted, and the mark lives in its own key", async ($, on) => {
+  const log: string[] = []
+  box(on, '', log)
+  const { m } = await runRig($, on, new Map([['bg:other', { chain: BG_DIR, delivered: [1] }]]), { [QF]: qs([jb(1, { name: 'told1' }), jb(2, { name: 'new2' })]) })
+  await m.clock.advance(3 * 30_000)
+  expect(m.toasts.filter(t => t.includes('told1'))).toHaveLength(0)
+  expect(m.toasts.filter(t => t.includes('new2'))).toHaveLength(1)
+  expect(m.store.get(`bgToasted:${BG_DIR}`)).toEqual([2])
+  expect(m.store.get('bg:other')).toEqual({ chain: BG_DIR, delivered: [1] })
+})
+
+test('the 600 s tick: a dead unclosed chain with nothing left is resumed, so Python closes it', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1)])
+  fs.alive = false
+  fs.resume = { resumed: false, alive: false, stopped: false }
+  await m.clock.advance(600_000)
+  expect(bgVerbs(m).some(v => v.argv[0] === 'bg-resume')).toBe(true)
+})
+
+test('a closed chain whose last result was told already loses its record at the next finish', async ($, on) => {
+  const { m, store } = await chainRig($, on, [jb(1, { report: 'now' })], { closed: true, delivered: [1] })
+  await m.clock.advance(30_000)
+  await until(() => !store.has('bg:id'))
+})
+
+test('background_queue: a bad action is refused with its own text, a number before any list asks for the list', async ($, on) => {
+  const { fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING)])
+  fs.queue = () => ({ rev: 1, waiting: wl(2), stale: false })
+  expect(await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'zap' })).toEqual({ deny: T.bgQueueBadAction })
+  const r = (await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'remove', n: 1 })) as { result: string }
+  expect(r.result).toBe(`${T.bgQueueNoList}\n${queueText(wl(2))}`)
 })

@@ -322,6 +322,8 @@ export const uk: Partial<Texts> = {
   bgNoQueue: 'У цьому чаті немає фонової черги.',
   bgQueueEmpty: 'У черзі ніхто не чекає.',
   bgQueueLine: (name: string, report: string, minutes: number | null) => `${name} (${report === 'now' ? 'підсумок одразу' : 'підсумок наприкінці'}${minutes ? `, близько ${minutes} хв` : ''})`,
+  bgQueueBadAction: 'background_queue приймає action: list, order або remove.',
+  bgQueueNoList: 'Список ще не показано, номери нічого не значать. Список зараз:',
   bgQueueStale: 'Черга змінилася після списку, який ви бачили: нічого не змінено. Список зараз:',
   bgOrdered: 'Черга в новому порядку:',
   bgOrderBad: (n: number) => (n ? `Назвіть кожен номер від 1 до ${n} по одному разу, наприклад: order 3 1 2.` : 'Ніхто не чекає, впорядковувати нічого.'),
