@@ -167,6 +167,17 @@ class CgTest(unittest.TestCase):
         self.assertIn('ёжик', out['hits'][0]['snippet'])
         self.assertEqual(out['errors'], [])
 
+    def test_recall_and_expand_tell_which_lessons_are_held(self):
+        conn = memdb.connect(self.db)
+        r = lessons.save(conn, '*', {'action': 'planted zebra', 'symptom': 'sym sym', 'cause': 'cause cause', 'fix': 'zebra fix'})
+        conn.execute('UPDATE keys SET open = 1 WHERE id = ?', (r['id'],))
+        conn.close()
+        hit = self.run_cg('recall', '--query', 'zebra', '--all')[1]['hits'][0]
+        self.assertEqual((hit['kind'], hit['open'], hit['hash']), ('lesson', True, memdb.text_hash(r['text'])))
+        rows = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all')[1]['rows']
+        self.assertEqual([(x['open'], x['hash']) for x in rows], [(True, hit['hash'])])
+        self.assertIs(rows[0]['open'], True)  # JSON true, not 1: the mod tests === true
+
     def test_every_command_runs_alone(self):
         """Each command starts in a fresh process with only the modules it needs: --help of every one, and `status` on a temporary index."""
         cmds = next(a for a in cg._parser()._actions if isinstance(a, argparse._SubParsersAction)).choices

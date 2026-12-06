@@ -160,6 +160,8 @@ The file may hold only the keys you change:
 
 Until you run `/al-encrypt on`, nothing changes for you. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
 
+Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final.
+
 The index and the sync folder each have their own cipher:
 
 - Index: SQLCipher (needs the `sqlcipher3` package) or EFS, the file encryption of Windows itself (needs Windows Pro and an NTFS drive, no packages).

@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -488,11 +488,17 @@ const catchUp = async ($: EngineInterface, python: string, model: string, syncDi
   return failed.length ? failed.join(', ') : null
 }
 
+// Memory facts of other computers' open share folders wait in the share for the owner's Yes (cg.py `lessons` lists them, `facts-decide` answers).
+type HeldFact = { id: string; project: string; peer: string; name: string; line: string }
+let heldFacts: { python: string; items: HeldFact[] } = { python: '', items: [] }
+const factsAsked = new Set<string>() // as rulesAsked
 // The lessons of this chat's project (stage 4).
 let listReadAt = 0 // when the read whose list is in use began (epoch ms): a failed read must not mark the list fresh
 const lessonsOf = async ($: EngineInterface, python: string) => {
   const at = await $.clock.now() // before the read: a change during it is read again next time
-  const list = ((await runCg($, python, ['lessons', '--cwd', await $.session.root()])).lessons as Lesson[] | undefined) ?? []
+  const r = await runCg($, python, ['lessons', '--cwd', await $.session.root()])
+  const list = (r.lessons as Lesson[] | undefined) ?? []
+  heldFacts = { python, items: (r.facts as HeldFact[] | undefined) ?? [] }
   listReadAt = at // the last list to arrive is the one in use, even if its read began earlier
   return list
 }
@@ -509,12 +515,14 @@ const lessonsOr = async ($: EngineInterface, python: string, kept: Lesson[]) => 
 
 // A rule for all projects from the other computer (brought by the sync, maybe while no chat was open) that this computer has not accepted yet is
 // asked about: it becomes a standing order in every chat here and must not arrive silently. This computer's own rules are always in force.
-// `rulesSeen:<pos>` is true (accepted, or present before this check), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
-// One store key per position (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
+// The answer is true (accepted, or present before this check), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
+// A rule of the other computer is kept under `rulesSeen:<pos>`; anything read from an open share under `rulesSeen:<conv>:<hash>`: a writer of the share picks a pos (and can copy
+// an accepted one), but never the text of an item the owner answered, and the same text is never asked again. See `answerKey`.
+// One store key per item (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
 // The old single array `rulesSeen` is carried over into keys on its first read; the first run only stores the rules that are there.
 let rulesChain: Promise<void> = Promise.resolve() // one run at a time in this process: two at once would each take the other's half-written keys for news
 let askChain: Promise<void> = Promise.resolve() // the dialogs one by one, outside rulesChain: an open dialog must not hold a save or a command
-const rulesAsked = new Set<number>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
+const rulesAsked = new Set<string>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
 const noteRules = ($: EngineInterface, list: Lesson[]) => (rulesChain = rulesChain.then(() => noteRulesNow($, list)))
 const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
   try {
@@ -522,11 +530,19 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
     const keys = new Set((await $.store.keys()).filter(k => k.startsWith('rulesSeen:')))
     const isFirst = old === undefined && keys.size === 0
     const key = (pos: number) => `rulesSeen:${pos}`
-    const fresh = list.filter(l => foreign(l) && !keys.has(key(l.pos)) && !old?.includes(l.pos))
+    const fresh = list.filter(l => needsYes(l) && !keys.has(answerKey(l)) && (l.open || !old?.includes(l.pos))) // an old answer by pos is no answer for an item of an open share
+    const held = fresh.filter(l => l.open) // newer than this check: never taken as "there before it"
     if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
-    for (const pos of [...(old ?? []), ...(isFirst ? fresh.map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
+    for (const pos of [...(old ?? []), ...(isFirst ? fresh.filter(l => !l.open).map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
-    if (!isFirst) for (const l of fresh) if (!rulesAsked.has(l.pos)) (rulesAsked.add(l.pos), askChain = askChain.then(() => askRule($, l, list)))
+    if (!isFirst) for (const l of fresh) if (!l.open && !rulesAsked.has(answerKey(l))) (rulesAsked.add(answerKey(l)), askChain = askChain.then(() => askRule($, l, list)))
+    const lessons = held.filter(l => !rulesAsked.has(answerKey(l))).slice(0, HELD_MAX) // the rest next time: one dialog and one command line stay small
+    const facts = heldFacts.items.filter(f => !factsAsked.has(f.id)).slice(0, HELD_MAX - lessons.length)
+    if (lessons.length || facts.length) {
+      for (const l of lessons) rulesAsked.add(answerKey(l))
+      for (const f of facts) factsAsked.add(f.id)
+      askChain = askChain.then(() => askHeld($, lessons, facts, list, heldFacts.python))
+    }
   } catch {} // the list matters more than the notice
 }
 // `rulesRev` (store, shared by the windows): when a rule last changed. A new chat reads the list again only when that is newer than this process's last read of it:
@@ -535,7 +551,7 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
 const rulesChanged = ($: EngineInterface) => $.clock.now().then(now => $.store.set('rulesRev', now)).catch(() => {})
 const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
   try {
-    const key = `rulesSeen:${l.pos}`
+    const key = answerKey(l)
     if ((await $.store.get(key)) !== undefined) return // another chat answered already
     const fix = l.fix ?? l.text
     const cost = ruleCost(await rulesOf($, list), fix) // the asked rule is not accepted yet: not among them
@@ -543,14 +559,42 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
     if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), answer === T.ruleSyncYes && (await rulesChanged($)))
   } catch {}
 }
+// The one question for what an open (unencrypted) share brought: rules, lessons of the project and memory facts, held back until Yes. `rulesSeen` is the same record as for a rule.
+const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], list: Lesson[], python: string) => {
+  try {
+    const todo: Lesson[] = []
+    for (const l of items) if ((await $.store.get(answerKey(l))) === undefined) todo.push(l) // another chat answered already
+    if (!todo.length && !facts.length) return
+    const accepted = await rulesOf($, list)
+    const rules = todo.filter(l => l.global && l.fix !== null)
+    const lines = [
+      ...todo.map(l => (l.global && l.fix !== null ? T.heldLine('rule', l.from, forgetPreview([l.fix]), ruleCost(accepted, l.fix).rule) : T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text], LESSON_CHARS)))),
+      ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
+    ]
+    const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
+    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
+    if (answer !== T.heldYes && answer !== T.ruleAskNo) return
+    const yes = answer === T.heldYes
+    for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)
+    if (facts.length) await runCg($, python, ['facts-decide', yes ? 'yes' : 'no', ...facts.map(f => f.id)])
+    if (yes && rules.length) await rulesChanged($)
+  } catch {}
+}
+// What `foreign`, `needsYes` and `usable` judge: a lesson of the list, or one a search found (which has no `global`)
+type Judged = { pos: number; conv: string; hash: string; global?: boolean; from?: string | null; open?: boolean }
+const HELD_MAX = 30 // items in one consent dialog
 // A rule from the other computer (`from` is its name; null is this computer's own, always in force)
-const foreign = (l: Lesson) => l.global && l.from !== null
+const foreign = (l: Judged) => l.global === true && l.from !== null
+// What needs the owner's Yes here: such a rule, and anything read from an open generation of the share (another computer's, or our own history read back), key or none.
+const needsYes = (l: Judged) => foreign(l) || l.open === true
+// Where the answer for such an item is kept: an item of an open share by its text (conv and hash), a rule of the other computer by its pos
+const answerKey = (l: Judged) => (l.open ? `rulesSeen:${l.conv}:${l.hash}` : `rulesSeen:${l.pos}`)
 // What reaches a chat: the lessons of the project, this computer's own rules and the other computer's rules the owner said Yes to here. A store that fails keeps the foreign ones out.
 // `onFail` hears of a read that failed (the rule stays out then): a caller that fixes the result must not fix a partial one.
-const usable = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => {
-  const ok = new Set<number>()
-  for (const l of list) if (foreign(l) && (await $.store.get(`rulesSeen:${l.pos}`).catch(() => (onFail?.(), undefined))) === true) ok.add(l.pos)
-  return list.filter(l => !foreign(l) || ok.has(l.pos))
+const usable = async <L extends Judged>($: EngineInterface, list: readonly L[], onFail?: () => void): Promise<L[]> => {
+  const ok = new Set<L>()
+  for (const l of list) if (needsYes(l) && (await $.store.get(answerKey(l)).catch(() => (onFail?.(), undefined))) === true) ok.add(l)
+  return list.filter(l => !needsYes(l) || ok.has(l))
 }
 // The lessons held back from a chat (a rule of the other computer, declined or not answered yet), by lessonKey: what a search or a list must not show.
 // `ok`: the usable ones, when the caller has them from the same pass.
@@ -598,11 +642,17 @@ const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[])
 }
 
 // What a search may show of the lessons: a held rule never, a rule the list does not know yet (saved or synced since its last read) only after a re-read shows it is not held (closed on doubt).
-const shownLessons = async <I extends { kind: string }>($: EngineInterface, python: string, kept: Lesson[], items: I[], keyOf: (i: I) => { conv: string; pos: number }) => {
+const shownLessons = async <I extends { kind: string; open?: boolean; hash?: string }>($: EngineInterface, python: string, kept: Lesson[], items: I[], keyOf: (i: I) => { conv: string; pos: number }) => {
   const isNew = (list: Lesson[], i: I) => i.kind === 'lesson' && keyOf(i).conv === RULES_CONV && !list.some(l => lessonKey(l) === lessonKey(keyOf(i)))
   const list = items.some(i => isNew(kept, i)) ? await reloadLessons($, python, kept) : kept
   const held = await heldKeys($, list)
-  return { list, shown: items.filter(i => i.kind !== 'lesson' || !(held.has(lessonKey(keyOf(i))) || isNew(list, i))) }
+  const shown: I[] = []
+  for (const i of items) {
+    // a lesson read from an open share shows only after Yes, in the list or not (another project's, or one that came after the last read)
+    const isOpen = i.kind === 'lesson' && i.open === true && (await usable($, [{ ...keyOf(i), hash: String(i.hash), open: true }])).length === 0
+    if (i.kind !== 'lesson' || !(held.has(lessonKey(keyOf(i))) || isNew(list, i) || isOpen)) shown.push(i)
+  }
+  return { list, shown }
 }
 
 // How often the lessons came back, on this computer, for /al-health: what they cost and whether they stop anything.
@@ -1000,6 +1050,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
+    factsAsked.clear()
     rulesAsked.clear() // a rule left unanswered is asked about again at each chat start
     isInfoNoted = false // once per load of the mod
     // first, so the language and every other setting of the file hold before anything is drawn or said; a reload reads it again
@@ -1258,8 +1309,9 @@ export const register: Register = (on, options) => {
       const memory = dir === null ? null : { dir, facts, tokens: autoMemTokens(mem) }
       const embedCmd = `& "${python}" "${$.plugin.root}/scripts/cg.py" --lang ${language()} embed --model ${embedModel} --max-seconds 100000`
       const counts = await sumCounts($)
-      const lessons = { count: lessonList.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
-      const rules = { global: lessonList.filter(l => l.global).length, tokens: sectionTokens(await rulesOf($, lessonList)) } // what this computer's chats get
+      const ok = await usable($, lessonList) // what reaches a chat: a held item is not counted
+      const lessons = { count: ok.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
+      const rules = { global: ok.filter(l => l.global).length, tokens: sectionTokens(await rulesOf($, lessonList)) } // what this computer's chats get
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
       return {
         text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
@@ -1595,8 +1647,8 @@ export const register: Register = (on, options) => {
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
         const found = own.every(l => shown.has(l.id))
           ? []
-          : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size), 8_000)).lessons as Found[])
-        const fresh = found.filter(l => !shown.has(l.id)).slice(0, 2) // cg.py matches the project's lessons only, never a rule for all projects
+          : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)).lessons as Found[])
+        const fresh = (await usable($, found.filter(l => !shown.has(l.id)))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
           const block = lessonContext(fresh)
           blocks.push(block)

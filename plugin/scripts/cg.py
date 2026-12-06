@@ -75,6 +75,10 @@ def _recall(a):
     except Exception as e:  # e.g. the index stays locked by another run: what it already holds is still searched
         upd = {'errors': [memdb._error(a.projects, e)]}
     hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also)
+    for h in hits:  # a lesson read from an open share is held until the owner's yes: the mod hides it by this
+        if h['kind'] == 'lesson':
+            o, h['hash'] = conn.execute('SELECT open, hash FROM keys WHERE id = ?', (h['id'],)).fetchone()
+            h['open'] = bool(o)
     return {'hits': _squeeze(hits, 'snippet', a.compress), 'errors': upd['errors'], 'vector': vector}
 
 
@@ -439,7 +443,15 @@ def _lesson_save(a):
 
 
 def _lessons(a):
-    return {'lessons': lessons.listing(memdb.connect(a.db), None if a.all else [*project_keys(a.cwd, _aliases(a)), lessons.GLOBAL])}
+    import sync
+    conn = memdb.connect(a.db)
+    return {'lessons': lessons.listing(conn, None if a.all else [*project_keys(a.cwd, _aliases(a)), lessons.GLOBAL]), 'facts': sync.held_facts(conn)}
+
+
+def _facts_decide(a):
+    import sync
+    sync.decide_facts(memdb.connect(a.db), a.ids, a.answer == 'yes')
+    return {}
 
 
 def _lessons_match(a):
@@ -578,6 +590,9 @@ def _parser():
     scope = s.add_mutually_exclusive_group()
     scope.add_argument('--cwd', default=os.getcwd())
     scope.add_argument('--all', action='store_true')
+    s = add('facts-decide', _facts_decide)  # the owner's answer for facts held from an open share; the next sync places the accepted ones
+    s.add_argument('answer', choices=('yes', 'no'))
+    s.add_argument('ids', nargs='+')
     s = add('lessons-match', _lessons_match)
     s.add_argument('--cwd', default=os.getcwd())
     s.add_argument('--text', required=True)

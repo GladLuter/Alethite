@@ -650,6 +650,16 @@ class AbsorbTest(unittest.TestCase):
         self.assertEqual(self.absorb(), {'records': 0, 'vectors': 0, 'forgets': 0})
         self.assertEqual(self.a.execute('SELECT count(*) FROM chunks').fetchone(), (3,))
 
+    def test_a_held_record_stays_held_and_the_answers_for_facts_come_over(self):
+        rid = put(self.b, 'S', 'held', origin='OTHER-PC', pushed=1, vec_pushed=1)
+        self.b.execute('UPDATE keys SET open = 1 WHERE id = ?', (rid,))
+        for conn, k, state in ((self.b, 'fact:a', 'no'), (self.b, 'fact:b', 'held'), (self.b, 'fact:c', 'yes'), (self.a, 'fact:c', 'held'), (self.a, 'fact:d', 'yes'), (self.b, 'fact:d', 'no')):
+            conn.execute("INSERT INTO meta VALUES(?, ?)", (k, json.dumps({'state': state})))
+        self.absorb()
+        self.assertEqual(self.a.execute("SELECT open FROM keys WHERE origin = 'OTHER-PC'").fetchall(), [(1,)])
+        got = {k: json.loads(v)['state'] for k, v in self.a.execute("SELECT key, value FROM meta WHERE key LIKE 'fact:%'")}
+        self.assertEqual(got, {'fact:a': 'no', 'fact:b': 'held', 'fact:c': 'yes', 'fact:d': 'yes'})  # an answer in main is not changed
+
     def test_a_record_both_have_is_sent_here_when_the_temporary_index_sent_it(self):
         sent = put(self.a, 'S', 'sent there', pos=1)
         unsent = put(self.a, 'S', 'sent nowhere', pos=2)

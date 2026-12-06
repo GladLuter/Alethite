@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import os
 import pathlib
@@ -652,6 +653,46 @@ class EfsTest(unittest.TestCase):
         with self.assertRaises(OSError) as cm:
             crypto.efs_encrypt(missing)
         self.assertIsNotNone(cm.exception.winerror)  # which one differs: EncryptFileW says "access denied" here
+
+
+class BoundedGunzipTest(unittest.TestCase):
+    def test_limit_and_cut(self):
+        data = gzip.compress(b'x' * 100)
+        self.assertEqual(crypto.bounded_gunzip(data, 100), b'x' * 100)
+        bad(self, crypto.bounded_gunzip, t('batch_too_big'), data, 99)
+        with self.assertRaises(EOFError):
+            crypto.bounded_gunzip(data[:-5])
+
+
+class AtomicWriteTest(unittest.TestCase):
+    def test_planted_tmp_is_not_written_through(self):
+        with tempfile.TemporaryDirectory() as d:
+            victim, path = os.path.join(d, 'victim'), os.path.join(d, 'f.md')
+            with open(victim, 'w') as f:
+                f.write('KEEP')
+            os.link(victim, path + '.cg-tmp')  # a hard link shares what a symlink points to, and needs no privilege
+            crypto.atomic_write(path, b'new')
+            with open(victim) as f:
+                self.assertEqual(f.read(), 'KEEP')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'new')
+
+    def test_a_file_a_scanner_holds_is_replaced_on_a_later_try(self):
+        real, calls = os.replace, []
+
+        def flaky(a, b):
+            calls.append(a)
+            if len(calls) < 3:
+                raise PermissionError('held')
+            real(a, b)
+        with tempfile.TemporaryDirectory() as d, mock.patch('os.replace', flaky), mock.patch('time.sleep'):
+            path = os.path.join(d, 'f')
+            crypto.atomic_write(path, b'x')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'x')
+        with tempfile.TemporaryDirectory() as d, mock.patch('os.replace', side_effect=PermissionError('held')), mock.patch('time.sleep'):
+            with self.assertRaises(PermissionError):
+                crypto.atomic_write(os.path.join(d, 'f'), b'x')
 
 
 if __name__ == '__main__':

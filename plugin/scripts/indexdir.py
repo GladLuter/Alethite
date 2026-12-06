@@ -123,6 +123,7 @@ def absorb(db, src, key):
         raise ValueError(t('index_merge_mixed'))
     conn = _connect(db, key)
     try:
+        memdb._add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # an index from before the hold: its own transaction, before the merge's
         if enc:  # SQLCipher reads the schema of a file at its ATTACH, so its page size is the default one by then: a pragma after the ATTACH is too late
             was = conn.execute('PRAGMA cipher_default_page_size').fetchone()[0]
             conn.execute('PRAGMA cipher_default_page_size = %d' % crypto.INDEX_PAGE)
@@ -158,12 +159,14 @@ def _absorb(conn):
     have, theirs = (conn.execute("SELECT value FROM %s.meta WHERE key = 'embed_model'" % name).fetchone() for name in ('main', 'tmp'))
     have, theirs = have and have[0], theirs and theirs[0]
     same = bool(theirs) and have in (None, theirs)  # vectors of another model cannot be compared; an index with none takes the model it gets, as sync does
-    for tid, conv, cls, h, n, origin, pushed, vec_pushed, pos, ts, kind, text in conn.execute(
-            'SELECT k.id, k.conv, k.cls, k.hash, k.n, k.origin, k.pushed, k.vec_pushed, c.pos, c.ts, c.kind, c.text FROM tmp.keys k '
+    opened = 'k.open' if 'open' in [r[1] for r in conn.execute('PRAGMA tmp.table_info(keys)')] else '0'  # a temporary index of before the hold has none
+    for tid, conv, cls, h, n, origin, pushed, vec_pushed, pos, ts, kind, text, held in conn.execute(
+            'SELECT k.id, k.conv, k.cls, k.hash, k.n, k.origin, k.pushed, k.vec_pushed, c.pos, c.ts, c.kind, c.text, %s FROM tmp.keys k '
+            % opened +
             'JOIN tmp.chunks c ON c.rowid = k.id WHERE (k.conv, k.cls, k.hash, k.n) IN (%s) ORDER BY k.id' % _NEW).fetchall():
         rid = conn.execute('INSERT INTO main.chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, pos, ts, kind)).lastrowid
-        conn.execute('INSERT INTO main.keys(id, conv, cls, hash, n, origin, pushed, vec_pushed) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-                     (rid, conv, cls, h, n, origin, pushed, vec_pushed))
+        conn.execute('INSERT INTO main.keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                     (rid, conv, cls, h, n, origin, pushed, vec_pushed, held))
         if kind == 'report':
             memdb.set_report(conn, conv, rid)
         records += 1
@@ -184,6 +187,9 @@ def _absorb(conn):
     conn.execute('INSERT INTO main.convs(conv, parent, first_ts, last_ts) SELECT conv, parent, first_ts, last_ts FROM tmp.convs WHERE true '
                  'ON CONFLICT(conv) DO UPDATE SET first_ts = min(first_ts, excluded.first_ts), last_ts = max(last_ts, excluded.last_ts)')
     conn.execute('INSERT OR IGNORE INTO main.conv_projects(conv, project) SELECT conv, project FROM tmp.conv_projects')
+    # the owner's answers for facts of an open share (yes, no) come over where main has none or still holds the fact
+    conn.execute("INSERT OR REPLACE INTO main.meta SELECT t.key, t.value FROM tmp.meta t LEFT JOIN main.meta m ON m.key = t.key "
+                 "WHERE t.key LIKE 'fact:%' AND (m.key IS NULL OR json_extract(m.value, '$.state') = 'held')")
     conn.execute('INSERT OR IGNORE INTO main.mem_files(project, name, source, src_name, hash) SELECT project, name, source, src_name, hash FROM tmp.mem_files')
     if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'removed'").fetchone():  # a temporary index of before 0.7.0 has no such table
         # a copy without agents (before 0.8.0, or NULL) leaves what main holds for the chat

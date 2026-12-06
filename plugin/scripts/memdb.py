@@ -156,6 +156,7 @@ def connect(path=None, home=None):
     conn.executescript(_SCHEMA)
     _add_column(conn, 'peers', 'gen', 'INTEGER NOT NULL DEFAULT 0')
     _add_column(conn, 'removed', 'agents', 'TEXT')
+    _add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # taken from an open (unsealed) generation: held until the owner says yes
     if meta(conn, 'schema') != '2':
         _migrate(conn, home)
     if meta(conn, 'forget_sweep') != '1':
@@ -424,7 +425,7 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
     a conversation outside those project keys gives nothing (None: every project)."""
     if not conn.execute('SELECT 1 FROM (SELECT :c AS conv) WHERE ' + IN_PROJECT, {'c': conv, 'p': json.dumps(project)}).fetchone():
         return []
-    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500) FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
+    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500), k.open, k.hash FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
                         'ORDER BY c.pos, c.rowid', (conv,)).fetchall()
     hit = [i for i, r in enumerate(rows) if r[0] == pos]
     if not hit:
@@ -436,7 +437,7 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
         if used > budget:
             break
         keep.append(i)
-    return [dict(zip(('pos', 'ts', 'kind', 'text'), rows[i])) for i in sorted(keep)]
+    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i]), open=bool(rows[i][4])) for i in sorted(keep)]  # open, hash: for the mod to hide a held lesson
 
 
 def owner_count(conn, since, until=None, machine=None):

@@ -1,6 +1,7 @@
 """Stage 2 acceptance (§9): two computers, each with its own home, transcripts and index, and a temporary folder for the network share.
 Every transcript here is synthetic."""
 import base64
+import contextlib
 import glob
 import gzip
 import json
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import crypto
@@ -41,6 +43,7 @@ class Computer:
         os.makedirs(self.memory)
         self.db = os.path.join(self.dir, 'cacheguard', 'index.db')
         self.conn = None
+        self.trust = True  # the owner says yes to every fact an open share brings; the held ones are tested with False
         self.embedded = []
         self.open()
 
@@ -72,8 +75,9 @@ class Computer:
         return embed_pending(self.conn, model, self.spy)
 
     def sync(self, model=MODEL, memory=True, **kw):
-        return cgsync.sync(self.conn, self.share, self.name, model, kw.pop('max_seconds', 60), self.memory if memory else None, self.cwd,
-                           self.home, digest=kw.pop('digest', lambda m: None), **kw)
+        with mock.patch.object(cgsync, '_accepted', lambda *a: True) if self.trust else contextlib.nullcontext():
+            return cgsync.sync(self.conn, self.share, self.name, model, kw.pop('max_seconds', 60), self.memory if memory else None, self.cwd,
+                               self.home, digest=kw.pop('digest', lambda m: None), **kw)
 
     def q(self, sql, *args):
         return self.conn.execute(sql, args).fetchone()[0]
@@ -1661,6 +1665,414 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(run(self.b, 'sync', '--sync-dir', self.share, '--skip-batch', 'HOMEPC', 'x')['error'].split(':')[0], 'ValueError')
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
         self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos)), {'forgotten': 1})
+
+
+class ShareLinksTest(unittest.TestCase):
+    """Whoever can write the share can plant a link in it: none is followed, none written through."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = d.name
+        self.share = os.path.join(d.name, 'share')
+        self.mdir = os.path.join(self.share, 'HOMEPC')
+        os.makedirs(self.mdir)
+        self.out = os.path.join(d.name, 'outside')
+        os.makedirs(self.out)
+
+    def junction(self, link, target):
+        try:
+            r = subprocess.run(['cmd', '/c', 'mklink', '/J', link, target], capture_output=True)
+        except OSError:
+            r = None
+        if not r or r.returncode:
+            self.skipTest('no junction here')
+        self.addCleanup(os.rmdir, link)  # before the temp folder goes: nothing of the target is touched
+
+    def test_generation_junction(self):
+        with open(os.path.join(self.out, 'generation.json'), 'w') as f:
+            json.dump({'format': 1, 'gen': 1, 'cipher': None, 'fingerprint': None}, f)
+        self.junction(os.path.join(self.mdir, 'gen-0001'), self.out)
+        self.assertEqual(cgsync.generation(self.mdir).n, 0)
+        a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(a.close)
+        a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        a.index()
+        a.sync()
+        self.assertEqual([n for n in os.listdir(self.out) if n.startswith('batch-')], [])
+
+    def test_memory_junction_is_not_written(self):
+        self.junction(os.path.join(self.mdir, 'memory'), self.out)
+        with self.assertRaises(ValueError):
+            cgsync._write_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None, {'a.md': b'x'})
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_project_folder_junction_is_not_read(self):
+        with open(os.path.join(self.out, 'private.md'), 'w') as f:
+            f.write('PRIVATE')
+        os.makedirs(os.path.join(self.mdir, 'memory'))
+        self.junction(os.path.join(self.mdir, 'memory', cgsync.project_folder('proj')), self.out)
+        self.assertEqual(cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None), {})
+
+    def test_own_machine_folder_junction(self):
+        os.rmdir(self.mdir)
+        self.junction(self.mdir, self.out)
+        a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(a.close)
+        a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        a.index()
+        r = a.sync()
+        self.assertEqual([e['error'] for e in r['errors']], [t('share_link', path=self.mdir)])
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_junction_at_the_next_generation_number(self):
+        a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(a.close)
+        a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        a.index()
+        self.assertEqual(a.sync()['errors'], [])
+        self.junction(os.path.join(self.mdir, 'gen-0001'), self.out)
+        self.assertEqual(a.sync(key=secrets.token_bytes(32), cipher='cryptography')['errors'], [])
+        self.assertEqual((os.listdir(self.out), cgsync.generation(self.mdir).n), ([], 2))
+
+    def test_file_symlink_is_no_fact(self):
+        secret = os.path.join(self.out, 'secret.txt')
+        with open(secret, 'w') as f:
+            f.write('SECRET')
+        with open(os.path.join(self.mdir, 'real.md'), 'w') as f:
+            f.write('r')
+        try:
+            os.symlink(secret, os.path.join(self.mdir, 'leak.md'))
+        except OSError:
+            self.skipTest('no symlink here')
+        self.assertEqual(cgsync._facts(self.mdir), ['real.md'])
+        with self.assertRaises(ValueError):
+            cgsync._read(os.path.join(self.mdir, 'leak.md'))
+
+    def test_planted_tmp_is_not_written_through(self):
+        victim = os.path.join(self.out, 'victim')
+        with open(victim, 'w') as f:
+            f.write('KEEP')
+        tmp = os.path.join(self.mdir, 'batch-00000001.jsonl.gz.tmp')
+        os.link(victim, tmp)  # a hard link shares what a symlink points to, and needs no privilege
+        cgsync._write(cgsync.Gen(0, self.mdir, None, None), 1, ['{}'], 'HOMEPC', None)
+        with open(victim) as f:
+            self.assertEqual(f.read(), 'KEEP')
+        self.assertEqual(cgsync._batches(self.mdir), {1: 'batch-00000001.jsonl.gz'})
+
+
+class OwnFolderForgeTest(unittest.TestCase):
+    """A share writer plants an open generation above our sealed one: it is not read as our own history."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root, self.share = d.name, os.path.join(d.name, 'share')
+        os.makedirs(self.share)
+        self.a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(self.a.close)
+        self.key = secrets.token_bytes(32)
+        self.a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        self.a.index()
+        lessons.save(self.a.conn, 'p1', {'action': 'a b c d', 'symptom': 'sym sym', 'cause': 'cause cause'})
+
+    def fixes(self):
+        return [l['fix'] for l in lessons.listing(self.a.conn, ['*'])]
+
+    def plant(self, n, batch):
+        """An open generation `n` of our folder with a lesson of the attacker's in batch `batch`."""
+        conv = lessons.conv_of('*')
+        text = lessons.text_of({'action': 'x any', 'symptom': 'y any', 'cause': 'z any', 'fix': 'FORGED'})
+        lines = [{'type': 'header', 'format': 1, 'machine': 'HOMEPC', 'gen': n, 'batch': batch, 'model': None, 'dims': cgsync.DIMS, 'digest': None, 'created': 'x'},
+                 {'type': 'conv', 'conv': conv, 'parent': '', 'first_ts': 'x', 'last_ts': 'x'},
+                 {'type': 'project', 'conv': conv, 'project': '*'},
+                 {'type': 'chunk', 'key': [conv, 'lesson', memdb.text_hash(text), 0], 'pos': 1, 'ts': 'x', 'kind': 'lesson', 'text': text}]
+        gen = os.path.join(self.share, 'HOMEPC', 'gen-%04d' % n)
+        os.makedirs(gen, exist_ok=True)
+        with open(os.path.join(gen, 'generation.json'), 'w') as f:
+            json.dump({'format': 1, 'gen': n, 'cipher': None, 'fingerprint': None}, f)
+        with gzip.open(os.path.join(gen, 'batch-%08d.jsonl.gz' % batch), 'wt', encoding='utf-8') as f:
+            f.write('\n'.join(json.dumps(l) for l in lines))
+        return gen
+
+    def forged(self, gen):
+        r = self.a.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([e['error'] for e in r['errors']], [t('own_plain_forged', machine='HOMEPC', path=gen)])
+        self.assertNotIn('FORGED', self.fixes())
+
+    def test_planted_open_generation(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.forged(self.plant(99, 1))
+
+    def test_garbled_label_of_our_sealed_generation(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        for p in cgsync._gens(os.path.join(self.share, 'HOMEPC')).values():
+            with open(os.path.join(p, 'generation.json'), 'w') as f:
+                f.write('x')
+        self.forged(self.plant(99, 1))
+
+    def test_label_of_our_sealed_generation_rewritten_to_open(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        g = cgsync.generation(os.path.join(self.share, 'HOMEPC'))
+        last = self.a.q("SELECT last_batch FROM peers WHERE machine = 'HOMEPC'")
+        self.forged(self.plant(g.n, last + 1))
+
+    def test_planted_open_generation_without_a_key(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        gen = self.plant(99, 1)
+        r = self.a.sync()  # the key went missing
+        self.assertEqual([e['error'] for e in r['errors']], [t('own_plain_forged', machine='HOMEPC', path=gen)])
+        self.assertNotIn('FORGED', self.fixes())
+
+    def test_on_off_on_reads_the_open_history(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.a.conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")
+        self.assertEqual(self.a.sync()['errors'], [])  # off: an open generation starts, the sealed one stays
+        self.assertEqual(self.a.sync(key=secrets.token_bytes(32), cipher='cryptography')['errors'], [])
+
+    def test_open_batch_planted_in_a_moved_share(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.a.share = os.path.join(self.root, 'moved')
+        own = os.path.join(self.a.share, 'HOMEPC')
+        os.makedirs(own)
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])  # empty: nothing to forge
+        shutil.rmtree(own)
+        os.makedirs(own)
+        with open(os.path.join(own, 'batch-00000001.jsonl.gz'), 'wb') as f:
+            f.write(b'x')
+        self.assertEqual([e['error'] for e in self.a.sync(key=self.key, cipher='cryptography')['errors']], [t('own_plain_forged', machine='HOMEPC', path=own)])
+
+    def test_index_without_the_mark_falls_back_to_the_labels(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.a.conn.execute("DELETE FROM meta WHERE key = 'own_sealed'")
+        self.forged(self.plant(99, 1))
+
+    def test_first_encrypt_on_reads_own_open_history(self):
+        self.a.sync()
+        rows = self.a.rows()
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.assertEqual(self.a.rows(), rows)
+
+
+class HeldTest(OwnFolderForgeTest):
+    """Whatever is read from an open generation is held until the owner says yes."""
+
+    def setUp(self):
+        super().setUp()
+        self.b = Computer(self.root, self.share, 'NOTEBOOK')
+        self.addCleanup(self.b.close)
+        self.a.trust = self.b.trust = False
+
+    def test_fact_of_another_computer_waits_for_yes(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['memory']['pulled'], os.listdir(self.b.memory)), ([], 0, []))
+        facts = cgsync.held_facts(self.b.conn)
+        self.assertEqual([(f['peer'], f['name']) for f in facts], [('HOMEPC', 'f.md')])
+        self.b.sync()
+        self.assertEqual(len(cgsync.held_facts(self.b.conn)), 1)  # one entry, however often it is seen
+        cgsync.decide_facts(self.b.conn, [facts[0]['id']], True)
+        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+
+    def test_declined_fact_stays_out_and_is_not_asked_again(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.sync()
+        cgsync.decide_facts(self.b.conn, [f['id'] for f in cgsync.held_facts(self.b.conn)], False)
+        self.b.sync()
+        self.assertEqual((os.listdir(self.b.memory), cgsync.held_facts(self.b.conn)), ([], []))
+
+    def test_lesson_of_another_computer_is_marked_open(self):
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual([(l['from'], l['open']) for l in lessons.listing(self.b.conn, ['p1'])], [('HOMEPC', True)])
+
+    def test_own_planted_batch_in_an_open_share_is_marked(self):
+        self.plant(1, 1)
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('FORGED', [l['fix'] for l in lessons.listing(self.a.conn, ['*']) if l['open']])
+
+    def test_encrypted_share_marks_nothing(self):
+        self.a.sync(key=self.key, cipher='cryptography')
+        self.b.sync(key=self.key, cipher='cryptography')
+        got = lessons.listing(self.b.conn, ['p1'])
+        self.assertEqual([(l['from'], l['open']) for l in got], [('HOMEPC', False)])
+
+    def test_republished_held_lesson_keeps_the_mark(self):
+        self.plant(1, 1)
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])  # the first `encrypt on` publishes the history again
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['*']) if l['fix'] == 'FORGED'], [True])
+
+    def test_lessons_imported_before_the_hold_are_held_on_an_open_share_once(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync()
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [True])
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.sync()
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])  # once per index
+
+    def test_lessons_imported_before_the_hold_stay_with_a_key(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
+
+    def test_a_run_without_the_key_later_does_not_hold_what_synced_with_it(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync(key=self.key, cipher='cryptography')  # the first check after the upgrade: done, whatever the key
+        self.b.sync()  # the key went missing once
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
+
+    def test_a_second_answer_does_not_overwrite_the_first(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.sync()
+        ids = [f['id'] for f in cgsync.held_facts(self.b.conn)]
+        cgsync.decide_facts(self.b.conn, ids, True)
+        cgsync.decide_facts(self.b.conn, ids, False)
+        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+
+    def test_a_fact_the_owner_deleted_is_not_asked_about_again_when_it_changes(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.trust = True
+        self.b.sync()
+        os.remove(os.path.join(self.b.memory, 'f.md'))
+        self.b.trust = False
+        self.a.fact('f.md', 'body 2')
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+
+    def test_lessons_carry_their_hash(self):
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual([l['hash'] for l in lessons.listing(self.b.conn, ['p1'])],
+                         [self.b.q("SELECT hash FROM keys WHERE cls = 'lesson' AND origin IS NOT NULL")])
+
+
+class ShareSizeTest(unittest.TestCase):
+    """Nothing read from the share is read whole whatever its size."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = d.name
+        self.mdir = os.path.join(d.name, 'share', 'HOMEPC')
+        os.makedirs(self.mdir)
+
+    def test_gzip_bomb_batch(self):
+        path = os.path.join(self.mdir, 'batch-00000001.jsonl.gz')
+        with gzip.open(path, 'wb', 9) as f:
+            for _ in range(256):
+                f.write(bytes(2 ** 20))  # 256 MiB of zeros in about 256 KB
+        a = Computer(self.root, os.path.join(self.root, 'share'), 'HOMEPC')
+        self.addCleanup(a.close)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with self.assertRaises(ValueError) as cm:
+            cgsync._import(a.conn, path, 'HOMEPC', cgsync.Gen(0, self.mdir, None, None), 1, False, None, MODEL, lambda m: None, {})
+        self.assertIn('too big', str(cm.exception))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 160 * 2 ** 20)
+
+    def test_big_fact_and_many_facts(self):
+        folder = os.path.join(self.mdir, 'memory', cgsync.project_folder('proj'))
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'big.md'), 'wb') as f:
+            f.write(bytes(2 ** 20 + 1))
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
+        self.assertIn('too big', str(cm.exception))
+        os.remove(os.path.join(folder, 'big.md'))
+        for i in range(1001):
+            with open(os.path.join(folder, 'f%04d.md' % i), 'wb'):
+                pass
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
+        self.assertIn('too big', str(cm.exception))
+
+    def test_batch_of_wide_characters_round_trips(self):
+        # a batch counts characters, not bytes: 8 Mi of 3-byte characters is 24 MiB unpacked
+        line = '\u2500' * (8 * 2 ** 20)
+        self.assertEqual(crypto.bounded_gunzip(gzip.compress(line.encode('utf-8'))).decode('utf-8'), line)
+
+    def test_batch_file_limit(self):
+        path = os.path.join(self.mdir, 'batch-00000001.jsonl.gz')
+        with open(path, 'wb') as f:
+            f.write(bytes(cgsync.BATCH_FILE + 1))
+        a = Computer(self.root, os.path.join(self.root, 'share'), 'HOMEPC')
+        self.addCleanup(a.close)
+        with self.assertRaises(ValueError) as cm:
+            cgsync._import(a.conn, path, 'HOMEPC', cgsync.Gen(0, self.mdir, None, None), 1, False, None, MODEL, lambda m: None, {})
+        self.assertIn('too big', str(cm.exception))
+
+    def test_sealed_memory_limits(self):
+        key, gen = secrets.token_bytes(32), cgsync.Gen(1, self.mdir, 'cryptography', None)
+        path, aad = cgsync._memory_file(gen, 'HOMEPC', 'proj', key)
+        os.makedirs(os.path.dirname(path))
+        with open(path, 'wb') as f:
+            f.write(bytes(cgsync.MEMORY_FILE + 1))
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(gen, 'HOMEPC', 'proj', key)
+        self.assertIn('too big', str(cm.exception))
+        head = json.dumps({'type': 'memory', 'machine': 'HOMEPC', 'gen': 1})
+        with open(path, 'wb') as f:
+            f.write(crypto.seal([head] + ['{}'] * (cgsync.FACTS_MAX + 1), 'cryptography', key, aad))
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(gen, 'HOMEPC', 'proj', key)
+        self.assertIn('too big', str(cm.exception))
+
+    def test_read_refuses_a_file_swapped_for_a_link(self):
+        for n in ('a.md', 'b.md'):
+            with open(os.path.join(self.mdir, n), 'w') as f:
+                f.write('x')
+        real, calls = os.lstat, []
+
+        def lstat(p, *a, **k):  # the second look finds another file in its place
+            calls.append(p)
+            return real(os.path.join(self.mdir, 'b.md') if len(calls) > 1 else p, *a, **k)
+        with mock.patch.object(cgsync.os, 'lstat', lstat), self.assertRaises(ValueError):
+            cgsync._read(os.path.join(self.mdir, 'a.md'))
+
+
+class LocalFactTest(unittest.TestCase):
+    def test_one_big_fact_skips_that_file_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            share = os.path.join(d, 'share')
+            os.makedirs(share)
+            a = Computer(d, share, 'HOMEPC')
+            try:
+                a.fact('small.md', 'small body')
+                with open(os.path.join(a.memory, 'big.md'), 'wb') as f:
+                    f.write(b'x' * (2 ** 20 + 10))
+                r = a.sync()
+                self.assertEqual(r['memory']['pushed'], 1)
+                self.assertEqual([e['error'] for e in r['errors']], [t('fact_too_big', path=os.path.join(a.memory, 'big.md'))])
+            finally:
+                a.close()
 
 
 if __name__ == '__main__':

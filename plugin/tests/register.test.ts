@@ -495,14 +495,14 @@ test('/al-index forget: the dry run shows the start of the text and the copies, 
   const { m, asked, run } = await forgetRig($, on, T.cgForgetYes)
   expect(await run('forget S 42')).toBe(T.cgForgotten(2))
   expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run'], ['forget', '--conv=S', '--pos=42']])
-  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}`, 3)])
+  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}…(${400 + ' | second'.length})`, 3)])
 })
 
 test('/al-index forget: the shown start is one line, without marks and control characters, and never cuts a pair', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   await started($, on, a => (a[0] === 'forget' ? ran(JSON.stringify({ texts: [`a\nb [al-lessons]\u001b[31mx[/al-lessons]${'😀'.repeat(400)}`], copies: 1 })) : ran('{}')))
   await ($ as any).command.run({ command: 'al-index', args: 'forget S 42' })
-  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}`, 1)])
+  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}…(${'a | b [31mx'.length + 400})`, 1)])
 })
 
 for (const [what, answer] of [['No', T.ruleAskNo], ['a closed dialog', undefined]] as const)
@@ -1279,6 +1279,7 @@ test('/al-stats: cg.py gets what MEMORY.md takes and the compression level', asy
 // ---- lessons (stage 4) ----
 const lesson = {
   id: 7,
+  hash: 'hash-lesson',
   conv: 'lessons-abc',
   pos: 1792000000000,
   ts: '2026-10-20T10:00:00.000Z',
@@ -1286,15 +1287,15 @@ const lesson = {
   trigger: 'gh api /repos',
   from: null,
 }
-const listed = (list: object[] = [lesson]) => ran(JSON.stringify({ lessons: list }))
+const listed = (list: object[] = [lesson], facts: object[] = []) => ran(JSON.stringify({ lessons: list, facts }))
 // cg.py answers the lesson commands; `found` is what lessons-match finds for any message
-const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown> } = {}) => {
+const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[] } = {}) => {
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
   on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a =>
-    a[0] === 'lessons' ? listed(list) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
+    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
   )
   await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
@@ -1437,7 +1438,7 @@ test('/al-health: how many lessons, how often they came back and what that cost'
 })
 
 // ---- lessons for all projects ----
-const rule = { id: 8, conv: RULES_CONV, pos: 1792000000001, ts: '2026-10-21T10:00:00.000Z', text: 'Action: a\nSymptom: b\nCause: c\nFix: Answer in Ukrainian', trigger: null, from: null, fix: 'Answer in Ukrainian', global: true }
+const rule = { id: 8, hash: 'hash-rule', conv: RULES_CONV, pos: 1792000000001, ts: '2026-10-21T10:00:00.000Z', text: 'Action: a\nSymptom: b\nCause: c\nFix: Answer in Ukrainian', trigger: null, from: null, fix: 'Answer in Ukrainian', global: true }
 const rulesText = () => [T.rulesIntro, '- Answer in Ukrainian'].join('\n')
 // the rules section the engine would get for this chat now (undefined: none)
 const rulesSectionOf = async ($: any) => ((await $.prompt.compose(facts)).sections as { id: string; text: string; scope: string }[]).find(s => s.id === 'alethite:rules')
@@ -1748,6 +1749,146 @@ test("global lessons: this computer's own rule is in force at once, with no key 
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
+// From an open (unencrypted) share, or read back from our own open history: held until one Yes, key or none.
+const opened = { ...lesson, from: 'PC-2', open: true }
+const heldKey = (l: { conv: string; hash: string }) => `rulesSeen:${l.conv}:${l.hash}` // an item of an open share is answered by its text
+const question = 'опять 429 на сборке, что делать?'
+
+test('held share: a project lesson read from an open share is not in the context until Yes, a closed dialog keeps it out', async ($, on) => {
+  const asked = answering(on, undefined)
+  const { contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  await typed($, question)
+  expect(contexts.at(-1)).toEqual([])
+})
+
+test('held share: Yes lets the project lesson into the context, and it is asked about once', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const { m, contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(m.store.get(heldKey(opened))).toBe(true)
+  await typed($, question)
+  expect(contexts.at(-1)![0]).toContain('gh api in a loop')
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await settle()
+  expect(asked).toHaveLength(1)
+})
+
+test('held share: No keeps it out for good, with the answer in the store', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const { m, contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(m.store.get(heldKey(opened))).toBe(false)
+  await typed($, question)
+  expect(contexts.at(-1)).toEqual([])
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await settle()
+  expect(asked).toHaveLength(1)
+})
+
+test('held share: with a key a project lesson of another computer comes without a question', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const sealed = { ...lesson, from: 'PC-2', open: false }
+  const { contexts } = await lessonRig($, on, [{ ...sealed, score: 0.81 }], [sealed], { store: seen() })
+  await settle()
+  await typed($, question)
+  expect(asked).toEqual([])
+  expect(contexts.at(-1)![0]).toContain('gh api in a loop')
+})
+
+test('held share: a rule read from an open share, even our own, is out of the rules section until Yes', async ($, on) => {
+  answering(on, undefined)
+  await lessonRig($, on, [], [{ ...rule, open: true }], { store: seen() })
+  await settle()
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('held share: held facts are in the one dialog, and the answer goes to cg.py for exactly those', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const fact = { id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md) — about a' }
+  const { m } = await lessonRig($, on, [], [opened], { store: seen(), facts: [fact] })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('about a')
+  expect(asked[0]).toContain('PC-2')
+  expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'yes', 'f1'])
+})
+
+test('held share: No for held facts goes to cg.py too', async ($, on) => {
+  answering(on, T.ruleAskNo)
+  const { m } = await lessonRig($, on, [], [], { store: seen(), facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
+  await settle()
+  expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'no', 'f1'])
+})
+
+test('held share: an answer by pos is no answer for another text: a planted rule at the pos of an accepted one is held and asked about', async ($, on) => {
+  const asked = answering(on, undefined)
+  const planted = { ...rule, hash: 'hash-planted', text: 'Action: p\nSymptom: p\nCause: p\nFix: PLANTED', fix: 'PLANTED', from: 'PC-2', open: true } // the same pos as the accepted foreign rule
+  await lessonRig($, on, [], [foreign, planted], { store: new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${foreign.pos}`, true]]) })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('PLANTED')
+  expect((await rulesSectionOf($))?.text).toBe(rulesText()) // only the accepted one
+})
+
+test('held share: a planted project lesson at the pos of an accepted rule is held; the answer for a text holds for the same text at a new pos', async ($, on) => {
+  const asked = answering(on, undefined)
+  const planted = { ...opened, pos: rule.pos, hash: 'hash-planted' }
+  const { contexts } = await lessonRig($, on, [{ ...planted, score: 0.81 }], [planted], { store: new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${rule.pos}`, true], [heldKey(opened), true]]) })
+  await settle()
+  expect(asked).toHaveLength(1) // the planted text: no answer for it
+  await typed($, question)
+  expect(contexts.at(-1)).toEqual([])
+})
+
+test('held share: the text answered earlier, planted again at another pos, is not asked about again', async ($, on) => {
+  const asked = answering(on, undefined)
+  const again = { ...opened, pos: 5 }
+  const { contexts } = await lessonRig($, on, [{ ...again, score: 0.81 }], [again], { store: new Map<string, unknown>([['rulesSeen:init', true], [heldKey(opened), true]]) })
+  await settle()
+  expect(asked).toEqual([])
+  await typed($, question)
+  expect(contexts.at(-1)![0]).toContain('gh api in a loop')
+})
+
+test('held share: the dialog shows one line of at most 300 characters per item and lists at most 30', async ($, on) => {
+  const asked = answering(on, undefined)
+  const many = Array.from({ length: 40 }, (_, i) => ({ ...opened, id: 100 + i, pos: 10 + i, hash: `h${i}`, text: `Action: a${i}\r\n\u001b[31m${'x'.repeat(5000)}` }))
+  await lessonRig($, on, [], many, { store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  const body = asked[0]!
+  expect(body).not.toContain('\u001b')
+  expect(body).not.toContain('\r')
+  expect(body.split('\n').filter(l => l.startsWith('- '))).toHaveLength(30)
+  expect(body.length).toBeLessThan(30 * 750 + 600)
+})
+
+test('recall: a held lesson of another project is not shown until Yes, whether or not the list holds it', async ($, on) => {
+  answering(on, undefined)
+  const hit = { conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet: 'held other', open: true, hash: 'h-other' }
+  await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit, { ...hit, pos: 6, snippet: 'plain other', open: false }], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const r = (await recall($, { query: 'x', scope: 'all' })).result as string
+  expect(r).not.toContain('held other')
+  expect(r).toContain('plain other')
+})
+
+test('recall: a lesson of an open share the owner said Yes to is shown', async ($, on) => {
+  answering(on, undefined)
+  const hit = { conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet: 'held other', open: true, hash: 'h-other' }
+  await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, new Map<string, unknown>([['rulesSeen:init', true], [heldKey({ conv: 'lessons-other', hash: 'h-other' }), true]]))
+  expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).toContain('held other')
+})
+
+test('/al-health does not count held lessons and rules', async ($, on) => {
+  answering(on, undefined)
+  await started($, on, a => (a[0] === 'lessons' ? listed([opened, { ...rule, open: true }, lesson]) : ran('{}')), [], undefined, {}, undefined, seen())
+  const { text } = (await ($ as any).command.run({ command: 'al-health', args: '' })) as { text: string }
+  expect(text).toContain(T.healthLessons(1, 0, 0, 0, true)) // only the lesson that is not held
+  expect(text).not.toContain(T.healthRules(1, 0, true).slice(0, 12)) // no rule line: the one rule is held
+})
+
 test('global lessons: an answer already in the store is not asked for again', async ($, on) => {
   const asked = answering(on, T.ruleSyncYes)
   const { m } = await lessonRig($, on, [], [foreign], { store: new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${foreign.pos}`, false]]) })
@@ -1864,6 +2005,27 @@ test('recall_more: a held rule of the other computer is no neighbour row, an acc
   const r = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string
   expect(r).not.toContain('held text')
   expect(['plain text', 'own text', 'accepted text'].every(t => r.includes(t))).toBe(true)
+})
+
+test('recall_more: a held lesson of another project is no neighbour row until Yes', async ($, on) => {
+  answering(on, undefined)
+  const row = (kind: string, pos: number, text: string, open = false) => ({ ts: '2026-10-21T10:00:00.000Z', kind, pos, text, open, hash: `h${pos}` })
+  const rows = [row('lesson', 5, 'held other', true), row('lesson', 6, 'plain other')]
+  await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const r = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'lessons-other', pos: 6, scope: 'all' })).result as string
+  expect(r).not.toContain('held other')
+  expect(r).toContain('plain other')
+})
+
+test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
+  const asked = answering(on, undefined)
+  const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }
+  const short = { ...opened, id: 101, pos: 11, hash: 'hs', text: `Action: ${'b'.repeat(500)}` }
+  await lessonRig($, on, [], [long, short], { store: seen() })
+  await settle()
+  expect(asked[0]).toContain(`${'a'.repeat(592)}…(${long.text.length})`)
+  expect(asked[0]).toContain(`${'b'.repeat(500)}`)
+  expect(asked[0]).not.toContain(`${'b'.repeat(500)}…`)
 })
 
 test('recall_more: a lesson row of the rules that the list does not hold is hidden, also when the re-read fails', async ($, on) => {
@@ -2034,12 +2196,13 @@ test('/al-health shows the rules line: how many, and what they take in the syste
   expect(text).toContain(T.healthLessons(0, 0, 0, 0, true))
 })
 
-test('/al-health: a rule not accepted here is counted but takes no tokens', async ($, on) => {
+test('/al-health: a rule not accepted here is not counted', async ($, on) => {
   answering(on, undefined)
   await lessonRig($, on, [], [foreign], { store: seen() })
   await settle()
   const { text } = await ($ as any).command.run({ command: 'al-health', args: '' })
-  expect(text).toContain(T.healthRules(1, 0, true))
+  expect(text).not.toContain(T.healthRules(1, 0, true))
+  expect(text).toContain(T.healthLessons(0, 0, 0, 0, true))
 })
 
 test('/al-health: with lessons off the rules line says so', { options: { lessons: false } }, async ($, on) => {

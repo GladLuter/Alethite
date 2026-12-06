@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import tempfile
 import time
+import zlib
 
 from texts import t
 
@@ -178,11 +179,19 @@ def atomic_write(path, data):
     """`data` (bytes) replaces the file at `path` in one step, and is on the disk before it does: after a power cut the file is the old one or
     the new one, never a new one made of zeros."""
     tmp = path + '.cg-tmp'
-    with open(tmp, 'wb') as f:
+    with contextlib.suppress(FileNotFoundError):  # a planted name must not be written through: 'xb' below refuses whatever is left
+        os.remove(tmp)
+    with open(tmp, 'xb') as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    for i in range(5):  # a scanner may hold the file it just saw written: Windows refuses the replace for a moment
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if i == 4:
+                raise
+            time.sleep(0.1)
 
 
 def set_fields(settings, updates, wait=5, fill=False):
@@ -406,6 +415,18 @@ def _gcm(decrypt, key, nonce, data, aad, tag):
         _chk(bc.BCryptCloseAlgorithmProvider(alg, 0))
 
 
+def bounded_gunzip(data, limit=64 * 2 ** 20):
+    """gzip.decompress with a ceiling: a batch is about 8 Mi characters of lines (up to 4 bytes each), and a bomb of a few KB must not ask for gigabytes (the share is
+    untrusted). ValueError past `limit`; a stream cut short is an EOFError, as in gzip."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(data, limit + 1)
+    if len(out) > limit:
+        raise ValueError(t('batch_too_big'))
+    if not d.eof:
+        raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+    return out
+
+
 def seal(lines, cipher, key, aad):
     """The lines, compressed and sealed; `aad` ties the container to its place, so a copy moved elsewhere does not open."""
     need(cipher)
@@ -458,4 +479,4 @@ def unseal(data, cipher, key, aad):
     body = (_gcm_body if cipher == 'cryptography' else _db_body)(data, key, aad)
     if body is None:
         raise ValueError(t('seal_broken'))
-    return gzip.decompress(body).decode('utf-8').split('\n')
+    return bounded_gunzip(body).decode('utf-8').split('\n')
