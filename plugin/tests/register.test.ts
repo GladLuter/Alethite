@@ -5,7 +5,7 @@ import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
-import { bgRowV1, queueText } from '../hooks/bg'
+import { bgRowV1, progressBar, queueText } from '../hooks/bg'
 import type { BgRunV1 } from '../types'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
@@ -252,7 +252,7 @@ test('desktop Details (C): the header row, then the card as one Svg whose alt ha
   expect(svgs).toHaveLength(2)
   const card = svgs[1]!.props as { source: string; alt: string }
   expect(card.source.match(/class="tile"/g)).toHaveLength(4)
-  for (const text of [T.col.chat, T.spent('$3.20'), '512k', T.col.limits, '7%', T.col.base]) expect(card.alt).toContain(text)
+  for (const text of [T.col.chat, T.spent('$3.20'), '512k', T.col.lessons, T.lessonsAll(0, 0), T.col.base]) expect(card.alt).toContain(text)
   expect(await texts(ui)).toEqual([T.bandTitle, T.newWorker, T.compact]) // the rest is in the card
   expect(await buttons(ui)).toEqual(['launch', 'details'])
 })
@@ -4257,6 +4257,35 @@ test('the x on a finished chain removes the record', async ($, on) => {
   expect(store.has('bg:id')).toBe(false)
 })
 
+test('the row of a running job has the blue bar of its share before the text', async ($, on) => {
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['turn:id', { at: WARM, tokens: 1000 }]])
+  const { m, ui } = await runRig($, on, store, { [QF]: qs([jb(1, { ...RUNNING, status_file: BG_STATUS })]), [BG_STATUS]: 'step 3/10\n' })
+  await m.clock.advance(30_000)
+  expect(await texts(ui)).toContain(progressBar(0.3))
+  const bar = (await ui.findAll({ type: 'Text' })).find((t: { text: string }) => t.text === progressBar(0.3))
+  expect(bar.props.color).toBe('suggestion')
+  expect((await bgTexts(ui))[0]).toContain('30%')
+})
+
+test('the play button of a stopped queue asks cg.py to resume, without --auto', async ($, on) => {
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['turn:id', { at: WARM, tokens: 1000 }]])
+  const { m, fs, ui } = await runRig($, on, store, { [QF]: qs([jb(1, { name: 'train', state: 'lost', code: null }), jb(2, WAITING)], { auto_restarted: true }) })
+  fs.alive = false
+  fs.resume = { resumed: false, alive: false, stopped: true } // the 600 s check finds the chain dead and is told it stopped
+  await m.clock.advance(600_000)
+  expect(await buttons(ui)).toContain('bg-resume')
+  expect(await plainButtons(ui)).not.toContain(false)
+  fs.resume = { resumed: true, alive: false, stopped: false }
+  await ui.press({ key: 'bg-resume' })
+  expect(bgVerbs(m).filter(v => v.argv[0] === 'bg-resume').map(v => v.argv).at(-1)).toEqual(['bg-resume', `--chain=${BG_DIR}`])
+})
+
+test('a running queue has no play button', async ($, on) => {
+  const { m, ui } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING)])
+  await m.clock.advance(30_000)
+  expect(await buttons(ui)).not.toContain('bg-resume')
+})
+
 test("another chat's chain: one toast per ended job, never again", async ($, on) => {
   const log: string[] = []
   box(on, '', log)
@@ -4272,8 +4301,9 @@ test("another chat's chain: one toast per ended job, never again", async ($, on)
 })
 
 test('session.start keeps a chain record whose queue is there and drops one whose queue is gone', async ($, on) => {
-  const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }]]), { [QF]: qs([jb(1, RUNNING)]) })
+  const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }], ['bgToasted:C:/gone', [1]]]), { [QF]: qs([jb(1, RUNNING)]) })
   expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:a'])
+  expect(m.store.has('bgToasted:C:/gone')).toBe(false)
 })
 
 test('the row of a chain says the running job and the rest of the queue', async ($, on) => {

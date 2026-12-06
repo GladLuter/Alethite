@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { oldSettingsPath, settingsPath, withFile } from '../hooks/settings'
 import { T } from '../hooks/text'
 
-const options = { language: 'en', syncDir: '', bandMinTokens: 100000, showLimits: true }
+const options = { language: 'en', syncDir: '', bandMinTokens: 100000 }
 
 test('settings path: in the folder of the mod, with the separator of the home folder; the old folder has its own path', () => {
   expect(settingsPath('C:\\Users\\A')).toBe('C:\\Users\\A\\.claude\\alethite\\settings.json')
@@ -12,8 +12,8 @@ test('settings path: in the folder of the mod, with the separator of the home fo
 })
 
 test('settings file: its values over the options; a key that is no field or of another type is left out and named', () => {
-  const r = withFile(options, '\uFEFF{ "language": "ru", "syncDir": "Z:\\\\cg", "bandMinTokens": "5", "colour": 1, "showLimits": false }')
-  expect(r.options).toEqual({ language: 'ru', syncDir: 'Z:\\cg', bandMinTokens: 100000, showLimits: false })
+  const r = withFile(options, '\uFEFF{ "language": "ru", "syncDir": "Z:\\\\cg", "bandMinTokens": "5", "colour": 1 }')
+  expect(r.options).toEqual({ language: 'ru', syncDir: 'Z:\\cg', bandMinTokens: 100000 })
   expect(r.bad).toEqual(['bandMinTokens', 'colour'])
 })
 
@@ -21,6 +21,11 @@ test('settings file: the keys cg.py keeps there are no options and are not repor
   const r = withFile(options, '{"language": "ru", "encryptionKey": "dpapi:AAAA", "indexDir": "D:\\\\Alethite"}')
   expect(r.options).toEqual({ ...options, language: 'ru' })
   expect(r.bad).toEqual([])
+})
+
+test('settings file: the old showLimits key (the Limits tile is gone) is dropped without a complaint', () => {
+  const r = withFile(options, '{"language": "ru", "showLimits": false}')
+  expect([r.options, r.bad]).toEqual([{ ...options, language: 'ru' }, []])
 })
 
 test('settings file: broken JSON or not one object is an error', () => {

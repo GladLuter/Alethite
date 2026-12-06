@@ -1,6 +1,8 @@
 // Pure side of the band: the one line, the Details columns and the desktop's card, the time for the delayed worker. No `$`, so the tests call it directly.
-import type { Info, Snap } from '../types'
+import type { BgQueue, Info, Snap } from '../types'
+import { progressOf } from './bg'
 import { cacheState, minutesLeft, price, size } from './guard'
+import type { LessonsView } from './lessons'
 import { T } from './text'
 
 export type Tone = 'error' | 'warning'
@@ -11,7 +13,7 @@ type Hue = Tone | 'success' | 'suggestion' | typeof COLD
 export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: string; short?: string; tone?: Hue; bar?: string; barTone?: Hue; dim?: boolean }
 // A Details column, the same for the terminal's columns and the desktop's card; a line without a tone is muted. meter: the share a bar above the line shows, on the card only.
 export type Line = { text: string; tone?: Hue; meter?: number; meterTone?: Hue }
-export type Col = { key: 'chat' | 'worker' | 'limits' | 'base'; label: string; value: string; tone?: Hue; lines: Line[] }
+export type Col = { key: 'chat' | 'worker' | 'lessons' | 'bg' | 'base'; label: string; value: string; tone?: Hue; lines: Line[] }
 
 export const SHIELD = '🛡' // the title shortened to this when the row is tight
 const usd = (n: number) => `$${n.toFixed(2)}`
@@ -105,7 +107,7 @@ const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: us
 const lines = (parts: string[], tone?: Hue): Line[] => parts.filter(Boolean).map(text => ({ text, tone }))
 
 // The Details columns, one source for the terminal's columns and the desktop's card (isTerm: the terminal's labels and the last handoff's sizes); a value that is not known leaves its line out. Every line is short, none joined, so no number is cut for width.
-export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStaleLit: boolean, isTerm = false): Col[] => {
+export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: { q: BgQueue; last: string; isAlive: boolean } | null): Col[] => {
   const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
@@ -133,14 +135,30 @@ export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStale
     ],
   }
 
-  const windows = s.limits.slice(0, 2)
-  const limits: Col[] = showLimits && windows[0]
+  const les: Col = {
+    key: 'lessons', label: label.lessons, value: lessons.isOn ? T.lessonsValue(lessons.rulesTokens + lessons.shownTokens) : '—',
+    lines: lessons.isOn
+      ? [{ text: T.lessonsAll(lessons.rules, lessons.rulesTokens) }, { text: T.lessonsProject(lessons.project) }, { text: T.lessonsShown(lessons.shown, lessons.shownTokens) }, ...(lessons.stopped > 0 ? [{ text: T.lessonsStopped(lessons.stopped) }] : [])]
+      : lines([T.lessonsOff]),
+  }
+
+  // a name is cut to the width of a terminal column (5 of them at 80), the numbers beside it are not
+  const clip = (name: string, room: number) => (name.length > room ? `${name.slice(0, room - 1)}…` : name)
+  const jobs = bg?.q.jobs ?? []
+  const run = jobs.find(j => j.state === 'running')
+  const waiting = jobs.filter(j => j.state === 'waiting')
+  const ended = jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
+  const mark = ended && (ended.state === 'lost' || ended.code === null ? '?' : ended.code === 0 ? '✓' : '✗')
+  const p = run && bg ? progressOf(run, bg.last, s.now) : null
+  const started = run?.started ? Date.parse(run.started) : s.now
+  const bgTile: Col[] = bg && jobs.length
     ? [{
-        key: 'limits', label: label.limits, value: `${windows[0].percentUsed}%`,
-        lines: windows.flatMap(l => [
-          { text: T.limit(T.limitNames[l.kind] ?? l.kind, l.percentUsed), meter: l.percentUsed / 100, meterTone: 'suggestion' as const },
-          ...(l.resetsAt ? [{ text: T.resets(when(l.resetsAt, s.now)) }] : []),
-        ]),
+        key: 'bg', label: label.bg, value: run || waiting.length ? `${run ? 1 : 0} + ${waiting.length}` : '—',
+        lines: [
+          ...(run ? [{ text: clip(run.name, 14) }, { text: T.bgTime(Math.max(0, Math.floor((s.now - started) / 60_000)) || 0, run.expected_minutes), ...(p ? { meter: p.share, meterTone: 'suggestion' as const } : {}) }] : []),
+          ...(waiting.length ? [{ text: T.bgNext }, ...waiting.slice(0, 3).map(j => ({ text: clip(j.name, 14) })), ...(waiting.length > 3 ? [{ text: `+${waiting.length - 3}` }] : [])] : []),
+          ...(ended ? [{ text: `${mark} ${clip(ended.name, 12)}`, tone: mark === '✗' ? ('error' as const) : mark === '?' ? ('warning' as const) : undefined }, { text: T.bgAt(when(ended.ended!, s.now)) }] : []),
+        ],
       }]
     : []
 
@@ -161,7 +179,7 @@ export const columns = (s: Snap, info: Info | null, showLimits: boolean, isStale
         ]
       : [],
   }
-  return [chat, worker, ...limits, base]
+  return [chat, worker, les, ...bgTile, base]
 }
 
 // The card's colours per scheme: the tile, the meters' track, the value, the muted text, then the tones (text and meters). Dark is the owner's palette with its muted grey and cold red a little lighter, so text keeps 4.5:1 on the tile.
@@ -174,6 +192,7 @@ const fills = (p: Record<string, string>) => Object.entries(p).map(([k, c]) => `
 // The image cannot read the app's theme, so it follows the system's, as RULE_SVG does.
 const CARD_STYLE = `text{font:12px ${FONT}}.v{font:600 22px ${FONT}}${fills(CARD_COLORS.light)}@media (prefers-color-scheme:dark){${fills(CARD_COLORS.dark)}}`
 const CARD_W = 800
+const CARD_W5 = 1000 // a fifth tile (a run) would leave 129px a line: the worker's "up to $123.45" would be cut, so the card grows instead
 
 const esc = (s: string) => s.replace(/[<>&"']/g, c => `&#${c.charCodeAt(0)};`)
 // shortcut: a text's width is guessed from its characters (narrow ones 0.3 em, the rest 0.58, bold 0.62); measure it in the app if the card cuts too early or spills
@@ -190,7 +209,8 @@ const fit = (s: string, px: number, font: number) => {
 export const cardSvg = (cols: Col[]) => {
   const gap = 8
   const pad = 12
-  const tw = Math.floor((CARD_W - gap * (cols.length - 1)) / cols.length)
+  const cardW = cols.length > 4 ? CARD_W5 : CARD_W
+  const tw = Math.floor((cardW - gap * (cols.length - 1)) / cols.length)
   const inner = tw - 2 * pad
   let bottom = 0
   const body = cols.map((c, i) => {
@@ -212,7 +232,7 @@ export const cardSvg = (cols: Col[]) => {
   })
   const h = bottom + pad + 4
   const tiles = cols.map((_, i) => `<rect class="tile" x="${i * (tw + gap)}" y="0" width="${tw}" height="${h}" rx="8"/>`).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_W}" height="${h}" viewBox="0 0 ${CARD_W} ${h}"><style>${CARD_STYLE}</style>${tiles}${body.join('')}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${cardW}" height="${h}" viewBox="0 0 ${cardW} ${h}"><style>${CARD_STYLE}</style>${tiles}${body.join('')}</svg>`
 }
 // What the card says, as text: every label, value and line.
 export const cardAlt = (cols: Col[]) => cols.map(c => [`${c.label}: ${c.value}`, ...c.lines.map(l => l.text)].join(', ')).join('. ')

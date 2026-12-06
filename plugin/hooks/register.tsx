@@ -18,7 +18,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -348,8 +348,6 @@ const bgDone = async ($: EngineInterface, key: string, run: BgRunV1) => {
   await dropWait($, key)
 }
 
-// What of a chain is ready goes out: results marked "now" one by one, then the results of the whole queue in one message once it is over. One delivery per call.
-// The lines of a status file (batchText and finishText keep the last 5); a file that cannot be read gives none, the text goes without the tail.
 const tailOf = async ($: EngineInterface, file?: string | null) => {
   try {
     return file ? (await $.fs.read(file)).split('\n').map(l => l.trim()).filter(Boolean) : []
@@ -358,6 +356,7 @@ const tailOf = async ($: EngineInterface, file?: string | null) => {
   }
 }
 const bgShown = new Set<string>() // results whose New worker or wait did not happen: they go as "show", not again and again
+// What of a chain is ready goes out: results marked "now" one by one, then the results of the whole queue in one message once it is over. One delivery per call.
 const finishChain = async ($: EngineInterface, python: string, compression: string, key: string, rec: BgChain) => {
   if (await read($, isBusy)) return // a launch in flight: a wake now would be cut by its /clear
   let q: BgQueue
@@ -919,6 +918,12 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
   // null: a throw or a 'failed' before /clear launched nothing, the delayed wait goes back (once, see fireDue)
   return outcome === 'failed' && !isCleared ? null : outcome !== undefined || isCleared ? true : null
 }
+// The owner's resume (the button and /al-bg resume): never --auto, which only the 600 s check passes.
+const resumeChain = async ($: EngineInterface, python: string, chain: string) => {
+  const r = await runCg($, python, ['bg-resume', `--chain=${chain}`], 40_000)
+  if (r.alive || r.resumed) chainAlive.set(chain, true)
+  return r
+}
 // The numbers of the queue are the places in the list last shown in this chat; its rev goes to Python, which refuses a queue that changed since.
 const bgLists = new Map<string, { rev: number; waiting: { id: number; name: string; report: 'now' | 'end'; expected_minutes: number | null }[] }>()
 const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>) => {
@@ -931,8 +936,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
     return r
   }
   if (a.action === 'resume') {
-    const r = await runCg($, python, ['bg-resume', `--chain=${rec.chain}`], 40_000)
-    if (r.alive || r.resumed) chainAlive.set(rec.chain, true)
+    const r = await resumeChain($, python, rec.chain)
     await watchBg($)
     return r.resumed ? T.bgResumeDone : r.alive ? T.bgResumeAlive : T.bgResumeNothing
   }
@@ -954,7 +958,7 @@ const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
-  let syncDir: string, shareCipher: string, indexCipher: string, minTokens: number, idleMinutes: number, showLimits: boolean, python: string, embedModel: string, compression: Compression
+  let syncDir: string, shareCipher: string, indexCipher: string, minTokens: number, idleMinutes: number, python: string, embedModel: string, compression: Compression
   let isLessonsOn: boolean, lessonsMinScore: number
   const apply = (o: Record<string, unknown>) => {
     setLanguage(o.language as string)
@@ -964,7 +968,6 @@ export const register: Register = (on, options) => {
     indexCipher = (o.indexCipher as string | undefined) ?? 'sqlcipher' // sqlcipher or efs; likewise refused by cg.py when unknown
     minTokens = o.bandMinTokens as number
     idleMinutes = o.bandIdleMinutes as number
-    showLimits = o.showLimits as boolean
     python = o.python as string
     embedModel = o.embedModel as string
     compression = compressionLevel(o.compression) // what the model reads of the memory: off, lite, full, ultra (stage 3)
@@ -1056,7 +1059,10 @@ export const register: Register = (on, options) => {
       for (const k of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
         const rec = (await $.store.get(k)) as BgRecord | undefined
         if (isChain(rec)) {
-          if (!(await $.fs.exists(`${rec.chain}/queue.json`))) await $.store.delete(k) // its folder was cleaned away
+          if (!(await $.fs.exists(`${rec.chain}/queue.json`))) {
+            await $.store.delete(k) // its folder was cleaned away
+            await $.store.delete(`bgToasted:${rec.chain}`)
+          }
           continue
         }
         const started = rec?.started
@@ -1847,7 +1853,7 @@ export const register: Register = (on, options) => {
     // the run of this chat, a line of its own above the band row
     const bgLine = (() => {
       if (bg === null) return null
-      const r = bg.v1 ? bgRowV1(bg.v1, bg.last, s.now) : bgRow(bg.q, bg.last, s.now, bg.isAlive)
+      const r: ReturnType<typeof bgRow> = bg.v1 ? bgRowV1(bg.v1, bg.last, s.now) : bgRow(bg.q, bg.last, s.now, bg.isAlive)
       if (!r.text) return null
       const remove = () => guarded($, 'band', async () => {
         const key = `bg:${await $.session.id()}`
@@ -1858,9 +1864,16 @@ export const register: Register = (on, options) => {
         await update($, bgView, () => null)
         await watchBg($)
       }) // a watch in flight may hold the removed row: it passes again
+      const resume = () => guarded($, 'band', async () => {
+        const cur = (await $.store.get(`bg:${await $.session.id()}`)) as BgRecord | undefined
+        if (isChain(cur)) await resumeChain($, python, cur.chain)
+        await watchBg($)
+      })
       return (
         <Box gap={1}>
+          {r.bar && <Text color="suggestion">{r.bar}</Text>}
           <Text color={r.tone} wrap="truncate-end">{r.text}</Text>
+          {r.isStopped && <Button key="bg-resume" plain dimColor label="▶" onPress={resume} />}
           <Button key="bg-remove" plain dimColor label="×" onPress={remove} />
         </Box>
       )
@@ -1909,7 +1922,14 @@ export const register: Register = (on, options) => {
     }
 
     // Details: the title and the buttons, then the desktop's card (C) or, where no Svg is drawn, a thin line over equal columns (A)
-    const cols = columns(s, data, showLimits, isLit, !Svg)
+    const chatId = await $.session.id()
+    let pinned = rulesShown.get(chatId)
+    if (pinned === undefined) {
+      const kept = await $.store.get(`rulesShown:${chatId}`).catch(() => undefined)
+      pinned = typeof kept === 'string' ? kept || null : undefined // not pinned yet: no rules to count
+    }
+    const stopped = [...stoppedIn].reduce((n, [k, v]) => (k.startsWith(`${chatId}:`) ? n + v.size : n), 0)
+    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, lessonList.filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (
