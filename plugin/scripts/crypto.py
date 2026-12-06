@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import tempfile
 import time
+import zlib
 
 from texts import t
 
@@ -408,6 +409,18 @@ def _gcm(decrypt, key, nonce, data, aad, tag):
         _chk(bc.BCryptCloseAlgorithmProvider(alg, 0))
 
 
+def bounded_gunzip(data, limit=16 * 2 ** 20):
+    """gzip.decompress with a ceiling: a batch is about 8 MiB of lines, and a bomb of a few KB must not ask for gigabytes (the share is
+    untrusted). ValueError past `limit`; a stream cut short is an EOFError, as in gzip."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(data, limit + 1)
+    if len(out) > limit:
+        raise ValueError(t('batch_too_big'))
+    if not d.eof:
+        raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+    return out
+
+
 def seal(lines, cipher, key, aad):
     """The lines, compressed and sealed; `aad` ties the container to its place, so a copy moved elsewhere does not open."""
     need(cipher)
@@ -460,4 +473,4 @@ def unseal(data, cipher, key, aad):
     body = (_gcm_body if cipher == 'cryptography' else _db_body)(data, key, aad)
     if body is None:
         raise ValueError(t('seal_broken'))
-    return gzip.decompress(body).decode('utf-8').split('\n')
+    return bounded_gunzip(body).decode('utf-8').split('\n')

@@ -25,6 +25,8 @@ from transcripts import project_key
 from vectors import DIMS, MODEL, OLLAMA
 
 FORMAT = 1
+BATCH_FILE = 32 * 2 ** 20  # the largest batch file read; a real one is a few MiB
+FACT_BYTES, FACTS_MAX, MEMORY_FILE = 2 ** 20, 1000, 16 * 2 ** 20  # the most read of one fact, facts of a project, a sealed memory file
 BATCH_BYTES = 8 * 2 ** 20  # of lines in one batch, about; the first push of a whole history is a few dozen batches
 # the one spelling of a number, `%04d`: gen-00001 or a Unicode digit cannot alias another folder; not gen-0000, generation 0 is the folder itself
 _GEN = re.compile(r'gen-(?!0000)([0-9]{4}|[1-9][0-9]{4,8})')
@@ -328,9 +330,11 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     on anything broken, and then nothing of the batch is kept."""
     if not _real(path, False):
         raise ValueError(t('share_link', path=path))
+    if os.path.getsize(path) > BATCH_FILE:
+        raise ValueError(t('batch_too_big'))
     with open(path, 'rb') as f:  # read whole before the write lock: a slow share must not hold the index
         data = f.read()
-    lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else gzip.decompress(data).decode('utf-8').split('\n')
+    lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
     head = json.loads(lines[0])
     # a batch of before stage 5 has no `gen`: it is generation 0
     if not (isinstance(head, dict) and head.get('type') == 'header' and head.get('machine') == peer and head.get('batch') == n
@@ -521,13 +525,16 @@ def _hash(data):
     return hashlib.sha1(data).hexdigest()
 
 
-def _read(path):
+def _read(path, limit=FACT_BYTES):
     if not _real(path, False):
         raise ValueError(t('share_link', path=path))
     with open(path, 'rb') as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):  # swapped for a device or a pipe since the lstat
             raise ValueError(t('share_link', path=path))
-        return f.read()
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(t('batch_too_big'))
+    return data
 
 
 def project_folder(key):
@@ -555,13 +562,18 @@ def _read_facts(gen, machine, project, secret):
     out of the memory folder, MEMORY.md), is a ValueError and none of it is used."""
     if not gen.cipher:
         folder = os.path.join(gen.path, 'memory', project_folder(project))
-        return {} if _linked(folder) else {n: _read(os.path.join(folder, n)) for n in _facts(folder)}
+        names = [] if _linked(folder) else _facts(folder)
+        if len(names) > FACTS_MAX:
+            raise ValueError(t('batch_too_big'))
+        return {n: _read(os.path.join(folder, n)) for n in names}
     path, aad = _memory_file(gen, machine, project, secret)
     try:
-        data = _read(path)
+        data = _read(path, MEMORY_FILE)
     except FileNotFoundError:
         return {}
     lines = crypto.unseal(data, gen.cipher, secret, aad)
+    if len(lines) > FACTS_MAX + 1:
+        raise ValueError(t('batch_too_big'))
     head = json.loads(lines[0])
     if not (isinstance(head, dict) and head.get('type') == 'memory' and head.get('machine') == machine and head.get('gen') == gen.n):
         raise ValueError(t('memory_bad', machine=machine))

@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import os
 import pathlib
@@ -652,6 +653,15 @@ class EfsTest(unittest.TestCase):
         with self.assertRaises(OSError) as cm:
             crypto.efs_encrypt(missing)
         self.assertIsNotNone(cm.exception.winerror)  # which one differs: EncryptFileW says "access denied" here
+
+
+class BoundedGunzipTest(unittest.TestCase):
+    def test_limit_and_cut(self):
+        data = gzip.compress(b'x' * 100)
+        self.assertEqual(crypto.bounded_gunzip(data, 100), b'x' * 100)
+        bad(self, crypto.bounded_gunzip, t('batch_too_big'), data, 99)
+        with self.assertRaises(EOFError):
+            crypto.bounded_gunzip(data[:-5])
 
 
 class AtomicWriteTest(unittest.TestCase):

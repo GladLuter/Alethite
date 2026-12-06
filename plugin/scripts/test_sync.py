@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import crypto
@@ -1734,6 +1735,47 @@ class ShareLinksTest(unittest.TestCase):
         with open(victim) as f:
             self.assertEqual(f.read(), 'KEEP')
         self.assertEqual(cgsync._batches(self.mdir), {1: 'batch-00000001.jsonl.gz'})
+
+
+class ShareSizeTest(unittest.TestCase):
+    """Nothing read from the share is read whole whatever its size."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = d.name
+        self.mdir = os.path.join(d.name, 'share', 'HOMEPC')
+        os.makedirs(self.mdir)
+
+    def test_gzip_bomb_batch(self):
+        path = os.path.join(self.mdir, 'batch-00000001.jsonl.gz')
+        with gzip.open(path, 'wb', 9) as f:
+            for _ in range(80):
+                f.write(bytes(2 ** 20))  # 80 MiB of zeros in about 80 KB
+        a = Computer(self.root, os.path.join(self.root, 'share'), 'HOMEPC')
+        self.addCleanup(a.close)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with self.assertRaises(ValueError) as cm:
+            cgsync._import(a.conn, path, 'HOMEPC', cgsync.Gen(0, self.mdir, None, None), 1, False, None, MODEL, lambda m: None, {})
+        self.assertIn('too big', str(cm.exception))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 50 * 2 ** 20)
+
+    def test_big_fact_and_many_facts(self):
+        folder = os.path.join(self.mdir, 'memory', cgsync.project_folder('proj'))
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'big.md'), 'wb') as f:
+            f.write(bytes(2 ** 20 + 1))
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
+        self.assertIn('too big', str(cm.exception))
+        os.remove(os.path.join(folder, 'big.md'))
+        for i in range(1001):
+            with open(os.path.join(folder, 'f%04d.md' % i), 'wb'):
+                pass
+        with self.assertRaises(ValueError) as cm:
+            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
+        self.assertIn('too big', str(cm.exception))
 
 
 if __name__ == '__main__':
