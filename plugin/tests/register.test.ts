@@ -52,7 +52,7 @@ const wire = (on: any, statuses: (string | undefined)[], answerUsage: () => unkn
 }
 const buttons = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((b: { key: string }) => b.key)
 
-test('a failed refresh shows its error in the status line', async ($, on) => {
+test('a failed refresh shows its error in the status line', SLOW, async ($, on) => {
   const statuses: (string | undefined)[] = []
   const store = new Map<string, unknown>()
   wire(on, statuses, () => ({ deny: 'boom' }), undefined, store)
@@ -61,7 +61,7 @@ test('a failed refresh shows its error in the status line', async ($, on) => {
   expect(store.get('lastError')).toMatchObject({ at: 10_000_000_000, where: 'al-band' }) // kept for /al-health too
 })
 
-test('an armed picker lasts one turn', async ($, on) => {
+test('an armed picker lasts one turn', SLOW, async ($, on) => {
   wire(on, [], () => ({ value: usage }))
   await ($ as any).command.run({ command: 'al-band', args: '' })
   const ui = await $.ui.mount({ plugin: 'alethite', surface: 'terminal', component: 'AbovePrompt', props } as never)
@@ -107,7 +107,7 @@ test('after a restart the size comes from cg.py last-turn, asked once per chat',
   expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000 })
 })
 
-test('the turn size is kept for the last 200 chats: the 201st pushes out the oldest by at', async ($, on) => {
+test('the turn size is kept for the last 200 chats: the 201st pushes out the oldest by at', SLOW, async ($, on) => {
   const store = new Map<string, unknown>()
   for (let i = 1; i <= 200; i++) store.set(`turn:c${i}`, { at: i, tokens: i })
   store.set('rulesShown:c1', 'old').set('rulesShown:c2', 'kept')
@@ -848,7 +848,7 @@ test('/al-stats: what waited from an earlier day goes first', async ($, on) => {
   expect(text).toContain(T.cgStatsSent(2))
 })
 
-test('/al-stats: the vault dies after the first of two: only the rest stays queued', async ($, on) => {
+test('/al-stats: the vault dies after the first of two: only the rest stays queued', SLOW, async ($, on) => {
   const { vault, m, stats, today } = await statsRig($, on)
   const old = { path: notePath('PC-1', '2026-01-01'), content: 'old' }
   await m.store.set('outbox', [old])
@@ -1678,7 +1678,7 @@ const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answe
 const foreign = { ...rule, from: 'PC-2' } // from the other computer
 const own = { ...rule, pos: 3, from: null } // this computer's, a rule of its own
 
-test('global lessons: a rule that the sync brought from the other computer is asked about once, Yes lets it into the chats', async ($, on) => {
+test('global lessons: a rule that the sync brought from the other computer is asked about once, Yes lets it into the chats', SLOW, async ($, on) => {
   const asked = answering(on, T.ruleSyncYes)
   const list: object[] = []
   const { m } = await lessonRig($, on, [], list, { store: seen() })
@@ -2264,7 +2264,7 @@ for (const kind of ['sdk', 'unclassified']) {
   })
 }
 
-test('lessons: with three that fit the third comes with the next message, and once all were shown no Python runs', async ($, on) => {
+test('lessons: with three that fit the third comes with the next message, and once all were shown no Python runs', SLOW, async ($, on) => {
   const three = [7, 8, 9].map(id => ({ ...lesson, id, pos: id, text: `Action: a${id}` }))
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
@@ -2279,7 +2279,7 @@ test('lessons: with three that fit the third comes with the next message, and on
   expect(ofCg(m, 'lessons-match').map(r => r.argv[r.argv.indexOf('--limit') + 1])).toEqual(['2', '4']) // the shown ones are asked for too; the third message asks nothing
 })
 
-test('lessons: a chat open for long learns of a lesson saved elsewhere, every 10 minutes', async ($, on) => {
+test('lessons: a chat open for long learns of a lesson saved elsewhere, every 10 minutes', SLOW, async ($, on) => {
   const list: object[] = []
   const { m, contexts } = await lessonRig($, on, undefined, list)
   await m.clock.advance(3_000) // the catch-up reads the lessons once more
@@ -2343,7 +2343,7 @@ test('/al-encrypt: a run the host stopped at its time limit says so and what to 
   expect(m.toasts.at(-1)).toContain(T.pythonMissing('python'))
 })
 
-test('/al-health: the encryption line, from what cg.py status reports', async ($, on) => {
+test('/al-health: the encryption line, from what cg.py status reports', SLOW, async ($, on) => {
   wire(on, [], () => ({ value: { context: { window: 1_000_000 }, rateLimits: [] } }), (_, e) =>
     e.argv.includes('status') ? ran(JSON.stringify({ db: 'd', convs: 0, rows: 0, size_mb: 0, encryption: { ...encrypted, notes: ['n1'] } })) : noTurn(),
   )
@@ -2355,7 +2355,7 @@ test('/al-health: the encryption line, from what cg.py status reports', async ($
 // ---- the index folder (/al-index-dir) ----
 const moved = { action: 'index-dir', done: true, dir: 'D:/cg', notes: ['the note'] }
 
-test('/al-index-dir: with no path the window opens, with a path it is given; both wait as long as the host allows and tell how it ended', async ($, on) => {
+test('/al-index-dir: with no path the window opens, with a path it is given; both wait as long as the host allows and tell how it ended', SLOW, async ($, on) => {
   const seen: number[] = [] // the toasts there were when cg.py was started
   const m = await started($, on, a => (a[0] === 'index-dir' ? (seen.push(m.toasts.length), ran(JSON.stringify(a.length === 1 ? { ...moved, done: false, dir: '' } : moved))) : ran('{}')))
   const run = async (args: string) => (await ($ as any).command.run({ command: 'al-index-dir', args })).text
@@ -2366,14 +2366,14 @@ test('/al-index-dir: with no path the window opens, with a path it is given; bot
   expect(m.toasts).toEqual([T.toast(T.indexDirWindow)])
 })
 
-test('/al-index-dir: a refusal of cg.py is in the reply with its reason, in a toast and kept for /al-health', async ($, on) => {
+test('/al-index-dir: a refusal of cg.py is in the reply with its reason, in a toast and kept for /al-health', SLOW, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'index-dir' ? failed('ValueError: D:/cg is not on a local disk. Nothing was changed') : ran('{}')))
   expect((await ($ as any).command.run({ command: 'al-index-dir', args: 'D:/cg' })).text).toBe('al-index-dir: D:/cg is not on a local disk. Nothing was changed')
   expect(m.toasts).toEqual([T.toast(T.failed('al-index-dir', 'ValueError: D:/cg is not on a local disk. Nothing was changed'))])
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-index-dir', msg: 'ValueError: D:/cg is not on a local disk. Nothing was changed' })
 })
 
-test('/al-index-dir: a run the host stopped at its time limit says so and what to do; a start failure says Python did not start', async ($, on) => {
+test('/al-index-dir: a run the host stopped at its time limit says so and what to do; a start failure says Python did not start', SLOW, async ($, on) => {
   let why = 'alethite: $.process.run(python) aborted: still running after 600000ms' // as the engine words it
   const m = await started($, on, a => (a[0] === 'index-dir' ? { deny: why } : ran('{}')))
   const run = async () => (await ($ as any).command.run({ command: 'al-index-dir', args: '' })).text
@@ -2510,7 +2510,7 @@ test('band data: status and savings are asked at the start and after /al-sync', 
   expect(asked()).toEqual([s0! + 1, v0! + 1])
 })
 
-test('band data: a failed savings is noted once, status still arrives', async ($, on) => {
+test('band data: a failed savings is noted once, status still arrives', SLOW, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'savings' ? failed('boom') : a[0] === 'embed' ? embedded() : a[0] === 'index' ? indexed() : ran('{}')))
   await m.clock.advance(3_000)
   expect(m.store.get('lastError')).toMatchObject({ where: 'band', msg: 'boom' })
@@ -2759,7 +2759,7 @@ const SOON = NOW + 60_000
 const soonLabel = T.waitingAt(when(new Date(SOON).toISOString(), NOW))
 const dueSoon = () => new Map<string, unknown>([['delayed:id', { at: SOON }]])
 
-test('a wait fires once when due: the key goes before the launch', async ($, on) => {
+test('a wait fires once when due: the key goes before the launch', SLOW, async ($, on) => {
   const { m, log, gone } = await delayed($, on, 'продолжаем', dueSoon())
   await m.clock.advance(SOON - NOW - 30_000)
   expect(log).toEqual([])
@@ -4450,7 +4450,7 @@ test('the x on the row: the running job and the ended ones are marked told, the 
   expect(bgVerbs(m).some(v => v.argv[0] === 'bg-queue')).toBe(false)
 })
 
-test('the x on a running job: its result is not told when it ends', async ($, on) => {
+test('the x on a running job: its result is not told when it ends', SLOW, async ($, on) => {
   const { m, fs, ui, log, store } = await chainRig($, on, [jb(1, { name: 'cur', report: 'now', ...RUNNING }), jb(2, WAITING)])
   await m.clock.advance(30_000)
   await ui.press({ key: 'bg-remove' })
@@ -4539,7 +4539,7 @@ test('terminal row at 80, 60, 45, 36 columns: the tokens go in the owner order',
   expect(await rowAt($, 'terminal', 45)).toEqual(['🛡', cache, '≈ $0.10', T.newWorker, T.details])
   expect(await rowAt($, 'terminal', 36)).toEqual(['🛡', cache, T.newWorker, T.details])
 })
-test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the proportional font', async ($, on) => {
+test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the proportional font', SLOW, async ($, on) => {
   await bandData($, on, ran(JSON.stringify(worker)))
   const [cache, send, saved, size] = [T.bandCache.unknown, T.sendHere('$0.10'), T.saved('$18.70'), '512k']
   expect(await rowAt($, 'desktop', 140)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
@@ -4548,7 +4548,7 @@ test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the pro
   expect(await rowAt($, 'desktop', 50)).toEqual(['🛡', cache, send, T.newWorker, T.details])
 })
 
-test('a chain new_worker send that drops after /clear starts no second launch', async ($, on) => {
+test('a chain new_worker send that drops after /clear starts no second launch', SLOW, async ($, on) => {
   const { m, log, state, store } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
   state.nextId = 'new'
   state.drop = 'no'
