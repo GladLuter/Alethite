@@ -387,7 +387,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         continue
                     rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)',
                                        (o['text'] if own else memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
-                    conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed) VALUES(?, ?, ?, ?, ?, ?, 1, 1)', (rid, conv, cls, h, k, peer))
+                    conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, ?, ?, ?, ?, ?, 1, 1, ?)',
+                                 (rid, conv, cls, h, k, peer, int(not gen.cipher)))
                     if o['kind'] == 'report':
                         memdb.set_report(conn, conv, rid)
                     counts['chunks'] += 1
@@ -637,6 +638,41 @@ def _pointer(name, data):
     return '- [%s](%s)' % (title, name) + (' — ' + front['description'] if front.get('description') else '')
 
 
+def _fact_id(project, peer, name, h):
+    return hashlib.sha1('\0'.join((project, peer, name, h)).encode('utf-8')).hexdigest()
+
+
+def _accepted(conn, project, peer, name, h, data):
+    """Whether the owner said yes to this version of a fact from an open generation; one not asked about yet is noted as held."""
+    k = 'fact:' + _fact_id(project, peer, name, h)
+    row = conn.execute('SELECT value FROM meta WHERE key = ?', (k,)).fetchone()
+    if not row:
+        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300]}
+        conn.execute('INSERT INTO meta VALUES(?, ?)', (k, json.dumps(o, ensure_ascii=False)))
+    return bool(row) and json.loads(row[0])['state'] == 'yes'
+
+
+def held_facts(conn):
+    """The facts from open generations that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line'}]."""
+    out = []
+    for k, v in conn.execute("SELECT key, value FROM meta WHERE key LIKE 'fact:%'"):
+        o = json.loads(v)
+        if o['state'] == 'held':
+            out.append({'id': k[5:], **{f: o[f] for f in ('project', 'peer', 'name', 'line')}})
+    return out
+
+
+def decide_facts(conn, ids, yes):
+    """The owner's answer for the held facts `ids`: yes lets the next sync place them, no leaves them in the share and is not asked again."""
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        for i in ids:
+            row = conn.execute('SELECT value FROM meta WHERE key = ?', ('fact:' + i,)).fetchone()
+            if row:
+                o = {**json.loads(row[0]), 'state': 'yes' if yes else 'no'}
+                conn.execute('UPDATE meta SET value = ? WHERE key = ?', (json.dumps(o, ensure_ascii=False), 'fact:' + i))
+
+
 def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None):
     """Facts made on this computer go into its folder; facts of the other computers come into `memory_dir` when it lacks them. A file here
     is never overwritten unless it is a copy taken in earlier and left as it was; a fact the owner deleted after it came does not come back.
@@ -691,6 +727,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 h = _hash(data)
                 if any(r[0] == peer and r[1] == name and r[2] == h for r in taken.values()):
                     continue  # this version came in already, wherever it went since
+                if not gens[peer].cipher and not _accepted(conn, key, peer, name, h, data):
+                    continue  # from an open generation: waits in the share for the owner's yes
 
                 def place(local):
                     path, rec = os.path.join(memory_dir, local), taken.get(local)

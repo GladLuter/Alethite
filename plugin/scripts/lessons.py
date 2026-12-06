@@ -22,7 +22,7 @@ REQUIRED = ('action', 'symptom', 'cause')
 FIELD_CHARS = 300
 TRIGGER_MIN = 8  # a shorter one ("git", "rm") would stop every other command
 # shortcut: anyone who can write an unencrypted share can plant a rule in our folder that reads back as ours; encryption closes that only with the own_plain_forged check in sync.py, and one key trusts every computer that holds it.
-_SELECT = ("SELECT rowid, conv, pos, ts, text, (SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE id = chunks.rowid) FROM chunks "  # our own batch read back is ours
+_SELECT = ("SELECT rowid, conv, pos, ts, text, (SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE id = chunks.rowid), (SELECT open FROM keys WHERE id = chunks.rowid) FROM chunks "  # our own batch read back is ours
            "WHERE rowid IN (SELECT id FROM keys WHERE cls = 'lesson' AND " + memdb.IN_PROJECT + ')')  # conv_projects, not conv_of: the project key may have been migrated
 
 
@@ -90,11 +90,11 @@ def save(conn, project, fields, now=None):
 
 
 def listing(conn, project):
-    """The lessons of `project` (None: all; else a list of project keys), newest first: {'id', 'conv', 'pos', 'ts', 'text', 'trigger', 'fix', 'global', 'from'}."""
+    """The lessons of `project` (None: all; else a list of project keys), newest first: {'id', 'conv', 'pos', 'ts', 'text', 'trigger', 'fix', 'global', 'from', 'open'}."""
     rows = conn.execute(_SELECT + ' ORDER BY pos DESC', {'p': json.dumps(project)}).fetchall()  # not ts: two lessons of one millisecond tie
     return [{'id': rid, 'conv': conv, 'pos': pos, 'ts': ts, 'text': text, 'trigger': f.get('trigger'), 'fix': f.get('fix'),
-             'global': conv == conv_of(GLOBAL), 'from': origin}
-            for rid, conv, pos, ts, text, origin in rows for f in (fields_of(text),)]
+             'global': conv == conv_of(GLOBAL), 'from': origin, 'open': bool(opened)}  # open: read from an open generation, held until yes
+            for rid, conv, pos, ts, text, origin, opened in rows for f in (fields_of(text),)]
 
 
 def embed_one(conn, rowid, model, embed_fn=vectors.ollama_embed):
@@ -116,7 +116,7 @@ def embed_one(conn, rowid, model, embed_fn=vectors.ollama_embed):
 
 def match(conn, text, project, model, min_score, limit=2, embed_fn=vectors.ollama_embed, timeout=5):
     """The lessons of `project` whose vectors are closest to `text` (the owner's message), at least `min_score` (cosine), best first:
-    ([{'id', 'conv', 'pos', 'text', 'score'}], 'ok' or why there was no looking). No lessons with vectors, no call to Ollama at all."""
+    ([{'id', 'conv', 'pos', 'text', 'from', 'open', 'score'}], 'ok' or why there was no looking). No lessons with vectors, no call to Ollama at all."""
     known = {r['id']: r for r in listing(conn, project)}
     if not known:
         return [], 'ok'
@@ -135,4 +135,4 @@ def match(conn, text, project, model, min_score, limit=2, embed_fn=vectors.ollam
     for rid, vec in rows:
         best[rid] = max(best.get(rid, -1.0), float(np.frombuffer(vec, dtype='float32') @ q))
     found = sorted((rid for rid in best if best[rid] >= min_score), key=best.__getitem__, reverse=True)[:limit]
-    return [{**{k: known[rid][k] for k in ('id', 'conv', 'pos', 'text')}, 'score': round(best[rid], 3)} for rid in found], 'ok'
+    return [{**{k: known[rid][k] for k in ('id', 'conv', 'pos', 'text', 'from', 'open')}, 'score': round(best[rid], 3)} for rid in found], 'ok'

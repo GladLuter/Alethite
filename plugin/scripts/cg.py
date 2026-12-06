@@ -439,7 +439,15 @@ def _lesson_save(a):
 
 
 def _lessons(a):
-    return {'lessons': lessons.listing(memdb.connect(a.db), None if a.all else [*project_keys(a.cwd, _aliases(a)), lessons.GLOBAL])}
+    import sync
+    conn = memdb.connect(a.db)
+    return {'lessons': lessons.listing(conn, None if a.all else [*project_keys(a.cwd, _aliases(a)), lessons.GLOBAL]), 'facts': sync.held_facts(conn)}
+
+
+def _facts_decide(a):
+    import sync
+    sync.decide_facts(memdb.connect(a.db), a.ids, a.answer == 'yes')
+    return {'decided': len(a.ids)}
 
 
 def _lessons_match(a):
@@ -568,6 +576,9 @@ def _parser():
     scope = s.add_mutually_exclusive_group()
     scope.add_argument('--cwd', default=os.getcwd())
     scope.add_argument('--all', action='store_true')
+    s = add('facts-decide', _facts_decide)  # the owner's answer for facts held from an open share; the next sync places the accepted ones
+    s.add_argument('answer', choices=('yes', 'no'))
+    s.add_argument('ids', nargs='+')
     s = add('lessons-match', _lessons_match)
     s.add_argument('--cwd', default=os.getcwd())
     s.add_argument('--text', required=True)

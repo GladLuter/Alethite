@@ -5,8 +5,8 @@
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
 import { T } from './text'
 
-export type Lesson = { id: number; conv: string; pos: number; ts: string; text: string; trigger: string | null; from: string | null; fix: string | null; global: boolean }
-export type Found = { id: number; conv: string; pos: number; text: string; score: number }
+export type Lesson = { open?: boolean; id: number; conv: string; pos: number; ts: string; text: string; trigger: string | null; from: string | null; fix: string | null; global: boolean }
+export type Found = { from?: string | null; open?: boolean; id: number; conv: string; pos: number; text: string; score: number }
 
 export const FIELDS = ['action', 'symptom', 'cause', 'fix', 'trigger'] as const
 // the marks the index cuts out of the owner's words (transcripts.py), whatever the engine keeps of the context

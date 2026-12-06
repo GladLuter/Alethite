@@ -156,6 +156,7 @@ def connect(path=None, home=None):
     conn.executescript(_SCHEMA)
     _add_column(conn, 'peers', 'gen', 'INTEGER NOT NULL DEFAULT 0')
     _add_column(conn, 'removed', 'agents', 'TEXT')
+    _add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # taken from an open (unsealed) generation: held until the owner says yes
     if meta(conn, 'schema') != '2':
         _migrate(conn, home)
     if meta(conn, 'forget_sweep') != '1':

@@ -1,6 +1,7 @@
 """Stage 2 acceptance (§9): two computers, each with its own home, transcripts and index, and a temporary folder for the network share.
 Every transcript here is synthetic."""
 import base64
+import contextlib
 import glob
 import gzip
 import json
@@ -42,6 +43,7 @@ class Computer:
         os.makedirs(self.memory)
         self.db = os.path.join(self.dir, 'cacheguard', 'index.db')
         self.conn = None
+        self.trust = True  # the owner says yes to every fact an open share brings; the held ones are tested with False
         self.embedded = []
         self.open()
 
@@ -73,8 +75,9 @@ class Computer:
         return embed_pending(self.conn, model, self.spy)
 
     def sync(self, model=MODEL, memory=True, **kw):
-        return cgsync.sync(self.conn, self.share, self.name, model, kw.pop('max_seconds', 60), self.memory if memory else None, self.cwd,
-                           self.home, digest=kw.pop('digest', lambda m: None), **kw)
+        with mock.patch.object(cgsync, '_accepted', lambda *a: True) if self.trust else contextlib.nullcontext():
+            return cgsync.sync(self.conn, self.share, self.name, model, kw.pop('max_seconds', 60), self.memory if memory else None, self.cwd,
+                               self.home, digest=kw.pop('digest', lambda m: None), **kw)
 
     def q(self, sql, *args):
         return self.conn.execute(sql, args).fetchone()[0]
@@ -1852,6 +1855,57 @@ class OwnFolderForgeTest(unittest.TestCase):
         self.a.open()
         self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
         self.assertEqual(self.a.rows(), rows)
+
+
+class HeldTest(OwnFolderForgeTest):
+    """Whatever is read from an open generation is held until the owner says yes."""
+
+    def setUp(self):
+        super().setUp()
+        self.b = Computer(self.root, self.share, 'NOTEBOOK')
+        self.addCleanup(self.b.close)
+        self.a.trust = self.b.trust = False
+
+    def test_fact_of_another_computer_waits_for_yes(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['memory']['pulled'], os.listdir(self.b.memory)), ([], 0, []))
+        facts = cgsync.held_facts(self.b.conn)
+        self.assertEqual([(f['peer'], f['name']) for f in facts], [('HOMEPC', 'f.md')])
+        self.b.sync()
+        self.assertEqual(len(cgsync.held_facts(self.b.conn)), 1)  # one entry, however often it is seen
+        cgsync.decide_facts(self.b.conn, [facts[0]['id']], True)
+        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+
+    def test_declined_fact_stays_out_and_is_not_asked_again(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.sync()
+        cgsync.decide_facts(self.b.conn, [f['id'] for f in cgsync.held_facts(self.b.conn)], False)
+        self.b.sync()
+        self.assertEqual((os.listdir(self.b.memory), cgsync.held_facts(self.b.conn)), ([], []))
+
+    def test_lesson_of_another_computer_is_marked_open(self):
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual([(l['from'], l['open']) for l in lessons.listing(self.b.conn, ['p1'])], [('HOMEPC', True)])
+
+    def test_own_planted_batch_in_an_open_share_is_marked(self):
+        self.plant(1, 1)
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('FORGED', [l['fix'] for l in lessons.listing(self.a.conn, ['*']) if l['open']])
+
+    def test_encrypted_share_marks_nothing(self):
+        self.a.sync(key=self.key, cipher='cryptography')
+        self.b.sync(key=self.key, cipher='cryptography')
+        got = lessons.listing(self.b.conn, ['p1'])
+        self.assertEqual([(l['from'], l['open']) for l in got], [('HOMEPC', False)])
 
 
 class ShareSizeTest(unittest.TestCase):

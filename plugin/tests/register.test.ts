@@ -1283,15 +1283,15 @@ const lesson = {
   trigger: 'gh api /repos',
   from: null,
 }
-const listed = (list: object[] = [lesson]) => ran(JSON.stringify({ lessons: list }))
+const listed = (list: object[] = [lesson], facts: object[] = []) => ran(JSON.stringify({ lessons: list, facts }))
 // cg.py answers the lesson commands; `found` is what lessons-match finds for any message
-const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown> } = {}) => {
+const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[] } = {}) => {
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
   on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a =>
-    a[0] === 'lessons' ? listed(list) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
+    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
   )
   await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
@@ -1743,6 +1743,78 @@ test("global lessons: this computer's own rule is in force at once, with no key 
   expect(asked).toHaveLength(1) // the save's own
   expect([...m.store.keys()].filter(k => k.startsWith('rulesSeen:') && k !== 'rulesSeen:init')).toEqual([])
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+// From an open (unencrypted) share, or read back from our own open history: held until one Yes, key or none.
+const opened = { ...lesson, from: 'PC-2', open: true }
+const question = 'опять 429 на сборке, что делать?'
+
+test('held share: a project lesson read from an open share is not in the context until Yes, a closed dialog keeps it out', async ($, on) => {
+  const asked = answering(on, undefined)
+  const { contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  await typed($, question)
+  expect(contexts.at(-1)).toEqual([])
+})
+
+test('held share: Yes lets the project lesson into the context, and it is asked about once', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const { m, contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(m.store.get(`rulesSeen:${opened.pos}`)).toBe(true)
+  await typed($, question)
+  expect(contexts.at(-1)![0]).toContain('gh api in a loop')
+  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await settle()
+  expect(asked).toHaveLength(1)
+})
+
+test('held share: No keeps it out for good, with the answer in the store', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const { m, contexts } = await lessonRig($, on, [{ ...opened, score: 0.81 }], [opened], { store: seen() })
+  await settle()
+  expect(m.store.get(`rulesSeen:${opened.pos}`)).toBe(false)
+  await typed($, question)
+  expect(contexts.at(-1)).toEqual([])
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await settle()
+  expect(asked).toHaveLength(1)
+})
+
+test('held share: with a key a project lesson of another computer comes without a question', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const sealed = { ...lesson, from: 'PC-2', open: false }
+  const { contexts } = await lessonRig($, on, [{ ...sealed, score: 0.81 }], [sealed], { store: seen() })
+  await settle()
+  await typed($, question)
+  expect(asked).toEqual([])
+  expect(contexts.at(-1)![0]).toContain('gh api in a loop')
+})
+
+test('held share: a rule read from an open share, even our own, is out of the rules section until Yes', async ($, on) => {
+  answering(on, undefined)
+  await lessonRig($, on, [], [{ ...rule, open: true }], { store: seen() })
+  await settle()
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('held share: held facts are in the one dialog, and the answer goes to cg.py for exactly those', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const fact = { id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md) — about a' }
+  const { m } = await lessonRig($, on, [], [opened], { store: seen(), facts: [fact] })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('about a')
+  expect(asked[0]).toContain('PC-2')
+  expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'yes', 'f1'])
+})
+
+test('held share: No for held facts goes to cg.py too', async ($, on) => {
+  answering(on, T.ruleAskNo)
+  const { m } = await lessonRig($, on, [], [], { store: seen(), facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
+  await settle()
+  expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'no', 'f1'])
 })
 
 test('global lessons: an answer already in the store is not asked for again', async ($, on) => {

@@ -199,6 +199,10 @@ export const ru: Partial<Texts> = {
   ruleAskNo: 'Нет',
   ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЭто правило пришло с другого компьютера, ≈ ${c.rule} токенов. Все правила вместе станут ≈ ${c.total} токенов в каждом запросе (из кэша). Применять его в чатах этого компьютера (со следующего чата или после /compact)?`,
   ruleSyncYes: 'Да, применять',
+  heldYes: 'Да, принять всё перечисленное',
+  heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
+    `- ${{ rule: 'правило для всех проектов', lesson: 'урок проекта', fact: 'факт памяти' }[kind]} от ${from ?? 'папки синхронизации этого компьютера'}: ${text}${tokens ? ` (≈ ${tokens} токенов)` : ''}`,
+  heldAsk: (lines: string, total: number | null) => `Папка синхронизации не зашифрована, поэтому это мог положить туда любой, кто может в неё писать. Это придержано: модель этого не видит.\n\n${lines}\n\n${total ? `Правила добавят ≈ ${total} токенов в каждый запрос (из кэша). ` : ''}Принять всё перечисленное?`,
   ruleDeclined: 'Владелец не согласился сохранять это правило для всех проектов. Ничего не сохранено.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g

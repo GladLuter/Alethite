@@ -201,6 +201,10 @@ export const en = {
   ruleAskNo: 'No',
   ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). Apply it in the chats of this computer (from the next chat or after /compact)?`,
   ruleSyncYes: 'Yes, apply it',
+  heldYes: 'Yes, accept all listed',
+  heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
+    `- ${{ rule: 'rule for all projects', lesson: 'lesson of the project', fact: 'memory fact' }[kind]} from ${from ?? 'the sync folder of this computer'}: ${text}${tokens ? ` (≈ ${tokens} tokens)` : ''}`,
+  heldAsk: (lines: string, total: number | null) => `The sync folder is not encrypted, so anyone who can write to it could have put these here. They are held back: the model does not see them.\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed?`,
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g

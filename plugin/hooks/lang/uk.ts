@@ -202,6 +202,10 @@ export const uk: Partial<Texts> = {
   ruleAskNo: 'Ні',
   ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nЦе правило прийшло з іншого комп'ютера, ≈ ${c.rule} токенів. Усі правила разом стануть ≈ ${c.total} токенів у кожному запиті (з кешу). Застосовувати його в чатах цього комп'ютера (з наступного чату або після /compact)?`,
   ruleSyncYes: 'Так, застосовувати',
+  heldYes: 'Так, прийняти все перелічене',
+  heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
+    `- ${{ rule: 'правило для всіх проєктів', lesson: 'урок проєкту', fact: 'факт пам\'яті' }[kind]} від ${from ?? 'теки синхронізації цього комп\'ютера'}: ${text}${tokens ? ` (≈ ${tokens} токенів)` : ''}`,
+  heldAsk: (lines: string, total: number | null) => `Теку синхронізації не зашифровано, тож це міг покласти туди будь-хто, хто може в неї писати. Це притримано: модель цього не бачить.\n\n${lines}\n\n${total ? `Правила додадуть ≈ ${total} токенів у кожен запит (з кешу). ` : ''}Прийняти все перелічене?`,
   ruleDeclined: 'Власник не погодився зберігати це правило для всіх проєктів. Нічого не збережено.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
