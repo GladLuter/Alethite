@@ -40,6 +40,10 @@ class BgTest(unittest.TestCase):
         gate = os.path.join(self.tmp, 'gate')
         go = lambda: open(gate, 'w').close()
         self.addCleanup(go)  # a failed test must not leave the wrapper waiting
+        t = threading.Timer(30, go)  # a start() that waits for the job fails the test instead of hanging it
+        t.daemon = True
+        t.start()
+        self.addCleanup(t.cancel)
         return "\"%s\" -c \"import os,time; [time.sleep(0.05) for _ in iter(lambda: os.path.exists(r'%s'), True)]\"" % (sys.executable, gate), go
 
     def idle(self, *cmds):

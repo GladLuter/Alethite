@@ -65,10 +65,10 @@ export const progressBar = (share: number) => {
   return '▰'.repeat(n) + '▱'.repeat(10 - n)
 }
 
-// Ended and not yet passed on: "now" ones at once, "end" ones only when the queue is over.
 // The queue is over: closed, or its wrapper is gone and nothing is left to run.
 const isOver = (q: BgQueue, isAlive: boolean) => q.closed || (!isAlive && !q.jobs.some(j => j.state === 'waiting' || j.state === 'running'))
 
+// Ended and not yet passed on: "now" ones at once, "end" ones only when the queue is over.
 export const readyBatches = (q: BgQueue, delivered: readonly number[], isAlive: boolean): { now: BgJob[]; end: BgJob[] } => {
   const ended = q.jobs.filter(j => j.ended && !delivered.includes(j.id))
   return { now: ended.filter(j => j.report === 'now'), end: isOver(q, isAlive) ? ended.filter(j => j.report === 'end') : [] }
