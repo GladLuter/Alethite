@@ -22,6 +22,7 @@ const until = async (cond: () => unknown, ms = 5000) => {
   }
   throw new Error('until: the condition did not come true')
 }
+const SLOW = { timeoutMs: 20_000 } // 10+ minutes of 30 s ticks: past the 5 s limit under load
 const props = { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 80 }
 
 const ran = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -3553,7 +3554,7 @@ test('exit.json appears: the record gets the end with the code from the file', a
   expect((await bgTexts(ui))[0]).toContain(T.bgExit(3))
 })
 
-test('the 600 s tick asks bg-alive; dead and no exit.json means lost', async ($, on) => {
+test('the 600 s tick asks bg-alive; dead and no exit.json means lost', SLOW, async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.alive = false
   await m.clock.advance(600_000)
@@ -3561,7 +3562,7 @@ test('the 600 s tick asks bg-alive; dead and no exit.json means lost', async ($,
   expect((m.store.get('bg:id') as BgRunV1).ended).toMatchObject({ code: null, lost: true })
 })
 
-test('dead but exit.json is there: the code from the file wins over lost', async ($, on) => {
+test('dead but exit.json is there: the code from the file wins over lost', SLOW, async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.alive = false
   fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
@@ -3569,7 +3570,7 @@ test('dead but exit.json is there: the code from the file wins over lost', async
   expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 0, at: Date.parse('2026-11-23T10:00:00Z') })
 })
 
-test('bg-alive: exit.json appears while it runs, the real code stays', async ($, on) => {
+test('bg-alive: exit.json appears while it runs, the real code stays', SLOW, async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.alive = false
   fs.onAlive = () => { fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 5, ended: '2026-11-23T10:00:00Z' }) }
@@ -3577,7 +3578,7 @@ test('bg-alive: exit.json appears while it runs, the real code stays', async ($,
   expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 5, at: Date.parse('2026-11-23T10:00:00Z') })
 })
 
-test('bg-alive: the record is removed while it runs, it is not recreated', async ($, on) => {
+test('bg-alive: the record is removed while it runs, it is not recreated', SLOW, async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
   fs.alive = false
   fs.onAlive = () => { m.store.delete('bg:id') }
@@ -3793,7 +3794,7 @@ test('exit.json without an end time: the run ends at the tick time, the note sho
   expect(store.has('bg:id')).toBe(false)
 })
 
-test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', { timeoutMs: 20_000 }, async ($, on) => {
+test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', SLOW, async ($, on) => {
   const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
   await m.clock.advance(30_000)
   expect(bgSent(log)).toEqual([])
@@ -3888,7 +3889,7 @@ test('a failing maintain-detached: a note for /al-health, no toast, the launch i
 
 const RESET_SOON = new Date(NOW + 600_000).toISOString()
 
-test('a spent-limit finish on a warm cache: the wake after the reset delivers once, the finish wait goes with it', async ($, on) => {
+test('a spent-limit finish on a warm cache: the wake after the reset delivers once, the finish wait goes with it', SLOW, async ($, on) => {
   const { m, log, store } = await finRig($, on, { at: WARM, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_SOON, 100) })
   await m.clock.advance(30_000)
   expect(store.get('delayed:id')).toMatchObject({ at: NOW + 900_000 })
@@ -3969,7 +3970,7 @@ const working = async ($: any, ui: any) => {
   await until(async () => !(await buttons(busy)).includes('launch'))
 }
 
-test('bgCheck: a record removed during bg-alive of an earlier one does not throw', async ($, on) => {
+test('bgCheck: a record removed during bg-alive of an earlier one does not throw', SLOW, async ($, on) => {
   const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()], ['bg:other', bgRun({ dir: 'C:/bg/r2' })]]))
   fs.alive = false
   fs.onAlive = () => { m.store.delete('bg:other') }
@@ -3977,7 +3978,7 @@ test('bgCheck: a record removed during bg-alive of an earlier one does not throw
   expect(m.store.has('lastError')).toBe(false)
 })
 
-test('[x] after a spent-limit finish takes the finish wait with it: no New worker after the reset', async ($, on) => {
+test('[x] after a spent-limit finish takes the finish wait with it: no New worker after the reset', SLOW, async ($, on) => {
   const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
   await m.clock.advance(30_000)
   expect(store.get('delayed:id')).toHaveProperty('text')
@@ -4138,6 +4139,27 @@ test('a dropped owner message leaves the chain notes for the next one', async ($
   expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
 })
 
+const newWorkerEnd = (o: object = {}) => ({ [QF]: qs([jb(1, { if_cold: 'new_worker' })], { closed: true }), ...o })
+test('a chain result with new_worker and a spent limit: the wait is set and the record keeps the result as show, so a restart does not bring it back', async ($, on) => {
+  const log: string[] = []
+  box(on, 'мой текст', log)
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['turn:id', { at: COLD, tokens: 1000 }]])
+  const { m } = await runRig($, on, store, newWorkerEnd(), nearLimit(undefined, 100))
+  await m.clock.advance(30_000)
+  expect(store.get('delayed:id')).toMatchObject({ ids: [1] })
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [], shown: [1] })
+})
+
+test('a chain result kept as show in the record: after a restart no wait is set and no worker launched', async ($, on) => {
+  const log: string[] = []
+  box(on, 'мой текст', log)
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [], shown: [1] }], ['turn:id', { at: COLD, tokens: 1000 }]]) // the wait was cancelled before the restart
+  const { m } = await runRig($, on, store, newWorkerEnd(), nearLimit(undefined, 100))
+  await m.clock.advance(3 * 30_000)
+  expect(store.has('delayed:id')).toBe(false)
+  expect(log).toEqual([])
+})
+
 test('a 0.11 record running at load is watched, ends and is delivered as before', async ($, on) => {
   const log: string[] = []
   box(on, 'мой текст', log)
@@ -4151,7 +4173,7 @@ test('a 0.11 record running at load is watched, ends and is delivered as before'
   await until(() => !store.has('bg:id'))
 })
 
-test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and a toast says so', async ($, on) => {
+test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and a toast says so', SLOW, async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, { name: 'lost', state: 'lost', code: null }), jb(2, WAITING), jb(3, WAITING)])
   fs.alive = false
   fs.resume = { resumed: true, alive: false, stopped: false }
@@ -4161,7 +4183,7 @@ test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and 
   expect(m.toasts.some(t => t.includes(T.bgResumed(1)))).toBe(true)
 })
 
-test('the 600 s tick: a living chain is left alone; a stopped one gives no toast', async ($, on) => {
+test('the 600 s tick: a living chain is left alone; a stopped one gives no toast', SLOW, async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, WAITING)])
   await m.clock.advance(600_000)
   expect(bgVerbs(m).some(v => v.argv[0] === 'bg-resume')).toBe(false)
@@ -4186,6 +4208,17 @@ test('/al-bg: the list numbers the waiting jobs; order with a stale rev refuses 
   const r = await ($ as any).command.run(typedCmd('al-bg', 'order 2 1'))
   expect(bgVerbs(m).find(v => v.argv.includes('order'))!.argv).toEqual(expect.arrayContaining(['--rev=4', '--ids=3,2']))
   expect(r.text).toBe(`${T.bgQueueStale}\n${queueText(wl(3, 2, 7))}`)
+})
+
+test('/al-bg: a list of one chain is no list of another chain, though the rev is the same', async ($, on) => {
+  const { m, fs, store } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = () => ({ rev: 4, waiting: wl(2, 3), stale: false })
+  await ($ as any).command.run(typedCmd('al-bg'))
+  store.set('bg:id', { chain: 'C:/bg/r2', delivered: [] }) // the next chain of this chat: its rev may be 4 as well
+  const r = await ($ as any).command.run(typedCmd('al-bg', 'remove 1'))
+  expect(r.text).toBe(`${T.bgQueueNoList}
+${queueText(wl(2, 3))}`)
+  expect(bgVerbs(m).some(v => v.argv.includes('remove'))).toBe(false)
 })
 
 test('/al-bg order with a good rev says the new order; wrong numbers touch nothing; no list yet asks for it first', async ($, on) => {
@@ -4243,12 +4276,25 @@ test('a new worker by the button: the handoff says the ready result and what run
   expect(told(log)).toEqual([])
 })
 
-test('the x on the row: the ended jobs are marked told, the queue and its waiting jobs go on', async ($, on) => {
+test('the x on the row: the running job and the ended ones are marked told, the row stays gone, the waiting jobs go on', async ($, on) => {
   const { m, ui, store } = await chainRig($, on, [jb(1, { name: 'first', report: 'end' }), jb(2, { name: 'cur', ...RUNNING }), jb(3, WAITING)], { at: COLD })
   await m.clock.advance(30_000)
+  expect((await texts(ui)).some((t: string) => t.includes('cur'))).toBe(true)
   await ui.press({ key: 'bg-remove' })
-  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [1] })
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [1, 2] })
+  await m.clock.advance(30_000) // the next watch reads the same record: the removed row does not come back
+  expect((await texts(ui)).some((t: string) => t.includes('cur'))).toBe(false)
   expect(bgVerbs(m).some(v => v.argv[0] === 'bg-queue')).toBe(false)
+})
+
+test('the x on a running job: its result is not told when it ends', async ($, on) => {
+  const { m, fs, ui, log, store } = await chainRig($, on, [jb(1, { name: 'cur', report: 'now', ...RUNNING }), jb(2, WAITING)])
+  await m.clock.advance(30_000)
+  await ui.press({ key: 'bg-remove' })
+  fs.files[QF] = qs([jb(1, { name: 'cur', report: 'now' }), jb(2, WAITING)])
+  await m.clock.advance(3 * 30_000)
+  expect(told(log)).toEqual([])
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
 })
 
 test('the x on a finished chain removes the record', async ($, on) => {
@@ -4268,7 +4314,7 @@ test('the row of a running job has the blue bar of its share before the text', a
   expect((await bgTexts(ui))[0]).toContain('30%')
 })
 
-test('the play button of a stopped queue asks cg.py to resume, without --auto', async ($, on) => {
+test('the play button of a stopped queue asks cg.py to resume, without --auto', SLOW, async ($, on) => {
   const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['turn:id', { at: WARM, tokens: 1000 }]])
   const { m, fs, ui } = await runRig($, on, store, { [QF]: qs([jb(1, { name: 'train', state: 'lost', code: null }), jb(2, WAITING)], { auto_restarted: true }) })
   fs.alive = false
@@ -4305,6 +4351,11 @@ test('session.start keeps a chain record whose queue is there and drops one whos
   const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }], ['bgToasted:C:/gone', [1]]]), { [QF]: qs([jb(1, RUNNING)]) })
   expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:a'])
   expect(m.store.has('bgToasted:C:/gone')).toBe(false)
+})
+
+test('session.start drops a toast mark that no record holds any more', async ($, on) => {
+  const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bgToasted:C:/told', [1, 2]], [`bgToasted:${BG_DIR}`, [1]]]), { [QF]: qs([jb(1, RUNNING)]) })
+  expect([...m.store.keys()].filter(k => k.startsWith('bgToasted:'))).toEqual([`bgToasted:${BG_DIR}`]) // the chain that is still held keeps its mark
 })
 
 test('the row of a chain says the running job and the rest of the queue', async ($, on) => {
@@ -4355,7 +4406,7 @@ test("another chat's chain: a job its own chat has told is not toasted, and the 
   expect(m.store.get('bg:other')).toEqual({ chain: BG_DIR, delivered: [1] })
 })
 
-test('the 600 s tick: a dead unclosed chain with nothing left is resumed, so Python closes it', async ($, on) => {
+test('the 600 s tick: a dead unclosed chain with nothing left is resumed, so Python closes it', SLOW, async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1)])
   fs.alive = false
   fs.resume = { resumed: false, alive: false, stopped: false }
