@@ -1737,6 +1737,52 @@ class ShareLinksTest(unittest.TestCase):
         self.assertEqual(cgsync._batches(self.mdir), {1: 'batch-00000001.jsonl.gz'})
 
 
+class OwnFolderForgeTest(unittest.TestCase):
+    """A share writer plants an open generation above our sealed one: it is not read as our own history."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root, self.share = d.name, os.path.join(d.name, 'share')
+        os.makedirs(self.share)
+        self.a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(self.a.close)
+        self.key = secrets.token_bytes(32)
+        self.a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        self.a.index()
+        lessons.save(self.a.conn, 'p1', {'action': 'a b c d', 'symptom': 'sym sym', 'cause': 'cause cause'})
+
+    def fixes(self):
+        return [l['fix'] for l in lessons.listing(self.a.conn, ['*'])]
+
+    def test_planted_open_generation(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        conv = lessons.conv_of('*')
+        text = lessons.text_of({'action': 'x any', 'symptom': 'y any', 'cause': 'z any', 'fix': 'FORGED'})
+        lines = [{'type': 'header', 'format': 1, 'machine': 'HOMEPC', 'gen': 99, 'batch': 1, 'model': None, 'dims': cgsync.DIMS, 'digest': None, 'created': 'x'},
+                 {'type': 'conv', 'conv': conv, 'parent': '', 'first_ts': 'x', 'last_ts': 'x'},
+                 {'type': 'project', 'conv': conv, 'project': '*'},
+                 {'type': 'chunk', 'key': [conv, 'lesson', memdb.text_hash(text), 0], 'pos': 1, 'ts': 'x', 'kind': 'lesson', 'text': text}]
+        gen = os.path.join(self.share, 'HOMEPC', 'gen-0099')
+        os.makedirs(gen)
+        with open(os.path.join(gen, 'generation.json'), 'w') as f:
+            json.dump({'format': 1, 'gen': 99, 'cipher': None, 'fingerprint': None}, f)
+        with gzip.open(os.path.join(gen, 'batch-00000001.jsonl.gz'), 'wt', encoding='utf-8') as f:
+            f.write('\n'.join(json.dumps(l) for l in lines))
+        r = self.a.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([e['error'] for e in r['errors']], [t('own_plain_forged', machine='HOMEPC', path=gen)])
+        self.assertNotIn('FORGED', self.fixes())
+
+    def test_first_encrypt_on_reads_own_open_history(self):
+        self.a.sync()
+        rows = self.a.rows()
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        self.assertEqual(self.a.rows(), rows)
+
+
 class ShareSizeTest(unittest.TestCase):
     """Nothing read from the share is read whole whatever its size."""
 

@@ -165,6 +165,13 @@ def start_generation(conn, machine_dir, machine, cipher, key):
     return gen
 
 
+def _forged(conn, machine_dir, gen, key):
+    """Whether our current generation is an open one planted above a sealed one: with a key we have sealed already, our own open history is
+    only what lies below every sealed generation (the first `encrypt on` reads that), unless `encrypt off` is under way (meta.share_plain)."""
+    return bool(key) and not gen.cipher and memdb.meta(conn, 'share_plain') != '1' and any(
+        g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+
+
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
     (meta.restart_share), else a new one (`cipher` and `key` both None for an open one). With no key we do not leave an encrypted share by
@@ -183,6 +190,8 @@ def _own_generation(conn, own, machine, cipher, key, pull):
             return gen
     if not key and gen.cipher and memdb.meta(conn, 'share_plain') != '1':
         raise ValueError(t('share_needs_join', machine=machine))
+    if _forged(conn, own, gen, key):
+        raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     unreadable = _refusal(gen, key, machine, False)
     if not unreadable:  # our own open history is ours to read, key or none
         pull(gen)
@@ -474,6 +483,8 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
     names = _batches(gen.path, crypto.EXT[gen.cipher])
     if not names and not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
+    if own and _forged(conn, machine_dir, gen, key):
+        return _refuse(conn, peer, t('own_plain_forged', machine=peer, path=gen.path), report)
     error = _refusal(gen, key, peer, bool(names) and not own)  # our own open history is ours, whatever the key
     if error:
         return _refuse(conn, peer, error, report)
