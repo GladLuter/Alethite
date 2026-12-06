@@ -4590,3 +4590,12 @@ test('background_queue: a bad action is refused with its own text, a number befo
   const r = (await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'remove', n: 1 })) as { result: string }
   expect(r.result).toBe(`${T.bgQueueNoList}\n${queueText(wl(2))}`)
 })
+
+test('Details: the Lessons tile does not count a held project lesson (open share, unanswered)', async ($, on) => {
+  answering(on, undefined) // never answered: the lesson stays held
+  await lessonRig($, on, [], [opened, { ...lesson, pos: 2, hash: 'own-1', id: 2 }], { store: seen() })
+  await settle()
+  const ui = await mountBand($)
+  await ui.press({ key: 'details' })
+  expect(await texts(ui)).toContain(T.lessonsProject(1))
+})

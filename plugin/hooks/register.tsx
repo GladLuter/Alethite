@@ -1983,7 +1983,7 @@ export const register: Register = (on, options) => {
       pinned = typeof kept === 'string' ? kept || null : undefined // not pinned yet: no rules to count
     }
     const stopped = [...stoppedIn].reduce((n, [k, v]) => (k.startsWith(`${chatId}:`) ? n + v.size : n), 0)
-    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, lessonList.filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg)
+    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (
