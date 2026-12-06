@@ -74,7 +74,7 @@ def _gens(machine_dir):
         names = os.listdir(machine_dir)
     except FileNotFoundError:
         return {}
-    return {int(m.group(1)): os.path.join(machine_dir, n) for n in names for m in [_GEN.fullmatch(n)] if m and _real(os.path.join(machine_dir, n), True)}
+    return {int(m.group(1)): os.path.join(machine_dir, n) for n in names for m in [_GEN.fullmatch(n)] if m}
 
 
 def _label(path, n):
@@ -155,6 +155,7 @@ def start_generation(conn, machine_dir, machine, cipher, key):
         crypto.atomic_write(path, _dumps({'format': FORMAT, 'gen': n, 'cipher': cipher, 'fingerprint': gen.fingerprint, 'created': _now()}).encode('utf-8'))
         label = path
         _restart(conn, machine, n)
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', ?)", ('1' if cipher else '0',))
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -166,10 +167,15 @@ def start_generation(conn, machine_dir, machine, cipher, key):
 
 
 def _forged(conn, machine_dir, gen, key):
-    """Whether our current generation is an open one planted above a sealed one: with a key we have sealed already, our own open history is
-    only what lies below every sealed generation (the first `encrypt on` reads that), unless `encrypt off` is under way (meta.share_plain)."""
-    return bool(key) and not gen.cipher and memdb.meta(conn, 'share_plain') != '1' and any(
-        g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+    """Whether our current generation is an open one planted above a sealed one: with a key, an open generation of ours is genuine only
+    until the first sealed one (the first `encrypt on` reads it). That is told by meta.own_sealed, which the index here keeps: the labels
+    in the share are the attacker's to write. An index from before the mark falls back to them."""
+    if not key or gen.cipher or memdb.meta(conn, 'share_plain') == '1':
+        return False
+    mark = memdb.meta(conn, 'own_sealed')
+    if mark is not None:
+        return mark == '1' and bool(gen.n or _batches(gen.path))  # a new, empty folder of ours (a moved share) is no forgery
+    return any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
 
 
 def _own_generation(conn, own, machine, cipher, key, pull):
@@ -187,6 +193,8 @@ def _own_generation(conn, own, machine, cipher, key, pull):
             with conn:
                 _restart(conn, machine, gen.n)
         if memdb.meta(conn, 'restart_share') != '1':
+            if cipher:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', '1')")  # an index from before the mark learns it here
             return gen
     if not key and gen.cipher and memdb.meta(conn, 'share_plain') != '1':
         raise ValueError(t('share_needs_join', machine=machine))
@@ -337,12 +345,7 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
 def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
     on anything broken, and then nothing of the batch is kept."""
-    if not _real(path, False):
-        raise ValueError(t('share_link', path=path))
-    if os.path.getsize(path) > BATCH_FILE:
-        raise ValueError(t('batch_too_big'))
-    with open(path, 'rb') as f:  # read whole before the write lock: a slow share must not hold the index
-        data = f.read()
+    data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
     head = json.loads(lines[0])
     # a batch of before stage 5 has no `gen`: it is generation 0
@@ -483,8 +486,6 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
     names = _batches(gen.path, crypto.EXT[gen.cipher])
     if not names and not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
-    if own and _forged(conn, machine_dir, gen, key):
-        return _refuse(conn, peer, t('own_plain_forged', machine=peer, path=gen.path), report)
     error = _refusal(gen, key, peer, bool(names) and not own)  # our own open history is ours, whatever the key
     if error:
         return _refuse(conn, peer, error, report)
@@ -540,7 +541,8 @@ def _read(path, limit=FACT_BYTES):
     if not _real(path, False):
         raise ValueError(t('share_link', path=path))
     with open(path, 'rb') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):  # swapped for a device or a pipe since the lstat
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or not os.path.samestat(st, os.lstat(path)):  # swapped for a link, a device or a pipe since the first look
             raise ValueError(t('share_link', path=path))
         data = f.read(limit + 1)
     if len(data) > limit:
@@ -619,7 +621,7 @@ def _write_facts(gen, machine, project, secret, facts):
     if merged == have:
         return
     path, aad = _memory_file(gen, machine, project, secret)
-    if os.path.lexists(os.path.dirname(path)) and not _real(os.path.dirname(path), True):
+    if _linked(os.path.dirname(path)):
         raise ValueError(t('share_link', path=os.path.dirname(path)))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     head = _dumps({'type': 'memory', 'machine': machine, 'gen': gen.n})
@@ -656,13 +658,23 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 raise
             errors.append({'where': 'memory', 'machine': who, 'error': t('memory_broken', machine=who, e='%s: %s' % (type(e).__name__, e))})
 
+    def same(path, h):  # a local file too big to read is none of the text that came
+        try:
+            return _hash(_read(path)) == h
+        except ValueError:
+            return False
+
     mine, new = read(gens[machine], machine), {}
     if mine is not None:
         for name in _facts(memory_dir):
             # a copy from another computer is not ours to push: it would come back to where it came from
             if name in taken or any(name[:-3].endswith('--' + p) for p in peers):
                 continue
-            data = _read(os.path.join(memory_dir, name))
+            try:
+                data = _read(os.path.join(memory_dir, name))
+            except ValueError:  # one file over its limit is left out, not the whole memory sync
+                errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=os.path.join(memory_dir, name))})
+                continue
             if mine.get(name) != data:
                 new[name] = data
         if new:
@@ -688,12 +700,12 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                         crypto.atomic_write(path, data)
                         added.append((local, data))
                         got = 'written'
-                    elif _hash(_read(path)) == h:
+                    elif same(path, h):
                         if not rec:  # the same text got here otherwise (by hand, a run that died before its record): still ours to push
                             added.append((local, data))
                             return 'same'
                         got = 'same'
-                    elif rec and rec[:2] == (peer, name) and _hash(_read(path)) == rec[2]:
+                    elif rec and rec[:2] == (peer, name) and same(path, rec[2]):
                         crypto.atomic_write(path, data)  # our copy is as it came, and its source has a newer version
                         got = 'written'
                     else:
@@ -709,7 +721,11 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 out['pulled'] += got == 'written'
     if added:
         index = os.path.join(memory_dir, 'MEMORY.md')
-        old = _read(index).decode('utf-8') if os.path.isfile(index) else ''
+        try:
+            old = _read(index).decode('utf-8') if os.path.isfile(index) else ''
+        except ValueError:
+            errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=index)})
+            return out
         new = [_pointer(n, d) for n, d in added if '](%s)' % n not in old]
         if new:
             crypto.atomic_write(index, (old + ('\n' if old and not old.endswith('\n') else '') + '\n'.join(new) + '\n').encode('utf-8'))
@@ -748,6 +764,8 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
             raise OSError(t('sync_dir_missing', dir=sync_dir, e='%s: %s' % (type(e).__name__, e))) from None
         own = os.path.join(sync_dir, machine)
         os.makedirs(own, exist_ok=True)
+        if not _real(own, True):
+            raise ValueError(t('share_link', path=own))
         # first our own batches the index here does not know (a new or restored index): our records and their vectors come back,
         # and nothing that is out already goes out again
         pull = lambda g: _pull(conn, own, machine, True, key, model, digest_once, deadline, now, report, g)

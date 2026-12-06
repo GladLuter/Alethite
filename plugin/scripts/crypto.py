@@ -409,8 +409,8 @@ def _gcm(decrypt, key, nonce, data, aad, tag):
         _chk(bc.BCryptCloseAlgorithmProvider(alg, 0))
 
 
-def bounded_gunzip(data, limit=16 * 2 ** 20):
-    """gzip.decompress with a ceiling: a batch is about 8 MiB of lines, and a bomb of a few KB must not ask for gigabytes (the share is
+def bounded_gunzip(data, limit=64 * 2 ** 20):
+    """gzip.decompress with a ceiling: a batch is about 8 Mi characters of lines (up to 4 bytes each), and a bomb of a few KB must not ask for gigabytes (the share is
     untrusted). ValueError past `limit`; a stream cut short is an EOFError, as in gzip."""
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = d.decompress(data, limit + 1)
