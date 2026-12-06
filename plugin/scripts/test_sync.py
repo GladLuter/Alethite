@@ -1814,6 +1814,13 @@ class OwnFolderForgeTest(unittest.TestCase):
         last = self.a.q("SELECT last_batch FROM peers WHERE machine = 'HOMEPC'")
         self.forged(self.plant(g.n, last + 1))
 
+    def test_planted_open_generation_without_a_key(self):
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
+        gen = self.plant(99, 1)
+        r = self.a.sync()  # the key went missing
+        self.assertEqual([e['error'] for e in r['errors']], [t('own_plain_forged', machine='HOMEPC', path=gen)])
+        self.assertNotIn('FORGED', self.fixes())
+
     def test_on_off_on_reads_the_open_history(self):
         self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
         self.a.conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")

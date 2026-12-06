@@ -170,12 +170,12 @@ def _forged(conn, machine_dir, gen, key):
     """Whether our current generation is an open one planted above a sealed one: with a key, an open generation of ours is genuine only
     until the first sealed one (the first `encrypt on` reads it). That is told by meta.own_sealed, which the index here keeps: the labels
     in the share are the attacker's to write. An index from before the mark falls back to them."""
-    if not key or gen.cipher or memdb.meta(conn, 'share_plain') == '1':
+    if gen.cipher or memdb.meta(conn, 'share_plain') == '1':
         return False
     mark = memdb.meta(conn, 'own_sealed')
-    if mark is not None:
+    if mark is not None:  # the mark holds with no key too: a lost key must not make a planted open generation ours
         return mark == '1' and bool(gen.n or _batches(gen.path))  # a new, empty folder of ours (a moved share) is no forgery
-    return any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+    return bool(key) and any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
 
 
 def _own_generation(conn, own, machine, cipher, key, pull):
@@ -186,6 +186,8 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
     batch, the time cap); nothing starts. One we cannot read (no key, another key, no package) and have not all read is `own_share_unread`."""
     gen = generation(own)
+    if _forged(conn, own, gen, key):
+        raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key) if key else None):
         row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
         if row and row[0] != gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
@@ -198,8 +200,6 @@ def _own_generation(conn, own, machine, cipher, key, pull):
             return gen
     if not key and gen.cipher and memdb.meta(conn, 'share_plain') != '1':
         raise ValueError(t('share_needs_join', machine=machine))
-    if _forged(conn, own, gen, key):
-        raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     unreadable = _refusal(gen, key, machine, False)
     if not unreadable:  # our own open history is ours to read, key or none
         pull(gen)
