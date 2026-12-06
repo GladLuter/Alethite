@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="580" viewBox="0 0 880 580" font-family="system-ui, -apple-system, Segoe UI, sans-serif" role="img" aria-label="Six weeks with Alethite. One message cost 56% less. The first message after an hour-long pause fell from 32% to 2% of all spend, cache rewrites from 41% to 3%. A lean helper agent starts about 5 times smaller than the general-purpose agent. From Nov 23 to 30, 155 of 181 subagent starts were lean. Subagents took 32% of all spend, 37% with general-purpose starts, so lean starts cut subagent spend by 20%.">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="580" viewBox="0 0 880 580" font-family="system-ui, -apple-system, Segoe UI, sans-serif" role="img" aria-label="Seven weeks with Alethite. One message cost 57% less. The first message after an hour-long pause fell from 32% to 2% of all spend, cache rewrites from 41% to 3%. A lean helper agent starts about 5 times smaller than the general-purpose agent. From Nov 30 to Dec 6, all 151 subagent starts were lean. Subagents took 39% of all spend, 45% with general-purpose starts, so lean starts cut subagent spend by 20%.">
 <rect x="0.5" y="0.5" width="879" height="579" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
-<text x="32" y="48" font-size="22" font-weight="600" fill="#f0efec">Six weeks with Alethite</text>
-<text x="32" y="74" font-size="14" fill="#c3c2b7">My own Claude Code work on one computer, at API prices. Without Alethite: May 25 to Oct 13. With it: Oct 19 to Nov 30.</text>
-<text x="32" y="210" font-size="64" font-weight="600" fill="#f0efec">&#8722;56%</text>
+<text x="32" y="48" font-size="22" font-weight="600" fill="#f0efec">Seven weeks with Alethite</text>
+<text x="32" y="74" font-size="14" fill="#c3c2b7">My own Claude Code work on one computer, at API prices. Without Alethite: May 25 to Oct 13. With it: Oct 19 to Dec 6.</text>
+<text x="32" y="210" font-size="64" font-weight="600" fill="#f0efec">&#8722;57%</text>
 <text x="32" y="240" font-size="14" fill="#c3c2b7">cost of one message I sent</text>
 <text x="32" y="260" font-size="13" fill="#898781">subagents included</text>
 <line x1="300" y1="120" x2="300" y2="330" stroke="#2c2c2a"/>
@@ -21,17 +21,17 @@
 <text x="840.0" y="318" font-size="12" text-anchor="middle" fill="#898781">50%</text>
 <line x1="360" y1="300" x2="840" y2="300" stroke="#383835"/>
 <text x="360" y="180" font-size="14" fill="#f0efec">First message after a pause of an hour or more</text>
-<line x1="381.024" y1="200" x2="663.36" y2="200" stroke="#383835" stroke-width="2"/>
+<line x1="378.432" y1="200" x2="663.36" y2="200" stroke="#383835" stroke-width="2"/>
 <circle cx="663.36" cy="200" r="7" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
-<circle cx="381.024" cy="200" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="378.432" cy="200" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
 <text x="679.36" y="205" font-size="14" font-weight="600" fill="#f0efec">32%</text>
-<text x="367.024" y="205" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">2%</text>
+<text x="364.432" y="205" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">2%</text>
 <text x="360" y="250" font-size="14" fill="#f0efec">All cache rewrites (context written again)</text>
-<line x1="390.816" y1="270" x2="757.44" y2="270" stroke="#383835" stroke-width="2"/>
+<line x1="387.264" y1="270" x2="757.44" y2="270" stroke="#383835" stroke-width="2"/>
 <circle cx="757.44" cy="270" r="7" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
-<circle cx="390.816" cy="270" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="387.264" cy="270" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
 <text x="773.44" y="275" font-size="14" font-weight="600" fill="#f0efec">41%</text>
-<text x="376.816" y="275" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">3%</text>
+<text x="373.264" y="275" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">3%</text>
 <circle cx="366" cy="352" r="6" fill="#4a94ee"/>
 <text x="380" y="357" font-size="13" fill="#c3c2b7">With Alethite</text>
 <circle cx="500" cy="352" r="6" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
@@ -42,16 +42,16 @@
 <text x="32" y="504" font-size="14" fill="#c3c2b7">smaller start of a helper agent</text>
 <text x="32" y="522" font-size="13" fill="#898781">median 12k tokens, general-purpose 64k</text>
 <line x1="300" y1="428" x2="300" y2="530" stroke="#2c2c2a"/>
-<text x="360" y="440" font-size="14" fill="#f0efec">Subagents' share of all spend, Nov 23 to 30</text>
-<line x1="670.0799999999999" y1="468" x2="719.04" y2="468" stroke="#383835" stroke-width="2"/>
-<circle cx="719.04" cy="468" r="7" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
-<circle cx="670.0799999999999" cy="468" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
-<text x="735.04" y="473" font-size="14" font-weight="600" fill="#f0efec">37%</text>
-<text x="656.0799999999999" y="473" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">32%</text>
+<text x="360" y="440" font-size="14" fill="#f0efec">Subagents' share of all spend, Nov 30 to Dec 6</text>
+<line x1="736.3199999999999" y1="468" x2="788.1600000000001" y2="468" stroke="#383835" stroke-width="2"/>
+<circle cx="788.1600000000001" cy="468" r="7" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
+<circle cx="736.3199999999999" cy="468" r="7" fill="#4a94ee" stroke="#1a1a19" stroke-width="2"/>
+<text x="804.1600000000001" y="473" font-size="14" font-weight="600" fill="#f0efec">45%</text>
+<text x="722.3199999999999" y="473" font-size="14" font-weight="600" text-anchor="end" fill="#f0efec">39%</text>
 <circle cx="366" cy="498" r="6" fill="#4a94ee"/>
 <text x="380" y="503" font-size="13" fill="#c3c2b7">as it was, with lean starts</text>
 <circle cx="570" cy="498" r="6" fill="#1a1a19" stroke="#2e5ca3" stroke-width="3"/>
 <text x="584" y="503" font-size="13" fill="#c3c2b7">with general-purpose starts</text>
-<text x="360" y="528" font-size="13" fill="#c3c2b7">155 of 181 subagent starts were lean. That cut subagent spend by 20%.</text>
-<text x="32" y="562" font-size="12" fill="#898781">A before-and-after count on one person's work, not a controlled test.</text>
+<text x="360" y="528" font-size="13" fill="#c3c2b7">All 151 subagent starts were lean. That cut subagent spend by 20%.</text>
+<text x="32" y="562" font-size="12" fill="#898781">A before-and-after count on one person's work. It is not a controlled test.</text>
 </svg>

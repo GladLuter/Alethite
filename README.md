@@ -32,11 +32,11 @@ I audited my own Claude Code transcripts (May to October 2026, at API prices) to
 
 The money goes on coming back to a big idle chat. Alethite shows you the price before you pay it, and keeps a memory of your past chats so a fresh one starts informed.
 
-After six weeks with Alethite (October 19 to November 30, same computer, API prices) each message I sent cost about half as much, subagents included. The first message after a long pause went from 32% of all spend to 2%. This is a before-and-after count on one person's work, not a controlled test.
+After seven weeks with Alethite (October 19 to December 6, same computer, API prices) each message I sent cost about half as much, subagents included. The first message after a long pause went from 32% of all spend to 2%. This is a before-and-after count on one person's work. It is not a controlled test.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/before-after-dark.svg"><img src="assets/before-after-light.svg" alt="Before and after six weeks with Alethite: one message costs 56% less, the first message after a long pause falls from 32% to 2% of all spend, and cache rewrites from 41% to 3%. A lean agent starts about 5 times smaller. From November 23 to 30 subagents took 32% of all spend, 37% with general-purpose starts. Subagent spend was 20% lower." width="880"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/before-after-dark.svg"><img src="assets/before-after-light.svg" alt="Before and after seven weeks with Alethite: one message costs 57% less, the first message after a long pause falls from 32% to 2% of all spend, and cache rewrites from 41% to 3%. A lean agent starts about 5 times smaller. From November 30 to December 6 subagents took 39% of all spend, 45% with general-purpose starts. Subagent spend was 20% lower." width="880"></picture>
 
-The same count showed where the money goes now. From October 19 to November 15 subagents grew to 44% of all spend, and nearly half of their cost is the start every agent pays before it does any work. A general-purpose agent starts with about 64k tokens of tool descriptions, skill lists and instructions. Alethite's lean agent types start with 5-11k. At work, with the task, their median start was 17k until November 24. Since November 25 they start without your CLAUDE.md and MEMORY.md (the rules they need are in the agent types themselves), and the median is 12k. From November 23 to 30 subagents took 32% of spend, 37% with general-purpose starts. 155 of 181 starts were lean, and subagent spend was 20% lower.
+The same count showed where the money goes now. From October 19 to November 15 subagents grew to 44% of all spend, and nearly half of their cost is the start every agent pays before it does any work. A general-purpose agent starts with about 64k tokens of tool descriptions, skill lists and instructions. Alethite's lean agent types start with 5-11k. At work, with the task, their median start was 17k until November 24. Since November 25 they start without your CLAUDE.md and MEMORY.md (the rules they need are in the agent types themselves), and the median is 12k. From November 30 to December 6 subagents took 39% of spend, 45% with general-purpose starts. All 151 starts were lean, and subagent spend was 20% lower. The share is higher than the 32% of the week before because the main chat cost less that week. The mod did not change it.
 
 ---
 
@@ -49,17 +49,17 @@ All the numbers above come from one person's work. If you use Alethite, your num
 
 Only numbers, please. Leave out the title line (it has your computer's name), project names, paths and the text of your chats. The "baseline" column of `/al-stats` shows the author's numbers. The command does not count your own "before" yet. That comes in the next version.
 
-<details><summary>Example report (my six weeks)</summary>
+<details><summary>Example report (my seven weeks)</summary>
 
 | Form field | Value |
 |---|---|
-| How long have you used Alethite? | 6 weeks |
-| Days measured | 42 (`/al-stats 42`) |
-| $ per owner message | $1.50 |
-| Share of cache rewrites in all costs | 3.2% |
-| Of them after a pause of 60 min or more | 2.2% |
-| Median context of a main session | 219 940 |
-| Subagents in the period, lean ones, saved | 873, 345 lean, $23.34 |
+| How long have you used Alethite? | 7 weeks |
+| Days measured | 49 (`/al-stats 49`) |
+| $ per owner message | $1.45 |
+| Share of cache rewrites in all costs | 2.8% |
+| Of them after a pause of 60 min or more | 1.9% |
+| Median context of a main session | 218 878 |
+| Subagents in the period, lean ones, saved | 998, 470 lean, $34.23 |
 | Model you use most | opus, helpers on sonnet |
 
 </details>
