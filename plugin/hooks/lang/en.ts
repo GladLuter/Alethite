@@ -204,14 +204,14 @@ export const en = {
   heldYes: 'Yes, accept all listed',
   heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
     `- ${{ rule: 'rule for all projects', lesson: 'lesson of the project', fact: 'memory fact' }[kind]} from ${from ?? 'the sync folder of this computer'}: ${text}${tokens ? ` (≈ ${tokens} tokens)` : ''}`,
-  heldAsk: (lines: string, total: number | null) => `The sync folder is not encrypted, so anyone who can write to it could have put these here. They are held back: the model does not see them.\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed?`,
+  heldAsk: (lines: string, total: number | null) => `These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
       ? `lesson saved for all projects${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
-  lessonHeld: '[rule from another computer, not accepted here, text hidden: /al-lessons forget <pos> removes it here and on the other computer]',
+  lessonHeld: '[held: came through the sync folder, not accepted here, text hidden: /al-lessons forget <pos> removes it]',
   rulesIntro: "Alethite: rules saved for all projects (/al-lessons lists them). Follow them unless the owner's messages or permissions say otherwise.",
   rulesListHead: 'Rules for all projects, in the order of the system prompt (change: /al-lessons order <numbers>):',
   rulesListTotal: (n: number) => `Total ≈ ${n} tokens in every request.`,

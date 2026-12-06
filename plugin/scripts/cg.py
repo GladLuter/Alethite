@@ -75,6 +75,10 @@ def _recall(a):
     except Exception as e:  # e.g. the index stays locked by another run: what it already holds is still searched
         upd = {'errors': [memdb._error(a.projects, e)]}
     hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also)
+    for h in hits:  # a lesson read from an open share is held until the owner's yes: the mod hides it by this
+        if h['kind'] == 'lesson':
+            o, h['hash'] = conn.execute('SELECT open, hash FROM keys WHERE id = ?', (h['id'],)).fetchone()
+            h['open'] = bool(o)
     return {'hits': _squeeze(hits, 'snippet', a.compress), 'errors': upd['errors'], 'vector': vector}
 
 
@@ -447,7 +451,7 @@ def _lessons(a):
 def _facts_decide(a):
     import sync
     sync.decide_facts(memdb.connect(a.db), a.ids, a.answer == 'yes')
-    return {'decided': len(a.ids)}
+    return {}
 
 
 def _lessons_match(a):

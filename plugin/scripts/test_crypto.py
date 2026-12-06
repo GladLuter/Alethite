@@ -677,6 +677,23 @@ class AtomicWriteTest(unittest.TestCase):
             with open(path, 'rb') as f:
                 self.assertEqual(f.read(), b'new')
 
+    def test_a_file_a_scanner_holds_is_replaced_on_a_later_try(self):
+        real, calls = os.replace, []
+
+        def flaky(a, b):
+            calls.append(a)
+            if len(calls) < 3:
+                raise PermissionError('held')
+            real(a, b)
+        with tempfile.TemporaryDirectory() as d, mock.patch('os.replace', flaky), mock.patch('time.sleep'):
+            path = os.path.join(d, 'f')
+            crypto.atomic_write(path, b'x')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'x')
+        with tempfile.TemporaryDirectory() as d, mock.patch('os.replace', side_effect=PermissionError('held')), mock.patch('time.sleep'):
+            with self.assertRaises(PermissionError):
+                crypto.atomic_write(os.path.join(d, 'f'), b'x')
+
 
 if __name__ == '__main__':
     unittest.main()

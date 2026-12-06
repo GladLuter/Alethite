@@ -1907,6 +1907,62 @@ class HeldTest(OwnFolderForgeTest):
         got = lessons.listing(self.b.conn, ['p1'])
         self.assertEqual([(l['from'], l['open']) for l in got], [('HOMEPC', False)])
 
+    def test_republished_held_lesson_keeps_the_mark(self):
+        self.plant(1, 1)
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])  # the first `encrypt on` publishes the history again
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['*']) if l['fix'] == 'FORGED'], [True])
+
+    def test_lessons_imported_before_the_hold_are_held_on_an_open_share_once(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync()
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [True])
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.sync()
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])  # once per index
+
+    def test_lessons_imported_before_the_hold_stay_with_a_key(self):
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute("UPDATE keys SET open = 0")
+        self.b.conn.execute("DELETE FROM meta WHERE key = 'open_backfill'")
+        self.b.sync(key=self.key, cipher='cryptography')
+        self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
+
+    def test_a_second_answer_does_not_overwrite_the_first(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.sync()
+        ids = [f['id'] for f in cgsync.held_facts(self.b.conn)]
+        cgsync.decide_facts(self.b.conn, ids, True)
+        cgsync.decide_facts(self.b.conn, ids, False)
+        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+
+    def test_a_fact_the_owner_deleted_is_not_asked_about_again_when_it_changes(self):
+        self.a.fact('f.md', 'body')
+        self.a.sync()
+        self.b.trust = True
+        self.b.sync()
+        os.remove(os.path.join(self.b.memory, 'f.md'))
+        self.b.trust = False
+        self.a.fact('f.md', 'body 2')
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+
+    def test_lessons_carry_their_hash(self):
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual([l['hash'] for l in lessons.listing(self.b.conn, ['p1'])],
+                         [self.b.q("SELECT hash FROM keys WHERE cls = 'lesson' AND origin IS NOT NULL")])
+
 
 class ShareSizeTest(unittest.TestCase):
     """Nothing read from the share is read whole whatever its size."""

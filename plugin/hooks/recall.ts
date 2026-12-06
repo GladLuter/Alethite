@@ -2,8 +2,8 @@
 // Everything that touches `$` (tool registration, runCg, the index timer) lives in register.tsx: the loader follows `$` only inside its own file.
 import { T } from './text'
 
-export type Hit = { conv: string; parent: string; ts: string; kind: string; pos: number; snippet: string }
-export type Row = { ts: string; kind: string; pos: number; text: string }
+export type Hit = { conv: string; parent: string; ts: string; kind: string; pos: number; snippet: string; open?: boolean; hash?: string } // open, hash: of a lesson, from cg.py
+export type Row = { ts: string; kind: string; pos: number; text: string; open?: boolean; hash?: string }
 export type IndexError = { path: string; error: string }
 
 // Other wordings of one search (stage 4): strings only, blank ones and repeats left out, three at most, as cg.py takes them.

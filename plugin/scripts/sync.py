@@ -245,14 +245,15 @@ def _collect(conn):
         seqs.append(seq)
         size += len(line)
     chunks, convs = [], {}
-    cur = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.pos, c.ts, c.kind, c.text FROM keys k CROSS JOIN chunks c ON c.rowid = k.id '
+    cur = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.pos, c.ts, c.kind, c.text, k.open FROM keys k CROSS JOIN chunks c ON c.rowid = k.id '
                        'WHERE k.origin IS NULL AND k.pushed = 0 ORDER BY k.id')
     while size <= BATCH_BYTES:
         rows = cur.fetchmany(500)
         if not rows:
             break
-        for rid, conv, cls, h, n, pos, ts, kind, text in rows:
-            line = _dumps({'type': 'chunk', 'key': [conv, cls, h, n], 'pos': pos, 'ts': ts, 'kind': kind, 'text': text})
+        for rid, conv, cls, h, n, pos, ts, kind, text, opened in rows:
+            # `open`: read from an open generation, not accepted yet; inside a sealed generation only key holders write, so the mark is trusted there
+            line = _dumps({'type': 'chunk', 'key': [conv, cls, h, n], 'pos': pos, 'ts': ts, 'kind': kind, 'text': text, **({'open': 1} if opened else {})})
             chunks.append(line)
             ids.append((rid, h))
             convs[conv] = None
@@ -388,7 +389,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)',
                                        (o['text'] if own else memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
                     conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, ?, ?, ?, ?, ?, 1, 1, ?)',
-                                 (rid, conv, cls, h, k, peer, int(not gen.cipher)))
+                                 (rid, conv, cls, h, k, peer, int(not gen.cipher or bool(o.get('open')))))
                     if o['kind'] == 'report':
                         memdb.set_report(conn, conv, rid)
                     counts['chunks'] += 1
@@ -654,23 +655,16 @@ def _accepted(conn, project, peer, name, h, data):
 
 def held_facts(conn):
     """The facts from open generations that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line'}]."""
-    out = []
-    for k, v in conn.execute("SELECT key, value FROM meta WHERE key LIKE 'fact:%'"):
-        o = json.loads(v)
-        if o['state'] == 'held':
-            out.append({'id': k[5:], **{f: o[f] for f in ('project', 'peer', 'name', 'line')}})
-    return out
+    return [{'id': k, **{f: o[f] for f in ('project', 'peer', 'name', 'line')}} for k, v in conn.execute(
+        "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'") for o in (json.loads(v),)]
 
 
 def decide_facts(conn, ids, yes):
     """The owner's answer for the held facts `ids`: yes lets the next sync place them, no leaves them in the share and is not asked again."""
     conn.execute('BEGIN IMMEDIATE')
-    with conn:
-        for i in ids:
-            row = conn.execute('SELECT value FROM meta WHERE key = ?', ('fact:' + i,)).fetchone()
-            if row:
-                o = {**json.loads(row[0]), 'state': 'yes' if yes else 'no'}
-                conn.execute('UPDATE meta SET value = ? WHERE key = ?', (json.dumps(o, ensure_ascii=False), 'fact:' + i))
+    with conn:  # only a fact still held: an answer from another window is not overwritten
+        conn.executemany("UPDATE meta SET value = json_set(value, '$.state', ?) WHERE key = ? AND json_extract(value, '$.state') = 'held'",
+                         [('yes' if yes else 'no', 'fact:' + i) for i in ids])
 
 
 def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None):
@@ -727,14 +721,17 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 h = _hash(data)
                 if any(r[0] == peer and r[1] == name and r[2] == h for r in taken.values()):
                     continue  # this version came in already, wherever it went since
-                if not gens[peer].cipher and not _accepted(conn, key, peer, name, h, data):
-                    continue  # from an open generation: waits in the share for the owner's yes
+
+                def held():  # from an open generation: waits in the share for the owner's yes; asked only for what would be written
+                    return not gens[peer].cipher and not _accepted(conn, key, peer, name, h, data)
 
                 def place(local):
                     path, rec = os.path.join(memory_dir, local), taken.get(local)
                     if not os.path.exists(path):
                         if rec:
                             return 'deleted'  # the owner deleted it after it came: it stays deleted
+                        if held():
+                            return 'held'
                         crypto.atomic_write(path, data)
                         added.append((local, data))
                         got = 'written'
@@ -744,6 +741,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                             return 'same'
                         got = 'same'
                     elif rec and rec[:2] == (peer, name) and same(path, rec[2]):
+                        if held():
+                            return 'held'
                         crypto.atomic_write(path, data)  # our copy is as it came, and its source has a newer version
                         got = 'written'
                     else:
@@ -796,6 +795,12 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         if memdb.meta(conn, 'machine') != machine:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', ?)", (machine,))
         memdb.sweep_imports(conn, machine)  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
+        if not key and memdb.meta(conn, 'open_backfill') != '1':
+            # once: lessons and rules imported before they were held came from an open share (the key, not own_sealed, tells: that mark may be unset on an index from before it)
+            conn.execute('BEGIN IMMEDIATE')
+            with conn:
+                conn.execute("UPDATE keys SET open = 1 WHERE cls = 'lesson' AND origin IS NOT NULL")
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('open_backfill', '1')")
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and _real(os.path.join(sync_dir, d), True))
         except OSError as e:

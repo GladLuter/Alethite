@@ -765,7 +765,7 @@ class MemdbTest(unittest.TestCase):
         old = self.conn.execute('SELECT pos, ts, kind, substr(text, 1, 1500) FROM chunks WHERE conv = ? ORDER BY pos, rowid', ('S',)).fetchall()
         pos = old[len(old) // 2][0]
         want = [dict(zip(('pos', 'ts', 'kind', 'text'), r)) for r in old]
-        self.assertEqual(expand(self.conn, 'S', pos, radius=50), want)
+        self.assertEqual([{k: r[k] for k in ('pos', 'ts', 'kind', 'text')} for r in expand(self.conn, 'S', pos, radius=50)], want)
 
     def test_owner_count_skips_other_computers(self):
         self.write('P/S.jsonl', [owner_line('раз'), owner_line('два'), owner_line('три')])
