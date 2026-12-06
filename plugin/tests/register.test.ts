@@ -416,6 +416,7 @@ test('memory tools: all in the prompt, not behind ToolSearch', async ($, on) => 
     ['background_run', false, T.bgDescription],
     ['background_queue', false, T.bgQueueDescription],
   ])
+  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['background_queue', undefined, undefined, undefined]])
   // stage 4: how to search for an error is told by the parameters, the description stays short
   expect(m.specs[0].inputSchema.properties.query.description).toBe(T.recallQuery)
   expect(m.specs[0].inputSchema.properties.also).toEqual({ type: 'array', items: { type: 'string' }, maxItems: 3, description: T.recallAlso })

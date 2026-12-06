@@ -10,6 +10,7 @@ A free, MIT-licensed plugin for the Claude Code desktop app on Windows.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-4ea1ff?style=flat-square)](LICENSE)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-d97757?style=flat-square)
+[![M8ven Score](https://m8ven.ai/badge/mcp/gladluter-alethite-38tvmt?v=d663767207d139b069596e903cc0be29)](https://m8ven.ai/mcp/gladluter-alethite-38tvmt?s=readme)
 ![Windows](https://img.shields.io/badge/Windows-0078d4?style=flat-square)
 ![Languages](https://img.shields.io/badge/EN%20%C2%B7%20RU%20%C2%B7%20UK-3fb68b?style=flat-square)
 [![XERJ Corpus Hub](https://hub.xerj.org/contributors/GladLuter/badge.svg)](https://hub.xerj.org/contributors/GladLuter)

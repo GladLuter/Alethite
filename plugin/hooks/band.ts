@@ -107,7 +107,7 @@ const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: us
 const lines = (parts: string[], tone?: Hue): Line[] => parts.filter(Boolean).map(text => ({ text, tone }))
 
 // The Details columns, one source for the terminal's columns and the desktop's card (isTerm: the terminal's labels and the last handoff's sizes); a value that is not known leaves its line out. Every line is short, none joined, so no number is cut for width.
-export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: { q: BgQueue; last: string; isAlive: boolean } | null): Col[] => {
+export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: { q: BgQueue; last: string; isAlive: boolean; delivered?: number[] } | null): Col[] => {
   const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
@@ -151,11 +151,11 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
   const mark = ended && (ended.state === 'lost' || ended.code === null ? '?' : ended.code === 0 ? '✓' : '✗')
   const p = run && bg ? progressOf(run, bg.last, s.now) : null
   const started = run?.started ? Date.parse(run.started) : s.now
-  const bgTile: Col[] = bg && jobs.length
+  const bgTile: Col[] = bg && (run || waiting.length || jobs.some(j => j.ended && !bg.delivered?.includes(j.id))) // else nothing is left to tell
     ? [{
         key: 'bg', label: label.bg, value: run || waiting.length ? `${run ? 1 : 0} + ${waiting.length}` : '—',
         lines: [
-          ...(run ? [{ text: clip(run.name, 14) }, { text: T.bgTime(Math.max(0, Math.floor((s.now - started) / 60_000)) || 0, run.expected_minutes), ...(p ? { meter: p.share, meterTone: 'suggestion' as const } : {}) }] : []),
+          ...(run ? [{ text: clip(run.name, 14) }, { text: T.bgTime(Math.max(0, Math.floor((s.now - started) / 60_000)), run.expected_minutes), ...(p ? { meter: p.share, meterTone: 'suggestion' as const } : {}) }] : []),
           ...(waiting.length ? [{ text: T.bgNext }, ...waiting.slice(0, 3).map(j => ({ text: clip(j.name, 14) })), ...(waiting.length > 3 ? [{ text: `+${waiting.length - 3}` }] : [])] : []),
           ...(ended ? [{ text: `${mark} ${clip(ended.name, 12)}`, tone: mark === '✗' ? ('error' as const) : mark === '?' ? ('warning' as const) : undefined }, { text: T.bgAt(when(ended.ended!, s.now)) }] : []),
         ],

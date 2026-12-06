@@ -168,6 +168,9 @@ test('Background tile: only with a run or a queue; 1 + K, the blue bar of the ru
   const end = bg([job(1, { name: 'done', state: 'done', code: 0, ended: new Date(now - 60_000).toISOString() }), job(2, { name: 'bad', state: 'done', code: 3, ended: new Date(now - 30_000).toISOString() })])
   expect([end.value, end.lines.map(l => l.text), end.lines[0]!.tone]).toEqual(['—', ['✗ bad', expect.stringMatching(/^в \d\d:\d\d$/)], 'error'])
   expect(bg([job(1, { name: 'x', state: 'lost', ended: new Date(now - 60_000).toISOString() })]).lines[0]).toEqual({ text: '? x', tone: 'warning' })
+  const sent = [job(1, { state: 'done', code: 0, ended: new Date(now - 60_000).toISOString() })]
+  expect(columns(snap(), info(), false, false, LV, bgOf(sent, { delivered: [1] })).some(c => c.key === 'bg')).toBe(false) // all told: no tile
+  expect(columns(snap(), info(), false, false, LV, bgOf(sent, { delivered: [] })).some(c => c.key === 'bg')).toBe(true)
   expect(bg([job(1), job(2)]).value).toBe('0 + 2')
   expect(bg([running({ name: 'x'.repeat(20) })]).lines[0]!.text).toBe(`${'x'.repeat(13)}…`) // a name is cut to a terminal column
 })

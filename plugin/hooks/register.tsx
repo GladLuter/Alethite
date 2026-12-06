@@ -247,14 +247,14 @@ const watchBg = async ($: EngineInterface) => {
 
 const watchBgOnce = async ($: EngineInterface) => {
   const [id, now] = [await $.session.id(), await $.clock.now()]
-  let view: { q: BgQueue; last: string; isAlive: boolean; v1?: BgRunV1 } | null = null
+  let view: { q: BgQueue; last: string; isAlive: boolean; delivered?: number[]; v1?: BgRunV1 } | null = null
   for (const key of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
     const rec = (await $.store.get(key)) as ((BgRunV1 & { toasted?: true }) | BgChain) | undefined
     if (!rec) continue
     if (isChain(rec)) {
       try {
         const q = await readQueue($, rec.chain)
-        if (key === `bg:${id}`) view = { q, last: await bgLast($, queueFile(q), rec.chain), isAlive: isAliveOf(rec.chain) }
+        if (key === `bg:${id}`) view = { q, last: await bgLast($, queueFile(q), rec.chain), isAlive: isAliveOf(rec.chain), delivered: rec.delivered }
         else {
           // another chat's chain: each ended job told once, nothing else is done; the mark has its own key, the owner's record is not written here
           const seen = ((await $.store.get(`bgToasted:${rec.chain}`)) as number[] | undefined) ?? []
@@ -348,6 +348,7 @@ const bgDone = async ($: EngineInterface, key: string, run: BgRunV1) => {
   await dropWait($, key)
 }
 
+// The lines of a status file (batchText and finishText keep the last 5); a file that cannot be read gives none, the text goes without the tail.
 const tailOf = async ($: EngineInterface, file?: string | null) => {
   try {
     return file ? (await $.fs.read(file)).split('\n').map(l => l.trim()).filter(Boolean) : []
@@ -1105,6 +1106,7 @@ export const register: Register = (on, options) => {
             required: ['query'],
           },
           isDeferred: false,
+          isReadOnly: true,
         }),
       () =>
         $.tool.register({
@@ -1112,6 +1114,7 @@ export const register: Register = (on, options) => {
           description: T.recallMoreDescription,
           inputSchema: { type: 'object', properties: { conv: { type: 'string' }, pos: { type: 'integer' }, scope: { type: 'string', enum: ['project', 'all'] } }, required: ['conv', 'pos'] },
           isDeferred: false,
+          isReadOnly: true,
         }),
       () =>
         $.tool.register({
@@ -1149,6 +1152,7 @@ export const register: Register = (on, options) => {
             required: ['name', 'command', 'if_cold'],
           },
           isDeferred: false,
+          runsCode: true,
         }),
       () =>
         $.tool.register({
