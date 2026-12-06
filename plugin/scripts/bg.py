@@ -55,9 +55,12 @@ def _qlock(chain):
             except OSError:
                 if i == 5:
                     raise
-        yield
+        try:
+            yield
+        finally:
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # unlock before closing: a waiter need not wait for the OS to free it
     finally:
-        os.close(fd)  # closing releases the lock
+        os.close(fd)
 
 
 def _read(chain):
@@ -172,14 +175,13 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
                 j = add(q, chain)
                 _write(chain, q)
                 try:
-                    pid = _resume(chain, _read(chain), False)[1]  # a dead wrapper: this is the owner continuing by hand
+                    pid = _resume(chain, q, False)[1]  # a dead wrapper: this is the owner continuing by hand
                 except RuntimeError:  # the launch failed: take the job back, or a retry would run it twice
-                    q = _read(chain)
                     q['jobs'] = [x for x in q['jobs'] if x['id'] != j['id']]
                     _write(chain, q)
                     shutil.rmtree(j['dir'], ignore_errors=True)
                     raise
-                return {'queued': True, 'position': len(_waiting(_read(chain))), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
+                return {'queued': True, 'position': len(_waiting(q)), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
     _prune(base)
     now = datetime.datetime.now(datetime.timezone.utc)
     os.makedirs(os.path.join(base, 'bg'), exist_ok=True)

@@ -35,6 +35,13 @@ class BgTest(unittest.TestCase):
             time.sleep(0.05)
         return self.q(chain)
 
+    def hold(self):
+        """A command that runs until the test lets it go: no ping time to race under load."""
+        gate = os.path.join(self.tmp, 'gate')
+        go = lambda: open(gate, 'w').close()
+        self.addCleanup(go)  # a failed test must not leave the wrapper waiting
+        return "\"%s\" -c \"import os,time; [time.sleep(0.05) for _ in iter(lambda: os.path.exists(r'%s'), True)]\"" % (sys.executable, gate), go
+
     def idle(self, *cmds):
         """A chain whose wrapper never ran: every job waits."""
         with mock.patch('bg._launch', return_value=1):
@@ -50,10 +57,11 @@ class BgTest(unittest.TestCase):
         kill.assert_called_once_with(1, signal.SIGTERM)  # a wrapper that never held the lock ran nothing
 
     def test_start_returns_at_once(self):
-        t0 = time.monotonic()
-        r = self.start('ping -n 6 127.0.0.1 >nul')
-        self.assertLess(time.monotonic() - t0, 2)
+        cmd, go = self.hold()
+        r = self.start(cmd)  # returns while the job still holds: it did not wait for it
         self.assertTrue(bg.alive(r['chain']))
+        self.assertFalse(self.q(r['chain'])['closed'])
+        go()
         self.finished(r['chain'])
 
     def test_exit_code_and_log(self):
@@ -93,11 +101,13 @@ class BgTest(unittest.TestCase):
         self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
 
     def test_second_start_queues_while_running(self):
-        r1 = self.start('ping -n 4 127.0.0.1 >nul')
+        cmd, go = self.hold()
+        r1 = self.start(cmd)
         self.assertEqual((r1['queued'], r1['position'], r1['job']), (False, 0, 1))
         r2 = self.start('echo two', chain=r1['chain'])
         self.assertEqual((r2['queued'], r2['position'], r2['chain'], r2['job'], r2['pid']), (True, 1, r1['chain'], 2, None))
         self.assertEqual(self.q(r1['chain'])['jobs'][1]['state'], 'waiting')
+        go()
         self.finished(r1['chain'])
 
     def test_chain_runs_jobs_in_order_and_closes(self):
@@ -219,8 +229,10 @@ class BgTest(unittest.TestCase):
         self.assertEqual(bg.resume(d, False), {'resumed': False, 'alive': False, 'stopped': False})  # nothing waits: stays closed
 
     def test_resume_of_a_live_chain_does_nothing(self):
-        r = self.start('ping -n 3 127.0.0.1 >nul')
+        cmd, go = self.hold()
+        r = self.start(cmd)
         self.assertEqual(bg.resume(r['chain'], False), {'resumed': False, 'alive': True, 'stopped': False})
+        go()
         self.finished(r['chain'])
 
     def test_start_into_a_dead_chain_resumes_it(self):
@@ -244,7 +256,8 @@ class BgTest(unittest.TestCase):
         self.assertFalse(self.finished(d)['auto_restarted'])
 
     def test_only_one_of_two_resumes_starts(self):
-        d = self.idle('ping -n 3 127.0.0.1 >nul')
+        cmd, go = self.hold()
+        d = self.idle(cmd)
         res = []
         ts = [threading.Thread(target=lambda: res.append(bg.resume(d, False))) for _ in range(2)]
         for t in ts:
@@ -252,6 +265,7 @@ class BgTest(unittest.TestCase):
         for t in ts:
             t.join()
         self.assertEqual(sorted(r['resumed'] for r in res), [False, True])
+        go()
         self.finished(d)
 
     def test_prune_keeps_chain_with_waiting(self):
