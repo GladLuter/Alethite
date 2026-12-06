@@ -654,5 +654,19 @@ class EfsTest(unittest.TestCase):
         self.assertIsNotNone(cm.exception.winerror)  # which one differs: EncryptFileW says "access denied" here
 
 
+class AtomicWriteTest(unittest.TestCase):
+    def test_planted_tmp_is_not_written_through(self):
+        with tempfile.TemporaryDirectory() as d:
+            victim, path = os.path.join(d, 'victim'), os.path.join(d, 'f.md')
+            with open(victim, 'w') as f:
+                f.write('KEEP')
+            os.link(victim, path + '.cg-tmp')  # a hard link shares what a symlink points to, and needs no privilege
+            crypto.atomic_write(path, b'new')
+            with open(victim) as f:
+                self.assertEqual(f.read(), 'KEEP')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'new')
+
+
 if __name__ == '__main__':
     unittest.main()

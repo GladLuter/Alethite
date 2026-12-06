@@ -178,7 +178,9 @@ def atomic_write(path, data):
     """`data` (bytes) replaces the file at `path` in one step, and is on the disk before it does: after a power cut the file is the old one or
     the new one, never a new one made of zeros."""
     tmp = path + '.cg-tmp'
-    with open(tmp, 'wb') as f:
+    with contextlib.suppress(FileNotFoundError):  # a planted name must not be written through: 'xb' below refuses whatever is left
+        os.remove(tmp)
+    with open(tmp, 'xb') as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())

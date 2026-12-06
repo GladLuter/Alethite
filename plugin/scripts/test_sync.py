@@ -1663,5 +1663,78 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos)), {'forgotten': 1})
 
 
+class ShareLinksTest(unittest.TestCase):
+    """Whoever can write the share can plant a link in it: none is followed, none written through."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = d.name
+        self.share = os.path.join(d.name, 'share')
+        self.mdir = os.path.join(self.share, 'HOMEPC')
+        os.makedirs(self.mdir)
+        self.out = os.path.join(d.name, 'outside')
+        os.makedirs(self.out)
+
+    def junction(self, link, target):
+        try:
+            r = subprocess.run(['cmd', '/c', 'mklink', '/J', link, target], capture_output=True)
+        except OSError:
+            r = None
+        if not r or r.returncode:
+            self.skipTest('no junction here')
+        self.addCleanup(os.rmdir, link)  # before the temp folder goes: nothing of the target is touched
+
+    def test_generation_junction(self):
+        with open(os.path.join(self.out, 'generation.json'), 'w') as f:
+            json.dump({'format': 1, 'gen': 1, 'cipher': None, 'fingerprint': None}, f)
+        self.junction(os.path.join(self.mdir, 'gen-0001'), self.out)
+        self.assertEqual(cgsync.generation(self.mdir).n, 0)
+        a = Computer(self.root, self.share, 'HOMEPC')
+        self.addCleanup(a.close)
+        a.say('SA', 'ёжик в тумане на i3', 'ответ про ёжика')
+        a.index()
+        a.sync()
+        self.assertEqual([n for n in os.listdir(self.out) if n.startswith('batch-')], [])
+
+    def test_memory_junction_is_not_written(self):
+        self.junction(os.path.join(self.mdir, 'memory'), self.out)
+        with self.assertRaises(ValueError):
+            cgsync._write_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None, {'a.md': b'x'})
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_project_folder_junction_is_not_read(self):
+        with open(os.path.join(self.out, 'private.md'), 'w') as f:
+            f.write('PRIVATE')
+        os.makedirs(os.path.join(self.mdir, 'memory'))
+        self.junction(os.path.join(self.mdir, 'memory', cgsync.project_folder('proj')), self.out)
+        self.assertEqual(cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None), {})
+
+    def test_file_symlink_is_no_fact(self):
+        secret = os.path.join(self.out, 'secret.txt')
+        with open(secret, 'w') as f:
+            f.write('SECRET')
+        with open(os.path.join(self.mdir, 'real.md'), 'w') as f:
+            f.write('r')
+        try:
+            os.symlink(secret, os.path.join(self.mdir, 'leak.md'))
+        except OSError:
+            self.skipTest('no symlink here')
+        self.assertEqual(cgsync._facts(self.mdir), ['real.md'])
+        with self.assertRaises(ValueError):
+            cgsync._read(os.path.join(self.mdir, 'leak.md'))
+
+    def test_planted_tmp_is_not_written_through(self):
+        victim = os.path.join(self.out, 'victim')
+        with open(victim, 'w') as f:
+            f.write('KEEP')
+        tmp = os.path.join(self.mdir, 'batch-00000001.jsonl.gz.tmp')
+        os.link(victim, tmp)  # a hard link shares what a symlink points to, and needs no privilege
+        cgsync._write(cgsync.Gen(0, self.mdir, None, None), 1, ['{}'], 'HOMEPC', None)
+        with open(victim) as f:
+            self.assertEqual(f.read(), 'KEEP')
+        self.assertEqual(cgsync._batches(self.mdir), {1: 'batch-00000001.jsonl.gz'})
+
+
 if __name__ == '__main__':
     unittest.main()

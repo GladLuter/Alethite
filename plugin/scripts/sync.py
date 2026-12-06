@@ -45,6 +45,15 @@ def _dumps(o):
     return json.dumps(o, ensure_ascii=False, separators=(',', ':'))
 
 
+def _real(path, want_dir):
+    """Whether `path` is a plain folder (`want_dir`) or file and no link: the share is untrusted, and a symlink or a junction (reparse point,
+    Windows only) would lead our reads and writes out of it. A path that is not there raises FileNotFoundError."""
+    st = os.lstat(path)
+    if getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or stat.S_ISLNK(st.st_mode):
+        return False
+    return stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISREG(st.st_mode)
+
+
 def _batches(folder, ext=crypto.EXT[None]):
     """{number: file name} of the finished batches in `folder` (`ext` is that of the cipher); a .tmp is a batch cut short and is no batch."""
     try:
@@ -63,7 +72,7 @@ def _gens(machine_dir):
         names = os.listdir(machine_dir)
     except FileNotFoundError:
         return {}
-    return {int(m.group(1)): os.path.join(machine_dir, n) for n in names for m in [_GEN.fullmatch(n)] if m}
+    return {int(m.group(1)): os.path.join(machine_dir, n) for n in names for m in [_GEN.fullmatch(n)] if m and _real(os.path.join(machine_dir, n), True)}
 
 
 def _label(path, n):
@@ -71,6 +80,8 @@ def _label(path, n):
     anything off in it the folder is ignored whole, and an older generation is the current one. Any other OSError is a share that hiccups,
     not a missing label, and is raised: taking it for one would send our new records into a superseded generation."""
     try:
+        if not _real(path, True) or not _real(os.path.join(path, 'generation.json'), False):
+            return None
         with open(os.path.join(path, 'generation.json'), encoding='utf-8') as f:
             o = json.loads(f.read(4096))
         cipher, fp = o['cipher'], o['fingerprint']
@@ -262,8 +273,10 @@ def _write(gen, n, lines, machine, key):
     it anew), then renamed. A finished batch is never overwritten."""
     final = os.path.join(gen.path, 'batch-%08d%s' % (n, crypto.EXT[gen.cipher]))
     tmp = final + '.tmp'
+    with contextlib.suppress(FileNotFoundError):  # a planted name must not be written through: 'xb' below refuses whatever is left
+        os.remove(tmp)
     sealed = crypto.seal(lines, gen.cipher, key, _aad(machine, gen, n)) if gen.cipher else None
-    with open(tmp, 'wb') as raw:
+    with open(tmp, 'xb') as raw:
         if gen.cipher:  # by the generation, never by what came back: no gzip of plain lines under a sealed name
             raw.write(sealed)
         else:
@@ -313,6 +326,8 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
 def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
     on anything broken, and then nothing of the batch is kept."""
+    if not _real(path, False):
+        raise ValueError(t('share_link', path=path))
     with open(path, 'rb') as f:  # read whole before the write lock: a slow share must not hold the index
         data = f.read()
     lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else gzip.decompress(data).decode('utf-8').split('\n')
@@ -507,7 +522,11 @@ def _hash(data):
 
 
 def _read(path):
+    if not _real(path, False):
+        raise ValueError(t('share_link', path=path))
     with open(path, 'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):  # swapped for a device or a pipe since the lstat
+            raise ValueError(t('share_link', path=path))
         return f.read()
 
 
@@ -518,7 +537,7 @@ def project_folder(key):
 
 def _facts(folder):
     try:
-        return sorted(n for n in os.listdir(folder) if n.endswith('.md') and n.lower() != 'memory.md' and os.path.isfile(os.path.join(folder, n)))
+        return sorted(n for n in os.listdir(folder) if n.endswith('.md') and n.lower() != 'memory.md' and _real(os.path.join(folder, n), False))
     except FileNotFoundError:
         return []
 
@@ -536,7 +555,7 @@ def _read_facts(gen, machine, project, secret):
     out of the memory folder, MEMORY.md), is a ValueError and none of it is used."""
     if not gen.cipher:
         folder = os.path.join(gen.path, 'memory', project_folder(project))
-        return {n: _read(os.path.join(folder, n)) for n in _facts(folder)}
+        return {} if _linked(folder) else {n: _read(os.path.join(folder, n)) for n in _facts(folder)}
     path, aad = _memory_file(gen, machine, project, secret)
     try:
         data = _read(path)
@@ -556,11 +575,18 @@ def _read_facts(gen, machine, project, secret):
     return facts
 
 
+def _linked(folder):
+    """Whether the project `folder` of a computer's open memory, or its `memory` folder, is a link: it is not read, and `_write_facts` refuses it."""
+    return any(os.path.lexists(p) and not _real(p, True) for p in (os.path.dirname(folder), folder))
+
+
 def _write_facts(gen, machine, project, secret, facts):
     """Add `facts` ({name: bytes}) to those of `machine` for `project` in `gen`; the others stay. An encrypted generation has one file: it is
     read, extended and put back whole (tmp + replace), and only when that changes it."""
     if not gen.cipher:
         folder = os.path.join(gen.path, 'memory', project_folder(project))
+        if _linked(folder):
+            raise ValueError(t('share_link', path=folder))
         os.makedirs(folder, exist_ok=True)
         for name, data in facts.items():
             crypto.atomic_write(os.path.join(folder, name), data)
@@ -570,6 +596,8 @@ def _write_facts(gen, machine, project, secret, facts):
     if merged == have:
         return
     path, aad = _memory_file(gen, machine, project, secret)
+    if os.path.lexists(os.path.dirname(path)) and not _real(os.path.dirname(path), True):
+        raise ValueError(t('share_link', path=os.path.dirname(path)))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     head = _dumps({'type': 'memory', 'machine': machine, 'gen': gen.n})
     crypto.atomic_write(path, crypto.seal([head] + [_dumps({'name': n, 'data': base64.b64encode(d).decode('ascii')}) for n, d in sorted(merged.items())],
@@ -692,7 +720,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
             conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', ?)", (machine,))
         memdb.sweep_imports(conn, machine)  # only a syncing computer has imported rows; here, not in connect(): a short caller could be killed mid-scan
         try:
-            peers = sorted(d for d in os.listdir(sync_dir) if d != machine and os.path.isdir(os.path.join(sync_dir, d)))
+            peers = sorted(d for d in os.listdir(sync_dir) if d != machine and _real(os.path.join(sync_dir, d), True))
         except OSError as e:
             raise OSError(t('sync_dir_missing', dir=sync_dir, e='%s: %s' % (type(e).__name__, e))) from None
         own = os.path.join(sync_dir, machine)
