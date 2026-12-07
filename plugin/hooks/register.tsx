@@ -990,8 +990,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
   }
   if (a.action === 'list') return queueText((await ask('list')).waiting)
   const last = bgLists.get(rec.chain)
-  if (!last) return `${T.bgQueueNoList}\n${queueText((await ask('list')).waiting)}` // no list was shown: the numbers mean nothing yet
-  if (!last.waiting.length) return T.bgQueueEmpty
+  if (!last?.waiting.length) return `${T.bgQueueNoList}\n${queueText((await ask('list')).waiting)}` // no list (or an empty one) was shown: the numbers mean nothing yet
   const stale = (r: { waiting: typeof last.waiting; stale: boolean }, head: string) => `${r.stale ? T.bgQueueStale : head}\n${queueText(r.waiting)}`
   if (a.action === 'order') {
     const next = reorder(last.waiting, a.nums)

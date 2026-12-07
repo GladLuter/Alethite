@@ -185,11 +185,11 @@ def atomic_write(path, data):
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    for i in range(5):  # a scanner may hold the file it just saw written: Windows refuses the replace for a moment
+    for i in range(25):  # a scanner may hold the file it just saw written: Windows refuses the replace for up to 2.5 s
         try:
             return os.replace(tmp, path)
         except PermissionError:
-            if i == 4:
+            if i == 24:
                 raise
             time.sleep(0.1)
 

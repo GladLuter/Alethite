@@ -4432,6 +4432,16 @@ test('/al-bg order with a good rev says the new order; wrong numbers touch nothi
   expect(ok.text).toBe(`${T.bgOrdered}\n${queueText(wl(3, 2))}`)
 })
 
+test('/al-bg remove after an empty list: the fresh list, not "nothing waits", when runs were queued since', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING)])
+  fs.queue = () => ({ rev: 4, waiting: [], stale: false })
+  await ($ as any).command.run(typedCmd('al-bg'))
+  fs.queue = () => ({ rev: 5, waiting: wl(2), stale: false }) // a run was queued after the empty list
+  const r = await ($ as any).command.run(typedCmd('al-bg', 'remove 1'))
+  expect(r.text).toBe(`${T.bgQueueNoList}\n${queueText(wl(2))}`)
+  expect(bgVerbs(m).some(v => v.argv.includes('remove'))).toBe(false)
+})
+
 test('background_queue remove: the number of the last list becomes the id; a number out of the list is refused', async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
   fs.queue = a => (a.includes('remove') ? { rev: 5, waiting: wl(2), stale: false } : { rev: 4, waiting: wl(2, 3), stale: false })
