@@ -22,7 +22,7 @@ import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, l
 import type { Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { asQueue, batchIfCold, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastEnded, lastLine, queueText, readyAll, readyBatches } from './bg'
+import { asQueue, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob } from './bg'
 import { skipArgs, syncArgs, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
@@ -191,7 +191,6 @@ const bgLast = async ($: EngineInterface, file: string | null | undefined, key: 
 const chainAlive = new Map<string, boolean>()
 const isAliveOf = (chain: string) => chainAlive.get(chain) ?? true
 const readQueue = async ($: EngineInterface, chain: string) => JSON.parse(await $.fs.read(`${chain}/queue.json`)) as BgQueue
-const queueFile = (q: BgQueue) => (q.jobs.find(j => j.state === 'running') ?? lastEnded(q))?.status_file
 
 // Drops the finish wait of that chat (only a finish writes `text`); with `ids`, only a wait that holds one of them: one delivery per finish.
 const dropWait = async ($: EngineInterface, key: string, ids?: number[]) => {
@@ -260,7 +259,7 @@ const watchBgOnce = async ($: EngineInterface) => {
     if (isChain(rec)) {
       try {
         const q = await readQueue($, rec.chain)
-        if (key === `bg:${id}`) view = { q, last: await bgLast($, queueFile(q), rec.chain), isAlive: isAliveOf(rec.chain), delivered: rec.delivered }
+        if (key === `bg:${id}`) view = { q, last: await bgLast($, rowJob(q)?.status_file, rec.chain), isAlive: isAliveOf(rec.chain), delivered: rec.delivered }
         else {
           // another chat's chain: each ended job told once, nothing else is done; the mark has its own key, the owner's record is not written here
           const seen = ((await $.store.get(`bgToasted:${rec.chain}`)) as number[] | undefined) ?? []
@@ -381,7 +380,6 @@ const wake = async ($: EngineInterface, text: string, told: () => Promise<unknow
 }
 // What of a chain is ready goes out: results marked "now" one by one, then the results of the whole queue in one message once it is over. One delivery per call.
 const finishChain = async ($: EngineInterface, python: string, compression: string, key: string, rec: BgChain) => {
-  if (await read($, isBusy)) return // a launch in flight: a wake now would be cut by its /clear
   let q: BgQueue
   try {
     q = await readQueue($, rec.chain)
@@ -396,7 +394,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     if (!jobs.length) continue
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
-    const ifCold = batchIfCold(jobs.map(j => (rec.shown?.includes(j.id) ? { ...j, if_cold: 'show' as const } : j)))
+    const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
     const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
@@ -430,11 +428,11 @@ const finishBg = async ($: EngineInterface, python: string, compression: string)
   try {
     const id = await $.session.id()
     const key = `bg:${id}`
+    if (await read($, isBusy)) return // a launch in flight: a wake now would be cut by its /clear
     const rec = (await $.store.get(key)) as BgRecord | undefined
     if (isChain(rec)) return await finishChain($, python, compression, key, rec)
     const run = rec
     if (!run?.ended) return
-    if (await read($, isBusy)) return // a launch in flight: a wake now would be cut by its /clear
     const [now, turn, s] = await Promise.all([$.clock.now(), $.store.get(`turn:${id}`), read($, snap)])
     const action = finishAction({ ifCold: run.ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait' || action === 'show') return // show: the band row says it, the owner's next message carries the note
@@ -988,11 +986,12 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
   if (a.action === 'resume') {
     const r = await resumeChain($, python, rec.chain)
     await watchBg($)
-    return r.resumed ? T.bgResumeDone : r.alive ? T.bgResumeAlive : T.bgResumeNothing
+    return r.resumed ? T.bgResumeDone : r.alive ? T.bgResumeAlive : T.bgQueueEmpty
   }
   if (a.action === 'list') return queueText((await ask('list')).waiting)
   const last = bgLists.get(rec.chain)
   if (!last) return `${T.bgQueueNoList}\n${queueText((await ask('list')).waiting)}` // no list was shown: the numbers mean nothing yet
+  if (!last.waiting.length) return T.bgQueueEmpty
   const stale = (r: { waiting: typeof last.waiting; stale: boolean }, head: string) => `${r.stale ? T.bgQueueStale : head}\n${queueText(r.waiting)}`
   if (a.action === 'order') {
     const next = reorder(last.waiting, a.nums)
@@ -1492,7 +1491,7 @@ export const register: Register = (on, options) => {
     if (old && !isChain(old) && !old.ended) return { deny: T.bgBusy(old.name, when(new Date(old.started).toISOString(), await $.clock.now())) }
     const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
-    if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0)))) return { deny: T.bgBadInput }
+    if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
     return served($, 'background_run', async () => {
       const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : await $.session.cwd()
@@ -1512,11 +1511,10 @@ export const register: Register = (on, options) => {
         notes = jobs.map(j => `\n${jobNote(j, now)}`).join('')
         await dropWait($, `bg:${id}`, jobs.map(j => j.id))
         await $.store.delete(`bg:${id}`)
-      } else if (old && !isChain(old)) await bgDone($, `bg:${id}`, old) // an ended 0.11 run: its result goes in this answer
+      } else if (old && !isChain(old)) (notes = `\n${jobNote(asQueue(old).jobs[0]!, now)}`), await bgDone($, `bg:${id}`, old) // an ended 0.11 run: its result goes in this answer
       if (!isChain(old) || r.chain !== old.chain) await $.store.set(`bg:${id}`, { chain: r.chain, delivered: [] })
       await guarded($, 'bg', () => watchBg($)) // the run has started: a failed first look is the next tick's to report
-      const said = old && !isChain(old) ? `\n${jobNote(asQueue(old).jobs[0]!, now)}` : notes
-      return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + said
+      return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
     }, msg => msg)
   })
 
@@ -1912,17 +1910,15 @@ export const register: Register = (on, options) => {
       const remove = () => guarded($, 'band', async () => {
         const key = `bg:${await $.session.id()}`
         const cur = (await $.store.get(key)) as BgRecord | undefined
-        // a chain: the running job and what ended are told (the queue goes on, its waiting jobs stay); the result is not told again
-        if (isChain(cur)) await chainTold($, key, (await readQueue($, cur.chain)).jobs.filter(j => j.state !== 'waiting').map(j => j.id))
-        else if (cur) await bgDone($, key, cur) // also drops the finish wait that holds the result
+        // a chain: only the job of the row is told (the queue goes on, the other results stay); its result is not told again
+        if (isChain(cur)) {
+          const j = rowJob(await readQueue($, cur.chain))
+          if (j) await chainTold($, key, [j.id])
+        } else if (cur) await bgDone($, key, cur) // also drops the finish wait that holds the result
         await update($, bgView, () => null)
         await watchBg($)
       }) // a watch in flight may hold the removed row: it passes again
-      const resume = () => guarded($, 'band', async () => {
-        const cur = (await $.store.get(`bg:${await $.session.id()}`)) as BgRecord | undefined
-        if (isChain(cur)) await resumeChain($, python, cur.chain)
-        await watchBg($)
-      })
+      const resume = () => guarded($, 'band', () => bgQueueDo($, python, { action: 'resume' }))
       return (
         <Box gap={1}>
           {r.bar && <Text color="suggestion">{r.bar}</Text>}

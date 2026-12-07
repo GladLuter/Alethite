@@ -111,7 +111,7 @@ export const orderArg = (args: string) => {
 
 // `items` in the order `nums` names (1-based), only when `nums` holds each number 1..n once.
 export const reorder = <T>(items: readonly T[], nums: readonly number[]) =>
-  nums.length === items.length && nums.length > 0 && new Set(nums).size === nums.length && nums.every(n => n >= 1 && n <= items.length) ? nums.map(n => items[n - 1]!) : undefined
+  nums.length === items.length && nums.length > 0 && new Set(nums).size === nums.length && nums.every(n => Number.isInteger(n) && n >= 1 && n <= items.length) ? nums.map(n => items[n - 1]!) : undefined
 
 // What the lessons cost this chat, for the "Lessons" tile: the pinned rules by their `- ` lines, the shown lessons by the lines lessonContext sends.
 export type LessonsView = { isOn: boolean; rules: number; rulesTokens: number; project: number; shown: number; shownTokens: number; stopped: number }

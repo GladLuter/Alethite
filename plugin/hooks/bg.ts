@@ -55,7 +55,7 @@ export const progressOf = (job: BgJob, lastLine: string, now: number): { share: 
   if (r && Number(r[2]) > 0) return { share: Math.min(1, Number(r[1]) / Number(r[2])), isApprox: false }
   const p = /(\d+(?:[.,]\d+)?)\s*%/.exec(lastLine)
   if (p) return { share: Math.min(1, Number(p[1]!.replace(',', '.')) / 100), isApprox: false }
-  const t = job.started ? Date.parse(job.started) : NaN
+  const t = Date.parse(job.started ?? '')
   if (job.expected_minutes && !Number.isNaN(t)) return { share: Math.max(0, Math.min(0.95, (now - t) / (job.expected_minutes * 60_000))), isApprox: true }
   return null
 }
@@ -84,18 +84,19 @@ export const readyAll = (q: BgQueue, delivered: readonly number[], isAlive: bool
 export const lastEnded = (q: BgQueue) => q.jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
 
 // The mark of an ended job and the tone of it: ? lost or no code, ✓ code 0, ✗ another code.
+// The job the band row is about: the running one, else the one that ended last.
+export const rowJob = (q: BgQueue) => q.jobs.find(j => j.state === 'running') ?? lastEnded(q)
+
 export const endMark = (j: BgJob): { mark: '?' | '✓' | '✗'; tone?: 'error' | 'warning' } => (j.state === 'lost' || j.code === null ? { mark: '?', tone: 'warning' } : j.code === 0 ? { mark: '✓' } : { mark: '✗', tone: 'error' })
 
 const codeOf = (j: BgJob) => (j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code))
-
-export const batchIfCold = (jobs: BgJob[]): 'show' | 'new_worker' => (jobs.some(j => j.if_cold === 'new_worker') ? 'new_worker' : 'show')
 
 // One message for several jobs: each as finishText says it.
 export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
   jobs
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now
-      return T.bgFinish(j.name, codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(j.started ? Date.parse(j.started) : at, at)), (tails[i] ?? []).slice(-5).join('\n'), j.log)
+      return T.bgFinish(j.name, codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), (tails[i] ?? []).slice(-5).join('\n'), j.log)
     })
     .join('\n\n')
 
@@ -104,21 +105,18 @@ export const bgRow = (q: BgQueue, last: string, now: number, isAlive: boolean, d
   const waiting = q.jobs.filter(j => j.state === 'waiting')
   if (!isAlive && !q.closed && q.auto_restarted && waiting.length) return { text: T.bgStopped(waiting.length), isStopped: true }
   const more = waiting.length ? [T.bgMore(waiting.length)] : []
-  const run = q.jobs.find(j => j.state === 'running')
-  if (run) {
-    if (delivered.includes(run.id)) return { text: '' }
-    const p = progressOf(run, last, now)
+  const j = rowJob(q)
+  if (j?.state === 'running') {
+    if (delivered.includes(j.id)) return { text: '' }
+    const p = progressOf(j, last, now)
     const pct = p ? [`${p.isApprox ? '≈' : ''}${Math.round(p.share * 100)}%`] : []
-    const text = [`⏳ ${run.name}`, ...pct, T.bgElapsed(minutes(run.started ? Date.parse(run.started) : now, now)), ...more].join(' · ')
+    const text = [`⏳ ${j.name}`, ...pct, T.bgElapsed(minutes(Date.parse(j.started ?? ''), now)), ...more].join(' · ')
     return p ? { text, bar: progressBar(p.share) } : { text }
   }
-  const ended = lastEnded(q)
   // nothing has started yet: the first waiting job is the one that comes, the others are "more"
-  if (!ended || delivered.includes(ended.id)) return { text: waiting[0] ? [`⏳ ${waiting[0].name}`, ...(waiting.length > 1 ? [T.bgMore(waiting.length - 1)] : [])].join(' · ') : '' }
-  const end = T.bgEndedAt(when(ended.ended!, now))
-  const tail = more.map(m => ` · ${m}`).join('')
-  const { mark, tone } = endMark(ended)
-  return { text: `${mark} ${ended.name} · ${end} · ${last} · ${mark === '?' ? T.bgLost : T.bgExit(ended.code!)}${tail}`, ...(tone ? { tone } : {}) }
+  if (!j || delivered.includes(j.id)) return { text: waiting[0] ? [`⏳ ${waiting[0].name}`, ...(waiting.length > 1 ? [T.bgMore(waiting.length - 1)] : [])].join(' · ') : '' }
+  const { mark, tone } = endMark(j)
+  return { text: [`${mark} ${j.name}`, T.bgEndedAt(when(j.ended!, now)), last, mark === '?' ? T.bgLost : T.bgExit(j.code!), ...more].join(' · '), ...(tone ? { tone } : {}) }
 }
 
 export const isChain = (rec: BgRecord | undefined | null): rec is BgChain => typeof (rec as BgChain | undefined)?.chain === 'string'

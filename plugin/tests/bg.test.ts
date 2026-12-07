@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { asQueue, batchIfCold, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
+import { asQueue, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
 import type { BgJob, BgQueue, BgRunV1 } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
@@ -97,10 +97,6 @@ test('readyBatches: now one by one, end only when the queue is over, never twice
   expect(readyBatches(over, [1, 2], true)).toEqual({ now: [], end: [fin(3, { state: 'lost', code: null })] })
   expect(readyBatches(queue([fin(2)]), [], false).end.map(j => j.id)).toEqual([2]) // dead, nothing waiting
   expect(readyBatches(queue([fin(2), job({ id: 5, state: 'waiting' })]), [], false).end).toEqual([]) // dead with waiting
-})
-test('batchIfCold: new_worker when any asked', () => {
-  expect(batchIfCold([job(), job({ if_cold: 'new_worker' })])).toBe('new_worker')
-  expect(batchIfCold([job(), job()])).toBe('show')
 })
 test('batchText: every job as finishText says it', () => {
   const a = fin(1, { name: 'a', code: 3 })
