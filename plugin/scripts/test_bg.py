@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import shutil
@@ -56,8 +57,8 @@ class BgTest(unittest.TestCase):
 
     def test_start_fails_when_the_wrapper_does_not_start(self):
         with mock.patch('bg.spawn_detached', return_value=1):
-            with mock.patch('bg.os.kill') as kill, self.assertRaises(RuntimeError):
-                self.start('echo ok')
+            with mock.patch('bg.os.kill') as kill, mock.patch('bg.time.monotonic', side_effect=itertools.count(0, 20)), self.assertRaises(RuntimeError):
+                self.start('echo ok')  # the clock jumps 20 s a look: the 15 s wait ends at once
         kill.assert_called_once_with(1, signal.SIGTERM)  # a wrapper that never held the lock ran nothing
 
     def test_start_returns_at_once(self):
@@ -76,7 +77,7 @@ class BgTest(unittest.TestCase):
         with open(arg, encoding='utf-8') as f:
             self.assertEqual(f.read(), 'привет')
         self.assertIn(b'ok', open(r['log'], 'rb').read())
-        self.assertFalse(os.path.exists(os.path.join(r['chain'], 'queue.json.tmp')))
+        self.assertFalse(os.path.exists(os.path.join(r['chain'], 'queue.json.cg-tmp')))
         self.assertFalse(bg.alive(r['chain']))
 
     def test_zero_exit(self):
@@ -84,7 +85,7 @@ class BgTest(unittest.TestCase):
 
     def test_bad_input(self):
         for kw in ({'cwd': os.path.join(self.tmp, 'none')}, {'if_cold': 'later'}, {'status_file': 'rel.txt'}, {'name': ''}, {'command': ' '},
-                   {'report': 'later'}, {'expected_minutes': 0}, {'expected_minutes': -1}, {'expected_minutes': 'x'}):
+                   {'report': 'later'}, {'expected_minutes': 0}, {'expected_minutes': -1}, {'expected_minutes': 'x'}, {'expected_minutes': float('inf')}, {'expected_minutes': float('nan')}):
             with self.assertRaises(ValueError, msg=kw):
                 self.start('echo ok', **kw)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'bg')))
@@ -245,6 +246,27 @@ class BgTest(unittest.TestCase):
         self.assertEqual((r['queued'], r['job']), (True, 2))
         self.assertIsNotNone(r['pid'])
         self.assertEqual([j['state'] for j in self.finished(d)['jobs']], ['done', 'done'])
+
+    def test_start_into_a_stopped_chain_queues_and_waits_for_the_owner(self):
+        d = self.idle('echo a')
+        with mock.patch('bg._launch', return_value=1):
+            bg.resume(d, True)
+            bg.resume(d, True)  # the second automatic restart is refused: the chain is stopped
+        with mock.patch('bg._launch') as launch:
+            r = self.start('echo b', chain=d)
+            launch.assert_not_called()
+        self.assertEqual((r['queued'], r['job'], r['position'], r['pid']), (True, 2, 2, None))
+        self.assertEqual([j['state'] for j in self.q(d)['jobs']], ['waiting', 'waiting'])
+        self.assertFalse(bg.alive(d))
+
+    def test_unreadable_queue_is_a_closed_chain_and_the_run_starts_a_new_one(self):
+        d = self.idle('echo a')
+        with open(os.path.join(d, 'queue.json'), 'w') as f:
+            f.write('x')  # cut by a power loss
+        r = self.start('echo b', chain=d)
+        self.assertEqual((r['queued'], r['job']), (False, 1))
+        self.assertNotEqual(r['chain'], d)
+        self.assertEqual(self.finished(r['chain'])['jobs'][0]['state'], 'done')
 
     def test_auto_resume_twice_in_a_row_stops(self):
         d = self.idle('echo a')

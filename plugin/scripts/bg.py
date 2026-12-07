@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import crypto
 import texts
 
 DAYS = 7  # a run folder older than this is deleted by the next start
@@ -36,10 +37,11 @@ def alive(dir):
         return False
     try:
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # as _qlock: a starting wrapper need not wait for the OS to free it
     except OSError:
         return True
     finally:
-        os.close(fd)  # closing gives a lock we took back
+        os.close(fd)
     return False
 
 
@@ -76,16 +78,8 @@ def _read(chain):
 
 def _write(chain, q):
     q['rev'] += 1
-    tmp = os.path.join(chain, 'queue.json.tmp')
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(q, f, ensure_ascii=False)
-    for i in range(50):
-        try:
-            return os.replace(tmp, os.path.join(chain, 'queue.json'))
-        except PermissionError:  # Windows: a reader (the mod, a test) has the file open for a moment
-            if i == 49:
-                raise
-            time.sleep(0.05)
+    # on disk before the replace: a power cut leaves the old queue or the new one
+    crypto.atomic_write(os.path.join(chain, 'queue.json'), json.dumps(q, ensure_ascii=False).encode('utf-8'))
 
 
 def _waiting(q):
@@ -117,12 +111,12 @@ def _launch(chain):
     """Start the wrapper and wait until it holds the lock (or has already run everything)."""
     pid = spawn_detached([sys.executable, os.path.abspath(__file__), 'wrap', chain])
     end = time.monotonic() + 15  # the wrapper takes its lock a moment after the start: wait, so alive() is True when we return
-    while not alive(chain) and _waiting(_read(chain)) and time.monotonic() < end:
+    while not alive(chain) and _waiting(_read(chain)):
+        if time.monotonic() > end:
+            with contextlib.suppress(OSError):  # the first job starts only after the lock, so a wrapper that never held it ran nothing
+                os.kill(pid, signal.SIGTERM)
+            raise RuntimeError(texts.t('bg_not_started', dir=chain))
         time.sleep(0.02)
-    if not alive(chain) and _waiting(_read(chain)):
-        with contextlib.suppress(OSError):  # the first job starts only after the lock, so a wrapper that never held it ran nothing
-            os.kill(pid, signal.SIGTERM)
-        raise RuntimeError(texts.t('bg_not_started', dir=chain))
     return pid
 
 
@@ -151,7 +145,7 @@ def resume(chain, auto):
 
 
 def start(base, session, name, command, cwd, status_file, if_cold, report='end', expected_minutes=None, chain=None):
-    bad_minutes = expected_minutes is not None and (isinstance(expected_minutes, bool) or not isinstance(expected_minutes, (int, float)) or not expected_minutes > 0)
+    bad_minutes = expected_minutes is not None and (isinstance(expected_minutes, bool) or not isinstance(expected_minutes, (int, float)) or not 0 < expected_minutes < float('inf'))
     for bad, key in ((not os.path.isdir(cwd), 'bg_bad_cwd'), (if_cold not in ('show', 'new_worker'), 'bg_bad_if_cold'),
                      (not name.strip() or not command.strip(), 'bg_empty'),
                      (status_file is not None and not os.path.isabs(status_file), 'bg_bad_status_file'),
@@ -170,12 +164,15 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
 
     if chain and os.path.exists(os.path.join(chain, 'queue.json')):
         with _qlock(chain):
-            q = _read(chain)
+            try:
+                q = _read(chain)
+            except ValueError:  # a queue.json cut by a power loss: that chain is over, the run starts a chain of its own
+                q = {'closed': True}
             if not q['closed']:  # the wrapper sets closed under this same lock: a job is either seen by it or goes to a new chain
                 j = add(q, chain)
                 _write(chain, q)
                 try:
-                    pid = _resume(chain, q, False)[1]  # a dead wrapper: this is the owner continuing by hand
+                    pid = None if q['auto_restarted'] and not alive(chain) else _resume(chain, q, False)[1]  # a stopped queue waits for the owner (the play button, /al-bg resume); a dead wrapper otherwise restarts
                 except RuntimeError:  # the launch failed: take the job back, or a retry would run it twice
                     q['jobs'] = [x for x in q['jobs'] if x['id'] != j['id']]
                     _write(chain, q)
