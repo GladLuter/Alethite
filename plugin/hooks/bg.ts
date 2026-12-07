@@ -83,10 +83,10 @@ export const readyAll = (q: BgQueue, delivered: readonly number[], isAlive: bool
 // The job that ended last, by time.
 export const lastEnded = (q: BgQueue) => q.jobs.filter(j => j.ended).sort((a, b) => Date.parse(a.ended!) - Date.parse(b.ended!)).at(-1)
 
-// The mark of an ended job and the tone of it: ? lost or no code, ✓ code 0, ✗ another code.
 // The job the band row is about: the running one, else the one that ended last.
 export const rowJob = (q: BgQueue) => q.jobs.find(j => j.state === 'running') ?? lastEnded(q)
 
+// The mark of an ended job and the tone of it: ? lost or no code, ✓ code 0, ✗ another code.
 export const endMark = (j: BgJob): { mark: '?' | '✓' | '✗'; tone?: 'error' | 'warning' } => (j.state === 'lost' || j.code === null ? { mark: '?', tone: 'warning' } : j.code === 0 ? { mark: '✓' } : { mark: '✗', tone: 'error' })
 
 const codeOf = (j: BgJob) => (j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code))

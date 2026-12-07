@@ -1511,7 +1511,10 @@ export const register: Register = (on, options) => {
         notes = jobs.map(j => `\n${jobNote(j, now)}`).join('')
         await dropWait($, `bg:${id}`, jobs.map(j => j.id))
         await $.store.delete(`bg:${id}`)
-      } else if (old && !isChain(old)) (notes = `\n${jobNote(asQueue(old).jobs[0]!, now)}`), await bgDone($, `bg:${id}`, old) // an ended 0.11 run: its result goes in this answer
+      } else if (old && !isChain(old)) {
+        notes = `\n${jobNote(asQueue(old).jobs[0]!, now)}` // an ended 0.11 run: its result goes in this answer
+        await bgDone($, `bg:${id}`, old)
+      }
       if (!isChain(old) || r.chain !== old.chain) await $.store.set(`bg:${id}`, { chain: r.chain, delivered: [] })
       await guarded($, 'bg', () => watchBg($)) // the run has started: a failed first look is the next tick's to report
       return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
