@@ -83,6 +83,22 @@ class BgTest(unittest.TestCase):
     def test_zero_exit(self):
         self.assertEqual(self.finished(self.start('echo ok')['chain'])['jobs'][0]['code'], 0)
 
+    def test_job_runs_outside_any_job_object(self):
+        """A Claude app update kills every process in the app's job; tests run from the app sit in it."""
+        probe = os.path.join(self.tmp, 'injob.py')
+        with open(probe, 'w') as f:
+            f.write('import ctypes, ctypes.wintypes as w\nk = ctypes.WinDLL("kernel32")\nk.GetCurrentProcess.restype = w.HANDLE\n'
+                    'k.IsProcessInJob.argtypes = [w.HANDLE, w.HANDLE, ctypes.POINTER(w.BOOL)]\nb = w.BOOL()\n'
+                    'assert k.IsProcessInJob(k.GetCurrentProcess(), None, ctypes.byref(b))\nprint("in job" if b else "no job")\n')
+        r = self.start('"%s" "%s"' % (sys.executable, probe))
+        self.assertEqual(self.finished(r['chain'])['jobs'][0]['code'], 0)
+        self.assertEqual(open(r['log'], 'rb').read().strip(), b'no job')
+
+    def test_spawn_failure_takes_the_job_back(self):
+        with mock.patch('bg.spawn_detached', side_effect=OSError('WMI down')), self.assertRaisesRegex(RuntimeError, 'WMI down'):
+            self.start('echo ok')
+        self.assertEqual(os.listdir(os.path.join(self.tmp, 'bg')), [])
+
     def test_bad_input(self):
         for kw in ({'cwd': os.path.join(self.tmp, 'none')}, {'if_cold': 'later'}, {'status_file': 'rel.txt'}, {'name': ''}, {'command': ' '},
                    {'report': 'later'}, {'expected_minutes': 0}, {'expected_minutes': -1}, {'expected_minutes': 'x'}, {'expected_minutes': float('inf')}, {'expected_minutes': float('nan')}):

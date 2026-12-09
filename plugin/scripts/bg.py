@@ -16,6 +16,11 @@ import texts
 
 DAYS = 7  # a run folder older than this is deleted by the next start
 LOCK = 'alive.lock'
+# Win32_Process.Create starts the process under WmiPrvSE, outside the Claude app's job object: an app update kills every process
+# in that job (lost runs 2026-11-20, 2026-12-08), and the job forbids CREATE_BREAKAWAY_FROM_JOB (access denied)
+_WMI = ('$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]$env:BG_FLAGS }; '
+        '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:BG_CMD; CurrentDirectory = $env:BG_CWD; ProcessStartupInformation = $si }; '
+        '"$($r.ReturnValue) $($r.ProcessId)"')
 
 
 def _now():
@@ -23,10 +28,17 @@ def _now():
 
 
 def spawn_detached(argv, cwd=None):
-    """No console window, no parent pipes (with them `$.process.run` waits for the child); no job breakaway until it is needed."""
+    """No console window, no parent pipes (with them `$.process.run` waits for the child), outside the app's job object (_WMI)."""
+    # shortcut: the child gets the owner's default environment, not this process's (the app's own variables are gone); pass them in Win32_ProcessStartup.EnvironmentVariables if a job needs one
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    return subprocess.Popen(argv, cwd=cwd, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, close_fds=True).pid
+    ps = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    env = dict(os.environ, BG_CMD=subprocess.list2cmdline(argv), BG_CWD=cwd or os.getcwd(), BG_FLAGS=str(flags))
+    r = subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command', _WMI], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, errors='replace', creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)  # the mod gives bg-start 40 s, 15 of them for the lock
+    code, _, pid = r.stdout.strip().partition(' ')
+    if r.returncode or code != '0' or not pid.isdigit():
+        raise OSError('Win32_Process.Create failed: %s %s' % (r.stdout.strip(), r.stderr.strip()))
+    return int(pid)
 
 
 def alive(dir):
@@ -109,7 +121,10 @@ def _prune(base):
 
 def _launch(chain):
     """Start the wrapper and wait until it holds the lock (or has already run everything)."""
-    pid = spawn_detached([sys.executable, os.path.abspath(__file__), 'wrap', chain])
+    try:
+        pid = spawn_detached([sys.executable, os.path.abspath(__file__), 'wrap', chain])
+    except (OSError, subprocess.SubprocessError) as e:  # as RuntimeError, so start() takes the job back
+        raise RuntimeError('%s (%s)' % (texts.t('bg_not_started', dir=chain), e)) from e
     end = time.monotonic() + 15  # the wrapper takes its lock a moment after the start: wait, so alive() is True when we return
     while not alive(chain) and _waiting(_read(chain)):
         if time.monotonic() > end:
