@@ -118,24 +118,30 @@ pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, Refusal> {
     Ok(f)
 }
 
-/// Open a project file for writing; returns the handle and its path below the root (forward slashes).
-/// `edit` = the file must exist. A new file is made with `create_new`, which never follows a link;
-/// an existing one is opened without truncation and only emptied after the final-path re-check.
-pub fn open_write(root: &Path, rel: &str, edit: bool) -> Result<(std::fs::File, String), Refusal> {
-    use std::io::ErrorKind::AlreadyExists;
+/// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
+/// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
+/// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
+pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, Refusal> {
+    use std::io::Write;
     let real = resolve(root, rel)?;
-    let bad = |e: std::io::Error| Refusal(format!("cannot write: {e}"));
-    let made = if edit { Err(AlreadyExists.into()) } else { std::fs::OpenOptions::new().write(true).create_new(true).open(&real) };
-    let f = match made {
-        Ok(f) => f,
-        Err(e) if e.kind() == AlreadyExists => std::fs::OpenOptions::new().read(true).write(true).open(&real).map_err(bad)?,
-        Err(e) => return Err(bad(e)),
-    };
-    if let Some(fin) = final_path(&f) {
-        check_final(root, &fin)?;
-    }
     let inside = real.strip_prefix(root).map_err(|_| no("not a path inside the project"))?;
-    Ok((f, inside.to_string_lossy().replace('\\', "/")))
+    let tmp = real.with_file_name(format!(".alethite-tmp-{}", std::process::id()));
+    let bad = |e: std::io::Error| Refusal(format!("cannot write: {e}"));
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(bad)?;
+    let done = (|| {
+        if let Some(fin) = final_path(&f) {
+            check_final(root, &fin)?;
+        }
+        let mut f = f;
+        f.write_all(content).and_then(|_| f.flush()).map_err(bad)?;
+        drop(f);
+        std::fs::rename(&tmp, &real).map_err(bad)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done?;
+    Ok(inside.to_string_lossy().replace('\\', "/"))
 }
 
 #[cfg(windows)]

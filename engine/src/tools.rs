@@ -2,7 +2,7 @@
 use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub struct Ctx {
@@ -108,22 +108,23 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    let (mut f, rel) = fence::open_write(&ctx.root, path, false).map_err(|r| r.0)?;
-    f.set_len(0).and_then(|_| f.write_all(content.as_bytes())).map_err(|e| format!("cannot write: {e}"))?;
+    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes()).map_err(|r| r.0)?;
     mark(ctx, rel.clone());
     Ok(format!("wrote {rel} ({} bytes)", content.len()))
 }
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
-    let (mut f, rel) = fence::open_write(&ctx.root, path, true).map_err(|r| r.0)?;
+    let mut f = fence::open(&ctx.root, path).map_err(|r| r.0)?;
+    if f.metadata().map(|m| m.len() > MAX_GREP_FILE).unwrap_or(true) {
+        return Err(format!("refused: {path} is too large to edit (over {MAX_GREP_FILE} bytes)"));
+    }
     let mut text = String::new();
     f.read_to_string(&mut text).map_err(|e| format!("cannot read as text: {e}"))?;
     let n = if old.is_empty() { 0 } else { text.matches(old).count() };
     if n != 1 {
-        return Err(format!("refused: old must occur exactly once in {rel}, found {n}"));
+        return Err(format!("refused: old must occur exactly once in {path}, found {n}"));
     }
-    let out = text.replacen(old, new, 1);
-    f.rewind().and_then(|_| f.set_len(0)).and_then(|_| f.write_all(out.as_bytes())).map_err(|e| format!("cannot write: {e}"))?;
+    let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes()).map_err(|r| r.0)?;
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -133,7 +134,6 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
 fn split_args(line: &str) -> Option<Vec<String>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
-    // An empty first word would make the API return the executable's own name.
     let w: Vec<u16> = std::ffi::OsStr::new(line).encode_wide().chain([0]).collect();
     let mut n = 0;
     let p = unsafe { CommandLineToArgvW(w.as_ptr(), &mut n) };
@@ -168,21 +168,74 @@ fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>
     rx
 }
 
+/// One Job object per command: closing it (or `kill`) ends the command and everything it started.
+/// shortcut: a grandchild started before the assignment right after spawn escapes; fine for build tools.
+#[cfg(windows)]
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    fn new(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return None;
+            }
+            let job = Job(h); // closes on any early return below
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32);
+            (set != 0 && AssignProcessToJobObject(h, child.as_raw_handle() as _) != 0).then_some(job)
+        }
+    }
+    fn kill(&self) {
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(not(windows))]
+struct Job;
+#[cfg(not(windows))]
+impl Job {
+    fn new(_: &std::process::Child) -> Option<Job> {
+        None
+    }
+    fn kill(&self) {}
+}
+
 fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     // Exact string equality with a command the task named; nothing is parsed before that.
-    if !ctx.commands.iter().any(|c| c == command) {
+    // An empty line is refused: CommandLineToArgvW would return the engine's own exe for it.
+    if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
         return Err("refused: not one of the allowed commands".into());
     }
     let argv = split_args(command).filter(|a| !a.is_empty()).ok_or("refused: cannot split the command into arguments")?;
     let left = ctx.deadline.cap(u64::MAX / 4).map_err(|_| note(Some("time limit")))?;
-    let mut child = std::process::Command::new(&argv[0])
+    // A relative program with a separator means "below the project", not "below the engine's own folder".
+    let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) { ctx.root.join(&argv[0]) } else { PathBuf::from(&argv[0]) };
+    let mut child = std::process::Command::new(&prog)
         .args(&argv[1..])
         .current_dir(&ctx.root)
+        .env_remove("ALETHITE_OPENROUTER_KEY")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot start the command: {e}"))?; // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
+        .map_err(|e| {
+            // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
+            let hint = if e.kind() == std::io::ErrorKind::NotFound && !argv[0].contains('.') { "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd" } else { "" };
+            format!("cannot start the command: {e}{hint}")
+        })?;
+    let job = Job::new(&child);
     let (out, err) = (drain(child.stdout.take().unwrap()), drain(child.stderr.take().unwrap()));
     let end = std::time::Instant::now() + left;
     let status = loop {
@@ -190,18 +243,27 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
             break Some(s);
         }
         if std::time::Instant::now() >= end {
+            if let Some(j) = &job {
+                j.kill();
+            }
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    // A grandchild may keep a pipe open: do not wait for it forever.
-    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| String::from_utf8_lossy(&rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default()).into_owned();
+    drop(job); // also ends anything the command left running
+    // One shared 2 s budget for both pipes: a grandchild may keep one open.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let b = rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).unwrap_or_default();
+        cut(String::from_utf8_lossy(&b).into_owned(), ctx.result_chars / 2)
+    };
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun { command: command.into(), exit_code: code });
-    let head = if status.is_none() { note(Some("time limit")) + "command killed\n" } else { String::new() };
-    Ok(format!("{head}exit code: {code}\n{}{}", get(out), get(err)))
+    let head = if status.is_none() { "killed: time limit reached".to_string() } else { format!("exit code: {code}") };
+    let (o, e) = (get(out), get(err));
+    Ok(format!("{head}\nstdout:\n{o}\nstderr:\n{e}"))
 }
 
 pub const MAX_ENTRIES: usize = 20_000;
@@ -345,5 +407,13 @@ mod tests {
         std::fs::write(d.0.join("a.txt"), format!("hit{}\n", "x".repeat(10_000))).unwrap();
         let r = call(&ctx(&d, 20_000, 60, MAX_ENTRIES), "grep", &json!({"pattern": "hit"}));
         assert!(r.starts_with("a.txt:1:hit") && r.contains("[line cut at 500 characters]") && r.len() < 700, "{}", r.len());
+    }
+    #[test]
+    fn killed_command_says_so() {
+        let d = tmp("kill");
+        let cmd = "python -c \"import time; time.sleep(30)\"";
+        let ctx = Ctx::new(fence::canon_root(d.0.to_str().unwrap()).unwrap(), 1000, Deadline::new(1), MAX_ENTRIES, true, vec![cmd.into()]);
+        let r = call(&ctx, "run_command", &json!({"command": cmd}));
+        assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
     }
 }
