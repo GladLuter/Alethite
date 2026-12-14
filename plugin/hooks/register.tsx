@@ -149,16 +149,17 @@ let agentsInfo: AgentsStatus | undefined
 const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000) => (agentsInfo = (await runCg($, python, ['agents-status', '--cwd', await $.session.root()], timeoutMs)) as AgentsStatus)
 // The first agents-status of a session start, running beside the rest of it, and what each chat's first compose made of it: the rule is fixed then,
 // so a change of settings does not rewrite the system prompt mid-chat.
-let agentsStart: Promise<unknown> = Promise.resolve()
+let agentsStart: Promise<unknown> | undefined // none until this load's session.start (or, after a /reload-plugins that fires none, the first compose) asks
 const agentsRuleOf = new Map<string, boolean>()
 let agentRunSeq = 0 // each cheap_agent call gets a number: the row is the latest one's, and a call touches the row only while it is its own
 
 // Does this chat get the cheap-agents rule: decided once, at the chat's first compose, after waiting at most 2 s for the first agents-status; any failure is no rule.
-const agentsRuleOn = async ($: EngineInterface) => {
+const agentsRuleOn = async ($: EngineInterface, python: string) => {
   try {
     const id = await $.session.id()
     const kept = agentsRuleOf.get(id)
     if (kept !== undefined) return kept
+    agentsStart ??= guarded($, 'agents', () => agentsLoad($, python, 8_000)) // never pinned before a call has been made
     const isDone = await Promise.race([agentsStart.then(() => true), $.clock.sleep(2_000).then(() => false)])
     const isOn = isDone && (agentsInfo?.roles?.scout === true || agentsInfo?.roles?.coder === true)
     agentsRuleOf.set(id, isOn)
@@ -1825,7 +1826,7 @@ export const register: Register = (on, options) => {
   // Fixed at the chat's first compose; the first one of the process waits up to 5 s for the first read of the lesson list. Any failure: no section, nothing fixed.
   // last and on the session side: every shared section must precede it; the rules section differs by chat but is fixed within one, so the prompt cache is not spent
   on('prompt.compose', async ($, e, next) => {
-    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }, ...(await agentsRuleOn($) ? [{ id: 'alethite:cheap-agents', text: T.cheapRule, scope: 'session' as const }] : [])]
+    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }, ...(await agentsRuleOn($, python) ? [{ id: 'alethite:cheap-agents', text: T.cheapRule, scope: 'session' as const }] : [])]
     let rules: string | undefined
     try {
       const id = await $.session.id()

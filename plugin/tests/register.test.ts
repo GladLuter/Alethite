@@ -4659,6 +4659,23 @@ test('the rule: a hanging agents-status does not hold the prompt; no section the
   expect((await composing).sections.map((s: any) => s.id)).not.toContain('alethite:cheap-agents')
 })
 
+// round 2: a compose before this load's session.start (a /reload-plugins fires none) must not pin the chat's rule off: it asks agents-status itself
+test('the rule: a compose before any session start asks for the roles itself and is not pinned off', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  const ids = () => ($ as any).prompt.compose(facts).then((r: any) => r.sections.map((x: any) => x.id))
+  mock.env(on, {})
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('session.root', () => ({ value: 'C:/w' }))
+  on('session.cwd', () => ({ value: 'C:/w' }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  wire(on, [], () => ({ value: usage }), (_, e: any) => (e.argv.includes('agents-status') ? ran(JSON.stringify(AGENTS)) : e.argv.includes('embed') ? embedded() : e.argv.includes('last-turn') ? noTurn() : indexed()))
+  expect(await ids()).toContain('alethite:cheap-agents') // no session.start yet
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  expect(await ids()).toContain('alethite:cheap-agents')
+})
+
 test('the rule: no section when no role is set', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
   await agentRig($, on, { status: { ...AGENTS, roles: { scout: false, coder: false } } })
