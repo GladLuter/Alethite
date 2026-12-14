@@ -774,10 +774,10 @@ let isWorking = false
 
 // When this chat's wait comes due and the model it asks for (an old wait has none: the current one); a stored value that is not a time the clock can show counts as no wait.
 const waitOf = async ($: EngineInterface, id: string) => {
-  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown } | undefined
+  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown; by?: unknown } | undefined
   const at = typeof wait?.at === 'number' && !Number.isNaN(new Date(wait.at).getTime()) ? wait.at : null
   const model: Model | undefined = wait?.model === 'opus' || wait?.model === 'sonnet' ? wait.model : undefined
-  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined }
+  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined }
 }
 
 // The delayed New worker: the wait is a store key of its chat; the 30 s tick starts it once due. The key goes first, so it never fires twice.
@@ -786,7 +786,7 @@ const waitOf = async ($: EngineInterface, id: string) => {
 let threwAt = 0
 const fireDue = async ($: EngineInterface, python: string, compression: string) => {
   const [id, now] = await Promise.all([$.session.id(), $.clock.now()])
-  const { at, model, text, ids } = await waitOf($, id)
+  const { at, model, text, ids, by } = await waitOf($, id)
   let shown: number | null = null
   await update($, delayedAt, v => ((shown = v), at))
   if (at === null || at > now || isWorking || shown !== at) return
@@ -799,7 +799,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
-  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}) })
+  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}) })
   await update($, delayedAt, () => at)
 }
 
@@ -1117,6 +1117,21 @@ export const register: Register = (on, options) => {
         }),
       () =>
         $.tool.register({
+          name: 'worker_later',
+          description: T.laterDescription,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              at: { type: 'string' },
+              model: { type: 'string', enum: ['opus', 'sonnet'] },
+              note: { type: 'string' },
+              cancel: { type: 'boolean' },
+            },
+          },
+          isDeferred: false,
+        }),
+      () =>
+        $.tool.register({
           name: 'background_queue',
           description: T.bgQueueDescription,
           inputSchema: {
@@ -1426,6 +1441,39 @@ export const register: Register = (on, options) => {
       await guarded($, 'bg', () => watchBg($)) // the run has started: a failed first look is the next tick's to report
       return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
     }, msg => msg)
+  })
+
+  on('tool.call', { tool: 'mcp__alethite__worker_later' }, async ($, e) => {
+    const input = e as unknown as { agentId?: string; at?: unknown; model?: unknown; note?: unknown; cancel?: unknown }
+    if (input.agentId !== undefined) return { deny: T.laterSubagent }
+    const { at: asked, model, note, cancel } = input
+    try {
+      const id = await $.session.id()
+      const rec = (await $.store.get(`delayed:${id}`)) as { by?: unknown } | undefined
+      if (rec !== undefined && rec.by !== 'agent') return { deny: T.laterOwners } // the owner's wait is not ours to set, move or cancel
+      if (cancel === true) {
+        await $.store.delete(`delayed:${id}`)
+        await update($, delayedAt, () => null)
+        return { result: T.laterCancelled }
+      }
+      if (typeof note !== 'string' || !note.trim() || (model !== undefined && model !== 'opus' && model !== 'sonnet')) return { deny: T.laterBadInput }
+      const now = await $.clock.now()
+      let at: number | undefined
+      if (asked === 'after_reset') {
+        await refresh($, python)
+        at = delayTimes((await read($, snap))?.limits ?? [], now)[0]
+        if (at === undefined) return { deny: T.laterNoReset }
+      } else {
+        at = typeof asked === 'string' ? Date.parse(asked) : NaN
+        if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
+      }
+      await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
+      await update($, delayedAt, () => at!)
+      return { result: T.laterSet(when(new Date(at).toISOString(), now)) }
+    } catch (err) {
+      await fail($, 'worker_later', err)
+      return { deny: message(err) }
+    }
   })
 
   on('tool.call', { tool: 'mcp__alethite__background_queue' }, async ($, e) => {

@@ -414,9 +414,10 @@ test('memory tools: all in the prompt, not behind ToolSearch', async ($, on) => 
     ['recall_more', false, T.recallMoreDescription],
     ['lesson_save', false, T.lessonSaveDescription],
     ['background_run', false, T.bgDescription],
+    ['worker_later', false, T.laterDescription],
     ['background_queue', false, T.bgQueueDescription],
   ])
-  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['background_queue', undefined, undefined, undefined]])
+  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['worker_later', undefined, undefined, undefined], ['background_queue', undefined, undefined, undefined]])
   // stage 4: how to search for an error is told by the parameters, the description stays short
   expect(m.specs[0].inputSchema.properties.query.description).toBe(T.recallQuery)
   expect(m.specs[0].inputSchema.properties.also).toEqual({ type: 'array', items: { type: 'string' }, maxItems: 3, description: T.recallAlso })
@@ -651,7 +652,7 @@ test('session.start: a refused registration leaves the status line, the timers a
   expect(statuses.at(-1)!.startsWith(T.statusError(''))).toBe(true) // ...and the refusal is the last word
   expect(statuses.at(-1)).toContain('schema refused')
   expect(store.get('lastError')).toMatchObject({ where: 'register', msg: expect.stringContaining('schema refused') })
-  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'background_queue'] }) // every tool was tried, the commands went through
+  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'worker_later', 'background_queue'] }) // every tool was tried, the commands went through
   await clock.advance(30_000) // the timers run
   expect(statuses.at(-1)).toMatch(/^ctx /)
 })
@@ -934,7 +935,7 @@ test('language ru: the mod speaks Russian to the owner and to the model, and so 
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'ru'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(ru.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.bgQueueDescription])
+  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.laterDescription, ru.bgQueueDescription])
   expect((await ($ as any).prompt.compose(facts)).sections).toEqual([{ id: 'alethite:lean-agents', text: ru.leanRule, scope: 'session' }, { id: 'alethite:memory-rule', text: ru.memoryRule, scope: 'session' }])
 })
 
@@ -951,7 +952,7 @@ test('language uk: Ukrainian to the owner and to the model, and to cg.py', { opt
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'uk'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(uk.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.bgQueueDescription])
+  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.laterDescription, uk.bgQueueDescription])
 })
 
 test('a language the mod does not know is English', { options: { language: 'xx' } }, async ($, on) => {
@@ -3615,6 +3616,72 @@ test('the band keeps its order when our row is already last', async ($, on) => {
 test('the band keeps its order when we have no row', async ($, on) => {
   const [p, o] = [bandRow('ponytail'), bandRow('other')]
   expect((await bandRows($, on, [p, o])).props.rows).toEqual([p, o])
+})
+
+// worker_later: the agent's own delayed New worker
+const later = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__worker_later', ...over })
+const IN2H = new Date(NOW + 7_200_000).toISOString()
+const OWNERS = () => new Map<string, unknown>([['delayed:id', { at: SOON }]])
+
+test('worker_later sets an agent wait', async ($, on) => {
+  const { m, ui } = await delayed($, on, '')
+  const r = await later($, { at: IN2H, model: 'sonnet', note: 'plan X step 3' })
+  expect(r.deny).toBeUndefined()
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, model: 'sonnet', text: 'plan X step 3', by: 'agent' })
+  expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
+})
+
+test('worker_later after_reset', async ($, on) => {
+  const { m } = await delayed($, on, '')
+  await later($, { at: 'after_reset', note: 'n' })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, text: 'n', by: 'agent' })
+})
+
+test('worker_later after_reset without limits is refused', async ($, on) => {
+  const { m } = await delayed($, on, '', new Map(), () => ({ value: { ...usage, rateLimits: [] } }))
+  expect(await later($, { at: 'after_reset', note: 'n' })).toEqual({ deny: T.laterNoReset })
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test("worker_later never touches the owner's wait", async ($, on) => {
+  const { m } = await delayed($, on, '', OWNERS())
+  expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.laterOwners })
+  expect(await later($, { cancel: true })).toEqual({ deny: T.laterOwners })
+  expect(m.store.get('delayed:id')).toEqual({ at: SOON })
+})
+
+test('worker_later cancel removes its own wait', async ($, on) => {
+  const { m, ui } = await delayed($, on, '')
+  await later($, { at: IN2H, note: 'n' })
+  expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
+  expect((await later($, { cancel: true })).deny).toBeUndefined()
+  expect(m.store.has('delayed:id')).toBe(false)
+  expect(await texts(ui)).not.toContain(T.waitingAt(when(IN2H, NOW)))
+})
+
+test('worker_later refuses a bad time, a missing note and a subagent', async ($, on) => {
+  const { m } = await delayed($, on, '')
+  const bad = { deny: T.laterBadTime }
+  expect(await later($, { at: new Date(NOW - 1000).toISOString(), note: 'n' })).toEqual(bad)
+  expect(await later($, { at: 'tomorrow-ish', note: 'n' })).toEqual(bad)
+  expect(await later($, { at: new Date(NOW + 9 * 86_400_000).toISOString(), note: 'n' })).toEqual(bad)
+  expect(await later($, { at: IN2H })).toEqual({ deny: T.laterBadInput })
+  expect(await later($, { at: IN2H, note: 'n', model: 'haiku' })).toEqual({ deny: T.laterBadInput })
+  expect(await later($, { at: IN2H, note: 'n', agentId: AG })).toEqual({ deny: T.laterSubagent })
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test('the due agent wait starts the worker with the note', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, text: 'plan X', by: 'agent' }]]))
+  await m.clock.advance(SOON - NOW)
+  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + 'plan X'])
+})
+
+test('an agent wait that did not launch goes back still the agent’s', async ($, on) => {
+  const { m } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, model: 'sonnet', text: 'p', by: 'agent' }]]))
+  chat.switches = false
+  await m.clock.advance(SOON - NOW)
+  expect(m.store.get('delayed:id')).toEqual({ at: SOON, model: 'sonnet', text: 'p', by: 'agent' })
 })
 
 // background runs: the tool, the token-free watch, the band row
