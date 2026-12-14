@@ -496,5 +496,64 @@ class FetchTest(Base):
         self.assertEqual(agents.engine_path(plug, self.home), os.path.normpath(exe))
 
 
+class CheckFetchTest(FetchTest):
+    def counting(self, data):
+        calls = []
+        op = self.opener(data)
+        def f(url, timeout=None):
+            calls.append(url)
+            return op(url, timeout)
+        return f, calls
+
+    def test_check_without_engine_downloads_once_then_runs(self):
+        data = b'MZ' + b'y' * 100
+        plug = self.plugin(data)
+        self.stubbed()
+        op, calls = self.counting(data)
+        with mock.patch.object(agents, 'engine_path', return_value=None):
+            rep = agents.check(self.tmp, self.home, plug, urlopen=op)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('hardware', rep)
+        self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
+
+    def test_check_with_an_engine_does_not_download(self):
+        data = b'abc'
+        self.stubbed()
+        op, calls = self.counting(data)
+        with mock.patch.object(agents, 'engine_path', return_value='x.exe'):
+            agents.check(self.tmp, self.home, self.plugin(data), urlopen=op)
+        self.assertEqual(calls, [])
+
+    def test_check_with_a_bad_sum_gives_the_reason_and_leaves_nothing(self):
+        data = b'abc'
+        op, calls = self.counting(data)
+        with mock.patch.object(agents, 'engine_path', return_value=None):
+            rep = agents.check(self.tmp, self.home, self.plugin(data, sha='0' * 64), urlopen=op)
+        self.assertFalse(rep['ok'])
+        self.assertIn('checksum', rep['error'])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_check_with_no_source_in_engine_json_says_no_engine(self):
+        plug = os.path.join(self.tmp, 'plugin')
+        os.makedirs(plug)
+        with open(os.path.join(plug, 'engine.json'), 'w') as f:
+            json.dump({'version': '', 'sha256': '', 'url': ''}, f)
+        op, calls = self.counting(b'')
+        with mock.patch.object(agents, 'engine_path', return_value=None):
+            rep = agents.check(self.tmp, self.home, plug, urlopen=op)
+        self.assertEqual(calls, [])
+        self.assertIn('/al-agents check', rep['error'])
+
+    def test_run_without_engine_never_downloads_and_names_the_check(self):
+        data = b'abc'
+        op, calls = self.counting(data)
+        self.settings(settings_with(ollama={'on': True, 'scout': 'q'}))
+        with mock.patch.object(agents, 'engine_path', return_value=None), mock.patch('urllib.request.urlopen', op):
+            res = agents.run({'role': 'scout', 'task': 't', 'commands': [], 'backend': 'ollama'}, self.tmp, self.home, self.plugin(data))
+        self.assertEqual(calls, [])
+        self.assertFalse(res['ok'])
+        self.assertIn('/al-agents check', res['error'])
+
+
 if __name__ == '__main__':
     unittest.main()

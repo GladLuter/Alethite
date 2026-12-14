@@ -364,9 +364,15 @@ def _report_text(rep):
     return '\n'.join(lines)
 
 
-def check(cwd, home, plugin_dir):
+def check(cwd, home, plugin_dir, urlopen=urllib.request.urlopen):
     cfg = config(read_settings(home))
     key = load_key(home)
+    m = _meta(plugin_dir)
+    if not engine_path(plugin_dir, home) and _str(m.get('url')) and _str(m.get('sha256')):  # the only place the engine is downloaded
+        try:
+            fetch_engine(plugin_dir, home, urlopen)
+        except ValueError as e:
+            return {'ok': False, 'error': str(e)}
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
