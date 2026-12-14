@@ -3627,10 +3627,20 @@ const bgCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite
 const bgVerbs = (m: { runs: { argv: string[] }[] }) => m.runs.filter(r => verb(r.argv)[0]!.startsWith('bg-'))
 const norm = (p: string) => p.replace(/\\/g, '/') // the engine may hand paths back with backslashes
 const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files: Record<string, string> = {}, answerUsage: () => unknown = () => ({ value: usage }), init: object = {}) => {
-  const fs = { pending: 0, files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, onAlive: undefined as (() => void) | undefined, start: undefined as object | undefined, resume: undefined as object | undefined, queue: undefined as ((argv: string[]) => object) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
+  const fs = { pending: 0, files, readError: undefined as string | undefined, alive: true, startError: undefined as string | undefined, handoffError: undefined as string | undefined, maintainError: undefined as string | undefined, start: undefined as object | undefined, resume: undefined as object | undefined, queue: undefined as ((argv: string[]) => object) | undefined, onHandoff: undefined as (() => unknown) | undefined, gate: undefined as Promise<void> | undefined, ...init }
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: norm(e.path) in fs.files }))
-  on('fs.read', async (_: unknown, e: { path: string }) => (fs.pending++, await fs.gate, fs.pending--, fs.readError ? { deny: fs.readError } : norm(e.path) in fs.files ? { value: fs.files[norm(e.path)] } : { deny: 'ENOENT' }))
-  const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? (fs.onAlive?.(), ran(JSON.stringify({ alive: fs.alive }))) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
+  // the gate and the read error hit the status files only: queue.json is read by the watch, the [x] and the finish alike
+  on('fs.read', async (_: unknown, e: { path: string }) => {
+    const path = norm(e.path)
+    if (!path.endsWith('queue.json')) {
+      fs.pending++
+      await fs.gate
+      fs.pending--
+      if (fs.readError) return { deny: fs.readError }
+    }
+    return path in fs.files ? { value: fs.files[path] } : { deny: 'ENOENT' }
+  })
+  const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? ran(JSON.stringify({ alive: fs.alive })) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
   const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
   return { m, fs, ui: await $.ui.mount(UI) }
 }
@@ -3750,9 +3760,9 @@ test('a turn that starts during the handoff of a due wait: no /clear, the wait i
 const RUNNING = { state: 'running', ended: null, code: null }
 const WAITING = { state: 'waiting', ended: null, code: null }
 const wl = (...n: number[]) => n.map(id => ({ id, name: `j${id}`, report: 'end' as const, expected_minutes: null }))
-const chainRig = async ($: any, on: any, jobs: object[], o: { delivered?: number[]; shown?: number[]; closed?: boolean; auto_restarted?: boolean; at?: number | null; files?: Record<string, string>; usage?: () => unknown } = {}) => {
+const chainRig = async ($: any, on: any, jobs: object[], o: { delivered?: number[]; shown?: number[]; closed?: boolean; auto_restarted?: boolean; at?: number | null; files?: Record<string, string>; usage?: () => unknown; gate?: Promise<unknown> } = {}) => {
   const log: string[] = []
-  const state = box(on, 'мой текст', log)
+  const state = box(on, 'мой текст', log, o.gate)
   const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: o.delivered ?? [], ...(o.shown ? { shown: o.shown } : {}) }], ['turn:id', { at: o.at === undefined ? WARM : o.at, tokens: 1000 }]])
   const r = await runRig($, on, store, { [QF]: qs(jobs, { closed: o.closed ?? false, auto_restarted: o.auto_restarted ?? false }), ...o.files }, o.usage)
   return { ...r, log, state, store }
@@ -4107,6 +4117,180 @@ test('session.start keeps a chain record whose queue is there and drops one whos
   const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }], ['bgToasted:C:/gone', [1]]]), { [QF]: qs([jb(1, RUNNING)]) })
   expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:a'])
   expect(m.store.has('bgToasted:C:/gone')).toBe(false)
+})
+
+// the paths the 0.11 tests used to cover, now on a chain
+const withStatus = (over: object = {}) => jb(1, { ...RUNNING, status_file: BG_STATUS, ...over })
+const doneStatus = { closed: true, at: COLD } // an ended job on a cold cache: the row says how it ended, with the last line, and nothing is sent
+test('the row of a chain shows the last full line of its status file; the 30 s tick starts no process', async ($, on) => {
+  const { m, ui } = await chainRig($, on, [jb(1, { status_file: BG_STATUS })], { ...doneStatus, files: { [BG_STATUS]: 'a\nepoch 3 loss 0.4\nepo' } })
+  const before = bgVerbs(m).length
+  await m.clock.advance(30_000)
+  expect(bgVerbs(m).length).toBe(before)
+  expect((await bgTexts(ui))[0]).toContain('epoch 3 loss 0.4')
+})
+
+test('the row says a dash when the status file is missing', async ($, on) => {
+  const { m, ui } = await chainRig($, on, [jb(1, { status_file: BG_STATUS })], doneStatus)
+  await m.clock.advance(30_000)
+  expect((await bgTexts(ui))[0]).toContain(' · — · ')
+  expect(m.store.has('lastError')).toBe(false)
+})
+
+test('a status file over 4 MiB: the row says so, no toast in 3 ticks', async ($, on) => {
+  const { m, fs, ui } = await chainRig($, on, [jb(1, { status_file: BG_STATUS })], { ...doneStatus, files: { [BG_STATUS]: 'x' } })
+  fs.readError = 'file is over 4 MiB'
+  await m.clock.advance(3 * 30_000)
+  expect((await bgTexts(ui))[0]).toContain(T.bgTooBig)
+  expect(m.toasts).toEqual([])
+})
+
+test('another read error: a dash in the row, a note for /al-health, no toast', async ($, on) => {
+  const { m, fs, ui } = await chainRig($, on, [jb(1, { status_file: BG_STATUS })], { ...doneStatus, files: { [BG_STATUS]: 'x' } })
+  fs.readError = 'EACCES'
+  await m.clock.advance(3 * 30_000)
+  expect((await bgTexts(ui))[0]).toContain(' · — · ')
+  expect(m.store.get('lastError')).toMatchObject({ where: 'bg' })
+  expect(m.toasts).toEqual([])
+})
+
+test('overlapping watches: one toast for the ended job of another chat', async ($, on) => {
+  const { m } = await runRig($, on, new Map([['bg:other', { chain: 'C:/bg/r2', delivered: [] }]]), { 'C:/bg/r2/queue.json': qs([jb(1, { name: 'far' })]) })
+  await Promise.all([m.clock.advance(30_000), m.clock.advance(30_000)])
+  expect(m.toasts.filter(t => t.includes('far'))).toHaveLength(1)
+})
+
+test('a watch asked meanwhile: one more pass shows the queue as it is then, the other chat is toasted once', async ($, on) => {
+  const { m, fs, ui } = await runRig($, on, new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['bg:other', { chain: 'C:/bg/r2', delivered: [] }]]), { [QF]: qs([withStatus({ name: 'early' })]), [BG_STATUS]: 'x', 'C:/bg/r2/queue.json': qs([jb(1, { name: 'far' })]) })
+  let release!: () => void
+  fs.gate = new Promise<void>(r => (release = r))
+  const first = m.clock.advance(30_000) // its watch blocks on the status file
+  await until(() => fs.pending > 0)
+  fs.files[QF] = qs([withStatus({ name: 'late' })])
+  await bgCall($, { name: 'late' }) // asks for a watch while the first is blocked
+  release()
+  await first
+  await until(async () => fs.pending === 0 && (await texts(ui)).some((t: string) => t.includes('late')))
+  expect(m.toasts.filter(t => t.includes('far'))).toHaveLength(1)
+  expect((await texts(ui)).filter((t: string) => t.includes('late'))).toHaveLength(1)
+})
+
+test('[x] while a watch is in flight: the removed row does not come back', async ($, on) => {
+  const { m, fs, ui } = await chainRig($, on, [withStatus()], { files: { [BG_STATUS]: 'x' } })
+  await m.clock.advance(30_000)
+  let release!: () => void
+  fs.gate = new Promise<void>(r => (release = r))
+  const tick = m.clock.advance(30_000) // the watch blocks on the status file, holding the row
+  await until(() => fs.pending > 0)
+  await ui.press({ key: 'bg-remove' })
+  release()
+  await tick
+  await until(() => fs.pending === 0)
+  expect(await bgTexts(ui)).toEqual([])
+})
+
+test('a second tick while the wake-up submit hangs sends no second one', async ($, on) => {
+  let release!: () => void
+  const { m, log, store } = await chainRig($, on, [jb(1, { report: 'now' })], { closed: true, gate: new Promise<void>(r => (release = r)) })
+  await m.clock.advance(60_000)
+  expect(told(log)).toHaveLength(1)
+  release() // the finish ends inside the test: a submit left hanging is refused later and its error note would outlive the test
+  await until(() => !store.has('bg:id'))
+  expect(told(log)).toHaveLength(1)
+})
+
+test('a launch in flight at the tick: a warm finish does not wake the old chat, the next tick does once', async ($, on) => {
+  let release!: () => void
+  const { m, ui, log, state } = await chainRig($, on, [jb(1, { status_file: BG_STATUS })], { closed: true, files: { [BG_STATUS]: 'epoch 3 done\n' }, gate: new Promise<void>(r => (release = r)) })
+  state.drop = 'no' // the launch ends dropped in the same chat: the record stays
+  await ui.press({ key: 'launch' })
+  const sending = ui.press({ key: 'send' })
+  await until(() => log.some(l => l.startsWith('submit')))
+  await m.clock.advance(30_000)
+  expect(told(log).filter(l => l.includes('epoch 3 done'))).toEqual([])
+  expect(m.toasts.filter(t => t.includes('train'))).toEqual([])
+  release()
+  await sending
+  state.drop = undefined
+  await m.clock.advance(30_000)
+  expect(told(log).filter(l => l.includes('epoch 3 done'))).toHaveLength(1)
+})
+
+test('a turn that starts during the handoff of a finish launch: no /clear, the result turns to show', async ($, on) => {
+  const { m, log, fs, store, ui } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  fs.onHandoff = () => working($, ui)
+  await m.clock.advance(30_000)
+  await until(() => (store.get('bg:id') as { shown?: number[] }).shown) // the launch ends after the tick
+  expect(log).toEqual([])
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [], shown: [1] })
+})
+
+test('a /clear that throws without a new id: one attempt, the result turns to show, one toast', async ($, on) => {
+  const { m, log, state, store } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  state.clearFail = true
+  await m.clock.advance(90_000)
+  expect(log.filter(l => l === '/clear')).toHaveLength(1)
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [], shown: [1] })
+  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('train', T.bgNotLaunched)))).toHaveLength(1)
+  expect(store.get('lastError')).toMatchObject({ where: 'bg' })
+})
+
+test('[x] after a spent-limit finish takes the finish wait with it: no New worker after the reset', SLOW, async ($, on) => {
+  const { m, ui, log, store } = await spentRig($, on, { usage: nearLimit(RESET_MIN, 100) })
+  await m.clock.advance(30_000)
+  expect(store.get('delayed:id')).toHaveProperty('text')
+  await ui.press({ key: 'bg-remove' })
+  expect(store.has('bg:id')).toBe(false)
+  expect(store.has('delayed:id')).toBe(false)
+  await m.clock.advance(AT_MIN - NOW + 60_000)
+  expect(log.filter(l => l === '/clear')).toEqual([])
+})
+
+test('Cancel of the finish wait leaves the result as show, so it still reaches the owner', async ($, on) => {
+  const { m, store, ui } = await spentRig($, on)
+  await m.clock.advance(30_000)
+  expect(store.get('delayed:id')).toMatchObject({ at: AT, ids: [1] })
+  await ui.press({ key: 'cancel-delay' })
+  await m.clock.advance(30_000) // the next tick does not bring the wait back: the result is show now
+  expect(store.has('delayed:id')).toBe(false)
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [], shown: [1] })
+})
+
+test('After reset of a finish never overwrites the wait the owner set', async ($, on) => {
+  const { m, log, store } = await spentRig($, on)
+  store.set('delayed:id', { at: AT + 86_400_000, model: 'opus' })
+  await m.clock.advance(30_000)
+  await m.clock.advance(30_000) // the next tick: show now, nothing launched, the owner's wait untouched
+  expect(store.get('delayed:id')).toEqual({ at: AT + 86_400_000, model: 'opus' })
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [], shown: [1] })
+  expect(log).toEqual([])
+})
+
+test('the note rides no command, no meta message and no message of ours', async ($, on) => {
+  const { m, store, state } = await chainRig($, on, [jb(1, { report: 'now' }), jb(2, RUNNING)], { at: COLD })
+  await m.clock.advance(30_000)
+  await typed($, 'x', { command: 'foo' })
+  await typed($, 'x', { isMeta: true })
+  await typed($, 'x', { origin: { kind: 'plugin', name: 'alethite', asUser: true } })
+  expect(state.contexts.flat()).toEqual([])
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([])
+})
+
+test('the owner message that carries the note takes the finish wait with it', async ($, on) => {
+  const { m, store } = await spentRig($, on)
+  await m.clock.advance(30_000)
+  expect(store.get('delayed:id')).toHaveProperty('text')
+  await typed($, 'привет')
+  expect(store.has('bg:id')).toBe(false)
+  expect(store.has('delayed:id')).toBe(false)
+})
+
+test('the owner message that carries the note leaves an owner wait alone', async ($, on) => {
+  const { m, store } = await spentRig($, on)
+  store.set('delayed:id', { at: AT + 86_400_000, model: 'opus' })
+  await m.clock.advance(30_000)
+  await typed($, 'привет')
+  expect(store.get('delayed:id')).toEqual({ at: AT + 86_400_000, model: 'opus' })
 })
 
 test('session.start drops a bg: record that is not a chain', async ($, on) => {

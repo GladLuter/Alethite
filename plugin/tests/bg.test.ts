@@ -65,11 +65,15 @@ test('readyBatches: now one by one, end only when the queue is over, never twice
   expect(readyBatches(queue([fin(2)]), [], false).end.map(j => j.id)).toEqual([2]) // dead, nothing waiting
   expect(readyBatches(queue([fin(2), job({ id: 5, state: 'waiting' })]), [], false).end).toEqual([]) // dead with waiting
 })
-test('batchText: every job as batchText of one says it', () => {
+test('batchText: name, code and log of every job, at most 5 tail lines of each', () => {
   const a = fin(1, { name: 'a', code: 3 })
   const b = fin(2, { name: 'b', state: 'lost', code: null })
   const t = batchText([a, b], [['1', '2', '3', '4', '5', '6'], []], now)
-  expect(t).toContain(batchText([a], [['2', '3', '4', '5', '6']], now))
+  expect(t).toContain('«a»')
+  expect(t).toContain('код 3')
+  expect(t).toContain('C:/l.log')
+  expect(t).toContain('\n2\n')
+  expect(t).toContain('\n6\n')
   expect(t).toContain('«b»')
   expect(t).toContain('код неизвестно')
   expect(t).not.toContain('\n1\n')

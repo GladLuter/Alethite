@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BgChain, BgJob, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
+import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -217,7 +217,7 @@ const chainTold = async ($: EngineInterface, key: string, ids: number[]) => {
 
 // Marks results as "show" in the record (kept across restarts, so a cancelled New worker or wait does not come back): they go as the owner's note, not by launch or wait again.
 const chainShown = async ($: EngineInterface, key: string, ids: number[]) => {
-  const cur = (await $.store.get(key)) as BgRecord | undefined // as bgPatch: the record as it is now, never recreated
+  const cur = (await $.store.get(key)) as BgRecord | undefined // the record as it is now (a read before an await may be stale), never recreated
   if (isChain(cur)) await $.store.set(key, { ...cur, shown: [...new Set([...(cur.shown ?? []), ...ids])] })
 }
 
