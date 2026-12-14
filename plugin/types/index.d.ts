@@ -1,6 +1,3 @@
-// The record `bg:<session id>` in the store: a background run of that chat.
-export type BgRunV1 = { dir: string; name: string; pid: number; started: number; log: string; statusFile?: string; ifCold: 'show' | 'new_worker'; ended?: { code: number | null; at: number; lost?: true } }
-
 // queue.json of a chain of jobs (plugin/scripts/bg.py), the keys as in the file; times are ISO strings.
 export type BgJob = {
   id: number
@@ -22,9 +19,9 @@ export type BgJob = {
 export type BgQueue = { rev: number; closed: boolean; auto_restarted: boolean; jobs: BgJob[] }
 // The record `bg:<session id>` of 0.12: the chain's folder and which job results were already passed on.
 export type BgChain = { chain: string; delivered: number[]; shown?: number[] } // shown: results that go as the owner's note, never by launch or wait again (a cancel or a failure of one)
-export type BgRecord = BgChain | BgRunV1
-// What the band shows of this chat's background runs (v1: a 0.11 record, its row as it was).
-export type BgView = { q: BgQueue; last: string; isAlive: boolean; delivered?: number[]; v1?: BgRunV1 }
+export type BgRecord = BgChain
+// What the band shows of this chat's background runs.
+export type BgView = { q: BgQueue; last: string; isAlive: boolean; delivered?: number[] }
 // A waiting job as /al-bg and background_queue list it.
 export type BgWaiting = { id: number; name: string; report: 'now' | 'end'; expected_minutes: number | null }
 

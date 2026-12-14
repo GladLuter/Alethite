@@ -1,12 +1,12 @@
 // Pure decisions for background runs: what to do when one ends, and what the band row and the finish message say.
-import type { BgChain, BgJob, BgQueue, BgRecord, BgRunV1, BgWaiting, Snap } from '../types'
+import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
-export const finishAction = (i: { ifCold: BgRunV1['ifCold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean }) => {
+export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean }) => {
   if (i.isWorking) return 'wait'
   const isSpent = i.limits.some(l => l.percentUsed >= 100)
   if (i.at !== null && i.now - i.at <= CACHE_MS - 120_000 && !isSpent) return 'wake'
@@ -26,28 +26,6 @@ export const lastLine = (text: string) => {
 }
 
 export const minutes = (from: number, to: number) => Math.max(0, Math.floor((to - from) / 60_000)) || 0 // NaN (bad date) is 0
-
-// The 0.11 row of one run, kept for the records of that version.
-export const bgRowV1 = (run: BgRunV1, last: string, now: number): { text: string; tone?: 'error' | 'warning' } => {
-  const e = run.ended
-  if (!e) return { text: `⏳ ${run.name} · ${T.bgElapsed(minutes(run.started, now))} · ${last} · ${T.bgCold[run.ifCold]}` }
-  const end = T.bgEndedAt(when(new Date(e.at).toISOString(), now))
-  // code null without `lost` is shown as lost too: exit.json with an error means the command did not start; the watcher sets `lost` when the wrapper vanished
-  if (e.lost || e.code === null) return { text: `? ${run.name} · ${end} · ${last} · ${T.bgLost}`, tone: 'warning' }
-  return e.code === 0 ? { text: `✓ ${run.name} · ${end} · ${last} · ${T.bgExit(0)}` } : { text: `✗ ${run.name} · ${end} · ${last} · ${T.bgExit(e.code)}`, tone: 'error' }
-}
-
-// A 0.11 record as a chain of one job, so everything below treats both alike.
-export const asQueue = (rec: BgRunV1): BgQueue => {
-  const e = rec.ended
-  const exit = e ? { code: e.code, ended: new Date(e.at).toISOString(), lost: e.lost } : null
-  return {
-    rev: 0,
-    closed: !!exit,
-    auto_restarted: false,
-    jobs: [{ id: 1, name: rec.name, command: '', cwd: '', status_file: rec.statusFile ?? null, if_cold: rec.ifCold, report: 'now', expected_minutes: null, state: exit ? (exit.lost ? 'lost' : 'done') : 'running', dir: rec.dir, log: rec.log, started: new Date(rec.started).toISOString(), ended: exit?.ended ?? null, code: exit?.code ?? null, error: null }],
-  }
-}
 
 // How far a job is: `N/M`, then `N%`, then the time against `expected_minutes` (approximate, never full while it runs).
 export const progressOf = (job: BgJob, lastLine: string, now: number): { share: number; isApprox: boolean } | null => {
@@ -119,7 +97,7 @@ export const bgRow = (q: BgQueue, last: string, now: number, isAlive: boolean, d
   return { text: [`${mark} ${j.name}`, T.bgEndedAt(when(j.ended!, now)), last, mark === '?' ? T.bgLost : T.bgExit(j.code!), ...more].join(' · '), ...(tone ? { tone } : {}) }
 }
 
-export const isChain = (rec: BgRecord | undefined | null): rec is BgChain => typeof (rec as BgChain | undefined)?.chain === 'string'
+export const isChain = (rec: unknown): rec is BgChain => typeof (rec as BgChain | undefined)?.chain === 'string'
 
 // The chain is over and every job that ended was told: its record can go.
 export const chainDone = (q: BgQueue, delivered: readonly number[], isAlive: boolean) => isOver(q, isAlive) && q.jobs.every(j => !j.ended || delivered.includes(j.id))

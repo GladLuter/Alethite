@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { asQueue, batchText, bgArg, bgRow, bgRowV1, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
-import type { BgJob, BgQueue, BgRunV1 } from '../types'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
+import type { BgJob, BgQueue } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -11,7 +11,6 @@ const reset = new Date(now + 3_600_000).toISOString()
 const fine = [{ kind: 'five_hour', percentUsed: 37, resetsAt: reset }]
 const full = [{ kind: 'five_hour', percentUsed: 100, resetsAt: reset }]
 const ask = (over = {}) => finishAction({ ifCold: 'show', at: now - 30 * 60_000, now, limits: fine, isWorking: false, ...over })
-const run = (over = {}): BgRunV1 => ({ dir: 'd', name: 'job', pid: 1, started: now - 102 * 60_000, log: 'C:/l.log', ifCold: 'show', ...over })
 
 test('finishAction: busy waits, warm wakes, cold follows ifCold', () => {
   expect(ask({ isWorking: true })).toBe('wait')
@@ -35,38 +34,6 @@ test('lastLine', () => {
   expect(lastLine('')).toBe('—')
   expect(lastLine('\n\n')).toBe('—')
   expect(lastLine('x'.repeat(200) + '\n').length).toBe(80)
-})
-test('bgRow: running, failed, lost', () => {
-  const r = bgRowV1(run(), 'rerun exit 0', now)
-  expect(r.text).toContain('1 ч 42 мин')
-  expect(r.text).toContain('rerun exit 0')
-  expect(r.tone).toBeUndefined()
-  const done = bgRowV1(run({ ended: { code: 0, at: now - 60_000 } }), 'x', now).text
-  expect(done).toContain('код 0')
-  expect(done).toContain(T.bgEndedAt(when(new Date(now - 60_000).toISOString(), now)))
-  expect(done).not.toContain('1 ч 41 мин') // the ended row says when it ended, not how long it ran
-  const bad = bgRowV1(run({ ended: { code: 1, at: now } }), 'x', now)
-  expect([bad.tone, bad.text.startsWith('✗')]).toEqual(['error', true])
-  expect(bgRowV1(run({ ended: { code: null, at: now, lost: true } }), 'x', now).tone).toBe('warning')
-})
-const finishText = (r: BgRunV1, tail: string[], at: number) => batchText(asQueue(r).jobs, [tail], at) // a 0.11 run's finish text is the queue's, of one job
-const endNote = (r: BgRunV1, at: number) => jobNote(asQueue(r).jobs[0]!, at)
-test('finishText: name, code, log, at most 5 tail lines', () => {
-  const t = finishText(run({ ended: { code: 3, at: now } }), ['1', '2', '3', '4', '5', '6', '7'], now)
-  expect(t).toContain('job')
-  expect(t).toContain('код 3')
-  expect(t).toContain('C:/l.log')
-  expect(t).not.toContain('\n2\n')
-  expect(t).toContain('\n7\n')
-  const unknown = finishText(run({ ended: { code: null, at: now } }), [], now)
-  expect(unknown).toContain('код неизвестно')
-  expect(unknown).not.toContain('Последние строки')
-  expect(unknown).not.toContain('\n\n')
-})
-test('endNote: name, code, unknown code, time, log', () => {
-  const t = endNote(run({ ended: { code: 3, at: now } }), now)
-  expect([t.includes('job'), t.includes('3'), t.includes('C:/l.log'), t.includes(when(new Date(now).toISOString(), now))]).toEqual([true, true, true, true])
-  expect(endNote(run({ ended: { code: null, at: now } }), now)).toContain('неизвестно')
 })
 
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -98,22 +65,14 @@ test('readyBatches: now one by one, end only when the queue is over, never twice
   expect(readyBatches(queue([fin(2)]), [], false).end.map(j => j.id)).toEqual([2]) // dead, nothing waiting
   expect(readyBatches(queue([fin(2), job({ id: 5, state: 'waiting' })]), [], false).end).toEqual([]) // dead with waiting
 })
-test('batchText: every job as finishText says it', () => {
+test('batchText: every job as batchText of one says it', () => {
   const a = fin(1, { name: 'a', code: 3 })
   const b = fin(2, { name: 'b', state: 'lost', code: null })
   const t = batchText([a, b], [['1', '2', '3', '4', '5', '6'], []], now)
-  expect(t).toContain(finishText(run({ name: 'a', ended: { code: 3, at: now - 60_000 }, started: now - 12 * 60_000 }), ['2', '3', '4', '5', '6'], now))
+  expect(t).toContain(batchText([a], [['2', '3', '4', '5', '6']], now))
   expect(t).toContain('«b»')
   expect(t).toContain('код неизвестно')
   expect(t).not.toContain('\n1\n')
-})
-test('asQueue: a 0.11 record is a chain of one job', () => {
-  const r = asQueue(run({ statusFile: 'C:/s.txt' }))
-  expect(r).toMatchObject({ closed: false, jobs: [{ id: 1, name: 'job', state: 'running', report: 'now', status_file: 'C:/s.txt', log: 'C:/l.log', code: null, ended: null }] })
-  expect(r.jobs[0]!.started).toBe(iso(now - 102 * 60_000))
-  const e = asQueue(run({ ended: { code: 2, at: now } }))
-  expect([e.closed, e.jobs[0]!.state, e.jobs[0]!.code, e.jobs[0]!.ended]).toEqual([true, 'done', 2, iso(now)])
-  expect(asQueue(run({ ended: { code: null, at: now, lost: true } })).jobs[0]!.state).toBe('lost')
 })
 test('bgRow: running with a bar and the rest of the queue', () => {
   const q = queue([job({ expected_minutes: 24 }), job({ id: 2, state: 'waiting' }), job({ id: 3, state: 'waiting' })])
@@ -170,7 +129,7 @@ const qof = (jobs: BgJob[], over: Partial<BgQueue> = {}): BgQueue => ({ rev: 1, 
 test('isChain: only a record with a chain path', () => {
   expect(isChain({ chain: 'C:/c', delivered: [] })).toBe(true)
   expect(isChain({ chain: 5 } as never)).toBe(false)
-  expect(isChain(run())).toBe(false)
+  expect(isChain({ dir: 'd', name: 'job', pid: 1, started: now })).toBe(false) // a 0.11 record
   expect(isChain(undefined)).toBe(false)
 })
 

@@ -297,14 +297,12 @@ export const en = {
   healthCleanup: (on: boolean, removed: number) => (on ? `Deleting old chats: on, deleted ${removed}` : `Deleting old chats: off (deleted ${removed})`),
 
   // background runs
-  bgCold: { show: 'result will be shown', new_worker: 'a new worker continues' },
   bgEndedAt: (time: string) => `ended ${time}`,
   bgExit: (code: number) => `exit ${code}`,
   bgLost: 'lost, no exit code',
   bgTooBig: 'The status file is over 4 MiB: its last line cannot be shown.',
   bgDescription: 'Starts a command that runs longer than about 10 minutes as a background process that outlives the turn. Before the call, ask the owner what to do if the cache is cold when it ends (if_cold: "show" shows the result, "new_worker" goes on in a new worker) and when the result is told (report: "end", the default, tells the results of the whole queue in one message when it is over; "now" tells this one at once): decide report with the owner. While a run is going, a new call queues the run after it and the answer gives its place; background_queue lists, orders and removes the waiting ones. After the call, end your turn and do not poll the log or status files: Alethite watches the process and writes when it ends. For such runs use this instead of run_in_background, Monitor and ScheduleWakeup. Optional: cwd, status_file (a file whose last line the owner sees), expected_minutes (about how long it takes, for the progress bar).',
   bgSubagent: 'Alethite: background runs start from the main chat only, not from a subagent.',
-  bgBusy: (name: string, since: string) => `Alethite: this chat already has the background run "${name}", started ${since}. Wait until it ends, or the owner removes it with [×] in the band.`,
   bgStarted: (name: string, log: string) => `Background process "${name}" started. Log: ${log}. Alethite will write when it ends: end your turn and do not poll the files.`,
   bgBadInput: 'Alethite: background_run needs name, command and if_cold ("show" or "new_worker"); report is "now" or "end", expected_minutes a number above 0.',
   bgElapsed: (min: number) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`),

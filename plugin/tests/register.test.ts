@@ -5,8 +5,7 @@ import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
-import { bgRowV1, progressBar, queueText } from '../hooks/bg'
-import type { BgRunV1 } from '../types'
+import { progressBar, queueText } from '../hooks/bg'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
 
@@ -3621,7 +3620,6 @@ test('the band keeps its order when we have no row', async ($, on) => {
 // background runs: the tool, the token-free watch, the band row
 const BG_DIR = 'C:/bg/r1'
 const BG_STATUS = 'C:/w/status.txt'
-const bgRun = (over: object = {}) => ({ dir: BG_DIR, name: 'train', pid: 7, started: NOW - 5 * 60_000, log: `${BG_DIR}/log.txt`, statusFile: BG_STATUS, ifCold: 'show', ...over })
 const QF = `${BG_DIR}/queue.json`
 const jb = (id: number, over: object = {}) => ({ id, name: 'train', command: 'x', cwd: 'C:/w', status_file: null, if_cold: 'show', report: 'end', expected_minutes: null, state: 'done', dir: `${BG_DIR}/${id}`, log: `${BG_DIR}/${id}/log.txt`, started: new Date(NOW - 600_000).toISOString(), ended: new Date(NOW - 60_000).toISOString(), code: 0, error: null, ...over })
 const qs = (jobs: object[], over: object = {}) => JSON.stringify({ rev: 1, closed: false, auto_restarted: false, jobs, ...over })
@@ -3642,12 +3640,6 @@ test('background_run: a subagent is refused, nothing is started', async ($, on) 
   const { m } = await runRig($, on)
   expect(await bgCall($, { agentId: AG })).toEqual({ deny: T.bgSubagent })
   expect(bgVerbs(m)).toEqual([])
-})
-
-test('background_run: a run that has not ended refuses a second one, with its name', async ($, on) => {
-  const { m } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  expect(await bgCall($, { name: 'other' })).toEqual({ deny: T.bgBusy('train', when(new Date(NOW - 5 * 60_000).toISOString(), NOW)) })
-  expect(bgVerbs(m).filter(r => r.argv[0] === 'bg-start')).toEqual([])
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
@@ -3677,92 +3669,6 @@ test('background_run: a refusal of cg.py goes to the model, a toast and /al-heal
   expect(m.store.has('bg:id')).toBe(false)
 })
 
-test('the 30 s tick starts no process; the row shows the last full line of the status file', async ($, on) => {
-  const { m, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]), { [BG_STATUS]: 'a\nepoch 3 loss 0.4\nepo' })
-  const before = bgVerbs(m).length
-  await m.clock.advance(30_000)
-  expect(bgVerbs(m).length).toBe(before)
-  expect(await bgTexts(ui)).toEqual([bgRowV1(bgRun() as BgRunV1, 'epoch 3 loss 0.4', NOW + 30_000).text])
-})
-
-test('the row says a dash when there is no status file', async ($, on) => {
-  const { m, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  await m.clock.advance(30_000)
-  expect((await bgTexts(ui))[0]).toContain(' · — · ')
-  expect(m.store.has('lastError')).toBe(false)
-})
-
-test('a status file over 4 MiB: the row says so, no toast in 3 ticks', async ($, on) => {
-  const { m, fs, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]), { [BG_STATUS]: 'x' })
-  fs.readError = 'file is over 4 MiB'
-  await m.clock.advance(3 * 30_000)
-  expect((await bgTexts(ui))[0]).toContain(T.bgTooBig)
-  expect(m.toasts).toEqual([])
-})
-
-test('another read error: a dash in the row, a note for /al-health, no toast', async ($, on) => {
-  const { m, fs, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]), { [BG_STATUS]: 'x' })
-  fs.readError = 'EACCES'
-  await m.clock.advance(3 * 30_000)
-  expect((await bgTexts(ui))[0]).toContain(' · — · ')
-  expect(m.store.get('lastError')).toMatchObject({ where: 'bg' })
-  expect(m.toasts).toEqual([])
-})
-
-test('exit.json appears: the record gets the end with the code from the file', async ($, on) => {
-  const { m, fs, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 3, ended: '2026-11-23T10:00:00Z' })
-  await m.clock.advance(30_000)
-  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 3, at: Date.parse('2026-11-23T10:00:00Z') })
-  expect((await bgTexts(ui))[0]).toContain(T.bgExit(3))
-})
-
-test('the 600 s tick asks bg-alive; dead and no exit.json means lost', SLOW, async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.alive = false
-  await m.clock.advance(600_000)
-  expect(bgVerbs(m).some(r => r.argv[0] === 'bg-alive' && r.argv.includes(`--dir=${BG_DIR}`))).toBe(true)
-  expect((m.store.get('bg:id') as BgRunV1).ended).toMatchObject({ code: null, lost: true })
-})
-
-test('dead but exit.json is there: the code from the file wins over lost', SLOW, async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.alive = false
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
-  await m.clock.advance(600_000)
-  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 0, at: Date.parse('2026-11-23T10:00:00Z') })
-})
-
-test('bg-alive: exit.json appears while it runs, the real code stays', SLOW, async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.alive = false
-  fs.onAlive = () => { fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 5, ended: '2026-11-23T10:00:00Z' }) }
-  await m.clock.advance(600_000)
-  expect((m.store.get('bg:id') as BgRunV1).ended).toEqual({ code: 5, at: Date.parse('2026-11-23T10:00:00Z') })
-})
-
-test('bg-alive: the record is removed while it runs, it is not recreated', SLOW, async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.alive = false
-  fs.onAlive = () => { m.store.delete('bg:id') }
-  await m.clock.advance(600_000)
-  expect(m.store.has('bg:id')).toBe(false)
-})
-
-test('exit.json that is not valid JSON: the run is lost, not running forever', async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  fs.files[`${BG_DIR}/exit.json`] = '{broken'
-  await m.clock.advance(30_000)
-  expect((m.store.get('bg:id') as BgRunV1).ended).toMatchObject({ code: null, lost: true })
-})
-
-test('overlapping watches: one toast for another chat run', async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:other', bgRun({ name: 'far' })]]))
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
-  await Promise.all([m.clock.advance(30_000), m.clock.advance(30_000)])
-  expect(m.toasts.filter(t => t.includes('far'))).toHaveLength(1)
-})
-
 test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', async ($, on) => {
   const { m } = await runRig($, on)
   const command = `-x "a b" & echo 'привіт' && dir`
@@ -3770,249 +3676,17 @@ test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', a
   expect(bgVerbs(m)[0]!.argv).toContain(`--command=${command}`)
 })
 
-test('[x] removes the record and the row', async ($, on) => {
-  const { m, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]))
-  await m.clock.advance(30_000)
-  expect(await buttons(ui)).toContain('bg-remove')
-  expect(await plainButtons(ui)).not.toContain(false)
-  await ui.press({ key: 'bg-remove' })
-  expect(m.store.has('bg:id')).toBe(false)
-  expect(await bgTexts(ui)).toEqual([])
-})
-
-test("another chat's run ends: one toast ever, no prompt", async ($, on) => {
-  const log: string[] = []
-  box(on, '', log)
-  const { m, fs } = await runRig($, on, new Map([['bg:other', bgRun({ name: 'far' })]]))
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
-  await m.clock.advance(3 * 30_000)
-  expect(m.toasts).toHaveLength(1)
-  expect(m.toasts[0]).toContain('far')
-  expect((m.store.get('bg:other') as { toasted?: true }).toasted).toBe(true)
-  expect(log).toEqual([])
-})
-
-test('a watch asked meanwhile: one toast, one more pass shows the run started meanwhile', async ($, on) => {
-  const { m, fs, ui } = await runRig($, on, new Map([['bg:other', bgRun({ name: 'far' })]]))
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
-  fs.files[QF] = qs([jb(1, { name: 'late', state: 'running', ended: null, code: null })])
-  let release!: () => void
-  fs.gate = new Promise<void>(r => (release = r))
-  const first = m.clock.advance(30_000) // its watch blocks on the read of exit.json
-  await until(() => fs.pending > 0)
-  await bgCall($, { name: 'late' }) // asks for a watch while the first is blocked
-  release()
-  await first
-  await until(async () => fs.pending === 0 && (await texts(ui)).some((t: string) => t.includes('late')))
-  expect(m.toasts.filter(t => t.includes('far'))).toHaveLength(1)
-  expect((await texts(ui)).filter((t: string) => t.includes('late'))).toHaveLength(1)
-})
-
-test('[x] while a watch is in flight: the removed row does not come back', async ($, on) => {
-  const { m, fs, ui } = await runRig($, on, new Map([['bg:id', bgRun()]]), { [BG_STATUS]: 'x' })
-  await m.clock.advance(30_000)
-  let release!: () => void
-  fs.gate = new Promise<void>(r => (release = r))
-  const tick = m.clock.advance(30_000) // the watch blocks on the status file, holding the row
-  await until(() => fs.pending > 0)
-  await ui.press({ key: 'bg-remove' })
-  release()
-  await tick
-  await until(() => fs.pending === 0)
-  expect(await bgTexts(ui)).toEqual([])
-})
-
-test('session.start drops an empty or garbled bg record too', async ($, on) => {
-  const { m } = await runRig($, on, new Map<string, unknown>([['bg:empty', {}], ['bg:bad', { started: 'x' }], ['bg:new', bgRun()]]))
-  expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:new'])
-})
-
-test('session.start drops runs started over 7 days ago', async ($, on) => {
-  const { m } = await runRig($, on, new Map([['bg:old', bgRun({ started: NOW - 8 * 86_400_000 })], ['bg:new', bgRun({ started: NOW - 6 * 86_400_000 })]]))
-  expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:new'])
-})
-
 // background runs: what happens when one ends (task 5)
 const WARM = NOW - 60_000
 const COLD = NOW - 2 * 3_600_000
-const ENDED = { code: 0, at: NOW - 60_000 }
-const finRig = async ($: any, on: any, o: { at?: number | null; run?: object; draft?: string; limit?: () => unknown; gate?: Promise<unknown>; drop?: string; handoffError?: string } = {}) => {
+const finRig = async ($: any, on: any, o: { at?: number | null; draft?: string; handoffError?: string } = {}) => {
   const log: string[] = []
-  const state = box(on, o.draft ?? 'мой текст', log, o.gate)
-  state.drop = o.drop
-  const store = new Map<string, unknown>([['bg:id', bgRun({ ended: ENDED, ...o.run })], ['turn:id', { at: o.at === undefined ? WARM : o.at, tokens: 1000 }]])
-  const r = await runRig($, on, store, { [BG_STATUS]: 'a\nepoch 3 done\n' }, o.limit, { handoffError: o.handoffError })
+  const state = box(on, o.draft ?? 'мой текст', log)
+  const store = new Map<string, unknown>([['bg:id', { chain: BG_DIR, delivered: [] }], ['turn:id', { at: o.at === undefined ? WARM : o.at, tokens: 1000 }]])
+  const r = await runRig($, on, store, { [QF]: qs([jb(1, { state: 'done', ended: new Date(WARM).toISOString(), code: 0, if_cold: 'new_worker', status_file: BG_STATUS })], { closed: true }), [BG_STATUS]: 'a\nepoch 3 done\n' }, undefined, { handoffError: o.handoffError })
   return { ...r, log, state, store }
 }
 const bgSent = (log: string[]) => log.filter(l => l.startsWith('submit'))
-
-test('a run that ended on a warm cache wakes the agent once and the record goes', async ($, on) => {
-  const { m, log, store, state } = await finRig($, on)
-  expect(bgSent(log)).toEqual([]) // session.start does not act: no band render has told isWorking yet
-  await m.clock.advance(30_000)
-  expect(bgSent(log)).toHaveLength(1)
-  expect(state.asUser).toEqual([true])
-  expect(bgSent(log)[0]).toContain('epoch 3 done')
-  expect(bgSent(log)[0]).toContain(`${BG_DIR}/log.txt`)
-  expect(store.has('bg:id')).toBe(false)
-})
-
-test('a wake that is dropped keeps the record and toasts once for two ticks', async ($, on) => {
-  const { m, log, store } = await finRig($, on, { drop: 'no' })
-  await m.clock.advance(60_000)
-  expect(store.has('bg:id')).toBe(true)
-  expect(bgSent(log).length).toBeGreaterThan(1)
-  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('train', 'no')))).toHaveLength(1)
-  expect(store.get('lastError')).toMatchObject({ where: 'bg', msg: 'no' })
-})
-
-test('a second tick while the wake-up submit hangs sends no second one', async ($, on) => {
-  let release!: () => void
-  const { m, log, store } = await finRig($, on, { gate: new Promise<void>(r => (release = r)) })
-  await m.clock.advance(60_000)
-  expect(bgSent(log)).toHaveLength(1)
-  release() // the finish ends inside the test: a submit left hanging is refused later and its error note would outlive the test
-  await until(() => !store.has('bg:id'))
-  expect(store.has('bg:id')).toBe(false)
-  expect(bgSent(log)).toHaveLength(1)
-})
-
-test('a cold cache with "show": nothing is sent, the row says it ended, the next message carries the note once', async ($, on) => {
-  const { m, log, store, ui, state } = await finRig($, on, { at: COLD })
-  const contexts = state.contexts
-  await m.clock.advance(30_000)
-  expect(bgSent(log)).toEqual([])
-  expect(await bgTexts(ui)).toEqual([bgRowV1(bgRun({ ended: ENDED }) as BgRunV1, 'epoch 3 done', NOW + 30_000).text])
-  await typed($, 'привет')
-  const note = [START, T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW + 30_000), '0', `${BG_DIR}/log.txt`), END].join('\n')
-  expect(contexts).toEqual([[note]])
-  expect(store.has('bg:id')).toBe(false)
-  await typed($, 'ещё')
-  expect(contexts[1]).toEqual([])
-})
-
-test('a dropped owner message leaves the note for the next one', async ($, on) => {
-  const { m, store, state } = await finRig($, on, { at: COLD })
-  const contexts = state.contexts
-  await m.clock.advance(30_000)
-  state.drop = 'no'
-  await typed($, 'drop')
-  state.drop = undefined
-  expect(store.has('bg:id')).toBe(true)
-  await typed($, 'again')
-  expect(contexts[1]).toEqual(contexts[0])
-  expect(contexts[0]).toHaveLength(1)
-  expect(store.has('bg:id')).toBe(false)
-})
-
-test('cold with new_worker: /clear and the finish text, the draft is not touched, the record goes after the launch', async ($, on) => {
-  const { m, log, state, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' } })
-  state.nextId = 'new'
-  await m.clock.advance(30_000)
-  expect(log[0]).toBe('/clear')
-  expect(bgSent(log)).toHaveLength(1)
-  expect(bgSent(log)[0]).toContain('submit h\n\n')
-  expect(bgSent(log)[0]).toContain('epoch 3 done')
-  expect(state.text).toBe('мой текст')
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.has('bg:new')).toBe(false)
-})
-
-test('cold new_worker that is not launched: the record is patched to show, one toast and one /al-health line per run', async ($, on) => {
-  const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker', dir: 'C:/bg/r2' }, handoffError: 'boom' })
-  await m.clock.advance(60_000)
-  expect(log).toEqual([])
-  expect(store.get('bg:id')).toMatchObject({ name: 'train', ifCold: 'show', ended: ENDED })
-  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('train', T.bgNotLaunched)))).toHaveLength(1)
-  expect(store.get('lastError')).toMatchObject({ where: 'bg' })
-})
-
-test('cold new_worker whose submit drops after /clear: the run moves to the new chat as show', async ($, on) => {
-  const { m, log, state, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, drop: 'no' })
-  state.nextId = 'new'
-  await m.clock.advance(30_000)
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.get('bg:new')).toMatchObject({ name: 'train', ifCold: 'show', ended: ENDED })
-  await m.clock.advance(30_000) // the next tick in the new chat: show, no second launch
-  expect(bgSent(log)).toHaveLength(1)
-})
-
-test('the note rides no command, no meta message and no message of ours', async ($, on) => {
-  const { m, store, state } = await finRig($, on, { at: COLD })
-  await m.clock.advance(30_000)
-  await typed($, 'x', { command: 'foo' })
-  await typed($, 'x', { isMeta: true })
-  await typed($, 'x', { origin: { kind: 'plugin', name: 'alethite', asUser: true } })
-  expect(state.contexts.flat()).toEqual([])
-  expect(store.has('bg:id')).toBe(true)
-})
-
-test('exit.json without an end time: the run ends at the tick time, the note shows it', async ($, on) => {
-  const { m, fs, store, state } = await finRig($, on, { at: COLD, run: { ended: undefined } })
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0 })
-  await m.clock.advance(30_000)
-  expect((store.get('bg:id') as { ended: object }).ended).toEqual({ code: 0, at: NOW + 30_000 })
-  await typed($, 'привет')
-  expect(state.contexts[0]).toEqual([[START, T.bgNote('train', when(new Date(NOW + 30_000).toISOString(), NOW + 30_000), '0', `${BG_DIR}/log.txt`), END].join('\n')])
-  expect(store.has('bg:id')).toBe(false)
-})
-
-test('a spent limit with new_worker: the finish waits for the reset, then the worker starts with it', SLOW, async ($, on) => {
-  const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
-  await m.clock.advance(30_000)
-  expect(bgSent(log)).toEqual([])
-  expect(store.get('delayed:id')).toMatchObject({ at: AT_MIN })
-  const { text } = store.get('delayed:id') as { text: string }
-  expect(text).toContain('epoch 3 done')
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED }) // the result stays until it has reached someone
-  await m.clock.advance(AT_MIN - NOW)
-  expect(log[0]).toBe('/clear')
-  expect(bgSent(log)[0]).toBe(`submit h\n\n${text}`)
-  expect(store.has('delayed:id')).toBe(false)
-  expect(store.has('bg:id')).toBe(false) // the launch carried it
-})
-
-test('After reset of a finish never overwrites the wait the owner set', async ($, on) => {
-  const { m, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
-  store.set('delayed:id', { at: AT + 86_400_000, model: 'opus' })
-  await m.clock.advance(30_000)
-  await m.clock.advance(30_000) // the next tick: show now, nothing launched, the owner's wait untouched
-  expect(store.get('delayed:id')).toEqual({ at: AT + 86_400_000, model: 'opus' })
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED })
-  expect(log).toEqual([])
-})
-
-test('Cancel of the finish wait leaves the show record, so the result still reaches the owner', async ($, on) => {
-  const { m, store, ui } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
-  await m.clock.advance(30_000)
-  expect(store.get('delayed:id')).toMatchObject({ at: AT })
-  await ui.press({ key: 'cancel-delay' })
-  await m.clock.advance(30_000) // the next tick does not bring the wait back: the record is show now
-  expect(store.has('delayed:id')).toBe(false)
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED })
-})
-
-test('a manual New worker while the run goes: the handoff gets the note, the record moves to the new chat', async ($, on) => {
-  const { m, ui, store, state } = await finRig($, on, { run: { ended: undefined } })
-  state.nextId = 'new'
-  await ui.press({ key: 'launch' })
-  await ui.press({ key: 'send' })
-  const note = T.bgHandoffNote('train', when(new Date(NOW - 5 * 60_000).toISOString(), NOW), BG_STATUS, `${BG_DIR}/log.txt`)
-  expect(ofCg(m, 'handoff')[0]!.argv).toContain(`--note=${note}`)
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.get('bg:new')).toMatchObject({ name: 'train', pid: 7 })
-})
-
-test('a manual New worker with an ended run: the handoff gets the run\'s result note, the old record goes', async ($, on) => {
-  const { m, ui, store, state } = await finRig($, on, { at: COLD })
-  state.nextId = 'new'
-  await ui.press({ key: 'launch' })
-  await ui.press({ key: 'send' })
-  const note = T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW), '0', `${BG_DIR}/log.txt`)
-  expect(ofCg(m, 'handoff')[0]!.argv).toContain(`--note=${note}`)
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.has('bg:new')).toBe(false)
-})
 
 // cleanup after a New worker (task 6): only a launch that went through asks cg.py to start it
 for (const key of ['send', 'pick']) {
@@ -4052,130 +3726,12 @@ test('a failing maintain-detached: a note for /al-health, no toast, the launch i
 
 const RESET_SOON = new Date(NOW + 600_000).toISOString()
 
-test('a spent-limit finish on a warm cache: the wake after the reset delivers once, the finish wait goes with it', SLOW, async ($, on) => {
-  const { m, log, store } = await finRig($, on, { at: WARM, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_SOON, 100) })
-  await m.clock.advance(30_000)
-  expect(store.get('delayed:id')).toMatchObject({ at: NOW + 900_000 })
-  await m.clock.advance(11 * 60_000) // past the reset, the cache is still warm
-  expect(bgSent(log)).toHaveLength(1)
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.has('delayed:id')).toBe(false)
-  await m.clock.advance(10 * 60_000)
-  expect(log.filter(l => l === '/clear')).toEqual([])
-  expect(bgSent(log)).toHaveLength(1)
-})
-
-test('the owner message that carries the note takes the finish wait with it', async ($, on) => {
-  const { m, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
-  await m.clock.advance(30_000)
-  expect(store.get('delayed:id')).toHaveProperty('text')
-  await typed($, 'привет')
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.has('delayed:id')).toBe(false)
-})
-
-test('the owner message that carries the note leaves an owner wait alone', async ($, on) => {
-  const { m, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(undefined, 100) })
-  store.set('delayed:id', { at: AT + 86_400_000, model: 'opus' })
-  await m.clock.advance(30_000)
-  await typed($, 'привет')
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.get('delayed:id')).toEqual({ at: AT + 86_400_000, model: 'opus' })
-})
-
-test('a /clear that throws without a new id: one attempt, the record turns to show, one toast', async ($, on) => {
-  const { m, log, state, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' } })
-  state.clearFail = true
-  await m.clock.advance(90_000)
-  expect(log.filter(l => l === '/clear')).toHaveLength(1)
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED })
-  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('train', T.bgNotLaunched)))).toHaveLength(1)
-  expect(store.get('lastError')).toMatchObject({ where: 'bg' })
-})
-
-test('a run that ends during the launch moves to the new chat as show, its result is not lost', async ($, on) => {
-  const { m, ui, fs, state, store } = await finRig($, on, { run: { ended: undefined } })
-  fs.onHandoff = () => void store.set('bg:id', { ...(store.get('bg:id') as object), ended: ENDED })
-  state.nextId = 'new'
-  await ui.press({ key: 'launch' })
-  await ui.press({ key: 'send' })
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.get('bg:new')).toMatchObject({ name: 'train', ifCold: 'show', ended: ENDED })
-  expect(ofCg(m, 'handoff')).toHaveLength(1)
-})
-
-test('a finish wait that fires while the chat holds a different running run: the handoff still says it runs', async ($, on) => {
-  const { m, state, store } = await finRig($, on, { at: COLD, run: { ended: undefined } })
-  store.set('delayed:id', { at: NOW + 30_000, text: 'финиш' })
-  state.nextId = 'new'
-  await m.clock.advance(3 * 30_000)
-  const note = ofCg(m, 'handoff')[0]!.argv.find((a: string) => a.startsWith('--note='))
-  expect(note).toContain(BG_STATUS)
-})
-
-test('a launch in flight at the tick: the ended record is left alone, no failure toast', async ($, on) => {
-  let release!: () => void
-  const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, gate: new Promise<void>(r => (release = r)) })
-  await ui.press({ key: 'launch' })
-  const sending = ui.press({ key: 'send' }) // its submit hangs on the gate: the launch is in flight
-  await until(() => log.some(l => l.startsWith('submit')))
-  await m.clock.advance(30_000)
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'new_worker', ended: ENDED })
-  expect(m.toasts.filter(t => t.includes('train'))).toEqual([])
-  release()
-  await sending
-})
-
 // final review fixes
 const working = async ($: any, ui: any) => {
   await ui.unmount()
   const busy = await $.ui.mount({ ...(UI as object), props: { ...props, isWorking: true } } as never)
   await until(async () => !(await buttons(busy)).includes('launch'))
 }
-
-test('bgCheck: a record removed during bg-alive of an earlier one does not throw', SLOW, async ($, on) => {
-  const { m, fs } = await runRig($, on, new Map([['bg:id', bgRun()], ['bg:other', bgRun({ dir: 'C:/bg/r2' })]]))
-  fs.alive = false
-  fs.onAlive = () => { m.store.delete('bg:other') }
-  await m.clock.advance(600_000)
-  expect(m.store.has('lastError')).toBe(false)
-})
-
-test('[x] after a spent-limit finish takes the finish wait with it: no New worker after the reset', SLOW, async ($, on) => {
-  const { m, ui, log, store } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' }, limit: nearLimit(RESET_MIN, 100) })
-  await m.clock.advance(30_000)
-  expect(store.get('delayed:id')).toHaveProperty('text')
-  await ui.press({ key: 'bg-remove' })
-  expect(store.has('bg:id')).toBe(false)
-  expect(store.has('delayed:id')).toBe(false)
-  await m.clock.advance(AT_MIN - NOW + 60_000)
-  expect(log.filter(l => l === '/clear')).toEqual([])
-})
-
-test('a launch in flight at the tick: a warm finish does not wake the old chat, the next tick does once', async ($, on) => {
-  let release!: () => void
-  const { m, ui, log, state } = await finRig($, on, { gate: new Promise<void>(r => (release = r)) })
-  state.drop = 'no' // the launch ends dropped in the same chat: the record stays
-  await ui.press({ key: 'launch' })
-  const sending = ui.press({ key: 'send' })
-  await until(() => log.some(l => l.startsWith('submit')))
-  await m.clock.advance(30_000)
-  expect(bgSent(log).filter(l => l.includes('epoch 3 done'))).toEqual([])
-  release()
-  await sending
-  state.drop = undefined
-  await m.clock.advance(30_000)
-  expect(bgSent(log).filter(l => l.includes('epoch 3 done'))).toHaveLength(1)
-})
-
-test('a turn that starts during the handoff of a finish launch: no /clear, the record turns to show', async ($, on) => {
-  const { m, log, fs, store, ui } = await finRig($, on, { at: COLD, run: { ifCold: 'new_worker' } })
-  fs.onHandoff = () => working($, ui)
-  await m.clock.advance(30_000)
-  await until(() => (store.get('bg:id') as { ifCold: string }).ifCold === 'show') // the launch ends after the tick
-  expect(log).toEqual([])
-  expect(store.get('bg:id')).toMatchObject({ ifCold: 'show', ended: ENDED })
-})
 
 test('a turn that starts during the handoff of a due wait: no /clear, the wait is back', async ($, on) => {
   const log: string[] = []
@@ -4190,13 +3746,6 @@ test('a turn that starts during the handoff of a due wait: no /clear, the wait i
   expect(store.get('delayed:id')).toEqual({ at: SOON })
 })
 
-test('background_run: an ended run that nobody was told of is reported with the next start', async ($, on) => {
-  const { m } = await runRig($, on, new Map<string, unknown>([['bg:id', bgRun({ ended: ENDED })], ['delayed:id', { at: AT, text: 'финиш' }]]))
-  const r = await bgCall($)
-  expect(r).toEqual({ result: `${T.bgStarted('train', `${BG_DIR}/log.txt`)}\n${T.bgNote('train', when(new Date(ENDED.at).toISOString(), NOW), '0', `${BG_DIR}/log.txt`)}` })
-  expect(m.store.has('delayed:id')).toBe(false) // the finish wait would tell the same result again
-  expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
-})
 // ---- the queue of 0.12: chains in the store, queue.json on the disk ----
 const RUNNING = { state: 'running', ended: null, code: null }
 const WAITING = { state: 'waiting', ended: null, code: null }
@@ -4356,19 +3905,6 @@ test('a chain result kept as show in the record: after a restart no wait is set 
   await m.clock.advance(3 * 30_000)
   expect(store.has('delayed:id')).toBe(false)
   expect(log).toEqual([])
-})
-
-test('a 0.11 record running at load is watched, ends and is delivered as before', async ($, on) => {
-  const log: string[] = []
-  box(on, 'мой текст', log)
-  const store = new Map<string, unknown>([['bg:id', bgRun()], ['turn:id', { at: WARM, tokens: 1000 }]])
-  const { m, fs } = await runRig($, on, store, { [BG_STATUS]: 'epoch 1\n' })
-  fs.files[`${BG_DIR}/exit.json`] = JSON.stringify({ code: 0, ended: '2026-11-23T10:00:00Z' })
-  await m.clock.advance(30_000)
-  await m.clock.advance(60_000)
-  await until(() => told(log).length === 1)
-  expect(told(log)[0]).toContain('train')
-  await until(() => !store.has('bg:id'))
 })
 
 test('the 600 s tick: a dead chain with waiting jobs is resumed with --auto and a toast says so', SLOW, async ($, on) => {
@@ -4571,6 +4107,11 @@ test('session.start keeps a chain record whose queue is there and drops one whos
   const { m } = await runRig($, on, new Map<string, unknown>([['bg:a', { chain: BG_DIR, delivered: [] }], ['bg:b', { chain: 'C:/gone', delivered: [] }], ['bgToasted:C:/gone', [1]]]), { [QF]: qs([jb(1, RUNNING)]) })
   expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:a'])
   expect(m.store.has('bgToasted:C:/gone')).toBe(false)
+})
+
+test('session.start drops a bg: record that is not a chain', async ($, on) => {
+  const { m } = await runRig($, on, new Map<string, unknown>([['bg:x', { started: NOW, pid: 1, log: 'a' }], ['bg:z', {}], ['bg:y', { chain: BG_DIR, delivered: [] }]]), { [QF]: qs([jb(1, RUNNING)]) })
+  expect([...m.store.keys()].filter(k => k.startsWith('bg:'))).toEqual(['bg:y'])
 })
 
 test('session.start drops a toast mark that no record holds any more', async ($, on) => {
