@@ -4690,3 +4690,37 @@ test('Details: the worker column shows the OpenRouter requests of today when Ope
   expect(await texts(ui)).toContain(T.agentsToday(12))
   expect((await ($ as any).command.run({ command: 'al-health', args: '' })).text).toContain(T.agentsHealth(AGENTS.engine as any))
 })
+
+// Task 10b: every band row starts with the mod's own mark, so a background run or a cheap agent is not taken for another plugin's
+const headOf = (n: Drawn, needle: string): Drawn | undefined => {
+  for (const c of n.children ?? []) {
+    const r = headOf(c, needle)
+    if (r) return r
+  }
+  return n.type === 'Box' && n.children?.some(c => c.type === 'Text' && JSON.stringify(c.children).includes(needle)) ? n.children[0] : undefined
+}
+const mark = async ($: any, surface: string, needle: string) => headOf((await (await $.ui.mount({ plugin: 'alethite', surface, component: 'AbovePrompt', props } as never)).drawn()) as Drawn, needle)
+
+for (const surface of ['desktop', 'terminal']) {
+  test(`on ${surface} the row of a background run starts with the mod's mark`, async ($, on) => {
+    const { m } = await chainRig($, on, [jb(1, RUNNING)])
+    await m.clock.advance(30_000)
+    const head = await mark($, surface, 'train')
+    if (surface === 'desktop') expect(head).toMatchObject({ type: 'Svg', props: { source: CRYSTAL_SVG, alt: 'Alethite', width: 16 } })
+    else expect(head).toMatchObject({ type: 'Text', children: [SHIELD] })
+  })
+
+  test(`on ${surface} the row of a cheap agent starts with the mod's mark`, async ($, on) => {
+    const g = gateOf()
+    spawningEach(on, [[progress(1), g.p, `${OKRUN}\n`]])
+    await agentRig($, on)
+    const call = agentCall($)
+    const ui = await $.ui.mount(UI)
+    await until(() => has(ui, T.agentsRow('scout', 'qwen3:4b', 1, 30, 0)))
+    const head = await mark($, surface, T.agentsRow('scout', 'qwen3:4b', 1, 30, 0))
+    if (surface === 'desktop') expect(head).toMatchObject({ type: 'Svg', props: { source: CRYSTAL_SVG, alt: 'Alethite', width: 16 } })
+    else expect(head).toMatchObject({ type: 'Text', children: [SHIELD] })
+    g.open()
+    await call
+  })
+}

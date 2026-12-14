@@ -2005,6 +2005,7 @@ export const register: Register = (on, options) => {
       const r = agentRow(run, s.now)
       return (
         <Box gap={1}>
+          {title}
           <Text color={r.barTone}>{r.bar}</Text>
           <Text wrap="truncate-end">{r.text}</Text>
         </Box>
@@ -2029,6 +2030,7 @@ export const register: Register = (on, options) => {
       const resume = () => guarded($, 'band', () => bgQueueDo($, python, { action: 'resume' }))
       return (
         <Box gap={1}>
+          {title}
           {r.bar && <Text color="suggestion">{r.bar}</Text>}
           <Text color={r.tone} wrap="truncate-end">{r.text}</Text>
           {r.isStopped && <Button key="bg-resume" plain dimColor label="▶" onPress={resume} />}
