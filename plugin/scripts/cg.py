@@ -546,8 +546,7 @@ def _agents_status(a):
 
 def _agents_check(a):
     import agents
-    rep = agents.check(a.cwd, _agents_home(a), _plugin_dir())
-    return rep
+    return agents.check(a.cwd, _agents_cfg(a), _agents_home(a), _plugin_dir())
 
 
 def _agents_write(a):  # exactly the models the owner was shown, no engine run
@@ -567,7 +566,7 @@ def _agents_run(a):
     task = json.loads(sys.stdin.read().lstrip('\ufeff'))
     if not isinstance(task, dict):
         raise ValueError('stdin: not an object')
-    return agents.run(task, a.cwd, _agents_home(a), _plugin_dir(), sys.stdout)
+    return agents.run(task, a.cwd, _agents_cfg(a), _agents_home(a), _plugin_dir(), sys.stdout)
 
 
 def _agents_key(a):
@@ -596,8 +595,7 @@ def _agents_set(a):
         if not re.fullmatch(r'\d{1,4}', a.minutes) or not 1 <= int(a.minutes) <= 1440:
             raise ValueError(texts.t('agents_bad_minutes', value=a.minutes))
         change['maxMinutes'] = int(a.minutes)
-        out['coolWarning'] = change['maxMinutes'] > 55  # the main chat's cache is cold after that wait
-        if out['coolWarning']:
+        if change['maxMinutes'] > agents.COOL_MINUTES:  # the main chat's cache is cold after that wait
             out['warning'] = texts.t('agents_cool_warning')
     if a.url is not None:
         if not re.match(r'https?://[^\s/]', a.url) or agents.odd_url(a.url):
@@ -605,7 +603,8 @@ def _agents_set(a):
         change['url'] = a.url
 
     def apply(cfg):
-        cfg.update({k: v for k, v in change.items() if k == 'maxMinutes'})
+        if 'maxMinutes' in change:
+            cfg['maxMinutes'] = change['maxMinutes']
         if 'url' in change:
             cfg['ollama']['url'] = change['url']
         for kind in ('ollama', 'openrouter'):

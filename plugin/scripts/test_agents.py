@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,9 +42,9 @@ elif mode == 'orphan':  # a grandchild keeps stdout open after this process is g
 elif mode == 'garbage':
     print('this is not json')
 elif mode == 'check':
-    print(json.dumps({'_task': task, 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
+    print(json.dumps({'_task': task, 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY'), 'budget': os.environ.get('ALETHITE_CHECK_SECONDS'), 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
         **({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]}} if 'ollama' in task else {}),
-        'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}}))
+        **({'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}} if 'openrouter' in task else {})}))
 else:
     print(json.dumps({'ok': True, 'argv': sys.argv, 'stdin': raw.decode('utf-8'), 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY')}))
 '''
@@ -79,6 +80,9 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.home, 'settings.json'), encoding='utf-8') as f:
             return json.load(f)
 
+    def cfg(self):
+        return agents.config(self.read_settings())
+
     def stubbed(self):
         p = mock.patch.object(agents, '_spawn_cmd', lambda plugin_dir, home: [sys.executable, self.stub])
         p.start()
@@ -111,6 +115,14 @@ class PolicyTest(unittest.TestCase):
         for u in ('http://[::ffff:8.8.8.8]:1', 'http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]:1', 'http://[2002:0808:0808::1]:1'):
             self.assertTrue(agents.is_external('ollama', u, 'm'), u)
         self.assertFalse(agents.is_external('ollama', 'http://[::ffff:127.0.0.1]:1', 'm'))
+
+    def test_a_host_is_looked_up_once_per_process(self):
+        agents._addresses.cache_clear()
+        self.addCleanup(agents._addresses.cache_clear)
+        with mock.patch.object(agents.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('127.0.0.1', 0))]) as g:
+            for _ in range(3):
+                self.assertFalse(agents.is_external('ollama', 'http://slowhost:11434', 'm'))
+        self.assertEqual(g.call_count, 1)
 
     def test_an_unresolvable_host_is_external(self):
         with mock.patch.object(agents.socket, 'getaddrinfo', side_effect=OSError('no')):
@@ -165,7 +177,7 @@ class RunTest(Base):
         self.settings(settings_with(openrouter={'on': True, 'scout': 'a:free', 'coder': 'a:free'}, externalProjects=[project_key(self.cwd)]))
 
     def run_task(self, task='echo', out=None):
-        return agents.run({'role': 'scout', 'task': task, 'commands': [], 'backend': 'openrouter'}, self.cwd, self.home, self.tmp, out or io.StringIO())
+        return agents.run({'role': 'scout', 'task': task, 'commands': [], 'backend': 'openrouter'}, self.cwd, self.cfg(), self.home, self.tmp, out or io.StringIO())
 
     def test_the_key_is_in_the_env_only_and_the_limits_are_set(self):
         r = self.run_task()
@@ -194,6 +206,37 @@ class RunTest(Base):
         self.assertLess(out.times[0] - t0, time.time() - t0 - 1)  # at least a second before the engine ended
         self.assertEqual(r['text'], 'done')
 
+    @unittest.skipUnless(os.name == 'nt', 'Job objects are Windows')
+    def test_the_engine_dies_with_python_even_without_taskkill(self):
+        import ctypes
+        pidfile = os.path.join(self.tmp, 'pid.txt')
+        sleeper = os.path.join(self.tmp, 'sleeper.py')
+        with open(sleeper, 'w') as f:
+            f.write('import os, time\nopen(%r, "w").write(str(os.getpid()))\ntime.sleep(120)\n' % pidfile)
+        parent = subprocess.Popen([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import agents; agents._exec([sys.executable, %r], {}, None, 120, None)' % (os.path.dirname(os.path.abspath(__file__)), sleeper)])
+        self.addCleanup(parent.wait)
+        deadline = time.time() + 20
+        while time.time() < deadline and not (os.path.isfile(pidfile) and os.path.getsize(pidfile)):
+            time.sleep(0.1)
+        with open(pidfile) as f:
+            pid = int(f.read())
+        k = ctypes.WinDLL('kernel32', use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        h = k.OpenProcess(0x1000, False, pid)
+        self.assertTrue(h)
+        self.addCleanup(k.CloseHandle, ctypes.c_void_p(h))
+
+        def alive():
+            code = ctypes.c_ulong()
+            k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+            return code.value == 259
+        self.assertTrue(alive())
+        parent.kill()  # TerminateProcess: no taskkill /T, no cleanup of ours runs
+        end = time.time() + 5
+        while alive() and time.time() < end:
+            time.sleep(0.1)
+        self.assertFalse(alive())
+
     def test_a_hanging_engine_is_killed(self):
         cfg = agents.config(self.read_settings())
         cfg['maxMinutes'] = 0.02
@@ -206,7 +249,7 @@ class RunTest(Base):
 
     def test_bad_role_and_backend_through_run_and_cg(self):
         for task, key, v in (({'role': 'on'}, 'agents_bad_role', 'on'), ({'role': 'scout', 'backend': 'maxMinutes'}, 'agents_bad_backend', 'maxMinutes')):
-            r = agents.run(task, self.cwd, self.home, self.tmp, io.StringIO())
+            r = agents.run(task, self.cwd, self.cfg(), self.home, self.tmp, io.StringIO())
             self.assertEqual((r['ok'], r['error']), (False, texts.t(key, value=v)))
         code, out = self.cg('agents-run', '--cwd', self.cwd, stdin=json.dumps({'role': 'on'}))
         self.assertEqual(out[-1]['error'], texts.t('agents_bad_role', value='on'))
@@ -269,7 +312,7 @@ class RunTest(Base):
 
     def test_the_subcommand_reaches_the_engine(self):
         self.assertEqual(self.run_task()['argv'][1:], ['run'])
-        self.assertEqual(agents.check(self.cwd, self.home, self.tmp)['hardware']['cores'], 2)
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['hardware']['cores'], 2)
 
     def test_a_child_holding_stdout_does_not_outlive_the_deadline(self):
         cfg = agents.config(self.read_settings())
@@ -292,27 +335,41 @@ class RunTest(Base):
 
     def test_check_probes_openrouter_only_when_it_is_on(self):
         self.settings(settings_with(openrouter={'on': False}))
-        self.assertFalse(agents.check(self.cwd, self.home, self.tmp)['_task']['openrouter']['probe'])
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
+        self.assertNotIn('openrouter', rep['_task'])  # off: the engine fetches nothing from openrouter.ai
+        self.assertIsNone(rep['envKey'])
+        self.assertIn(texts.t('agents_report_or_off'), rep['report'])
         self.settings(settings_with(openrouter={'on': True}))
-        self.assertTrue(agents.check(self.cwd, self.home, self.tmp)['_task']['openrouter']['probe'])
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
+        self.assertTrue(rep['_task']['openrouter']['probe'])
+        self.assertEqual(rep['envKey'], KEY)
+        self.assertNotIn(texts.t('agents_report_or_off'), rep['report'])
+        agents.save_key(self.home, '')  # no key: the key is not passed and the probe is off
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['probe'], False)
 
     def test_check_sends_the_ollama_key_only_when_it_is_on(self):
         self.settings(settings_with(ollama={'on': False}))
-        rep = agents.check(self.cwd, self.home, self.tmp)
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
         self.assertNotIn('ollama', rep['_task'])
         self.assertIn(texts.t('agents_report_ollama_off'), rep['report'])
         self.settings(settings_with(ollama={'on': True, 'url': 'http://127.0.0.1:11434'}))
-        rep = agents.check(self.cwd, self.home, self.tmp)
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
         self.assertEqual(rep['_task']['ollama'], {'url': 'http://127.0.0.1:11434'})
         self.assertNotIn(texts.t('agents_report_ollama_off'), rep['report'])
         self.assertEqual(rep['recommend'], agents.recommendations(rep))
+
+    def test_the_engine_gets_a_budget_inside_pythons(self):
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
+        self.assertEqual(agents.CHECK_SECONDS, 540)
+        self.assertLessEqual(int(rep['budget']), agents.CHECK_SECONDS - 30)
+        self.assertGreater(int(rep['budget']), 400)
 
     def test_a_slow_check_is_killed_by_python_inside_the_mods_cap(self):
         self.assertLess(agents.CHECK_SECONDS, 600)
         self.own_stub('import time\ntime.sleep(60)\n')
         t0 = time.time()
         with mock.patch.object(agents, 'CHECK_SECONDS', 12):
-            r = agents.check(self.cwd, self.home, self.tmp)
+            r = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
         self.assertLess(time.time() - t0, 30)
         self.assertEqual(r['ok'], False)
         self.assertIn('was stopped', r['error'])
@@ -333,8 +390,8 @@ class RunTest(Base):
             self.assertEqual(self.run_task()['error'], texts.t('agents_no_engine'))
 
     def test_check_reads_the_recommendations_whatever_ok_says(self):
-        self.settings(settings_with(ollama={'on': True}))
-        rep = agents.check(self.cwd, self.home, self.tmp)
+        self.settings(settings_with(ollama={'on': True}, openrouter={'on': True}))
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
         self.assertIn('q:30b', rep['report'])
         self.assertEqual(agents.recommendations(rep), {'ollama': {'scout': 'q:4b', 'coder': 'q:30b'}, 'openrouter': {'scout': 'a/b:free', 'coder': 'a/b:free'}})
 
@@ -382,9 +439,9 @@ class CommandsTest(Base):
 
     def test_minutes_and_the_cool_warning(self):
         code, out = self.cg('agents-set', '--minutes', '45')
-        self.assertEqual((out[-1]['maxMinutes'], out[-1]['coolWarning']), (45, False))
+        self.assertEqual((out[-1]['maxMinutes'], 'warning' in out[-1]), (45, False))
         code, out = self.cg('agents-set', '--minutes', '90')
-        self.assertEqual((out[-1]['maxMinutes'], out[-1]['coolWarning']), (90, True))
+        self.assertEqual((out[-1]['maxMinutes'], 'warning' in out[-1]), (90, True))
         self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning'))
         self.assertEqual(self.read_settings()['agents']['maxMinutes'], 90)
 
@@ -513,6 +570,13 @@ class FetchTest(Base):
             agents.fetch_engine(self.plugin(data), self.home, self.opener(data, fail_after=True))
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_download_past_the_deadline_is_stopped_and_leaves_nothing(self):
+        data = b'0' * 100000
+        with self.assertRaises(ValueError) as e:
+            agents.fetch_engine(self.plugin(data), self.home, self.opener(data), deadline=time.monotonic() - 1)
+        self.assertEqual(str(e.exception), texts.t('agents_fetch_slow'))
+        self.assertEqual(self.leftovers(), [])
+
     def test_over_50_mb_is_refused(self):
         data = b'0' * (50 * 1024 * 1024 + 1)
         with self.assertRaises(ValueError) as e:
@@ -541,10 +605,9 @@ class CheckFetchTest(FetchTest):
     def test_check_without_engine_downloads_once_then_runs(self):
         data = b'MZ' + b'y' * 100
         plug = self.plugin(data)
-        self.stubbed()
         op, calls = self.counting(data)
-        with mock.patch.object(agents, 'engine_path', return_value=None):
-            rep = agents.check(self.tmp, self.home, plug, urlopen=op)
+        with mock.patch.object(agents, '_spawn_cmd', side_effect=[None, [sys.executable, self.stub]]):  # none before the download, the stand-in after
+            rep = agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, plug, urlopen=op)
         self.assertEqual(len(calls), 1)
         self.assertIn('hardware', rep)
         self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
@@ -554,14 +617,14 @@ class CheckFetchTest(FetchTest):
         self.stubbed()
         op, calls = self.counting(data)
         with mock.patch.object(agents, 'engine_path', return_value='x.exe'):
-            agents.check(self.tmp, self.home, self.plugin(data), urlopen=op)
+            agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, self.plugin(data), urlopen=op)
         self.assertEqual(calls, [])
 
     def test_check_with_a_bad_sum_gives_the_reason_and_leaves_nothing(self):
         data = b'abc'
         op, calls = self.counting(data)
         with mock.patch.object(agents, 'engine_path', return_value=None):
-            rep = agents.check(self.tmp, self.home, self.plugin(data, sha='0' * 64), urlopen=op)
+            rep = agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, self.plugin(data, sha='0' * 64), urlopen=op)
         self.assertFalse(rep['ok'])
         self.assertIn('checksum', rep['error'])
         self.assertEqual(self.leftovers(), [])
@@ -573,16 +636,16 @@ class CheckFetchTest(FetchTest):
             json.dump({'version': '', 'sha256': '', 'url': ''}, f)
         op, calls = self.counting(b'')
         with mock.patch.object(agents, 'engine_path', return_value=None):
-            rep = agents.check(self.tmp, self.home, plug, urlopen=op)
+            rep = agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, plug, urlopen=op)
         self.assertEqual(calls, [])
-        self.assertIn('/al-agents check', rep['error'])
+        self.assertEqual(rep['error'], texts.t('agents_fetch_no_source'))  # not "type /al-agents check": that is the command just run
 
     def test_run_without_engine_never_downloads_and_names_the_check(self):
         data = b'abc'
         op, calls = self.counting(data)
         self.settings(settings_with(ollama={'on': True, 'scout': 'q'}))
         with mock.patch.object(agents, 'engine_path', return_value=None), mock.patch('urllib.request.urlopen', op):
-            res = agents.run({'role': 'scout', 'task': 't', 'commands': [], 'backend': 'ollama'}, self.tmp, self.home, self.plugin(data))
+            res = agents.run({'role': 'scout', 'task': 't', 'commands': [], 'backend': 'ollama'}, self.tmp, self.cfg(), self.home, self.plugin(data))
         self.assertEqual(calls, [])
         self.assertFalse(res['ok'])
         self.assertIn('/al-agents check', res['error'])

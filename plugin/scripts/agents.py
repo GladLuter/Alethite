@@ -3,6 +3,7 @@ fetching alethite-engine.exe, and running it. Only cg.py calls this; the engine 
 import base64
 import collections
 import datetime
+import functools
 import hashlib
 import ipaddress
 import json
@@ -25,7 +26,7 @@ from transcripts import project_key
 EXE = 'alethite-engine.exe'
 MAX_DOWNLOAD = 50 * 1024 * 1024
 GRACE = 60  # seconds over maxMinutes before cg.py kills the engine itself (the engine stops on its own at maxMinutes)
-CHECK_SECONDS = 570  # one budget for the whole check (a download too): inside the mod's 600 s cap, so python kills its own engine and answers first
+CHECK_SECONDS = 540  # one budget for the whole check (a download too): well inside the mod's 600 s cap, so python answers first and the engine reports before it is killed
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -62,6 +63,11 @@ def odd_url(url):
         return True
 
 
+@functools.lru_cache(maxsize=32)
+def _addresses(host):  # one lookup per host per process: a slow DNS must not be paid on every pick
+    return tuple(i[4][0].split('%')[0] for i in socket.getaddrinfo(host, None))
+
+
 def is_external(kind, url, model):
     """Does the work leave this computer: OpenRouter, a :cloud / -cloud model, or a host not every address of which is loopback, private or link-local.
     A host that does not resolve counts as external (fail closed)."""
@@ -71,8 +77,7 @@ def is_external(kind, url, model):
         return True
     try:
         host = urllib.parse.urlparse(url).hostname
-        infos = socket.getaddrinfo(host, None)
-        ips = [ipaddress.ip_address(i[4][0].split('%')[0]) for i in infos]
+        ips = [ipaddress.ip_address(a) for a in _addresses(host)]
     except (ValueError, OSError, TypeError):
         return True
     ips = [getattr(ip, 'ipv4_mapped', None) or ip for ip in ips]
@@ -136,8 +141,9 @@ def engine_path(plugin_dir, home):
     return None
 
 
-def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen):
-    """Downloads engine.json's url into home/bin/<sha256>/, up to 50 MB, checks the sum, renames atomically. Any failure: no partial file, ValueError."""
+def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None):
+    """Downloads engine.json's url into home/bin/<sha256>/, up to 50 MB (and before the monotonic `deadline`), checks the sum, renames atomically.
+    Any failure: no partial file, ValueError."""
     m = _meta(plugin_dir)
     url, sha = _str(m.get('url')), _str(m.get('sha256')).lower()
     if not url.startswith('https://') or len(sha) != 64:
@@ -151,6 +157,8 @@ def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen):
         h, n = hashlib.sha256(), 0
         with os.fdopen(fd, 'wb') as f, urlopen(url, timeout=60) as r:
             while True:
+                if deadline is not None and time.monotonic() > deadline:
+                    raise ValueError(t('agents_fetch_slow'))
                 chunk = r.read(65536)
                 if not chunk:
                     break
@@ -188,13 +196,6 @@ def load_key(home):
 
 # ---- settings and usage
 
-def read_settings(home):
-    try:
-        return crypto._read(os.path.join(home, 'settings.json'))
-    except (ValueError, OSError):
-        return {}
-
-
 def usage_today(home):
     """Requests to OpenRouter counted today (UTC); a missing, corrupt or half-renamed file is 0."""
     try:
@@ -226,16 +227,64 @@ def _kill(proc):
         pass
 
 
-def _exec(cmd, task, key, seconds, out):
+def _job_for(proc):
+    """Windows: a Job object that kills the engine and its children when its last handle closes, so they die however python dies (Esc kills python alone).
+    The handle (or None, when anything fails) is kept open by the caller."""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        u = ctypes.c_ulonglong
+
+        class Basic(ctypes.Structure):
+            _fields_ = [('PerProcessUserTimeLimit', ctypes.c_longlong), ('PerJobUserTimeLimit', ctypes.c_longlong), ('LimitFlags', w.DWORD),
+                        ('MinimumWorkingSetSize', ctypes.c_size_t), ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', w.DWORD),
+                        ('Affinity', ctypes.c_size_t), ('PriorityClass', w.DWORD), ('SchedulingClass', w.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [('Basic', Basic), ('IoInfo', u * 6), ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                        ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+        k = ctypes.WinDLL('kernel32', use_last_error=True)
+        k.CreateJobObjectW.restype = w.HANDLE
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = Extended()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not (k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) and k.AssignProcessToJobObject(job, int(proc._handle))):
+            k.CloseHandle(job)
+            return None
+        return job
+    except Exception:  # no job is the old behaviour, not a failure
+        return None
+
+
+def _close_job(job):
+    if job:
+        try:
+            import ctypes
+            ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(job))
+        except Exception:
+            pass
+
+
+def _exec(cmd, task, key, seconds, out, extra_env=None):
     """Runs the engine with the task on stdin; progress lines go to `out` as they come, the last other line is the result."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('ALETHITE_OPENROUTER_')}
     if key:
         env['ALETHITE_OPENROUTER_KEY'] = key
+    env.update(extra_env or {})
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except OSError as e:  # e.g. Windows refuses to start an unsigned exe
         return {'ok': False, 'error': t('agents_spawn_failed', e=e)}
+    job = _job_for(proc)
     lines = queue.Queue()
 
     def reader():  # a thread, so the deadline below never waits for the pipe to close
@@ -302,6 +351,7 @@ def _exec(cmd, task, key, seconds, out):
         threading.Thread(target=proc.stdout.close, daemon=True).start()
     else:
         proc.stdout.close()
+    _close_job(job)
     if timed_out:
         return {'ok': False, 'error': t('agents_timeout', s=int(seconds))}
     try:
@@ -313,8 +363,7 @@ def _exec(cmd, task, key, seconds, out):
         return {'ok': False, 'error': t('agents_bad_output', code=proc.returncode)}
 
 
-def run(task, cwd, home, plugin_dir, out=sys.stdout):
-    cfg = config(read_settings(home))
+def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):
     key = load_key(home)
     backend = task.get('backend', 'auto')
     b = pick(task.get('role'), backend, cfg, project_key(cwd), bool(key))
@@ -342,7 +391,7 @@ def recommendations(report):
     return {'ollama': o, 'openrouter': {k: _str(r.get(k)) for k in ('scout', 'coder')}}
 
 
-def _report_text(rep, off=False):
+def _report_text(rep, off=False, or_off=False):
     hw = rep.get('hardware') or {}
     gpus = ', '.join('%s %d MB' % (g.get('name'), g.get('vramMb', 0)) for g in hw.get('gpus') or []) or t('agents_report_no_gpu')
     lines = [t('agents_report_hw', gpus=gpus, ram=hw.get('ramMb', 0), cores=hw.get('cores', 0))]
@@ -356,6 +405,8 @@ def _report_text(rep, off=False):
     elif off:
         lines.append(t('agents_report_ollama_off'))
     orr = rep.get('openrouter')
+    if orr is None and or_off:
+        lines.append(t('agents_report_or_off'))
     if orr is not None:
         lines.append(t('agents_report_or', n=len(orr.get('free') or []), today=orr.get('today', 0)))
         if orr.get('error'):
@@ -367,26 +418,28 @@ def _report_text(rep, off=False):
     return '\n'.join(lines)
 
 
-def check(cwd, home, plugin_dir, urlopen=urllib.request.urlopen):
+def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     start = time.monotonic()
-    cfg = config(read_settings(home))
     key = load_key(home)
-    m = _meta(plugin_dir)
-    if not engine_path(plugin_dir, home) and _str(m.get('url')) and _str(m.get('sha256')):  # the only place the engine is downloaded
+    cmd = _spawn_cmd(plugin_dir, home)
+    if not cmd:  # the only place the engine is downloaded
         try:
-            fetch_engine(plugin_dir, home, urlopen)
+            fetch_engine(plugin_dir, home, urlopen, start + CHECK_SECONDS)
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
-    cmd = _spawn_cmd(plugin_dir, home)
+        cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
-    job = {'openrouter': {'probe': bool(key) and cfg['openrouter']['on'], 'models': []}, 'usageFile': os.path.join(home, 'agents-usage.json')}
+    job = {'usageFile': os.path.join(home, 'agents-usage.json')}
+    if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
+        job['openrouter'] = {'probe': bool(key), 'models': []}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         job['ollama'] = {'url': cfg['ollama']['url']}
-    rep = _exec(cmd + ['check'], job, key, max(10, CHECK_SECONDS - (time.monotonic() - start)), None)
+    left = max(10, CHECK_SECONDS - (time.monotonic() - start))
+    rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
-    rep['report'] = _report_text(rep, not cfg['ollama']['on'])
+    rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])
     rep['recommend'] = recommendations(rep)
     return rep
 

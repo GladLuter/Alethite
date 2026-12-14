@@ -76,7 +76,8 @@ class BgTest(unittest.TestCase):
         self.assertEqual(self.finished(r['chain'])['jobs'][0]['code'], 2)
         with open(arg, encoding='utf-8') as f:
             self.assertEqual(f.read(), 'привет')
-        self.assertIn(b'ok', open(r['log'], 'rb').read())
+        with open(r['log'], 'rb') as f:
+            self.assertIn(b'ok', f.read())
         self.assertFalse(os.path.exists(os.path.join(r['chain'], 'queue.json.cg-tmp')))
         self.assertFalse(bg.alive(r['chain']))
 
@@ -92,7 +93,8 @@ class BgTest(unittest.TestCase):
                     'assert k.IsProcessInJob(k.GetCurrentProcess(), None, ctypes.byref(b))\nprint("in job" if b else "no job")\n')
         r = self.start('"%s" "%s"' % (sys.executable, probe))
         self.assertEqual(self.finished(r['chain'])['jobs'][0]['code'], 0)
-        self.assertEqual(open(r['log'], 'rb').read().strip(), b'no job')
+        with open(r['log'], 'rb') as f:
+            self.assertEqual(f.read().strip(), b'no job')
 
     def test_spawn_failure_takes_the_job_back(self):
         with mock.patch('bg.spawn_detached', side_effect=OSError('WMI down')), self.assertRaisesRegex(RuntimeError, 'WMI down'):
