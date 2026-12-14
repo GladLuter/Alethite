@@ -213,6 +213,8 @@ EN = {
     'agents_no': 'no',
     'agents_key_prompt': 'Paste your OpenRouter key. It is stored under your Windows account and never shown.',
     'agents_bad_minutes': '--minutes takes a whole number from 1 to 1440, got: {value}',
+    'agents_bad_role': 'The role must be scout or coder, got: {value}',
+    'agents_bad_backend': 'The backend must be auto, ollama or openrouter, got: {value}',
     'agents_bad_url': 'The Ollama address must start with http:// or https://, got: {value}',
 }
 
@@ -419,6 +421,8 @@ RU = {
     'agents_no': 'нет',
     'agents_key_prompt': 'Вставь ключ OpenRouter. Он хранится под твоей учётной записью Windows и никогда не показывается.',
     'agents_bad_minutes': '--minutes — целое число от 1 до 1440, получено: {value}',
+    'agents_bad_role': 'Роль должна быть scout или coder, получено: {value}',
+    'agents_bad_backend': 'Бэкенд должен быть auto, ollama или openrouter, получено: {value}',
     'agents_bad_url': 'Адрес Ollama должен начинаться с http:// или https://, получено: {value}',
 }
 
@@ -625,6 +629,8 @@ UK = {
     'agents_no': 'ні',
     'agents_key_prompt': 'Встав ключ OpenRouter. Він зберігається під твоїм обліковим записом Windows і ніколи не показується.',
     'agents_bad_minutes': '--minutes — ціле число від 1 до 1440, отримано: {value}',
+    'agents_bad_role': 'Роль має бути scout або coder, отримано: {value}',
+    'agents_bad_backend': 'Бекенд має бути auto, ollama або openrouter, отримано: {value}',
     'agents_bad_url': 'Адреса Ollama має починатися з http:// або https://, отримано: {value}',
 }
 

@@ -16,6 +16,7 @@ pub fn detect() -> Hardware {
 fn nvidia() -> Vec<Gpu> {
     let mut c = Command::new("nvidia-smi");
     c.args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
+    c.env_remove("ALETHITE_OPENROUTER_KEY");
     run_limited(&mut c).map(|s| parse_nvidia(&s)).unwrap_or_default()
 }
 
@@ -33,6 +34,7 @@ fn registry() -> Vec<Gpu> {
     let k = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     let mut c = Command::new("reg");
     c.args(["query", k, "/s"]);
+    c.env_remove("ALETHITE_OPENROUTER_KEY");
     run_limited(&mut c).map(|s| parse_reg(&s)).unwrap_or_default()
 }
 

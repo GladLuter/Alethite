@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -16,20 +17,29 @@ from test_texts import use_lang
 from transcripts import project_key
 
 STUB = r'''
-import json, os, sys, time
+import json, os, subprocess, sys, time
+mode_arg = sys.argv[1] if len(sys.argv) > 1 else None
+if mode_arg not in ('check', 'run'):
+    sys.stderr.write('usage: alethite-engine check|run\n')
+    sys.exit(2)
 raw = sys.stdin.buffer.read()
 task = json.loads(raw.decode('utf-8-sig'))
-mode = 'check' if 'role' not in task else task.get('task')
+if (mode_arg == 'check') == ('role' in task):
+    sys.exit(3)  # the wrong kind of task for this subcommand
+mode = 'check' if mode_arg == 'check' else task.get('task')
 if mode == 'progress':
     print(json.dumps({'progress': {'step': 1, 'of': 3}}), flush=True)
     time.sleep(2)
     print(json.dumps({'ok': True, 'text': 'done'}), flush=True)
 elif mode == 'hang':
     time.sleep(120)
+elif mode == 'orphan':  # a grandchild keeps stdout open after this process is gone
+    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])
+    print(json.dumps({'ok': True, 'text': 'done'}), flush=True)
 elif mode == 'garbage':
     print('this is not json')
 elif mode == 'check':
-    print(json.dumps({'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
+    print(json.dumps({'_task': task, 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
         'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]},
         'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}}))
 else:
@@ -90,6 +100,16 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(agents.is_external('ollama', 'http://localhost:11434', 'gpt-oss:120b-cloud'))
         self.assertTrue(agents.is_external('ollama', 'http://localhost:11434', 'qwen3:cloud'))
 
+    def test_odd_urls_are_external(self):
+        for u in ('http://8.8.8.8\\@127.0.0.1:11434', 'http://u:p@127.0.0.1:11434', 'http://127.0.0.1@8.8.8.8', 'ftp://127.0.0.1', 'file:///x',
+                  'http://127.0.0.1\n.evil.com', 'http://127.0.0.1 :1', 'http://127.0.0.1\x00', '127.0.0.1:11434'):
+            self.assertTrue(agents.is_external('ollama', u, 'm'), u)
+
+    def test_embedded_ipv4_is_judged_by_the_ipv4(self):
+        for u in ('http://[::ffff:8.8.8.8]:1', 'http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]:1', 'http://[2002:0808:0808::1]:1'):
+            self.assertTrue(agents.is_external('ollama', u, 'm'), u)
+        self.assertFalse(agents.is_external('ollama', 'http://[::ffff:127.0.0.1]:1', 'm'))
+
     def test_an_unresolvable_host_is_external(self):
         with mock.patch.object(agents.socket, 'getaddrinfo', side_effect=OSError('no')):
             self.assertTrue(agents.is_external('ollama', 'http://nowhere.invalid', 'm'))
@@ -110,8 +130,17 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(agents.pick('scout', 'auto', orr, 'P', False), Refusal('agents_no_key'))
         self.assertEqual(agents.pick('coder', 'auto', orr, 'P', True), Refusal('agents_no_model'))
         self.assertEqual(agents.pick('scout', 'auto', on, 'P', True)['kind'], 'ollama')  # Ollama first
-        self.assertEqual(agents.pick('coder', 'auto', on, 'P', True), Refusal('agents_no_model'))  # no coder on Ollama; OpenRouter is not allowed here: the first reason stays
+        self.assertEqual(agents.pick('coder', 'auto', on, 'P', True), Refusal('agents_not_allowed'))  # no coder on Ollama, OpenRouter has one but the project is not allowed: the furthest refusal wins
         self.assertEqual(agents.pick('scout', 'auto', agents.config({}), 'P', True), Refusal('agents_off'))
+
+    def test_bad_role_and_backend_are_refused(self):
+        c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': 'http://x'}))
+        for role, backend, key in (('on', 'auto', 'agents_bad_role'), (None, 'auto', 'agents_bad_role'), ('url', 'ollama', 'agents_bad_role'),
+                                   ('scout', 'maxMinutes', 'agents_bad_backend'), ('scout', ['a'], 'agents_bad_backend')):
+            self.assertEqual(agents.pick(role, backend, c, 'P', False), Refusal(key))
+        for k in ('agents_bad_role', 'agents_bad_backend'):
+            for lang in ('en', 'ru', 'uk'):
+                self.assertIn(k, texts.TABLES[lang])
 
     def test_a_cloud_model_on_local_ollama_needs_permission(self):
         c = agents.config(settings_with(ollama={'on': True, 'scout': 'qwen3:cloud'}))
@@ -168,6 +197,35 @@ class RunTest(Base):
         self.assertLess(time.time() - t0, 30)
         self.assertEqual(r['ok'], False)
         self.assertIn('stopped', r['error'])
+
+    def test_the_subcommand_reaches_the_engine(self):
+        self.assertEqual(self.run_task()['argv'][1:], ['run'])
+        self.assertEqual(agents.check(self.cwd, self.home, self.tmp)['hardware']['cores'], 2)
+
+    def test_a_child_holding_stdout_does_not_outlive_the_deadline(self):
+        cfg = agents.config(self.read_settings())
+        cfg['maxMinutes'] = 0.03
+        with mock.patch.object(agents, 'config', return_value=cfg), mock.patch.object(agents, 'GRACE', 0):
+            t0 = time.time()
+            r = self.run_task('orphan')
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(r['ok'], False)
+
+    def test_taskkill_is_the_system_one_and_hidden(self):
+        proc = mock.Mock(pid=5)
+        with mock.patch.object(agents.os, 'name', 'nt'), mock.patch.object(agents.subprocess, 'run') as run:
+            agents._kill(proc)
+        cmd, kw = run.call_args
+        self.assertTrue(cmd[0][0].lower().endswith(os.path.join('system32', 'taskkill.exe')))
+        self.assertTrue(os.path.isabs(cmd[0][0]))
+        self.assertEqual(kw['timeout'], 10)
+        self.assertEqual(kw['creationflags'], getattr(agents.subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def test_check_probes_openrouter_only_when_it_is_on(self):
+        self.settings(settings_with(openrouter={'on': False}))
+        self.assertFalse(agents.check(self.cwd, self.home, self.tmp)['_task']['openrouter']['probe'])
+        self.settings(settings_with(openrouter={'on': True}))
+        self.assertTrue(agents.check(self.cwd, self.home, self.tmp)['_task']['openrouter']['probe'])
 
     def test_not_json_is_an_error(self):
         r = self.run_task('garbage')
@@ -229,6 +287,27 @@ class CommandsTest(Base):
         a = self.read_settings()['agents']
         self.assertEqual((a['ollama']['on'], a['ollama']['url']), (True, 'http://10.0.0.5:11434'))
         self.assertEqual(self.cg('agents-set', '--url', 'ftp://x')[0], 1)
+        for u in ('http://8.8.8.8\\@127.0.0.1:11434', 'http://u@127.0.0.1', 'http://a b'):
+            self.assertEqual(self.cg('agents-set', '--url', u)[0], 1, u)
+        self.assertEqual(self.read_settings()['agents']['ollama']['url'], 'http://10.0.0.5:11434')
+
+    def test_settings_edits_merge_under_the_lock(self):
+        self.settings({'agents': {'maxMinutes': 50}})
+        real = crypto._read
+        state, path = [], crypto.settings_path(self.db)
+
+        def racing(p):  # a second writer starts right after the first read; with the read under the lock it has to wait for the first
+            s = real(p)
+            if not state:
+                state.append(threading.Thread(target=lambda: crypto.set_fields(path, {'agents': lambda raw: dict(raw, externalProjects=['Q'])})))
+                state[0].start()
+                state[0].join(1)
+            return s
+        with mock.patch.object(crypto, '_read', racing):
+            self.cg('agents-set', '--minutes', '60')
+        state[0].join(10)
+        a = self.read_settings()['agents']
+        self.assertEqual((a['maxMinutes'], a['externalProjects']), (60, ['Q']))
 
     def test_external_on_off_without_duplicates(self):
         key = project_key(self.cwd)
@@ -266,6 +345,15 @@ class CommandsTest(Base):
         code, out = self.cg('agents-run', '--cwd', self.cwd, stdin=task)
         self.assertEqual(out[0], {'progress': {'step': 1, 'of': 3}})
         self.assertEqual(out[-1]['text'], 'done')
+
+
+class RealEngineTest(unittest.TestCase):
+    EXE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'engine', 'target', 'release', agents.EXE))
+
+    @unittest.skipUnless(os.path.isfile(EXE), 'engine not built')
+    def test_check_with_everything_off_parses_a_report(self):
+        rep = agents._exec([self.EXE, 'check'], {}, None, 120, None)
+        self.assertIn('cores', rep['hardware'])
 
 
 class FetchTest(Base):

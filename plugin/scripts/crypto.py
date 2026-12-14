@@ -197,7 +197,7 @@ def atomic_write(path, data):
 def set_fields(settings, updates, wait=5, fill=False):
     """Writes `updates` into the settings file in one atomic write (a None value takes its key out); the other fields as they were. Read and
     write sit under one lock on a file beside the settings, so two writers never lose each other's field (sqlite3.OperationalError after
-    `wait` seconds). `fill`: only the keys that are not there yet; their names come back."""
+    `wait` seconds). A callable value is called with the current value and returns the new one. `fill`: only the keys that are not there yet; their names come back."""
     import memdb  # at the call: memdb imports this module
     lock = memdb.lock(settings, 'settings', wait)
     try:
@@ -205,6 +205,8 @@ def set_fields(settings, updates, wait=5, fill=False):
         if fill:
             updates = {k: v for k, v in updates.items() if k not in s and v is not None}
         for k, v in updates.items():
+            if callable(v):  # a function of the value now in the file, so the change is made under this lock
+                v = v(s.get(k))
             if v is None:
                 s.pop(k, None)
             else:

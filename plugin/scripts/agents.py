@@ -7,11 +7,13 @@ import hashlib
 import ipaddress
 import json
 import os
+import queue
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 import urllib.request
 
@@ -26,6 +28,8 @@ CHECK_SECONDS = 900
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
 Refusal = collections.namedtuple('Refusal', 'text_key')
+ROLES, BACKENDS = ('scout', 'coder'), ('auto', 'ollama', 'openrouter')
+RANK = {'agents_no_model': 1, 'agents_no_key': 2, 'agents_not_allowed': 3}  # which refusal got furthest
 
 
 def _str(v, default=''):
@@ -47,10 +51,19 @@ def config(settings):
     }
 
 
+def odd_url(url):
+    """A URL the engine's parser may read differently from urllib: anything but a plain http(s) URL without credentials, backslashes or whitespace."""
+    if not isinstance(url, str) or any(c in url for c in '\\@') or any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        return True
+    return urllib.parse.urlparse(url).scheme not in ('http', 'https')
+
+
 def is_external(kind, url, model):
     """Does the work leave this computer: OpenRouter, a :cloud / -cloud model, or a host not every address of which is loopback, private or link-local.
     A host that does not resolve counts as external (fail closed)."""
     if kind == 'openrouter' or model.lower().endswith((':cloud', '-cloud')):
+        return True
+    if odd_url(url):
         return True
     try:
         host = urllib.parse.urlparse(url).hostname
@@ -58,7 +71,8 @@ def is_external(kind, url, model):
         ips = [ipaddress.ip_address(i[4][0].split('%')[0]) for i in infos]
     except (ValueError, OSError, TypeError):
         return True
-    return not ips or not all(ip.is_loopback or ip.is_private or ip.is_link_local for ip in ips)
+    ips = [getattr(ip, 'ipv4_mapped', None) or ip for ip in ips]
+    return not ips or not all((ip.is_loopback or ip.is_private or ip.is_link_local) and not (getattr(ip, 'teredo', None) or getattr(ip, 'sixtofour', None)) for ip in ips)
 
 
 def allowed(project, cfg):
@@ -67,6 +81,10 @@ def allowed(project, cfg):
 
 def pick(role, backend, cfg, project, has_key):
     """{kind, url, model} for the role, or Refusal(text key). `auto` tries Ollama, then OpenRouter."""
+    if role not in ROLES:
+        return Refusal('agents_bad_role')
+    if backend not in BACKENDS:
+        return Refusal('agents_bad_backend')
     refusal = None
     for kind in ('ollama', 'openrouter') if backend == 'auto' else (backend,):
         c = cfg.get(kind)
@@ -75,13 +93,15 @@ def pick(role, backend, cfg, project, has_key):
         model = c.get(role, '')
         url = c.get('url', '')
         if not model:
-            refusal = refusal or Refusal('agents_no_model')
+            r = Refusal('agents_no_model')
         elif kind == 'openrouter' and not has_key:
-            refusal = refusal or Refusal('agents_no_key')
+            r = Refusal('agents_no_key')
         elif is_external(kind, url, model) and not allowed(project, cfg):
-            refusal = refusal or Refusal('agents_not_allowed')
+            r = Refusal('agents_not_allowed')
         else:
             return {'kind': kind, 'url': url, 'model': model}
+        if refusal is None or RANK[r.text_key] > RANK[refusal.text_key]:
+            refusal = r
     return refusal or Refusal('agents_off')
 
 
@@ -185,12 +205,17 @@ def usage_today(home):
 
 def _spawn_cmd(plugin_dir, home):  # the one seam: tests return [sys.executable, stub.py]
     p = engine_path(plugin_dir, home)
-    return [p] if p else None
+    return [p] if p else None  # the caller adds the subcommand: check | run
 
 
 def _kill(proc):
     if os.name == 'nt':
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tk = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'taskkill.exe')
+        try:
+            subprocess.run([tk, '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.SubprocessError):
+            pass
     try:
         proc.kill()
     except OSError:
@@ -207,38 +232,50 @@ def _exec(cmd, task, key, seconds, out):
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except OSError as e:  # e.g. Windows refuses to start an unsigned exe
         return {'ok': False, 'error': t('agents_spawn_failed', e=e)}
-    timed_out = []
-    timer = threading.Timer(seconds, lambda: (timed_out.append(1), _kill(proc)))
-    timer.daemon = True
-    timer.start()
-    try:
-        try:
-            proc.stdin.write(json.dumps(task).encode('utf-8'))
-            proc.stdin.close()
-        except OSError:
-            pass  # it exited early: its output says why
-        last = ''
+    lines = queue.Queue()
+
+    def reader():  # a thread, so the deadline below never waits for the pipe to close
         for raw in proc.stdout:
-            line = raw.decode('utf-8', errors='replace').strip()
-            if not line:
-                continue
+            lines.put(raw)
+        lines.put(None)
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        proc.stdin.write(json.dumps(task).encode('utf-8'))
+        proc.stdin.close()
+    except OSError:
+        pass  # it exited early: its output says why
+    deadline = time.monotonic() + seconds
+    last, timed_out = '', False
+    while True:
+        try:
+            raw = lines.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            timed_out = True
+            break
+        if raw is None:
             try:
-                j = json.loads(line)
-                is_progress = isinstance(j, dict) and 'progress' in j
-            except ValueError:
-                is_progress = False
-            if is_progress:
-                if out is not None:
-                    out.write(line + '\n')
-                    out.flush()
-            else:
-                last = line
-        proc.wait()
-    finally:
-        timer.cancel()
-        proc.stdout.close()
-        if proc.poll() is None:
-            _kill(proc)
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            break
+        line = raw.decode('utf-8', errors='replace').strip()
+        if not line:
+            continue
+        try:
+            j = json.loads(line)
+            is_progress = isinstance(j, dict) and 'progress' in j
+        except ValueError:
+            is_progress = False
+        if is_progress:
+            if out is not None:
+                out.write(line + '\n')
+                out.flush()
+        else:
+            last = line
+    if timed_out or proc.poll() is None:
+        _kill(proc)
+    if not timed_out:
+        proc.stdout.close()  # the reader has seen EOF
     if timed_out:
         return {'ok': False, 'error': t('agents_timeout', s=int(seconds))}
     try:
@@ -253,7 +290,7 @@ def _exec(cmd, task, key, seconds, out):
 def run(task, cwd, home, plugin_dir, out=sys.stdout):
     cfg = config(read_settings(home))
     key = load_key(home)
-    backend = task.get('backend') if isinstance(task.get('backend'), str) else 'auto'
+    backend = task.get('backend', 'auto')
     b = pick(task.get('role'), backend, cfg, project_key(cwd), bool(key))
     if isinstance(b, Refusal):
         return {'ok': False, 'error': t(b.text_key)}
@@ -264,7 +301,7 @@ def run(task, cwd, home, plugin_dir, out=sys.stdout):
     seconds = int(minutes * 60)
     job = {'role': task.get('role'), 'task': task.get('task', ''), 'commands': task.get('commands') or [], 'root': os.path.abspath(cwd), 'backend': b,
            'limits': {'steps': 30, 'seconds': seconds, 'resultChars': 20000}, 'usageFile': os.path.join(home, 'agents-usage.json')}
-    return _exec(cmd, job, key if b['kind'] == 'openrouter' else None, minutes * 60 + GRACE, out)
+    return _exec(cmd + ['run'], job, key if b['kind'] == 'openrouter' else None, minutes * 60 + GRACE, out)
 
 
 def recommendations(report):
@@ -308,8 +345,8 @@ def check(cwd, home, plugin_dir):
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
-    job = {'ollama': {'url': cfg['ollama']['url']}, 'openrouter': {'probe': bool(key), 'models': []}, 'usageFile': os.path.join(home, 'agents-usage.json')}
-    rep = _exec(cmd, job, key, CHECK_SECONDS, None)
+    job = {'ollama': {'url': cfg['ollama']['url']}, 'openrouter': {'probe': bool(key) and cfg['openrouter']['on'], 'models': []}, 'usageFile': os.path.join(home, 'agents-usage.json')}
+    rep = _exec(cmd + ['check'], job, key, CHECK_SECONDS, None)
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
     rep['report'] = _report_text(rep)

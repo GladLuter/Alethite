@@ -518,8 +518,18 @@ def _agents_cfg(a):
     return agents.config(_settings(crypto.settings_path(a.db))[0])
 
 
-def _agents_put(a, cfg):
-    crypto.set_fields(crypto.settings_path(a.db), {'agents': cfg})
+def _agents_edit(a, fn):
+    """fn(cfg) changes the normalized agents settings in place; read, change and write all happen under the settings lock."""
+    import agents
+
+    def update(raw):
+        cfg = agents.config({'agents': raw})
+        fn(cfg)
+        box.append(cfg)
+        return cfg
+    box = []
+    crypto.set_fields(crypto.settings_path(a.db), {'agents': update})
+    return box[-1]
 
 
 def _agents_status(a):
@@ -538,10 +548,8 @@ def _agents_check(a):
     import agents
     rep = agents.check(a.cwd, _agents_home(a), _plugin_dir())
     if a.write and 'hardware' in rep:
-        cfg, rec = _agents_cfg(a), agents.recommendations(rep)
-        for kind in rec:
-            cfg[kind].update({r: m for r, m in rec[kind].items() if m})
-        _agents_put(a, cfg)
+        rec = agents.recommendations(rep)
+        _agents_edit(a, lambda cfg: [cfg[kind].update({r: m for r, m in rec[kind].items() if m}) for kind in rec])
         rep['written'] = True
     return rep
 
@@ -564,31 +572,39 @@ def _agents_key(a):
 
 
 def _agents_external(a):
-    cfg, project = _agents_cfg(a), project_key(a.cwd)
-    keep = [p for p in cfg['externalProjects'] if p != project]
-    cfg['externalProjects'] = keep + [project] if a.on else keep
-    _agents_put(a, cfg)
+    project = project_key(a.cwd)
+
+    def change(cfg):
+        keep = [p for p in cfg['externalProjects'] if p != project]
+        cfg['externalProjects'] = keep + [project] if a.on else keep
+    _agents_edit(a, change)
     return {'external': bool(a.on)}
 
 
 def _agents_set(a):
-    cfg, out = _agents_cfg(a), {}
+    import agents
+    out, change = {}, {}
     if a.minutes is not None:
         if not re.fullmatch(r'\d{1,4}', a.minutes) or not 1 <= int(a.minutes) <= 1440:
             raise ValueError(texts.t('agents_bad_minutes', value=a.minutes))
-        cfg['maxMinutes'] = int(a.minutes)
-        out['coolWarning'] = cfg['maxMinutes'] > 55  # the main chat's cache is cold after that wait
+        change['maxMinutes'] = int(a.minutes)
+        out['coolWarning'] = change['maxMinutes'] > 55  # the main chat's cache is cold after that wait
         if out['coolWarning']:
             out['warning'] = texts.t('agents_cool_warning')
     if a.url is not None:
-        if not re.match(r'https?://[^\s/]', a.url):
+        if not re.match(r'https?://[^\s/]', a.url) or agents.odd_url(a.url):
             raise ValueError(texts.t('agents_bad_url', value=a.url))
-        cfg['ollama']['url'] = a.url
-    for kind in ('ollama', 'openrouter'):
-        v = getattr(a, kind)
-        if v:
-            cfg[kind]['on'] = v == 'on'
-    _agents_put(a, cfg)
+        change['url'] = a.url
+
+    def apply(cfg):
+        cfg.update({k: v for k, v in change.items() if k == 'maxMinutes'})
+        if 'url' in change:
+            cfg['ollama']['url'] = change['url']
+        for kind in ('ollama', 'openrouter'):
+            v = getattr(a, kind)
+            if v:
+                cfg[kind]['on'] = v == 'on'
+    cfg = _agents_edit(a, apply)
     return {**out, 'maxMinutes': cfg['maxMinutes'], 'ollama': cfg['ollama'], 'openrouter': cfg['openrouter']}
 
 
