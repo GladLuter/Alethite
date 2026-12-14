@@ -3684,6 +3684,26 @@ test('an agent wait that did not launch goes back still the agent’s', async ($
   expect(m.store.get('delayed:id')).toEqual({ at: SOON, model: 'sonnet', text: 'p', by: 'agent' })
 })
 
+test('worker_later cancel with nothing set says so and touches nothing', async ($, on) => {
+  const { m } = await delayed($, on, '')
+  expect(await later($, { cancel: true })).toEqual({ result: T.laterNone })
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test('a wait set during the launch is not overwritten by the put-back', async ($, on) => {
+  class Racing extends Map<string, unknown> {
+    delete(k: string) {
+      const r = super.delete(k)
+      if (k === 'delayed:id') super.set(k, { at: NOW + 9_000_000, text: 'later', by: 'agent' }) // the agent sets a new wait while the launch runs
+      return r
+    }
+  }
+  const { m } = await delayed($, on, '', new Racing([['delayed:id', { at: SOON, model: 'sonnet' }]]))
+  chat.switches = false
+  await m.clock.advance(SOON - NOW)
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 9_000_000, text: 'later', by: 'agent' })
+})
+
 // background runs: the tool, the token-free watch, the band row
 const BG_DIR = 'C:/bg/r1'
 const BG_STATUS = 'C:/w/status.txt'

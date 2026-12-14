@@ -799,6 +799,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
+  if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
   await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}) })
   await update($, delayedAt, () => at)
 }
@@ -1452,6 +1453,7 @@ export const register: Register = (on, options) => {
       const rec = (await $.store.get(`delayed:${id}`)) as { by?: unknown } | undefined
       if (rec !== undefined && rec.by !== 'agent') return { deny: T.laterOwners } // the owner's wait is not ours to set, move or cancel
       if (cancel === true) {
+        if (rec === undefined) return { result: T.laterNone }
         await $.store.delete(`delayed:${id}`)
         await update($, delayedAt, () => null)
         return { result: T.laterCancelled }
@@ -1463,6 +1465,7 @@ export const register: Register = (on, options) => {
         await refresh($, python)
         at = delayTimes((await read($, snap))?.limits ?? [], now)[0]
         if (at === undefined) return { deny: T.laterNoReset }
+        if (at > now + 8 * 86_400_000) return { deny: T.laterBadTime } // a stored reading can be stale: the same cap as an exact time
       } else {
         at = typeof asked === 'string' ? Date.parse(asked) : NaN
         if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
