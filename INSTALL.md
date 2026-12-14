@@ -382,14 +382,14 @@ Use `alethite:<name>`, for example `alethite:scout`. `resident` is expensive: it
 
 The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. A separate program does the work, `alethite-engine.exe`, Windows only. Everything is off by default.
 
-1. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed and looks for free OpenRouter models that can call tools. Then it offers to write the recommended ones.
+1. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (only when Ollama is on) and looks for free OpenRouter models that can call tools (only when OpenRouter is on). Do steps 2 and 3 first. Then it offers to write the recommended ones.
 2. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`.
 3. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
 4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. The default is `off`, per project.
 
 | Command | What it does |
 |---|---|
-| `/al-agents` | The state, including today's OpenRouter request count |
+| `/al-agents` | The state. When OpenRouter is on, it also shows today's request count |
 | `/al-agents check` | Checks this computer |
 | `/al-agents key` | A window for the OpenRouter key |
 | `/al-agents external on\|off` | Allow or forbid external AI in this project |
