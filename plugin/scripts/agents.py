@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from transcripts import project_key
 EXE = 'alethite-engine.exe'
 MAX_DOWNLOAD = 50 * 1024 * 1024
 GRACE = 60  # seconds over maxMinutes before cg.py kills the engine itself (the engine stops on its own at maxMinutes)
-CHECK_SECONDS = 900
+CHECK_SECONDS = 570  # one budget for the whole check (a download too): inside the mod's 600 s cap, so python kills its own engine and answers first
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -341,7 +342,7 @@ def recommendations(report):
     return {'ollama': o, 'openrouter': {k: _str(r.get(k)) for k in ('scout', 'coder')}}
 
 
-def _report_text(rep):
+def _report_text(rep, off=False):
     hw = rep.get('hardware') or {}
     gpus = ', '.join('%s %d MB' % (g.get('name'), g.get('vramMb', 0)) for g in hw.get('gpus') or []) or t('agents_report_no_gpu')
     lines = [t('agents_report_hw', gpus=gpus, ram=hw.get('ramMb', 0), cores=hw.get('cores', 0))]
@@ -352,6 +353,8 @@ def _report_text(rep):
         for m in ol.get('models') or []:
             lines.append(t('agents_report_model', name=m.get('name'), scout=t('agents_yes') if m.get('scout') else t('agents_no'),
                            coder=t('agents_yes') if m.get('coder') else t('agents_no'), reason=m.get('reason', '')))
+    elif off:
+        lines.append(t('agents_report_ollama_off'))
     orr = rep.get('openrouter')
     if orr is not None:
         lines.append(t('agents_report_or', n=len(orr.get('free') or []), today=orr.get('today', 0)))
@@ -365,6 +368,7 @@ def _report_text(rep):
 
 
 def check(cwd, home, plugin_dir, urlopen=urllib.request.urlopen):
+    start = time.monotonic()
     cfg = config(read_settings(home))
     key = load_key(home)
     m = _meta(plugin_dir)
@@ -376,9 +380,21 @@ def check(cwd, home, plugin_dir, urlopen=urllib.request.urlopen):
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
-    job = {'ollama': {'url': cfg['ollama']['url']}, 'openrouter': {'probe': bool(key) and cfg['openrouter']['on'], 'models': []}, 'usageFile': os.path.join(home, 'agents-usage.json')}
-    rep = _exec(cmd + ['check'], job, key, CHECK_SECONDS, None)
+    job = {'openrouter': {'probe': bool(key) and cfg['openrouter']['on'], 'models': []}, 'usageFile': os.path.join(home, 'agents-usage.json')}
+    if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
+        job['ollama'] = {'url': cfg['ollama']['url']}
+    rep = _exec(cmd + ['check'], job, key, max(10, CHECK_SECONDS - (time.monotonic() - start)), None)
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
-    rep['report'] = _report_text(rep)
+    rep['report'] = _report_text(rep, not cfg['ollama']['on'])
+    rep['recommend'] = recommendations(rep)
     return rep
+
+
+REC_MODEL = re.compile(r'[A-Za-z0-9._:/~+-]{1,200}')
+
+
+def valid_rec(rec):
+    """True when rec is {ollama|openrouter: {scout|coder: model name or ''}} and nothing else."""
+    return (isinstance(rec, dict) and set(rec) <= {'ollama', 'openrouter'}
+            and all(isinstance(v, dict) and set(v) <= set(ROLES) and all(isinstance(m, str) and (m == '' or REC_MODEL.fullmatch(m)) for m in v.values()) for v in rec.values()))

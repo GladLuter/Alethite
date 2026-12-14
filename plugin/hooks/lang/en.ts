@@ -81,7 +81,7 @@ export const en = {
   // errors: the toast of an owner-started action; cg.py could not be started at all
   failed: (where: string, msg: string) => `${where} — ${msg}`,
   pythonMissing: (python: string) => `Python did not start or did not answer in time (command "${python}", setting "Python command")`,
-  cmdFailed: (name: string) => `${name}: did not work, the reason is in the toast.`,
+  cmdFailed: (name: string, reason: string) => `${name}: did not work: ${reason}`,
   cgTooLong: 'the answer of cg.py is too long and was cut',
   catchUpFailed: (where: string) => `the background memory update (${where}) failed, details in /al-health`,
 

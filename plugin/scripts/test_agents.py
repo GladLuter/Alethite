@@ -42,7 +42,7 @@ elif mode == 'garbage':
     print('this is not json')
 elif mode == 'check':
     print(json.dumps({'_task': task, 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
-        'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]},
+        **({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]}} if 'ollama' in task else {}),
         'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}}))
 else:
     print(json.dumps({'ok': True, 'argv': sys.argv, 'stdin': raw.decode('utf-8'), 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY')}))
@@ -296,6 +296,27 @@ class RunTest(Base):
         self.settings(settings_with(openrouter={'on': True}))
         self.assertTrue(agents.check(self.cwd, self.home, self.tmp)['_task']['openrouter']['probe'])
 
+    def test_check_sends_the_ollama_key_only_when_it_is_on(self):
+        self.settings(settings_with(ollama={'on': False}))
+        rep = agents.check(self.cwd, self.home, self.tmp)
+        self.assertNotIn('ollama', rep['_task'])
+        self.assertIn(texts.t('agents_report_ollama_off'), rep['report'])
+        self.settings(settings_with(ollama={'on': True, 'url': 'http://127.0.0.1:11434'}))
+        rep = agents.check(self.cwd, self.home, self.tmp)
+        self.assertEqual(rep['_task']['ollama'], {'url': 'http://127.0.0.1:11434'})
+        self.assertNotIn(texts.t('agents_report_ollama_off'), rep['report'])
+        self.assertEqual(rep['recommend'], agents.recommendations(rep))
+
+    def test_a_slow_check_is_killed_by_python_inside_the_mods_cap(self):
+        self.assertLess(agents.CHECK_SECONDS, 600)
+        self.own_stub('import time\ntime.sleep(60)\n')
+        t0 = time.time()
+        with mock.patch.object(agents, 'CHECK_SECONDS', 12):
+            r = agents.check(self.cwd, self.home, self.tmp)
+        self.assertLess(time.time() - t0, 30)
+        self.assertEqual(r['ok'], False)
+        self.assertIn('was stopped', r['error'])
+
     def test_not_json_is_an_error(self):
         r = self.run_task('garbage')
         self.assertEqual(r['ok'], False)
@@ -312,6 +333,7 @@ class RunTest(Base):
             self.assertEqual(self.run_task()['error'], texts.t('agents_no_engine'))
 
     def test_check_reads_the_recommendations_whatever_ok_says(self):
+        self.settings(settings_with(ollama={'on': True}))
         rep = agents.check(self.cwd, self.home, self.tmp)
         self.assertIn('q:30b', rep['report'])
         self.assertEqual(agents.recommendations(rep), {'ollama': {'scout': 'q:4b', 'coder': 'q:30b'}, 'openrouter': {'scout': 'a/b:free', 'coder': 'a/b:free'}})
@@ -401,15 +423,26 @@ class CommandsTest(Base):
         self.cg('agents-external', '--cwd', self.cwd, '--off')
         self.assertEqual(self.read_settings()['agents']['externalProjects'], [])
 
-    def test_check_write_keeps_the_other_keys(self):
-        self.stubbed()
+    def test_write_stores_exactly_the_given_models_and_runs_no_engine(self):
         self.settings({'other': 1, 'agents': {'externalProjects': ['P'], 'maxMinutes': 50}})
-        code, out = self.cg('agents-check', '--cwd', self.cwd, '--write')
-        self.assertTrue(out[-1]['written'])
+        rec = {'ollama': {'scout': 'q:4b', 'coder': ''}, 'openrouter': {'scout': 'a/b:free', 'coder': 'a/b:free'}}
+        with mock.patch.object(agents, '_exec', side_effect=AssertionError('engine run')):
+            code, out = self.cg('agents-write', '--rec', json.dumps(rec))
+        self.assertEqual((code, out[-1]), (0, {'written': True}))
         s = self.read_settings()
         self.assertEqual(s['other'], 1)
-        self.assertEqual((s['agents']['ollama']['scout'], s['agents']['ollama']['coder'], s['agents']['openrouter']['coder']), ('q:4b', 'q:30b', 'a/b:free'))
+        self.assertEqual((s['agents']['ollama']['scout'], s['agents']['ollama']['coder'], s['agents']['openrouter']['coder']), ('q:4b', '', 'a/b:free'))
         self.assertEqual((s['agents']['externalProjects'], s['agents']['maxMinutes']), (['P'], 50))
+
+    def test_a_bad_rec_is_refused_and_nothing_is_written(self):
+        self.settings({'other': 1})
+        before = self.read_settings()
+        for bad in ('not json', '[]', '{"x": {}}', '{"ollama": {"judge": "m"}}', '{"ollama": {"scout": 5}}', '{"ollama": []}',
+                    '{"ollama": {"scout": "a b"}}', '{"ollama": {"scout": "' + 'a' * 201 + '"}}'):
+            code, out = self.cg('agents-write', '--rec', bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn(texts.t('agents_bad_rec'), out[-1]['error'])
+        self.assertEqual(self.read_settings(), before)
 
     def test_status_and_key_never_printed(self):
         with mock.patch('dialogs.WindowsUI') as ui:

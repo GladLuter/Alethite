@@ -80,7 +80,7 @@ export const ru: Partial<Texts> = {
   // errors: the toast of an owner-started action; cg.py could not be started at all
   failed: (where: string, msg: string) => `${where} — ${msg}`,
   pythonMissing: (python: string) => `Python не запустился или не ответил вовремя (команда «${python}», настройка «Python command»)`,
-  cmdFailed: (name: string) => `${name}: не вышло, причина во всплывающем сообщении.`,
+  cmdFailed: (name: string, reason: string) => `${name}: не вышло: ${reason}`,
   cgTooLong: 'ответ cg.py слишком длинный и был обрезан',
   catchUpFailed: (where: string) => `фоновое обновление памяти (${where}) не удалось, подробности — /al-health`,
 

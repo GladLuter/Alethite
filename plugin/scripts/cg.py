@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-run', 'agents-key', 'agents-external', 'agents-set')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -547,11 +547,19 @@ def _agents_status(a):
 def _agents_check(a):
     import agents
     rep = agents.check(a.cwd, _agents_home(a), _plugin_dir())
-    if a.write and 'hardware' in rep:
-        rec = agents.recommendations(rep)
-        _agents_edit(a, lambda cfg: [cfg[kind].update({r: m for r, m in rec[kind].items() if m}) for kind in rec])
-        rep['written'] = True
     return rep
+
+
+def _agents_write(a):  # exactly the models the owner was shown, no engine run
+    import agents
+    try:
+        rec = json.loads(a.rec)
+    except ValueError:
+        rec = None
+    if not agents.valid_rec(rec):
+        raise ValueError(texts.t('agents_bad_rec'))
+    _agents_edit(a, lambda cfg: [cfg[kind].update({r: m for r, m in rec[kind].items() if m}) for kind in rec])
+    return {'written': True}
 
 
 def _agents_run(a):
@@ -738,7 +746,8 @@ def _parser():
     s.add_argument('--cwd', required=True)
     s = add('agents-check', _agents_check)
     s.add_argument('--cwd', required=True)
-    s.add_argument('--write', action='store_true')  # the recommended models go into the settings
+    s = add('agents-write', _agents_write)
+    s.add_argument('--rec', required=True)  # JSON: the recommendations the check showed
     add('agents-run', _agents_run).add_argument('--cwd', required=True)  # the task is JSON on stdin; progress lines come before the answer
     add('agents-key', _agents_key)
     s = add('agents-external', _agents_external)

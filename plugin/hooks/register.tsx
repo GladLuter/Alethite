@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
-import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
+import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
 import type { AgentRun, AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
@@ -128,10 +128,10 @@ const indexErrors = async ($: EngineInterface, where: string, errors: IndexError
   await noteError($, where, T.indexErrorFirst(errors.length, errors[0]!.path, errors[0]!.error))
 }
 
-// An owner-started command failed: the reason in a toast and /al-health, the reply says only that it did not work.
+// An owner-started command failed: the reason in a toast and /al-health, and in the reply too.
 const failedCmd = async ($: EngineInterface, name: string, err: unknown) => {
   await fail($, name, err)
-  return { text: T.cmdFailed(name) }
+  return { text: T.cmdFailed(name, message(err)) } // the toast may be gone before it is read
 }
 
 // A memory tool call: its text for the model, or a refusal the model reads as an error, and the owner sees the failure too.
@@ -1556,13 +1556,13 @@ export const register: Register = (on, options) => {
       const root = await $.session.root()
       if (a.verb === 'status') return { text: agentsStatusText(await agentsLoad($, python)) }
       if (a.verb === 'check') {
-        const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000)
+        const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000) // python's own budget (570 s) ends first
         const text = String(rep.report ?? rep.error ?? '')
         if (!hasRecommendation(rep)) return { text }
         // read whatever ok says: a failed OpenRouter probe still names free models
         const answer = await $.ui.ask(T.agentsWriteAsk, [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
         if (answer !== T.agentsWriteYes) return { text }
-        await runCg($, python, ['agents-check', '--cwd', root, '--write'], 600_000)
+        await runCg($, python, ['agents-write', '--rec', JSON.stringify(rep.recommend)])
         await agentsLoad($, python).catch(() => undefined)
         return { text: `${text}\n${T.agentsWritten}` }
       }
@@ -1913,7 +1913,6 @@ export const register: Register = (on, options) => {
     )
     const framed = (key: string, label: string, onPress: () => unknown) => act(key, label, onPress, false)
     const Svg = e.surface === 'desktop' && 'Svg' in els ? els.Svg : null // the `in` narrows the union for the types
-    const rule = Svg && <Svg source={RULE_SVG} alt="—" />
     const title = Svg ? <Svg source={CRYSTAL_SVG} alt="Alethite" width={16} height={16} /> : <Text dimColor>{SHIELD}</Text>
     // the band above the prompt is one area for every mod: ours is a row or a frame of its own, and what the mods beneath draw stays under it
     const below = await next(e)
@@ -1957,7 +1956,6 @@ export const register: Register = (on, options) => {
         )
       return (
         <Box flexDirection="column">
-          {rule}
           <Box borderStyle="round" borderDimColor flexDirection="column" paddingX={1}>
             {title}
             <Text>{T.willClear}</Text>
@@ -2059,7 +2057,6 @@ export const register: Register = (on, options) => {
       // Details goes too when a waiting row still cannot hold it (the row stays one line)
       return (
         <Box flexDirection="column">
-          {rule}
           {agentLine}
           {bgLine}
           <Box gap={1}>
@@ -2111,7 +2108,6 @@ export const register: Register = (on, options) => {
     )
     return (
       <Box flexDirection="column">
-        {rule}
         {agentLine}
         {bgLine}
         <Box gap={1}>

@@ -188,7 +188,7 @@ export const CARD_COLORS = {
 }
 const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif"
 const fills = (p: Record<string, string>) => Object.entries(p).map(([k, c]) => `.${k}{fill:${c}}`).join('')
-// The image cannot read the app's theme, so it follows the system's, as RULE_SVG does.
+// The image cannot read the app's theme, so it follows the system's.
 const CARD_STYLE = `text{font:12px ${FONT}}.v{font:600 22px ${FONT}}${fills(CARD_COLORS.light)}@media (prefers-color-scheme:dark){${fills(CARD_COLORS.dark)}}`
 const CARD_W = 800
 const CARD_W5 = 1000 // a fifth tile (a run) would leave 129px a line: the worker's "up to $123.45" would be cut, so the card grows instead
@@ -259,7 +259,6 @@ export const delayTimes = (limits: Snap['limits'], now: number) => {
 }
 
 // A thin line the desktop draws above our band so it does not merge with the band drawn above it. It cannot read the app's theme, so it follows the system's.
-export const RULE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="12" viewBox="0 0 1200 12"><style>.d{stroke:#1f1e1d;stroke-opacity:.12}@media (prefers-color-scheme:dark){.d{stroke:#fff;stroke-opacity:.14}}</style><line class="d" x1="0" y1="6" x2="1200" y2="6" stroke-width="2"/></svg>'
 
 // The crystal on the desktop band instead of the title; its colours read on a light and a dark theme.
 export const CRYSTAL_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 32 32"><defs><linearGradient id="ga" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#46e3d2"/><stop offset="1" stop-color="#1c5cb5"/></linearGradient><clipPath id="fa" clipPathUnits="userSpaceOnUse"><rect x="0" y="17" width="32" height="16"/></clipPath></defs><g transform="rotate(-24 16 17)"><ellipse cx="16" cy="17" rx="14.6" ry="5.4" fill="none" stroke="#3cc9c9" stroke-width="2" opacity=".5"/></g><g transform="rotate(-16 16 16)"><path d="M16 2.5 L24.5 15 L16 29.5 L7.5 15 Z" fill="url(#ga)" stroke="#16508f" stroke-width=".9" stroke-linejoin="round"/><path d="M16 2.5 L7.5 15 L16 15 Z" fill="#fff" opacity=".22"/><path d="M16 2.5 V29.5 M7.5 15 H24.5" stroke="#eafffb" stroke-width=".7" opacity=".6"/></g><g transform="rotate(-24 16 17)"><ellipse cx="16" cy="17" rx="14.6" ry="5.4" fill="none" stroke="#5eead4" stroke-width="2.3" clip-path="url(#fa)"/></g></svg>'

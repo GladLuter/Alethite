@@ -241,20 +241,19 @@ test('Details stays open after a restart of the mod', async ($, on) => {
   expect(await texts(ui)).toContain(T.colTerm.chat)
 })
 
-test('desktop Details (C): the header row, then the card as one Svg whose alt has the numbers; the rule Svg first; the terminal has neither', async ($, on) => {
+test('desktop Details (C): the header row, then the card as one Svg whose alt has the numbers; the terminal has neither', async ($, on) => {
   wire(on, [], () => ({ value: { ...usage, cost: { usd: 3.2 } } }))
   const term = await mountBand($)
   expect(await term.findAll({ type: 'Svg' })).toHaveLength(0)
   const ui = await $.ui.mount({ plugin: 'alethite', surface: 'desktop', component: 'AbovePrompt', props } as never)
-  expect(((await ui.drawn()) as unknown as Drawn).children[1]!.children[0]).toMatchObject({ type: 'Svg' })
   await ui.press({ key: 'details' })
   const svgs = await ui.findAll({ type: 'Svg' })
-  expect(svgs).toHaveLength(3) // the rule, the crystal, the card
-  const card = svgs[2]!.props as { source: string; alt: string }
+  expect(svgs).toHaveLength(2) // the crystal, the card
+  const card = svgs[1]!.props as { source: string; alt: string }
   expect(card.source.match(/class="tile"/g)).toHaveLength(4)
   for (const text of [T.col.chat, T.spent('$3.20'), '512k', T.col.lessons, T.lessonsAll(0, 0), T.col.base]) expect(card.alt).toContain(text)
   expect(await texts(ui)).toEqual([T.newWorker, T.compact]) // the rest is in the card; the title is the crystal
-  expect(svgs[1]!.props).toMatchObject({ source: CRYSTAL_SVG, alt: 'Alethite', width: 16 })
+  expect(svgs[0]!.props).toMatchObject({ source: CRYSTAL_SVG, alt: 'Alethite', width: 16 })
   expect(await buttons(ui)).toEqual(['launch', 'details'])
 })
 
@@ -683,7 +682,7 @@ test('/al-index: unreadable transcripts and failures are shown in a toast', asyn
   await ($ as any).command.run({ command: 'al-index', args: '' })
   expect(m.toasts).toEqual([T.toast(T.indexErrors(1))])
   answer = failed('no such table')
-  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index'))
+  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index', 'no such table'))
   expect(m.toasts[1]).toBe(T.toast(T.failed('al-index', 'no such table')))
 })
 
@@ -919,7 +918,7 @@ test('/al-stats: cg.py reports what made the figures wrong: a toast, /al-health,
 
 test('/al-stats: cg.py fails: a toast, nothing is queued or sent', async ($, on) => {
   const { vault, m, stats } = await statsRig($, on, () => failed('PermissionError: x'))
-  expect((await stats()).text).toBe(T.cmdFailed('al-stats'))
+  expect((await stats()).text).toBe(T.cmdFailed('al-stats', 'PermissionError: x'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-stats', 'PermissionError: x'))])
   expect(m.store.get('outbox')).toBeUndefined()
   expect(vault.calls).toEqual([])
@@ -927,7 +926,7 @@ test('/al-stats: cg.py fails: a toast, nothing is queued or sent', async ($, on)
 
 test('/al-stats: no computer name, no note', async ($, on) => {
   const { vault, m, stats } = await statsRig($, on, undefined, {})
-  expect((await stats()).text).toBe(T.cmdFailed('al-stats'))
+  expect((await stats()).text).toBe(T.cmdFailed('al-stats', T.noHost))
   expect(m.toasts).toEqual([T.toast(T.failed('al-stats', T.noHost))])
   expect(vault.calls).toEqual([])
 })
@@ -1188,7 +1187,7 @@ test('/al-sync: errors of the run are in the reply, in one toast, and /al-health
 
 test('/al-sync: cg.py fails: a toast and a short reply', { options: { syncDir: SHARE } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? failed('OperationalError: database is locked') : ran('{}')))
-  expect((await ($ as any).command.run({ command: 'al-sync', args: '' })).text).toBe(T.cmdFailed('al-sync'))
+  expect((await ($ as any).command.run({ command: 'al-sync', args: '' })).text).toBe(T.cmdFailed('al-sync', 'OperationalError: database is locked'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-sync', 'OperationalError: database is locked'))])
 })
 
@@ -2248,7 +2247,7 @@ test('/al-job: on and off go to cg.py with the minutes; the state shows the last
 test('/al-job: not on this system, said plainly; a failure is a toast', async ($, on) => {
   const m = await started($, on, a => (a[0] !== 'job' ? ran('{}') : a[1] === 'status' ? ran(JSON.stringify({ supported: false, minutes: null, last: null })) : failed('ValueError: the background job is for Windows for now')))
   expect((await ($ as any).command.run({ command: 'al-job', args: '' })).text).toBe([T.cgJobState(null), T.jobNever].join('\n'))
-  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job'))
+  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job', 'ValueError: the background job is for Windows for now'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-job', 'ValueError: the background job is for Windows for now'))])
 })
 
@@ -3079,7 +3078,7 @@ test('/al-cleanup: a wrong word gets the hint and cg.py is not run; a failure go
   expect(await run('maybe')).toBe(T.cgCleanupUsage)
   expect(ofCg(m, 'cleanup')).toEqual([])
   fail = true
-  expect(await run('on')).toBe(T.cmdFailed('al-cleanup'))
+  expect(await run('on')).toBe(T.cmdFailed('al-cleanup', 'ValueError: boom'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-cleanup', 'ValueError: boom'))])
 })
 
@@ -3541,14 +3540,14 @@ test('a failed handoff puts the After-reset wait back once', async ($, on) => {
 // ---- 0.9.2: the edge of cg.py, one failure text, the embed command, the cache clock ----
 test('a cut answer of cg.py is an error, not exit 0', async ($, on) => {
   const m = await started($, on, () => ({ value: { exitCode: 0, stdout: '{"ok":1', stderr: '', isStdoutTruncated: true, isStderrTruncated: false } }))
-  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index'))
+  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index', T.cgTooLong))
   expect(m.toasts).toEqual([T.toast(T.failed('al-index', T.cgTooLong))])
 })
 
 test('every command failure reads the same', async ($, on) => {
   const m = await started($, on, () => failed('boom'))
-  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index'))
-  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job'))
+  expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index', 'boom'))
+  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job', 'boom'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-index', 'boom')), T.toast(T.failed('al-job', 'boom'))])
 })
 
@@ -4523,14 +4522,18 @@ test('/al-agents without arguments asks agents-status and prints it', async ($, 
   expect(r.text).toContain(T.agentsToday(12))
 })
 
-test('/al-agents check: the report, then a question; Yes writes the recommendations', async ($, on) => {
+test('/al-agents check: the report, then a question; Yes writes exactly the shown recommendations, no second check', async ($, on) => {
   const asked = answering(on, T.agentsWriteYes)
-  const report = { ok: false, hardware: { cores: 8 }, openrouter: { ok: false, error: 'x', free: ['a'], recommend: { scout: 'a' } }, report: 'THE REPORT' }
-  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify(a.includes('--write') ? { ...report, written: true } : report)) : undefined) })
+  const recommend = { ollama: { scout: '', coder: '' }, openrouter: { scout: 'a', coder: '' } }
+  const report = { ok: false, hardware: { cores: 8 }, openrouter: { ok: false, error: 'x', free: ['a'], recommend: { scout: 'a' } }, recommend, report: 'THE REPORT' }
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify(report)) : a[0] === 'agents-write' ? ran('{"written":true}') : undefined) })
   const r = await ($ as any).command.run({ command: 'al-agents', args: 'check' })
-  expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w'], ['agents-check', '--cwd', 'C:/w', '--write']])
+  expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w']])
+  expect(ofCg(m, 'agents-write').map(x => x.argv)).toEqual([['agents-write', '--rec', JSON.stringify(recommend)]])
+  expect(ofCg(m, 'agents-write')[0]!.timeoutMs).not.toBe(600_000)
   expect(asked).toEqual([T.agentsWriteAsk])
   expect(r.text).toContain('THE REPORT')
+  expect(r.text).toContain(T.agentsWritten)
 })
 
 test('/al-agents check: No writes nothing', async ($, on) => {
@@ -4538,6 +4541,7 @@ test('/al-agents check: No writes nothing', async ($, on) => {
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify({ ok: true, hardware: {}, report: 'R' })) : undefined) })
   await ($ as any).command.run({ command: 'al-agents', args: 'check' })
   expect(ofCg(m, 'agents-check')).toHaveLength(1)
+  expect(ofCg(m, 'agents-write')).toHaveLength(0)
 })
 
 test('/al-agents key: agents-key runs, the key is in no argument and no answer', async ($, on) => {
