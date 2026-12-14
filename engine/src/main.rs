@@ -7,6 +7,7 @@ mod ollama;
 mod proto;
 mod run;
 mod tools;
+mod usage;
 
 use std::io::Read;
 

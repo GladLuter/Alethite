@@ -1,6 +1,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct OrCfg {
+    pub probe: bool,
+    pub models: Vec<String>,
+}
+
 #[derive(Deserialize)]
 pub struct OllamaCfg {
     pub url: String,
@@ -10,10 +17,7 @@ pub struct OllamaCfg {
 #[serde(rename_all = "camelCase")]
 pub struct CheckTask {
     pub ollama: Option<OllamaCfg>,
-    // Filled in by a later task (OpenRouter).
-    #[allow(dead_code)]
-    pub openrouter: Option<Value>,
-    #[allow(dead_code)]
+    pub openrouter: Option<OrCfg>,
     pub usage_file: Option<String>,
 }
 
@@ -98,8 +102,6 @@ pub struct RunTask {
     pub root: String,
     pub backend: Backend,
     pub limits: Limits,
-    // Task 8 counts requests here.
-    #[allow(dead_code)]
     pub usage_file: Option<String>,
 }
 

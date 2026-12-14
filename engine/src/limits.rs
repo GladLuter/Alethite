@@ -19,7 +19,7 @@ impl Deadline {
     pub fn expired(&self) -> bool {
         self.left() < MIN_LEFT
     }
-    fn left(&self) -> std::time::Duration {
+    pub fn left(&self) -> std::time::Duration {
         self.0.saturating_duration_since(std::time::Instant::now())
     }
     /// min(own cap, time left), or an error when the budget is spent.

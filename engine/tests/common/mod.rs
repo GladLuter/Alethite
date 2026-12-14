@@ -13,12 +13,14 @@ pub struct Req {
     pub method: String,
     pub path: String,
     pub body: Value,
+    pub headers: Vec<(String, String)>,
 }
 
 pub struct Mock {
     pub url: String,
     routes: Arc<Mutex<HashMap<String, Handler>>>,
     log: Arc<Mutex<Vec<Req>>>,
+    retry: Arc<Mutex<Option<u64>>>,
 }
 
 impl Mock {
@@ -27,14 +29,15 @@ impl Mock {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let routes: Arc<Mutex<HashMap<String, Handler>>> = Default::default();
         let log: Arc<Mutex<Vec<Req>>> = Default::default();
-        let (r, l) = (routes.clone(), log.clone());
+        let retry: Arc<Mutex<Option<u64>>> = Default::default();
+        let (r, l, ra) = (routes.clone(), log.clone(), retry.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (r, l) = (r.clone(), l.clone());
-                std::thread::spawn(move || serve(stream, r, l));
+                let (r, l, ra) = (r.clone(), l.clone(), ra.clone());
+                std::thread::spawn(move || serve(stream, r, l, ra));
             }
         });
-        Mock { url, routes, log }
+        Mock { url, routes, log, retry }
     }
     /// Constant 200 answer.
     pub fn route(&self, path: &str, body: Value) -> &Self {
@@ -57,12 +60,21 @@ impl Mock {
     pub fn requests(&self) -> Vec<Req> {
         self.log.lock().unwrap().clone()
     }
+    /// Retry-After seconds sent with every 429.
+    pub fn retry_after(&self, s: u64) {
+        *self.retry.lock().unwrap() = Some(s);
+    }
+    /// Header value of the last request to `path`.
+    pub fn header(&self, path: &str, name: &str) -> Option<String> {
+        let r = self.requests().into_iter().rev().find(|r| r.path == path)?;
+        r.headers.into_iter().find(|h| h.0 == name).map(|h| h.1)
+    }
     pub fn count(&self, path: &str) -> usize {
         self.requests().iter().filter(|r| r.path == path).count()
     }
 }
 
-fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>>>, log: Arc<Mutex<Vec<Req>>>) {
+fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>>>, log: Arc<Mutex<Vec<Req>>>, retry: Arc<Mutex<Option<u64>>>) {
     let mut rd = BufReader::new(stream.try_clone().unwrap());
     let mut w = stream;
     loop {
@@ -73,6 +85,7 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
         let mut it = line.split_whitespace();
         let (method, path) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string());
         let mut len = 0usize;
+        let mut headers = vec![];
         loop {
             let mut h = String::new();
             rd.read_line(&mut h).unwrap();
@@ -80,6 +93,7 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
                 break;
             }
             if let Some((k, v)) = h.split_once(':') {
+                headers.push((k.trim().to_lowercase(), v.trim().to_string()));
                 if k.eq_ignore_ascii_case("content-length") {
                     len = v.trim().parse().unwrap_or(0);
                 }
@@ -88,16 +102,20 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
         let mut buf = vec![0u8; len];
         rd.read_exact(&mut buf).unwrap();
         let body: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
-        log.lock().unwrap().push(Req { method, path: path.clone(), body: body.clone() });
+        log.lock().unwrap().push(Req { method, path: path.clone(), body: body.clone(), headers });
         let (code, out) = match routes.lock().unwrap().get_mut(&path) {
             Some(f) => f(&body),
             None => (404, "{}".into()),
+        };
+        let extra = match (code, *retry.lock().unwrap()) {
+            (429, Some(s)) => format!("Retry-After: {s}\r\n"),
+            _ => String::new(),
         };
         // A 3xx answer carries its body as the Location target.
         let resp = if (300..400).contains(&code) {
             format!("HTTP/1.1 {code} X\r\nLocation: {out}\r\nContent-Length: 0\r\n\r\n")
         } else {
-            format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{out}", out.len())
+            format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{out}", out.len())
         };
         if w.write_all(resp.as_bytes()).is_err() {
             return;

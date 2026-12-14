@@ -2,6 +2,7 @@ use crate::chat;
 use crate::limits::*;
 use crate::ollama;
 use crate::proto::*;
+use crate::usage::Usage;
 use serde_json::{json, Value};
 
 pub fn run(task: CheckTask) -> CheckReport {
@@ -11,7 +12,8 @@ pub fn run(task: CheckTask) -> CheckReport {
     let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS).min(CHECK_SECONDS);
     let deadline = Deadline::new(secs);
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
-    CheckReport { pull: Some(Pull { class: pull_class(vram).into() }), hardware, ollama, openrouter: None }
+    let openrouter = task.openrouter.map(|o| check_openrouter(&o, task.usage_file.as_deref().map(Usage::new), &deadline));
+    CheckReport { pull: Some(Pull { class: pull_class(vram).into() }), hardware, ollama, openrouter }
 }
 
 fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
@@ -89,7 +91,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    match probe(base, &m.name, d) {
+    match probe(&format!("{}/v1", base.trim_end_matches('/')), None, &m.name, d, None) {
         Ok(true) => m.probe = true,
         Ok(false) => {
             m.reason = if d.expired() { BUDGET_SPENT.into() } else { "failed the read-a-file probe".into() };
@@ -107,23 +109,26 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
 }
 
 /// Two chat requests with one tool: the model must call read_file, then answer 4817.
-fn probe(base: &str, model: &str, d: &Deadline) -> Result<bool, String> {
+/// `chat_base` ends with /v1; `key` is set for OpenRouter (then every request is counted).
+fn probe(chat_base: &str, key: Option<&str>, model: &str, d: &Deadline, usage: Option<&Usage>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join(format!("alethite-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(dir.join("n.txt"), "4817"))
         .map_err(|e| format!("probe could not prepare its folder: {e}"))?;
-    let ok = probe_in(base, model, &dir, d);
+    let ok = probe_in(chat_base, key, model, &dir, d, usage);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(ok)
 }
 
-fn probe_in(base: &str, model: &str, dir: &std::path::Path, d: &Deadline) -> bool {
-    let base = &format!("{}/v1", base.trim_end_matches('/'));
-    let Ok(t) = d.cap(900) else { return false };
+fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d: &Deadline, usage: Option<&Usage>) -> bool {
+    let ask = |msgs: &[Value], tools: &Value| match key {
+        Some(k) => chat::complete_counted(base, k, model, msgs, tools, 900, d, usage, &mut 0),
+        None => d.cap(900).and_then(|t| chat::complete(base, None, model, msgs, tools, t)),
+    };
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
     let mut msgs = vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
-    let Ok(first) = chat::complete(base, None, model, &msgs, &tools, t) else { return false };
+    let Ok(first) = ask(&msgs, &tools) else { return false };
     let Some(call) = first["tool_calls"].as_array().and_then(|a| a.first()).cloned() else { return false };
     if call["function"]["name"] != "read_file" {
         return false;
@@ -134,8 +139,65 @@ fn probe_in(base: &str, model: &str, dir: &std::path::Path, d: &Deadline) -> boo
         return false;
     }
     let text = std::fs::read_to_string(dir.join("n.txt")).unwrap_or_default();
-    let Ok(t) = d.cap(900) else { return false };
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": text}));
-    chat::complete(base, None, model, &msgs, &tools, t).is_ok_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+    ask(&msgs, &tools).is_ok_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+}
+
+
+fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
+    let today = || usage.as_ref().map_or(0, |u| u.today());
+    let fail = |e: String| json!({"ok": false, "error": e, "today": today(), "free": [], "probes": [], "recommend": {}});
+    let base = chat::openrouter_base();
+    let free = match catalog(&base, d) {
+        Ok(f) => f,
+        Err(e) => return fail(e),
+    };
+    let mut probes = vec![];
+    let mut recommend = json!({});
+    if cfg.probe {
+        let key = match chat::openrouter_key() {
+            Ok(k) => k,
+            Err(e) => return fail(e),
+        };
+        let mut ids: Vec<String> = free.iter().take(3).map(|m| m.0.clone()).collect();
+        for m in &cfg.models {
+            if !ids.contains(m) {
+                ids.push(m.clone());
+            }
+        }
+        for id in ids {
+            let t = std::time::Instant::now();
+            let ok = probe(&base, Some(&key), &id, d, usage.as_ref()).unwrap_or(false);
+            probes.push(json!({"model": id, "ok": ok, "seconds": t.elapsed().as_secs_f64()}));
+            if ok && recommend["scout"].is_null() {
+                recommend = json!({"scout": id, "coder": id});
+            }
+        }
+    }
+    let free: Vec<Value> = free.into_iter().map(|m| json!({"id": m.0, "context": m.1})).collect();
+    json!({"ok": true, "today": today(), "free": free, "probes": probes, "recommend": recommend})
+}
+
+/// Free models that support tools, biggest context first. The catalog needs no key.
+fn catalog(base: &str, d: &Deadline) -> Result<Vec<(String, u64)>, String> {
+    let url = format!("{}/models", base.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    let r = agent.get(&url).timeout(d.cap(30)?).call().map_err(|e| match e {
+        ureq::Error::Status(c, _) => format!("model list: HTTP {c}"),
+        e => format!("model list: {e}"),
+    })?;
+    let v: Value = serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("model list: {e}"))?;
+    let mut free: Vec<(String, u64)> = v["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|m| m["pricing"]["prompt"] == "0" && m["pricing"]["completion"] == "0")
+                .filter(|m| m["supported_parameters"].as_array().is_some_and(|p| p.iter().any(|x| x == "tools")))
+                .filter_map(|m| Some((m["id"].as_str()?.to_string(), m["context_length"].as_u64().unwrap_or(0))))
+                .collect()
+        })
+        .unwrap_or_default();
+    free.sort_by_key(|a| std::cmp::Reverse(a.1));
+    Ok(free)
 }

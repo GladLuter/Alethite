@@ -45,19 +45,26 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(&t.role);
     // Network goes only to the backend.
-    let base = match t.backend.kind.as_str() {
-        "openrouter" => "https://openrouter.ai/api/v1".to_string(),
-        "ollama" => format!("{}/v1", t.backend.url.trim_end_matches('/')),
+    let (base, key) = match t.backend.kind.as_str() {
+        "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
+        "ollama" => (format!("{}/v1", t.backend.url.trim_end_matches('/')), None),
         k => return Err(format!("unknown backend kind: {k}")),
     };
+    let usage = t.usage_file.as_deref().map(crate::usage::Usage::new);
     let mut msgs: Vec<Value> = vec![json!({"role": "system", "content": system(&t.role, &t.commands)}), json!({"role": "user", "content": t.task})];
     let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
     for step in 1..=t.limits.steps {
         let timeout = deadline.cap(t.limits.seconds).map_err(|_| time_err())?;
         res.steps = step;
         crate::out(&json!({"progress": {"step": step, "of": t.limits.steps}}).to_string());
-        res.requests += 1;
-        let m = chat::complete(&base, None, &t.backend.model, &msgs, &tool_defs, timeout).map_err(|e| if deadline.expired() { time_err() } else { e })?;
+        let m = match &key {
+            Some(k) => chat::complete_counted(&base, k, &t.backend.model, &msgs, &tool_defs, t.limits.seconds, deadline, usage.as_ref(), &mut res.requests),
+            None => {
+                res.requests += 1;
+                chat::complete(&base, None, &t.backend.model, &msgs, &tool_defs, timeout)
+            }
+        }
+        .map_err(|e| if deadline.expired() { time_err() } else { e })?;
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
             return Ok(m["content"].as_str().unwrap_or("").to_string());
