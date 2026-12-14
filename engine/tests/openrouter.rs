@@ -12,9 +12,18 @@ fn say(t: &str) -> Value {
 }
 
 fn spawn(cmd: &str, task: Value) -> (String, Value) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
-        .arg(cmd)
-        .env("ALETHITE_OPENROUTER_KEY", KEY)
+    spawn_key(cmd, task, true)
+}
+
+fn spawn_key(cmd: &str, task: Value, key: bool) -> (String, Value) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"));
+    c.arg(cmd);
+    if key {
+        c.env("ALETHITE_OPENROUTER_KEY", KEY);
+    } else {
+        c.env_remove("ALETHITE_OPENROUTER_KEY");
+    }
+    let mut c = c
         .env("ALETHITE_OPENROUTER_URL", task["_url"].as_str().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -81,7 +90,7 @@ fn rate_limit_waits_then_stops() {
     let d = dir("rl2");
     let (_, v, usage) = run(&m, &d, 3);
     assert_eq!(v["ok"], false);
-    assert!(v["error"].as_str().unwrap().contains("limit"), "{v}");
+    assert!(v["error"].as_str().unwrap().contains("rate limit"), "{v}");
     let n = m.count(CHAT);
     assert!(n >= 2, "{n}");
     assert_eq!(v["requests"], json!(n));
@@ -173,4 +182,79 @@ fn missing_key_is_an_error_without_a_request() {
     assert_eq!(v["ok"], false);
     assert!(v["error"].as_str().unwrap().contains("ALETHITE_OPENROUTER_KEY"));
     assert_eq!(m.count(CHAT), 0);
+}
+
+#[test]
+fn retry_after_zero_is_floored_at_one_second() {
+    let m = Mock::start();
+    let mut n = 0;
+    m.route_fn(CHAT, move |_| {
+        n += 1;
+        if n == 1 { (429, "{}".into()) } else { (200, say("ok").to_string()) }
+    });
+    m.retry_after(0);
+    let d = dir("ra0");
+    let t = std::time::Instant::now();
+    let (_, v, _) = run(&m, &d, 30);
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(t.elapsed() >= std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+
+    let m = Mock::start();
+    m.route_fn(CHAT, |_| (429, "{}".into()));
+    m.retry_after(0);
+    let d = dir("ra0b");
+    let (_, v, _) = run(&m, &d, 3);
+    assert_eq!(v["ok"], false);
+    assert!(m.count(CHAT) <= 5, "{}", m.count(CHAT));
+}
+
+#[test]
+fn junk_usage_keys_are_dropped() {
+    let m = Mock::start();
+    m.route(CHAT, say("x"));
+    let d = dir("junk");
+    std::fs::write(d.0.join("usage.json"), r#"{"zzzz":{"openrouter":9},"2020-01-01":{"openrouter":1}}"#).unwrap();
+    let (_, _, usage) = run(&m, &d, 30);
+    let u: Value = serde_json::from_str(&usage).unwrap();
+    assert!(u.get("zzzz").is_none(), "{u}");
+    assert!(u.get("2020-01-01").is_some(), "{u}");
+    // a corrupt file starts fresh
+    std::fs::write(d.0.join("usage.json"), "not json").unwrap();
+    let (_, _, usage) = run(&m, &d, 30);
+    assert_eq!(serde_json::from_str::<Value>(&usage).unwrap().as_object().unwrap().len(), 1);
+}
+
+fn probe_task(d: &Dir, m: &Mock) -> Value {
+    json!({"ollama": null, "openrouter": {"probe": true, "models": []}, "usageFile": d.0.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
+}
+
+fn three_free(m: &Mock) {
+    m.route("/api/v1/models", json!({"data": [model("free/a", "0", 3, true), model("free/b", "0", 2, true), model("free/c", "0", 1, true)]}));
+}
+
+#[test]
+fn probe_without_key_keeps_the_free_list() {
+    let m = Mock::start();
+    three_free(&m);
+    let d = dir("pnk");
+    let (_, v) = spawn_key("check", probe_task(&d, &m), false);
+    let o = &v["openrouter"];
+    assert_eq!(o["ok"], false, "{o}");
+    assert_eq!(o["free"].as_array().unwrap().len(), 3, "{o}");
+    assert!(o["error"].as_str().unwrap().contains("ALETHITE_OPENROUTER_KEY"));
+    assert_eq!(m.count(CHAT), 0);
+}
+
+#[test]
+fn probes_stop_at_the_daily_limit() {
+    let m = Mock::start();
+    three_free(&m);
+    m.route_fn(CHAT, |_| (429, r#"{"error":{"message":"free-models-per-day"}}"#.into()));
+    let d = dir("pdaily");
+    let (_, v) = spawn("check", probe_task(&d, &m));
+    let o = &v["openrouter"];
+    assert_eq!(m.count(CHAT), 1, "{o}");
+    assert_eq!(o["ok"], false, "{o}");
+    assert!(o["error"].as_str().unwrap().contains("daily"), "{o}");
+    assert_eq!(o["free"].as_array().unwrap().len(), 3);
 }

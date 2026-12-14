@@ -24,12 +24,18 @@ fn today() -> String {
     civil((secs / 86_400) as i64)
 }
 
+fn is_date(k: &str) -> bool {
+    let b = k.as_bytes();
+    b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+}
+
 impl Usage {
     pub fn new(path: &str) -> Usage {
         Usage(path.into())
     }
 
     fn load(&self) -> Map<String, Value> {
+        // A missing or corrupt file starts fresh: the counts are advisory.
         std::fs::read_to_string(&self.0).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
@@ -37,12 +43,35 @@ impl Usage {
         self.load().get(&today()).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0)
     }
 
+    /// Exclusive lock file next to the usage file (Windows frees it when the process dies); None after ~2 s.
+    #[cfg(windows)]
+    fn lock(&self) -> Option<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut p = self.0.clone().into_os_string();
+        p.push(".lock");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&p) {
+                Ok(f) => return Some(f),
+                Err(_) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn lock(&self) -> Option<std::fs::File> {
+        None // the engine ships for Windows only
+    }
+
     /// +1 request today. Write errors are ignored: counting must never stop the work.
     pub fn bump(&self) {
+        let _lock = self.lock();
         let mut m = self.load();
         let day = today();
         let n = m.get(&day).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0) + 1;
         m.insert(day, json!({"openrouter": n}));
+        m.retain(|k, _| is_date(k));
         let mut keys: Vec<String> = m.keys().cloned().collect();
         keys.sort();
         let extra = keys.len().saturating_sub(DAYS_KEPT);
@@ -52,7 +81,19 @@ impl Usage {
         let mut tmp = self.0.clone().into_os_string();
         tmp.push(format!(".{}.tmp", std::process::id()));
         let tmp = std::path::PathBuf::from(tmp);
-        if std::fs::write(&tmp, Value::Object(m).to_string()).and_then(|_| std::fs::rename(&tmp, &self.0)).is_err() {
+        // On Windows rename fails while another process holds the file open: retry briefly.
+        let put = |t: &std::path::Path| {
+            for i in 0..5 {
+                if std::fs::rename(t, &self.0).is_ok() {
+                    return true;
+                }
+                if i < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            false
+        };
+        if std::fs::write(&tmp, Value::Object(m).to_string()).is_err() || !put(&tmp) {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -60,6 +101,22 @@ impl Usage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_writers_lose_no_count() {
+        let p = std::env::temp_dir().join(format!("alethite-usage-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let hs: Vec<_> = (0..2)
+            .map(|_| {
+                let u = super::Usage::new(p.to_str().unwrap());
+                std::thread::spawn(move || (0..50).for_each(|_| u.bump()))
+            })
+            .collect();
+        hs.into_iter().for_each(|h| h.join().unwrap());
+        assert_eq!(super::Usage::new(p.to_str().unwrap()).today(), 100);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(format!("{}.lock", p.display()));
+    }
+
     #[test]
     fn dates() {
         assert_eq!(super::civil(0), "1970-01-01");

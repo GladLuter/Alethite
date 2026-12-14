@@ -65,9 +65,9 @@ pub fn complete_counted(
             Err(Fail::Limited(body, wait)) => {
                 let low = body.to_lowercase();
                 if low.contains("per-day") || low.contains("daily") {
-                    return Err("OpenRouter daily limit of free requests is spent".into());
+                    return Err(DAILY_LIMIT.into());
                 }
-                let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS));
+                let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS).max(1));
                 // Never sleep past the deadline.
                 if d.left() <= wait + Duration::from_millis(200) {
                     return Err("OpenRouter rate limit (429) did not clear within the time limit".into());
@@ -78,9 +78,14 @@ pub fn complete_counted(
     }
 }
 
-/// OpenRouter base URL. The override exists only so tests can use a fake server.
+/// Spent-daily-limit error text (also how `check` recognises it).
+pub const DAILY_LIMIT: &str = "OpenRouter daily limit of free requests is spent";
+
+/// OpenRouter base URL. The override exists only in debug builds (tests with a fake server):
+/// the shipped exe never sends the key anywhere but openrouter.ai.
 pub fn openrouter_base() -> String {
-    std::env::var("ALETHITE_OPENROUTER_URL").unwrap_or_else(|_| "https://openrouter.ai/api/v1".into())
+    let url = if cfg!(debug_assertions) { std::env::var("ALETHITE_OPENROUTER_URL").ok() } else { None };
+    url.unwrap_or_else(|| "https://openrouter.ai/api/v1".into())
 }
 
 pub fn openrouter_key() -> Result<String, String> {

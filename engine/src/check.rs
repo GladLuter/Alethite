@@ -115,16 +115,23 @@ fn probe(chat_base: &str, key: Option<&str>, model: &str, d: &Deadline, usage: O
     std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(dir.join("n.txt"), "4817"))
         .map_err(|e| format!("probe could not prepare its folder: {e}"))?;
-    let ok = probe_in(chat_base, key, model, &dir, d, usage);
+    let r = probe_in(chat_base, key, model, &dir, d, usage);
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(ok)
+    r
 }
 
-fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d: &Deadline, usage: Option<&Usage>) -> bool {
+fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d: &Deadline, usage: Option<&Usage>) -> Result<bool, String> {
+    // Err only when the daily limit is spent: then no more probes make sense.
+    let daily = std::cell::RefCell::new(None);
     let ask = |msgs: &[Value], tools: &Value| match key {
-        Some(k) => chat::complete_counted(base, k, model, msgs, tools, 900, d, usage, &mut 0),
+        Some(k) => chat::complete_counted(base, k, model, msgs, tools, 900, d, usage, &mut 0).inspect_err(|e| {
+            if e == chat::DAILY_LIMIT {
+                *daily.borrow_mut() = Some(e.clone());
+            }
+        }),
         None => d.cap(900).and_then(|t| chat::complete(base, None, model, msgs, tools, t)),
     };
+    let ok = (|| {
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
     let mut msgs = vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
@@ -142,8 +149,9 @@ fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": text}));
     ask(&msgs, &tools).is_ok_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+    })();
+    daily.into_inner().map_or(Ok(ok), Err)
 }
-
 
 fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     let today = || usage.as_ref().map_or(0, |u| u.today());
@@ -155,11 +163,10 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     };
     let mut probes = vec![];
     let mut recommend = json!({});
-    if cfg.probe {
-        let key = match chat::openrouter_key() {
-            Ok(k) => k,
-            Err(e) => return fail(e),
-        };
+    let mut error = None;
+    // No key: keep the free list, skip the probes.
+    let key = if cfg.probe { chat::openrouter_key().map_err(|e| error = Some(e)).ok() } else { None };
+    if let Some(key) = key {
         let mut ids: Vec<String> = free.iter().take(3).map(|m| m.0.clone()).collect();
         for m in &cfg.models {
             if !ids.contains(m) {
@@ -168,18 +175,28 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
         }
         for id in ids {
             let t = std::time::Instant::now();
-            let ok = probe(&base, Some(&key), &id, d, usage.as_ref()).unwrap_or(false);
+            let r = probe(&base, Some(&key), &id, d, usage.as_ref());
+            let ok = *r.as_ref().unwrap_or(&false);
             probes.push(json!({"model": id, "ok": ok, "seconds": t.elapsed().as_secs_f64()}));
+            if r.as_ref().is_err_and(|e| e == chat::DAILY_LIMIT) {
+                error = r.err();
+                break;
+            }
             if ok && recommend["scout"].is_null() {
                 recommend = json!({"scout": id, "coder": id});
             }
         }
     }
     let free: Vec<Value> = free.into_iter().map(|m| json!({"id": m.0, "context": m.1})).collect();
-    json!({"ok": true, "today": today(), "free": free, "probes": probes, "recommend": recommend})
+    let mut rep = json!({"ok": error.is_none(), "today": today(), "free": free, "probes": probes, "recommend": recommend});
+    if let Some(e) = error {
+        rep["error"] = e.into();
+    }
+    rep
 }
 
 /// Free models that support tools, biggest context first. The catalog needs no key.
+// The catalog GET is not counted: the counter mirrors the free-model daily limit, which only model requests spend.
 fn catalog(base: &str, d: &Deadline) -> Result<Vec<(String, u64)>, String> {
     let url = format!("{}/models", base.trim_end_matches('/'));
     let agent = ureq::AgentBuilder::new().redirects(0).build();
