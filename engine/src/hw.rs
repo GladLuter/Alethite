@@ -1,5 +1,5 @@
 use crate::proto::{Gpu, Hardware};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub fn detect() -> Hardware {
     let mut gpus = nvidia();
@@ -14,16 +14,9 @@ pub fn detect() -> Hardware {
 }
 
 fn nvidia() -> Vec<Gpu> {
-    let Ok(o) = Command::new("nvidia-smi")
-        .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
-        .output()
-    else {
-        return vec![];
-    };
-    if !o.status.success() {
-        return vec![];
-    }
-    parse_nvidia(&String::from_utf8_lossy(&o.stdout))
+    let mut c = Command::new("nvidia-smi");
+    c.args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
+    run_limited(&mut c).map(|s| parse_nvidia(&s)).unwrap_or_default()
 }
 
 pub fn parse_nvidia(s: &str) -> Vec<Gpu> {
@@ -38,10 +31,36 @@ pub fn parse_nvidia(s: &str) -> Vec<Gpu> {
 /// Display adapters' qwMemorySize (Win32_VideoController.AdapterRAM caps at 4 GB).
 fn registry() -> Vec<Gpu> {
     let k = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-    match Command::new("reg").args(["query", k, "/s"]).output() {
-        Ok(o) => parse_reg(&String::from_utf8_lossy(&o.stdout)),
-        Err(_) => vec![],
-    }
+    let mut c = Command::new("reg");
+    c.args(["query", k, "/s"]);
+    run_limited(&mut c).map(|s| parse_reg(&s)).unwrap_or_default()
+}
+
+/// stdout of a successful command; killed after 10 s (None = no data).
+fn run_limited(c: &mut Command) -> Option<String> {
+    use std::io::Read;
+    let mut ch = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = ch.stdout.take()?;
+    // Reader thread so a full pipe cannot block the child.
+    let rd = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = out.read_to_end(&mut s);
+        s
+    });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let ok = loop {
+        match ch.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = ch.kill();
+                let _ = ch.wait();
+                break false;
+            }
+        }
+    };
+    let bytes = rd.join().ok()?;
+    ok.then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn parse_reg(s: &str) -> Vec<Gpu> {

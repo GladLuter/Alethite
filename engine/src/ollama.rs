@@ -2,11 +2,11 @@ use crate::limits::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-fn call(base: &str, path: &str, body: Option<Value>, secs: u64) -> Result<Value, String> {
+fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> Result<Value, String> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let r = match body {
-        Some(b) => ureq::post(&url).timeout(Duration::from_secs(secs)).send_string(&b.to_string()),
-        None => ureq::get(&url).timeout(Duration::from_secs(secs)).call(),
+        Some(b) => ureq::post(&url).timeout(t).send_string(&b.to_string()),
+        None => ureq::get(&url).timeout(t).call(),
     };
     match r {
         Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}")),
@@ -15,13 +15,13 @@ fn call(base: &str, path: &str, body: Option<Value>, secs: u64) -> Result<Value,
     }
 }
 
-pub fn version(base: &str) -> Result<String, String> {
-    Ok(call(base, "/api/version", None, 10)?["version"].as_str().unwrap_or("").into())
+pub fn version(base: &str, d: &Deadline) -> Result<String, String> {
+    Ok(call(base, "/api/version", None, d.cap(10)?)?["version"].as_str().unwrap_or("").into())
 }
 
 /// Model names, smallest file first.
-pub fn tags(base: &str) -> Result<Vec<String>, String> {
-    let v = call(base, "/api/tags", None, 10)?;
+pub fn tags(base: &str, d: &Deadline) -> Result<Vec<String>, String> {
+    let v = call(base, "/api/tags", None, d.cap(10)?)?;
     let mut m: Vec<(u64, String)> = v["models"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| Some((x["size"].as_u64().unwrap_or(0), x["name"].as_str()?.to_string()))).collect())
@@ -36,8 +36,8 @@ pub struct Info {
     pub embedding: bool,
 }
 
-pub fn show(base: &str, name: &str) -> Result<Info, String> {
-    let v = call(base, "/api/show", Some(json!({"model": name})), 30)?;
+pub fn show(base: &str, name: &str, d: &Deadline) -> Result<Info, String> {
+    let v = call(base, "/api/show", Some(json!({"model": name})), d.cap(30)?)?;
     let caps: Vec<&str> = v["capabilities"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
     Ok(Info {
         params_b: parse_params(v["details"]["parameter_size"].as_str().unwrap_or("")),
@@ -61,32 +61,42 @@ pub struct Speed {
     pub gen_tps: f64,
 }
 
-fn tps(count: &Value, ns: &Value) -> f64 {
+fn tps(count: &Value, ns: &Value, what: &str) -> Result<f64, String> {
     let (c, d) = (count.as_f64().unwrap_or(0.0), ns.as_f64().unwrap_or(0.0));
-    if d > 0.0 { c / (d / 1e9) } else { 0.0 }
+    if c > 0.0 && d > 0.0 {
+        Ok(c / (d / 1e9))
+    } else {
+        Err(format!("Ollama reported no timing for {what}"))
+    }
 }
 
-pub fn measure(base: &str, name: &str) -> Result<Speed, String> {
-    // Changing prompt text per repeat would defeat nothing here; a constant filler is enough.
+pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
+    // A constant filler is enough.
     let filler = "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10);
     let v = call(
         base,
         "/api/generate",
         Some(json!({"model": name, "prompt": filler, "stream": false,
                     "options": {"num_ctx": CONTEXT_TOKENS, "num_predict": 64}})),
-        1800,
+        d.cap(1800)?,
     )?;
     Ok(Speed {
-        prefill_tps: tps(&v["prompt_eval_count"], &v["prompt_eval_duration"]),
-        gen_tps: tps(&v["eval_count"], &v["eval_duration"]),
+        prefill_tps: tps(&v["prompt_eval_count"], &v["prompt_eval_duration"], "prompt reading")?,
+        gen_tps: tps(&v["eval_count"], &v["eval_duration"], "answering")?,
     })
 }
 
-/// True when the loaded model sits fully in video memory.
-pub fn fully_in_gpu(base: &str) -> bool {
-    call(base, "/api/ps", None, 10)
+/// Ask Ollama to drop the model from memory; errors are ignored.
+pub fn unload(base: &str, name: &str) {
+    let _ = call(base, "/api/generate", Some(json!({"model": name, "keep_alive": 0})), Duration::from_secs(10));
+}
+
+/// True when this model sits fully in video memory.
+pub fn fully_in_gpu(base: &str, name: &str, d: &Deadline) -> bool {
+    let Ok(t) = d.cap(10) else { return false };
+    call(base, "/api/ps", None, t)
         .ok()
-        .and_then(|v| v["models"].as_array()?.first().cloned())
+        .and_then(|v| v["models"].as_array()?.iter().find(|m| m["name"] == name || m["model"] == name).cloned())
         .is_some_and(|m| m["size"].as_u64().unwrap_or(0) > 0 && m["size_vram"].as_u64() >= m["size"].as_u64())
 }
 

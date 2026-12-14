@@ -6,13 +6,42 @@ pub const MAX_START_SECONDS: f64 = 60.0;
 pub const MIN_GEN_TPS: f64 = 20.0;
 pub const CODER_MIN_PARAMS_B: f64 = 7.0;
 pub const EARLY_STOP_FACTOR: f64 = 4.0;
+/// Deadline of the whole check.
+pub const CHECK_SECONDS: u64 = 900;
+
+/// Time left for the whole check; every request is capped by it.
+pub struct Deadline(std::time::Instant);
+
+impl Deadline {
+    pub fn new(secs: u64) -> Deadline {
+        Deadline(std::time::Instant::now() + std::time::Duration::from_secs(secs))
+    }
+    pub fn expired(&self) -> bool {
+        self.left() < MIN_LEFT
+    }
+    fn left(&self) -> std::time::Duration {
+        self.0.saturating_duration_since(std::time::Instant::now())
+    }
+    /// min(own cap, time left), or an error when the budget is spent.
+    pub fn cap(&self, secs: u64) -> Result<std::time::Duration, String> {
+        let left = self.left();
+        if left < MIN_LEFT {
+            return Err(BUDGET_SPENT.into());
+        }
+        Ok(left.min(std::time::Duration::from_secs(secs)))
+    }
+}
+
+/// A request timeout shorter than this is not worth sending.
+const MIN_LEFT: std::time::Duration = std::time::Duration::from_millis(100);
+pub const BUDGET_SPENT: &str = "check time budget spent";
 
 /// shortcut: the table ages, update it when model sizes shift.
 pub fn pull_class(vram_mb: u64) -> &'static str {
     match vram_mb {
         0 => "none",
-        1..=6143 => "3-4B",
-        6144..=10239 => "7-8B",
+        1..=6143 => "3–4B",
+        6144..=10239 => "7–8B",
         10240..=16383 => "up to 14B",
         _ => "up to ~30B",
     }
@@ -24,8 +53,8 @@ mod tests {
     #[test]
     fn classes() {
         assert_eq!(pull_class(0), "none");
-        assert_eq!(pull_class(4096), "3-4B");
-        assert_eq!(pull_class(8192), "7-8B");
+        assert_eq!(pull_class(4096), "3–4B");
+        assert_eq!(pull_class(8192), "7–8B");
         assert_eq!(pull_class(12288), "up to 14B");
         assert_eq!(pull_class(24576), "up to ~30B");
     }

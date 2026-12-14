@@ -2,10 +2,11 @@
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// `base` ends with /v1 (Ollama `<url>/v1`, OpenRouter `https://openrouter.ai/api/v1`).
 /// Returns `choices[0].message`. `key` goes only into the Authorization header.
-pub fn complete(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value) -> Result<Value, String> {
-    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
-    let mut req = ureq::post(&url).timeout(Duration::from_secs(900));
+pub fn complete(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value, timeout: Duration) -> Result<Value, String> {
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let mut req = ureq::post(&url).timeout(timeout);
     if let Some(k) = key {
         req = req.set("Authorization", &format!("Bearer {k}"));
     }

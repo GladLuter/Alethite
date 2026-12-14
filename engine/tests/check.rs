@@ -5,9 +5,14 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn run_check(url: &str) -> (i32, Value) {
+    run_check_env(url, &[])
+}
+
+fn run_check_env(url: &str, env: &[(&str, &str)]) -> (i32, Value) {
     let task = json!({"ollama": {"url": url}, "openrouter": null, "usageFile": "x"});
     let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
         .arg("check")
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -30,6 +35,9 @@ fn ollama(models: &[M], probe_calls_tool: bool) -> Mock {
     m.route_fn("/api/show", move |b| {
         let name = b["model"].as_str().or(b["name"].as_str()).unwrap_or("");
         let i = info.iter().find(|x| x.0 == name).unwrap();
+        if name.starts_with("broken") {
+            return (500, "{}".into());
+        }
         (200, json!({"details": {"parameter_size": i.1}, "capabilities": i.2}).to_string())
     });
     let speeds: Vec<(String, f64, f64)> = models.iter().map(|x| (x.0.into(), x.3, x.4)).collect();
@@ -39,12 +47,18 @@ fn ollama(models: &[M], probe_calls_tool: bool) -> Mock {
         (200, json!({"prompt_eval_count": 2000, "prompt_eval_duration": (2000.0 / s.1 * 1e9) as u64,
                      "eval_count": 64, "eval_duration": (64.0 / s.2 * 1e9) as u64}).to_string())
     });
-    m.route("/api/ps", json!({"models": [{"size": 5000, "size_vram": 5000}]}));
+    let ps: Vec<Value> = models.iter().map(|x| json!({"name": x.0, "size": 5000, "size_vram": 5000})).collect();
+    m.route("/api/ps", json!({"models": ps}));
     let tool = json!({"choices": [{"message": {"role": "assistant", "content": "",
         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"n.txt\"}"}}]}}]});
     let text = json!({"choices": [{"message": {"role": "assistant", "content": "4817"}}]});
     m.seq("/v1/chat/completions", vec![if probe_calls_tool { tool } else { text.clone() }, text]);
     m
+}
+
+/// Measuring requests only (unload requests carry keep_alive).
+fn measured(m: &Mock) -> usize {
+    m.requests().iter().filter(|r| r.path == "/api/generate" && r.body.get("keep_alive").is_none()).count()
 }
 
 fn model<'a>(r: &'a Value, name: &str) -> &'a Value {
@@ -88,7 +102,7 @@ fn slow_cpu_stops_early() {
     let a = model(&r, "a:2b");
     assert_eq!((a["scout"].clone(), a["coder"].clone()), (json!(false), json!(false)));
     assert!(a["reason"].as_str().unwrap().len() > 3);
-    assert_eq!(m.count("/api/generate"), 1);
+    assert_eq!(measured(&m), 1);
     assert_eq!(model(&r, "b:4b")["scout"], false);
 }
 
@@ -98,7 +112,7 @@ fn model_without_tools_is_skipped() {
     let (_, r) = run_check(&m.url);
     assert_eq!(model(&r, "plain:8b")["tools"], false);
     assert_eq!(model(&r, "plain:8b")["scout"], false);
-    assert_eq!(m.count("/api/generate"), 0);
+    assert_eq!(measured(&m), 0);
 }
 
 #[test]
@@ -106,7 +120,7 @@ fn embedding_model_is_skipped() {
     let m = ollama(&[("embeddinggemma:latest", "300M", vec!["embedding"], 400.0, 45.0)], true);
     let (_, r) = run_check(&m.url);
     assert_eq!(model(&r, "embeddinggemma:latest")["scout"], false);
-    assert_eq!(m.count("/api/generate"), 0);
+    assert_eq!(measured(&m), 0);
 }
 
 #[test]
@@ -131,4 +145,79 @@ fn bad_input_exits_2() {
     let out = Command::new(env!("CARGO_BIN_EXE_alethite-engine")).arg("run").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["ok"], false);
+}
+
+#[test]
+fn slow_but_not_hopeless_model_does_not_stop_the_check() {
+    let m = ollama(
+        &[
+            ("a:2b", "2B", vec!["completion", "tools"], 20.0, 30.0),
+            ("b:4b", "4B", vec!["completion", "tools"], 400.0, 45.0),
+        ],
+        true,
+    );
+    let (_, r) = run_check(&m.url);
+    assert_eq!(r["ollama"]["stoppedEarly"], false);
+    assert_eq!(model(&r, "a:2b")["scout"], false);
+    assert!(model(&r, "a:2b")["startSeconds"].as_f64().unwrap() > 60.0);
+    assert_eq!(model(&r, "b:4b")["scout"], true);
+    assert_eq!(measured(&m), 2);
+}
+
+#[test]
+fn show_failure_skips_only_that_model() {
+    let m = ollama(
+        &[
+            ("broken:2b", "2B", vec!["completion", "tools"], 400.0, 45.0),
+            ("ok:4b", "4B", vec!["completion", "tools"], 400.0, 45.0),
+        ],
+        true,
+    );
+    let (_, r) = run_check(&m.url);
+    let b = model(&r, "broken:2b");
+    assert_eq!(b["scout"], false);
+    assert!(b["reason"].as_str().unwrap().contains("500"));
+    assert_eq!(model(&r, "ok:4b")["scout"], true);
+}
+
+#[test]
+fn spent_time_budget_skips_remaining_models() {
+    let m = ollama(
+        &[
+            ("a:2b", "2B", vec!["completion", "tools"], 400.0, 45.0),
+            ("b:4b", "4B", vec!["completion", "tools"], 400.0, 45.0),
+        ],
+        true,
+    );
+    m.route_fn("/api/generate", |b| {
+        if b.get("keep_alive").is_none() {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        (200, "{}".into())
+    });
+    let t = std::time::Instant::now();
+    let (code, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", "1")]);
+    assert_eq!(code, 0);
+    assert!(t.elapsed().as_secs() < 8);
+    assert_eq!(r["ollama"]["stoppedEarly"], false);
+    assert_eq!(model(&r, "b:4b")["reason"], "check time budget spent");
+    assert_eq!(measured(&m), 1);
+}
+
+#[test]
+fn probe_with_wrong_path_fails() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    let tool = json!({"choices": [{"message": {"role": "assistant", "content": "",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"other.txt\"}"}}]}}]});
+    m.seq("/v1/chat/completions", vec![tool, json!({"choices": [{"message": {"role": "assistant", "content": "4817"}}]})]);
+    let (_, r) = run_check(&m.url);
+    assert_eq!(model(&r, "big:8b")["probe"], false);
+}
+
+#[test]
+fn loaded_models_are_unloaded() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    run_check(&m.url);
+    let last = m.requests().into_iter().rev().find(|r| r.path == "/api/generate").unwrap();
+    assert_eq!(last.body["keep_alive"], 0);
 }
