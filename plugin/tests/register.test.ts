@@ -4724,3 +4724,44 @@ for (const surface of ['desktop', 'terminal']) {
     await call
   })
 }
+
+// a narrow band: the mark, the bar and the × stay, only the row's text gives way (truncate-end)
+const rowOf = (n: Drawn, needle: string): Drawn | undefined => {
+  for (const c of n.children ?? []) {
+    const r = rowOf(c, needle)
+    if (r) return r
+  }
+  return n.type === 'Box' && n.children?.some(c => c.type === 'Text' && JSON.stringify(c.children).includes(needle)) ? n : undefined
+}
+const narrow = async ($: any, surface: string, needle: string) => {
+  const ui = await $.ui.mount({ plugin: 'alethite', surface, component: 'AbovePrompt', props: { ...props, bodyColumns: 16 } } as never)
+  return rowOf((await ui.drawn()) as Drawn, needle)!
+}
+const markOf = (surface: string) => (surface === 'desktop' ? { type: 'Svg', props: { alt: 'Alethite' } } : { type: 'Text', children: [SHIELD] })
+
+for (const surface of ['desktop', 'terminal']) {
+  test(`on ${surface} a narrow band keeps the background row whole: mark, bar and × stay, the text is cut`, async ($, on) => {
+    const { m } = await chainRig($, on, [jb(1, { ...RUNNING, status_file: BG_STATUS })], { files: { [BG_STATUS]: 'step 3/10\n' } })
+    await m.clock.advance(30_000)
+    const row = await narrow($, surface, 'train')
+    expect(row.children[0]).toMatchObject(markOf(surface))
+    expect(row.children[1]).toMatchObject({ type: 'Text', children: [progressBar(0.3)] })
+    expect(row.children[2]).toMatchObject({ type: 'Text', props: { wrap: 'truncate-end' } })
+    expect(row.children.at(-1)).toMatchObject({ type: 'Button', props: { label: '×' } })
+  })
+
+  test(`on ${surface} a narrow band keeps the agent row whole: mark and bar stay, the text is cut`, async ($, on) => {
+    const g = gateOf()
+    spawningEach(on, [[progress(1), g.p, `${OKRUN}\n`]])
+    await agentRig($, on)
+    const call = agentCall($)
+    const ui = await $.ui.mount(UI)
+    await until(() => has(ui, T.agentsRow('scout', 'qwen3:4b', 1, 30, 0)))
+    const row = await narrow($, surface, T.agentsRow('scout', 'qwen3:4b', 1, 30, 0))
+    expect(row.children[0]).toMatchObject(markOf(surface))
+    expect(row.children[1]).toMatchObject({ type: 'Text', props: { color: 'claude' } })
+    expect(row.children[2]).toMatchObject({ type: 'Text', props: { wrap: 'truncate-end' } })
+    g.open()
+    await call
+  })
+}
