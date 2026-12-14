@@ -331,6 +331,33 @@ class LeanTest(unittest.TestCase):
         self.assertEqual(savings.reference(many, now)['agent']['n'], 20)
         self.assertEqual(savings.reference([rec('general-purpose', None, usage=(0, 50, 0, 0))], now)['agent']['w'], 50)  # no ts: only as a fallback
 
+    def test_reference_skips_one_call_starts(self):
+        now = 1_800_000_000
+        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
+        probes = [rec('general-purpose', iso(1), usage=(0, 0, 0, 48490), calls=1) for _ in range(9)]
+        real = [rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)]
+        ref = savings.reference(probes + real, now)['agent']
+        self.assertEqual((ref['start'], ref['n']), (64380, 5))
+
+    def test_reference_kept_when_disk_is_empty(self):
+        now = 1_800_000_000
+        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
+        cache = {}
+        real = [rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)]
+        self.assertEqual(savings.reference(real, now, cache)['agent']['start'], 64380)
+        self.assertEqual(cache['ref']['at'], now)
+        path = os.path.join(self.dir, 'savings-cache.json')  # survives a save and a load
+        savings._save_cache(path, cache, set())
+        self.assertEqual(savings.reference([], now, savings._load_cache(path))['agent']['start'], 64380)
+
+    def test_kept_reference_needs_five_starts(self):
+        now = 1_800_000_000
+        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
+        cache = {}
+        savings.reference([rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)], now, cache)
+        savings.reference([rec('general-purpose', iso(1), usage=(0, 0, 0, 1000), calls=5) for _ in range(4)], now, cache)
+        self.assertEqual(cache['ref']['agent']['start'], 64380)
+
     def p(self):
         return cc_token_audit.price('claude-sonnet-5-5', 10000)[0]
 
@@ -370,7 +397,7 @@ class LeanTest(unittest.TestCase):
     def seed(self):
         """A holds the general-purpose reference, B (a handoff of A) a coder; returns the coder's expected saving."""
         self.main(A, [call('oa', T, cr=OLD)])
-        self.agent(A, 'agent-g', 'general-purpose', [acall('g1', T, c5=50000, cr=10000)])
+        self.agent(A, 'agent-g', 'general-purpose', [acall('g1', T, c5=50000, cr=10000), acall('g2', T, cr=60000)])
         self.main(B, [user(block(A), HOUR2), call('fb', HOUR2, cc=60586, inp=2)])
         self.agent(B, 'agent-c', 'alethite:coder', [acall('c1', T, c1=8000, cr=2000), acall('c2', T, cr=3000), acall('c3', T, cr=3000)])
         return savings.lean_usd(rec(), REF)

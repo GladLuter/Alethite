@@ -229,16 +229,19 @@ def _age(ts, now):
         return None
 
 
-def reference(records, now):
-    """{'agent', 'workflow'}: the median start of the general-purpose agents of the last 14 days (else of the last 20 records), or None."""
-    out = {}
+def reference(records, now, cache=None):
+    """{'agent', 'workflow'}: the median start of the general-purpose agents of the last 14 days (else of the last 20 records), or None.
+    One-call starts are probes and stay out. With `cache`, a sample of 5+ is kept in cache['ref'] and used when the disk has no start at all."""
+    out, kept = {}, (cache or {}).get('ref') or {}
     for name, kind, wf in (('agent', 'general-purpose', False), ('workflow', 'workflow-subagent', True)):
-        rs = [r for r in records if r['type'] == kind and r['workflow'] == wf]
+        rs = [r for r in records if r['type'] == kind and r['workflow'] == wf and r['calls'] > 1]
         timed = sorted((r for r in rs if _age(r['ts'], now) is not None), key=lambda r: r['ts'], reverse=True)
         pick = [r for r in timed if _age(r['ts'], now) <= WINDOW] or (timed + [r for r in rs if _age(r['ts'], now) is None])[:SPARE]
         med = lambda f: statistics.median(f(r['usage']) for r in pick)
         out[name] = pick and {'w': med(lambda u: u[1] + u[2]), 'r': med(lambda u: u[3]), 'start': med(sum), 'n': len(pick),
-                              'since': min((r['ts'] for r in pick if r['ts']), default=None)} or None
+                              'since': min((r['ts'] for r in pick if r['ts']), default=None)} or kept.get(name)
+        if cache is not None and pick and len(pick) >= 5:
+            kept = cache['ref'] = {**kept, name: out[name], 'at': now}
     return out
 
 
@@ -269,7 +272,7 @@ def _disk(projects, paths, cache, now):
                 recs[p] = _cached(cache, p, agent_start)
             except OSError:  # removed or locked meanwhile
                 pass
-    return on_disk, recs, reference([r for r in recs.values() if r], now)
+    return on_disk, recs, reference([r for r in recs.values() if r], now, cache)
 
 
 def _records(convs, on_disk, recs, paths, gone):
@@ -296,7 +299,8 @@ def _load_cache(cache_path):
         with open(cache_path, encoding='utf-8') as f:
             data = json.load(f)
         files = data['files'] if data['v'] == CACHE_VERSION else {}  # another version: the numbers may mean something else
-        return {k: e for k, e in files.items() if isinstance(k, str) and '|' in k and isinstance(e, dict) and {'size', 'mtime', 'value'} <= e.keys()}
+        out = {k: e for k, e in files.items() if isinstance(k, str) and '|' in k and isinstance(e, dict) and {'size', 'mtime', 'value'} <= e.keys()}
+        return {**out, 'ref': data['ref']} if isinstance(data.get('ref'), dict) else out
     except (OSError, ValueError, KeyError, TypeError, AttributeError):  # an unreadable or foreign file reads as empty
         return {}
 
@@ -306,7 +310,8 @@ def _save_cache(cache_path, cache, keep):
     try:  # a failed cache write costs only speed
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache_path) or '.', suffix='.tmp')
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump({'v': CACHE_VERSION, 'files': {k: e for k, e in cache.items() if k.split('|', 1)[1] in keep}}, f)
+            json.dump({'v': CACHE_VERSION, 'files': {k: e for k, e in cache.items() if k != 'ref' and k.split('|', 1)[1] in keep},
+                       **({'ref': cache['ref']} if 'ref' in cache else {})}, f)
         os.replace(tmp, cache_path)
     except OSError:
         tmp and os.path.exists(tmp) and os.remove(tmp)

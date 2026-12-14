@@ -261,7 +261,7 @@ class StatsTest(unittest.TestCase):
         m = metrics(self.projects, self.conn, '2026-10-01')
         self.assertEqual((m['subagents'], m['lean_agents'], m['lean_usd']), (0, 0, 0))
         self.assertIn(t('stats_lean_none'), note_markdown(m, 'PC-1', '2026-11-13', [], 0))
-        self.agent('agent-g', 'general-purpose', [acall('g1', T, c5=50000, cr=10000)])
+        self.agent('agent-g', 'general-purpose', [acall('g1', T, c5=50000, cr=10000), acall('g2', T, cr=60000)])
         self.agent('agent-c', 'alethite:coder', [acall('c1', T, c1=8000, cr=2000), acall('c2', T, cr=3000)])
         self.agent('agent-s', 'alethite:scout', [acall('s1', '2026-09-05T10:00:00.000Z', c1=8000, cr=2000)])  # before the period
         m = metrics(self.projects, self.conn, '2026-10-01')
@@ -290,7 +290,7 @@ class StatsTest(unittest.TestCase):
         self.assertIn('FileNotFoundError', out['error'])
 
     def test_lean_stats_reads_agent_files_through_the_cache(self):
-        self.agent('agent-g', 'general-purpose', [acall('g1', '2026-10-05T10:00:02.000Z', c5=50000, cr=10000)])
+        self.agent('agent-g', 'general-purpose', [acall('g1', '2026-10-05T10:00:02.000Z', c5=50000, cr=10000), acall('g2', '2026-10-05T10:00:03.000Z', cr=60000)])
         self.agent('agent-c', 'alethite:coder', [acall('c1', '2026-10-05T10:00:02.000Z', c1=8000, cr=2000)])
         cache = os.path.join(os.path.dirname(self.db), 'savings-cache.json')
         first = savings.lean_stats(self.projects, '2026-10-01', None, None, 1_790_000_000, cache)  # the audit reads these files on its own: lean_stats alone
