@@ -221,3 +221,38 @@ fn loaded_models_are_unloaded() {
     let last = m.requests().into_iter().rev().find(|r| r.path == "/api/generate").unwrap();
     assert_eq!(last.body["keep_alive"], 0);
 }
+
+#[test]
+fn huge_budget_value_is_clamped_not_a_panic() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    let (code, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", "18446744073709551615")]);
+    assert_eq!(code, 0);
+    assert_eq!(model(&r, "big:8b")["scout"], true);
+}
+
+#[test]
+fn budget_spent_inside_probe_is_reported_as_such() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    m.route_fn("/v1/chat/completions", |_| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        (200, "{}".into())
+    });
+    let (_, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", "1")]);
+    let x = model(&r, "big:8b");
+    assert_eq!(x["scout"], false);
+    assert_eq!(x["reason"], "check time budget spent");
+}
+
+#[test]
+fn utf8_bom_on_stdin_is_ignored() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
+        .arg("check")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(b"\xEF\xBB\xBF{\"ollama\":null,\"openrouter\":null,\"usageFile\":\"x\"}").unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["hardware"].is_object());
+}

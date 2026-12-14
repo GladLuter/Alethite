@@ -8,7 +8,7 @@ pub fn run(task: CheckTask) -> CheckReport {
     let hardware = crate::hw::detect();
     let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
     // ALETHITE_CHECK_SECONDS only exists so tests can use a tiny deadline.
-    let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS);
+    let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS).min(CHECK_SECONDS);
     let deadline = Deadline::new(secs);
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport { pull: Some(Pull { class: pull_class(vram).into() }), hardware, ollama, openrouter: None }
@@ -92,7 +92,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     match probe(base, &m.name, d) {
         Ok(true) => m.probe = true,
         Ok(false) => {
-            m.reason = "failed the read-a-file probe".into();
+            m.reason = if d.expired() { BUDGET_SPENT.into() } else { "failed the read-a-file probe".into() };
             return false;
         }
         Err(e) => {
