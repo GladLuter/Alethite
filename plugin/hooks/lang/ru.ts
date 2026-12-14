@@ -11,7 +11,6 @@ export const ru: Partial<Texts> = {
   cacheUnknown: '?',
 
   // marks: whose a band and a toast are, so neither is taken for another mod's (the engine labels the status line with the plugin name itself). Every other text here is written without the name.
-  bandTitle: '🛡\u00a0Alethite',
   toast: (text: string) => `Alethite: ${text}`,
 
   // band

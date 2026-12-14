@@ -3,7 +3,7 @@ import type { CommandRunInput, SessionCompactResult, SessionMessage } from 'clau
 import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
-import { when } from '../hooks/band'
+import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
 import { progressBar, queueText } from '../hooks/bg'
 import { price } from '../hooks/guard'
@@ -194,7 +194,7 @@ test('the band is always one row: the title first, no frame', async ($, on) => {
   const band = (await ui.drawn()) as unknown as Drawn
   expect(band.children[1]!.props?.borderStyle).toBeUndefined()
   expect(await buttons(ui)).toEqual(['launch', 'details'])
-  expect((await texts(ui))[0]).toBe(T.bandTitle)
+  expect((await texts(ui))[0]).toBe(SHIELD)
 })
 
 
@@ -216,7 +216,7 @@ test('terminal Details (A): the dim title and the buttons, a thin line, equal co
   await ui.press({ key: 'details' })
   const [head, body] = ((await ui.drawn()) as unknown as Drawn).children[1]!.children // the engine wraps the part of the mod: [part: [its children, the engine's slot for what is beneath]]
   const [line, cols] = body!.children
-  expect(head!.children[0]).toMatchObject({ type: 'Text', props: { dimColor: true }, children: [T.bandTitle] })
+  expect(head!.children[0]).toMatchObject({ type: 'Text', props: { dimColor: true }, children: [SHIELD] })
   expect(await buttons(ui)).toEqual(['launch', 'details'])
   expect(line).toMatchObject({ type: 'Text', props: { dimColor: true }, children: ['─'.repeat(80)] })
   expect(cols!.children.map(c => c.props?.width)).toEqual(['25%', '25%', '25%', '25%']) // with the limits
@@ -249,11 +249,12 @@ test('desktop Details (C): the header row, then the card as one Svg whose alt ha
   expect(((await ui.drawn()) as unknown as Drawn).children[1]!.children[0]).toMatchObject({ type: 'Svg' })
   await ui.press({ key: 'details' })
   const svgs = await ui.findAll({ type: 'Svg' })
-  expect(svgs).toHaveLength(2)
-  const card = svgs[1]!.props as { source: string; alt: string }
+  expect(svgs).toHaveLength(3) // the rule, the crystal, the card
+  const card = svgs[2]!.props as { source: string; alt: string }
   expect(card.source.match(/class="tile"/g)).toHaveLength(4)
   for (const text of [T.col.chat, T.spent('$3.20'), '512k', T.col.lessons, T.lessonsAll(0, 0), T.col.base]) expect(card.alt).toContain(text)
-  expect(await texts(ui)).toEqual([T.bandTitle, T.newWorker, T.compact]) // the rest is in the card
+  expect(await texts(ui)).toEqual([T.newWorker, T.compact]) // the rest is in the card; the title is the crystal
+  expect(svgs[1]!.props).toMatchObject({ source: CRYSTAL_SVG, alt: 'Alethite', width: 16 })
   expect(await buttons(ui)).toEqual(['launch', 'details'])
 })
 
@@ -271,7 +272,7 @@ test("another mod's band is not covered: it stays, and ours goes last, right abo
   const band = (await (await mountBand($)).drawn()) as unknown as Drawn
   expect(band.children).toHaveLength(2)
   expect(band.children[0]).toMatchObject({ type: 'Text', children: ['no band'] })
-  expect(JSON.stringify(band.children[1])).toContain(T.bandTitle) // the second child is the part of Alethite
+  expect(JSON.stringify(band.children[1])).toContain(SHIELD) // the second child is the part of Alethite
 })
 
 test('new worker: the first press arms the band: two ways to go, cancel and the @files hint; cancel disarms', async ($, on) => {
@@ -4409,18 +4410,18 @@ const rowAt = async ($: any, surface: string, bodyColumns: number) => texts(awai
 test('terminal row at 80, 60, 45, 36 columns: the tokens go in the owner order', async ($, on) => {
   await bandData($, on, ran(JSON.stringify(worker)))
   const [cache, send, saved, size] = [T.bandCache.unknown, T.sendHere('$0.10'), T.saved('$18.70'), '512k']
-  expect(await rowAt($, 'terminal', 80)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
-  expect(await rowAt($, 'terminal', 60)).toEqual(['🛡', cache, send, size, T.newWorker, T.details])
-  expect(await rowAt($, 'terminal', 45)).toEqual(['🛡', cache, '≈ $0.10', T.newWorker, T.details])
-  expect(await rowAt($, 'terminal', 36)).toEqual(['🛡', cache, T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 80)).toEqual([SHIELD, cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 60)).toEqual([SHIELD, cache, send, size, T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 45)).toEqual([SHIELD, cache, '≈ $0.10', T.newWorker, T.details])
+  expect(await rowAt($, 'terminal', 36)).toEqual([SHIELD, cache, T.newWorker, T.details])
 })
-test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the proportional font', SLOW, async ($, on) => {
+test('desktop row at 140, 90, 70, 50 columns: the same order, counted in the proportional font; the crystal is no text', SLOW, async ($, on) => {
   await bandData($, on, ran(JSON.stringify(worker)))
   const [cache, send, saved, size] = [T.bandCache.unknown, T.sendHere('$0.10'), T.saved('$18.70'), '512k']
-  expect(await rowAt($, 'desktop', 140)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
-  expect(await rowAt($, 'desktop', 90)).toEqual([T.bandTitle, cache, send, size, saved, T.newWorker, T.details])
-  expect(await rowAt($, 'desktop', 70)).toEqual(['🛡', cache, send, size, T.newWorker, T.details])
-  expect(await rowAt($, 'desktop', 50)).toEqual(['🛡', cache, send, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 140)).toEqual([cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 90)).toEqual([cache, send, size, saved, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 70)).toEqual([cache, send, size, T.newWorker, T.details])
+  expect(await rowAt($, 'desktop', 50)).toEqual([cache, '≈ $0.10', T.newWorker, T.details])
 })
 
 test('a chain new_worker send that drops after /clear starts no second launch', SLOW, async ($, on) => {

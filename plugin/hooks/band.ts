@@ -16,7 +16,7 @@ export type Token = { key: 'size' | 'cache' | 'send' | 'saved' | 'base'; text: s
 export type Line = { text: string; tone?: Hue; meter?: number; meterTone?: Hue }
 export type Col = { key: 'chat' | 'worker' | 'lessons' | 'bg' | 'base'; label: string; value: string; tone?: Hue; lines: Line[] }
 
-export const SHIELD = '🛡' // the title shortened to this when the row is tight
+export const SHIELD = '🛡' // the band's title in the terminal
 const usd = (n: number) => `$${n.toFixed(2)}`
 const asRec = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, any>) : undefined)
 // the clock time of an ISO stamp, local; with the weekday when it is not the day of `now`
@@ -88,15 +88,14 @@ export const desktopWidth = (s: string) => [...s].reduce((n, c) => n + (/[▰▱
 // The width the tokens take: the bar and its text with one space, the tokens with a gap of 2.
 export const tokensWidth = (tokens: Token[], width = termWidth) => tokens.reduce((n, x) => n + (x.bar ? width(x.bar) + 1 : 0) + width(x.text), 0) + 2 * Math.max(0, tokens.length - 1)
 
-// The owner's order, each step only while the row does not fit: the shield for the title, the short saving, no saving, no size, the short price, no price, no cache; the base alarm stays.
-// budget: the room for the title and the tokens together; width: the measure of a text.
-export const fitRow = (title: string, tokens: Token[], budget: number, width = termWidth) => {
-  type Row = { title: string; tokens: Token[] }
-  const shorten = (key: Token['key']) => (r: Row): Row => ({ ...r, tokens: r.tokens.map(t => (t.key === key && t.short ? { ...t, text: t.short } : t)) })
-  const drop = (key: Token['key']) => (r: Row): Row => ({ ...r, tokens: r.tokens.filter(t => t.key !== key) })
-  let row: Row = { title, tokens }
-  for (const step of [(r: Row): Row => ({ ...r, title: SHIELD }), shorten('saved'), drop('saved'), drop('size'), shorten('send'), drop('send'), drop('cache')])
-    if (width(row.title) + tokensWidth(row.tokens, width) > budget) row = step(row)
+// The owner's order, each step only while the row does not fit: the short saving, no saving, no size, the short price, no price, no cache; the base alarm stays.
+// budget: the room for the tokens (the caller takes the title off); width: the measure of a text.
+export const fitRow = (tokens: Token[], budget: number, width = termWidth) => {
+  const shorten = (key: Token['key']) => (r: Token[]) => r.map(t => (t.key === key && t.short ? { ...t, text: t.short } : t))
+  const drop = (key: Token['key']) => (r: Token[]) => r.filter(t => t.key !== key)
+  let row = tokens
+  for (const step of [shorten('saved'), drop('saved'), drop('size'), shorten('send'), drop('send'), drop('cache')])
+    if (tokensWidth(row, width) > budget) row = step(row)
   return row
 }
 
@@ -260,3 +259,7 @@ export const delayTimes = (limits: Snap['limits'], now: number) => {
 
 // A thin line the desktop draws above our band so it does not merge with the band drawn above it. It cannot read the app's theme, so it follows the system's.
 export const RULE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="12" viewBox="0 0 1200 12"><style>.d{stroke:#1f1e1d;stroke-opacity:.12}@media (prefers-color-scheme:dark){.d{stroke:#fff;stroke-opacity:.14}}</style><line class="d" x1="0" y1="6" x2="1200" y2="6" stroke-width="2"/></svg>'
+
+// The crystal on the desktop band instead of the title; its colours read on a light and a dark theme.
+export const CRYSTAL_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 32 32"><defs><linearGradient id="ga" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#46e3d2"/><stop offset="1" stop-color="#1c5cb5"/></linearGradient><clipPath id="fa" clipPathUnits="userSpaceOnUse"><rect x="0" y="17" width="32" height="16"/></clipPath></defs><g transform="rotate(-24 16 17)"><ellipse cx="16" cy="17" rx="14.6" ry="5.4" fill="none" stroke="#3cc9c9" stroke-width="2" opacity=".5"/></g><g transform="rotate(-16 16 16)"><path d="M16 2.5 L24.5 15 L16 29.5 L7.5 15 Z" fill="url(#ga)" stroke="#16508f" stroke-width=".9" stroke-linejoin="round"/><path d="M16 2.5 L7.5 15 L16 15 Z" fill="#fff" opacity=".22"/><path d="M16 2.5 V29.5 M7.5 15 H24.5" stroke="#eafffb" stroke-width=".7" opacity=".6"/></g><g transform="rotate(-24 16 17)"><ellipse cx="16" cy="17" rx="14.6" ry="5.4" fill="none" stroke="#5eead4" stroke-width="2.3" clip-path="url(#fa)"/></g></svg>'
+export const CRYSTAL_CELLS = 3 // 16 px over a 7 px code-font cell, in the row budget

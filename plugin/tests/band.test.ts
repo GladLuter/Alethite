@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, CARD_COLORS, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth } from '../hooks/band'
+import { baseTrouble, CARD_COLORS, CRYSTAL_SVG, SHIELD, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -42,38 +42,37 @@ test('line: stale lit warns the size and the price at the cold rate; no links, n
 })
 test('fitRow: the owner order, each step only while the row does not fit; base stays', () => {
   const t = lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), false)
-  const total = (r: { title: string; tokens: { text: string; bar?: string }[] }) => r.title.length + tokensWidth(r.tokens as never)
-  const txt = (r: { tokens: { key: string; text: string }[] }) => r.tokens.map(x => x.key + ':' + x.text)
-  let r = fitRow(T.bandTitle, t, 999)
-  expect(r.title).toBe('🛡\u00a0Alethite')
+  const total = (r: { text: string; bar?: string }[]) => tokensWidth(r as never)
+  const txt = (r: { key: string; text: string }[]) => r.map(x => x.key + ':' + x.text)
+  let r = fitRow(t, 999)
+  expect(r).toEqual(t) // the title is not the row's: nothing is dropped while it fits
   const cache = 'cache:23\u00a0мин', send = 'send:сюда\u00a0≈\u00a0$0.02', size = 'size:120k', base = 'base:' + T.baseTrouble
   const expected = [
-    ['🛡', cache, send, size, 'saved:экономия\u00a0≤\u00a0$18.70', base], // 1 title
-    ['🛡', cache, send, size, 'saved:эк.\u00a0≤\u00a0$18.70', base], // 2 short saving
-    ['🛡', cache, send, size, base], // 3 no saving
-    ['🛡', cache, send, base], // 4 no size
-    ['🛡', cache, 'send:≈\u00a0$0.02', base], // 5 short price
-    ['🛡', cache, base], // 6 no price
-    ['🛡', base], // 7 no cache
+    [cache, send, size, 'saved:эк.\u00a0≤\u00a0$18.70', base], // 1 short saving
+    [cache, send, size, base], // 2 no saving
+    [cache, send, base], // 3 no size
+    [cache, 'send:≈\u00a0$0.02', base], // 4 short price
+    [cache, base], // 5 no price
+    [base], // 6 no cache
   ]
   for (const [i, want] of expected.entries()) {
-    const next = fitRow(T.bandTitle, t, total(r) - 1)
-    expect([next.title, ...txt(next)], 'step ' + (i + 1)).toEqual(want)
-    expect(fitRow(T.bandTitle, t, total(next))).toEqual(next) // the budget that lands exactly on the step keeps it
+    const next = fitRow(t, total(r) - 1)
+    expect(txt(next), 'step ' + (i + 1)).toEqual(want)
+    expect(fitRow(t, total(next))).toEqual(next) // the budget that lands exactly on the step keeps it
     r = next
   }
-  expect(r.tokens.map(x => x.key)).toEqual(['base'])
-  expect(fitRow(T.bandTitle, t, 0).tokens.map(x => x.key)).toEqual(['base'])
+  expect(r.map(x => x.key)).toEqual(['base'])
+  expect(fitRow(t, 0).map(x => x.key)).toEqual(['base'])
 })
 test('fitRow: a loss is -$X in the error tone, a saving "эк. ≤ $X"', () => {
   const loss = lineTokens(snap(), info({ savings: savings({ worker: { usd: -2, links: 3, calls: 9, lean: { usd: 0, agents: 0 } } }) }), false).find(x => x.key === 'saved')!
   expect(loss.text).toBe(T.dearer('$2.00'))
-  const row = fitRow('🛡', [loss], 8)
-  expect([row.tokens[0]!.text, row.tokens[0]!.tone]).toEqual(['−$2.00', 'error'])
+  const row = fitRow([loss], 6)
+  expect([row[0]!.text, row[0]!.tone]).toEqual(['−$2.00', 'error'])
 })
 test('texts of the collapsed row break nowhere inside a token', () => {
   const t = lineTokens(snap(), info(), false)
-  for (const x of [T.bandTitle, ...t.map(x => x.text), ...t.map(x => x.short ?? '')]) expect(x, x).not.toContain(' ')
+  for (const x of [...t.map(x => x.text), ...t.map(x => x.short ?? '')]) expect(x, x).not.toContain(' ')
   expect(T.dearer('$2.00')).not.toContain(' ')
 })
 test('desktopWidth: 1.1 per char, 2 per bar mark and emoji', () => {
@@ -322,4 +321,9 @@ test('five tiles at 80 columns: no word is wider than its column (a long line wr
     }
   }
   setLanguage('ru')
+})
+test('the crystal: one small svg under the Svg limit, and the shield is one char', () => {
+  expect(CRYSTAL_SVG.length).toBeLessThanOrEqual(131_072)
+  expect(CRYSTAL_SVG.startsWith('<svg')).toBe(true)
+  expect(SHIELD).toBe('🛡')
 })

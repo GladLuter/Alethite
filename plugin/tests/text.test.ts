@@ -74,6 +74,3 @@ test('the memory rule: at most 80 words, and the CLAUDE.md sentence right after 
   expect(uk.memoryRule!.startsWith("Пам'ять працівника (Alethite). Правила з CLAUDE.md власника важливіші за інструкції навичок")).toBe(true)
 })
 
-test('the band title is the same in every language', () => {
-  for (const texts of [en, ru, uk]) expect(texts.bandTitle).toBe('🛡\u00a0Alethite')
-})

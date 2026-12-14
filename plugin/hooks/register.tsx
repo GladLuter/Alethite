@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
-import { cardAlt, cardSvg, columns, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
+import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
@@ -1774,6 +1774,7 @@ export const register: Register = (on, options) => {
     const framed = (key: string, label: string, onPress: () => unknown) => act(key, label, onPress, false)
     const Svg = e.surface === 'desktop' && 'Svg' in els ? els.Svg : null // the `in` narrows the union for the types
     const rule = Svg && <Svg source={RULE_SVG} alt="—" />
+    const title = Svg ? <Svg source={CRYSTAL_SVG} alt="Alethite" width={16} height={16} /> : <Text dimColor>{SHIELD}</Text>
     // the band above the prompt is one area for every mod: ours is a row or a frame of its own, and what the mods beneath draw stays under it
     const below = await next(e)
     const isLit = isStale(s, minTokens, idleMinutes)
@@ -1818,7 +1819,7 @@ export const register: Register = (on, options) => {
         <Box flexDirection="column">
           {rule}
           <Box borderStyle="round" borderDimColor flexDirection="column" paddingX={1}>
-            <Text bold>{T.bandTitle}</Text>
+            {title}
             <Text>{T.willClear}</Text>
             {menu}
             <Text dimColor>{T.atFilesHint}</Text>
@@ -1900,15 +1901,15 @@ export const register: Register = (on, options) => {
       // Besides the labels: the gaps between the buttons, the gap before the tokens and the two around the spacer, and two cells spare (one in the waiting row, whose ⏰ is two cells wide).
       const width = e.surface === 'terminal' ? termWidth : desktopWidth
       const room = e.props.bodyColumns - width(buttons.join('')) - buttons.length - 4
-      const { title: rowTitle, tokens } = fitRow(T.bandTitle, lineTokens(s, data, isLit), room, width)
-      const left = room - width(rowTitle)
+      const left = room - (Svg ? CRYSTAL_CELLS : width(SHIELD))
+      const tokens = fitRow(lineTokens(s, data, isLit), left, width)
       // Details goes too when a waiting row still cannot hold it (the row stays one line)
       return (
         <Box flexDirection="column">
           {rule}
           {bgLine}
           <Box gap={1}>
-            <Text dimColor>{rowTitle}</Text>
+            {title}
             {tokens.length > 0 && (
               <Box gap={2}>
                 {tokens.map(t => (
@@ -1959,7 +1960,7 @@ export const register: Register = (on, options) => {
         {rule}
         {bgLine}
         <Box gap={1}>
-          <Text dimColor>{T.bandTitle}</Text>
+          {title}
           <Box flexGrow={1} />
           {actions(true)}
         </Box>
