@@ -113,13 +113,19 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
     Ok(format!("wrote {rel} ({} bytes)", content.len()))
 }
 
+/// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
+fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
+    let mut text = String::new();
+    r.take(cap + 1).read_to_string(&mut text).map_err(|e| format!("cannot read as text: {e}"))?;
+    if text.len() as u64 > cap {
+        return Err(format!("refused: {{path}} is too large to edit (over {cap} bytes)"));
+    }
+    Ok(text)
+}
+
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
     let mut f = fence::open(&ctx.root, path).map_err(|r| r.0)?;
-    if f.metadata().map(|m| m.len() > MAX_GREP_FILE).unwrap_or(true) {
-        return Err(format!("refused: {path} is too large to edit (over {MAX_GREP_FILE} bytes)"));
-    }
-    let mut text = String::new();
-    f.read_to_string(&mut text).map_err(|e| format!("cannot read as text: {e}"))?;
+    let text = read_capped(&mut f, MAX_GREP_FILE).map_err(|e| e.replace("{path}", path))?;
     let n = if old.is_empty() { 0 } else { text.matches(old).count() };
     if n != 1 {
         return Err(format!("refused: old must occur exactly once in {path}, found {n}"));
@@ -235,7 +241,11 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
             let hint = if e.kind() == std::io::ErrorKind::NotFound && !argv[0].contains('.') { "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd" } else { "" };
             format!("cannot start the command: {e}{hint}")
         })?;
-    let job = Job::new(&child);
+    let Some(job) = Job::new(&child) else {
+        let _ = child.kill(); // fail closed: without a job a timeout would leave grandchildren running
+        let _ = child.wait();
+        return Err("refused: cannot set up a job object to contain the command".into());
+    };
     let (out, err) = (drain(child.stdout.take().unwrap()), drain(child.stderr.take().unwrap()));
     let end = std::time::Instant::now() + left;
     let status = loop {
@@ -243,9 +253,7 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
             break Some(s);
         }
         if std::time::Instant::now() >= end {
-            if let Some(j) = &job {
-                j.kill();
-            }
+            job.kill();
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -361,6 +369,11 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn read_capped_stops_at_the_cap() {
+        assert_eq!(read_capped(&b"abc"[..], 3).unwrap(), "abc");
+        assert!(read_capped(&b"abcd"[..], 3).unwrap_err().contains("too large"));
+    }
     struct Tmp(PathBuf);
     impl Drop for Tmp {
         fn drop(&mut self) {

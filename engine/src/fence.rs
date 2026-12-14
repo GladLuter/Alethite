@@ -118,6 +118,13 @@ pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, Refusal> {
     Ok(f)
 }
 
+/// Unique per write (pid + counter + nanos), so a leftover from a killed engine never blocks a later write.
+fn temp_name() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    format!(".alethite-tmp-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
 /// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
 /// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
@@ -125,7 +132,10 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, Re
     use std::io::Write;
     let real = resolve(root, rel)?;
     let inside = real.strip_prefix(root).map_err(|_| no("not a path inside the project"))?;
-    let tmp = real.with_file_name(format!(".alethite-tmp-{}", std::process::id()));
+    if inside.as_os_str().is_empty() {
+        return Err(no("the target is the project folder itself")); // a temp file would land above the root
+    }
+    let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| Refusal(format!("cannot write: {e}"));
     let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(bad)?;
     let done = (|| {
@@ -172,6 +182,10 @@ fn final_path(_: &std::fs::File) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temp_names_are_unique_per_write() {
+        assert_ne!(temp_name(), temp_name());
+    }
     #[test]
     fn names() {
         for n in [".git", ".ENV.local", "a.PEM", "ID_RSA.pub", "credentials.json", "Secrets.yml", "x.key"] {

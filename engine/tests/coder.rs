@@ -312,3 +312,16 @@ fn bare_cmd_name_refusal_explains_itself() {
     let r = &tool_results(&m)[0];
     assert!(r.contains(".exe") && r.contains("full name"), "{r}");
 }
+
+#[test]
+fn write_to_the_root_itself_is_refused_before_any_file_is_made() {
+    let parent = tmp("n1");
+    let root = parent.join("root");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let m = Mock::start();
+    script(&m, vec![call("write_file", json!({"path": "", "content": "x"})), call("write_file", json!({"path": ".", "content": "x"})), call("write_file", json!({"path": "sub/..", "content": "x"})), call("write_file", json!({"content": "x"}))]);
+    run(&m, &root, &[], 30, 60);
+    let res = tool_results(&m);
+    assert!(res.iter().all(|x| x.contains("project folder")), "{res:?}");
+    assert_eq!(listing(&parent), ["root"]);
+}
