@@ -42,10 +42,41 @@ pub fn check_prefix(p: &str) -> Result<(), Refusal> {
     }
 }
 
+/// DOS device names (`NUL`, `CON`, `COM1`...) open a device on Windows, with or without an extension.
+fn is_device_name(c: &str) -> bool {
+    let n = c.trim_end_matches(['.', ' ']).split('.').next().unwrap_or("").trim_end().to_lowercase();
+    matches!(n.as_str(), "nul" | "con" | "aux" | "prn" | "conin$" | "conout$")
+        || (n.len() == 4 && (n.starts_with("com") || n.starts_with("lpt")) && matches!(n.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// Lower-case, forward slashes to backslashes, no `\?\` prefix, no trailing separator.
+fn norm(p: &str) -> String {
+    p.replace('/', "\\").to_lowercase().trim_start_matches("\\\\?\\").trim_end_matches('\\').to_string()
+}
+
+/// String-only checks, run before any file-system call: no network/device prefix, absolute input must
+/// start with the root (so a mapped drive is never asked), no DOS device name below the root.
+fn pre_check(root: &Path, rel: &str) -> Result<(), Refusal> {
+    check_prefix(rel)?;
+    let p = Path::new(rel);
+    let mut rest = rel.to_string();
+    if p.has_root() || p.is_absolute() || matches!(p.components().next(), Some(Component::Prefix(_))) {
+        let (r, n) = (norm(&root.to_string_lossy()), norm(rel));
+        match n.strip_prefix(&r) {
+            Some(t) if t.is_empty() || t.starts_with('\\') => rest = t.to_string(),
+            _ => return Err(no("not a path inside the project")),
+        }
+    }
+    if rest.split(['/', '\\']).any(is_device_name) {
+        return Err(no("device name"));
+    }
+    Ok(())
+}
+
 /// `rel` against the canonical `root`; a missing tail is allowed (new file) when its parent resolves inside.
 /// Every failure reads the same, so nothing tells whether a path exists outside the root.
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Refusal> {
-    check_prefix(rel)?; // before any file-system call
+    pre_check(root, rel)?; // before any file-system call
     let outside = || no("not a path inside the project");
     // The canonical check below covers absolute input; the raw check is for relative input only
     // (an absolute path may run under a root whose own folder name looks secret).
@@ -68,16 +99,21 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Refusal> {
     Ok(real)
 }
 
+/// The handle's final path must be inside the root and not secret.
+fn check_final(root: &Path, fin: &Path) -> Result<(), Refusal> {
+    match fin.strip_prefix(root) {
+        Ok(inside) if !secret_in(inside) => Ok(()),
+        _ => Err(no("not a path inside the project")),
+    }
+}
+
 /// Open a project file. After opening, the handle's own final path is checked again, so a link
 /// swapped in between the check and the open cannot lead outside or to a secret.
 pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, Refusal> {
     let real = resolve(root, rel)?;
     let f = std::fs::File::open(&real).map_err(|e| Refusal(format!("cannot read: {e}")))?;
     if let Some(fin) = final_path(&f) {
-        match fin.strip_prefix(root) {
-            Ok(inside) if !secret_in(inside) => {}
-            _ => return Err(no("not a path inside the project")),
-        }
+        check_final(root, &fin)?;
     }
     Ok(f)
 }
@@ -126,14 +162,38 @@ mod tests {
         }
         assert!(check_prefix("a/b.rs").is_ok() && check_prefix(r"C:\x").is_ok());
     }
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn open_checks_final_path() {
-        let d = std::env::temp_dir().join(format!("alethite-fence-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a.txt"), "x").unwrap();
-        let root = canon_root(d.to_str().unwrap()).unwrap();
+        let d = Tmp(std::env::temp_dir().join(format!("alethite-fence-{}", std::process::id())));
+        std::fs::create_dir_all(&d.0).unwrap();
+        std::fs::write(d.0.join("a.txt"), "x").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
         assert!(open(&root, "a.txt").is_ok());
         assert!(open(&root, "../a.txt").is_err());
-        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn final_path_outside_or_secret_is_refused() {
+        // A fake final path: the real race (a link swapped after the check) cannot be run deterministically.
+        let root = Path::new("C:/p/root");
+        assert!(check_final(root, Path::new("C:/p/root/src/a.rs")).is_ok());
+        assert!(check_final(root, Path::new("C:/p/other/a.rs")).is_err());
+        assert!(check_final(root, Path::new("C:/p/root/.env")).is_err());
+        assert!(check_final(root, Path::new("C:/")).is_err());
+    }
+    #[test]
+    fn outside_absolute_and_device_names_are_refused_before_any_lookup() {
+        let root = Path::new(r"\\?\C:\p\root");
+        for p in [r"Z:\x", "C:x", r"C:\p\rootx\a", r"C:\Windows\win.ini", r"\x", r"\\?\C:\other\a", "a/NUL", "con.txt", "sub/Aux.tar.gz", "COM1", "lpt9", r"a\PRN. ", r"C:\p\root\COM1", "../../COM3"] {
+            assert!(pre_check(root, p).is_err(), "{p}");
+        }
+        for p in [r"C:\p\root\a.rs", r"c:/P/ROOT/a.rs", r"\\?\C:\p\root\sub\a", "src/a.rs", "com10.txt", "console.rs", "nulls"] {
+            assert!(pre_check(root, p).is_ok(), "{p}");
+        }
     }
 }

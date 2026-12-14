@@ -8,6 +8,7 @@ pub struct Ctx {
     pub root: PathBuf,
     pub result_chars: usize,
     pub deadline: Deadline,
+    pub max_entries: usize, // walk cap; a field so a test can lower it
 }
 
 fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
@@ -20,7 +21,7 @@ pub fn defs(_role: &str) -> Value {
     Value::Array(vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
-        def("list_files", "List project files matching a glob pattern such as **/*.rs, from the project root.",
+        def("list_files", "List project files matching a glob pattern such as **/*.rs. A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
         def("grep", "Search project files line by line with a regular expression. Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
@@ -52,7 +53,7 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
     // A line longer than 64 KB counts as several lines (shortcut: fine for text, binaries are junk anyway).
     let mut r = BufReader::new(f);
     let (mut out, mut buf) = (String::new(), Vec::new());
-    let mut n = 0usize;
+    let (mut n, mut late) = (0usize, false);
     loop {
         if n >= skip.saturating_add(take) {
             break;
@@ -62,7 +63,7 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
             break;
         }
         if n.is_multiple_of(1024) && ctx.deadline.expired() {
-            out.push_str("\n[stopped: time limit reached]");
+            late = true;
             break;
         }
         if n >= skip {
@@ -76,21 +77,22 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
         }
         n += 1;
     }
-    Ok(out)
+    Ok(if late { note(Some("time limit")) + &out } else { out })
 }
 
-const MAX_ENTRIES: usize = 20_000;
+pub const MAX_ENTRIES: usize = 20_000;
+const MAX_LINE: usize = 500;
 const MAX_GREP_FILE: u64 = 1_000_000;
 
 /// Files under the root as forward-slash relative paths; secrets and links are skipped silently.
 /// Stops at the entry cap or the deadline and says why in `stop`.
-fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, stop: &mut Option<&'static str>) {
+fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usize, stop: &mut Option<&'static str>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if stop.is_some() {
             return;
         }
-        if out.len() >= MAX_ENTRIES {
+        if out.len() >= max {
             *stop = Some("file limit");
             return;
         }
@@ -104,7 +106,7 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, stop: &mu
         let Ok(t) = e.file_type() else { continue };
         let p = e.path();
         if t.is_dir() {
-            walk(&p, root, out, dl, stop);
+            walk(&p, root, out, dl, max, stop);
         } else if t.is_file() {
             if let Ok(r) = p.strip_prefix(root) {
                 out.push(r.to_string_lossy().replace('\\', "/"));
@@ -122,7 +124,7 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
     let pat = glob.map(glob::Pattern::new).transpose().map_err(|e| format!("bad glob: {e}"))?;
     let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
     let (mut all, mut stop) = (Vec::new(), None);
-    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, &mut stop);
+    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, ctx.max_entries, &mut stop);
     all.sort();
     let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
     let hit = |p: &glob::Pattern, f: &str| p.matches_with(if by_name { f.rsplit('/').next().unwrap_or(f) } else { f }, opts);
@@ -130,12 +132,13 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
 }
 
 fn note(stop: Option<&str>) -> String {
-    stop.map(|s| format!("\n[stopped: {s} reached, result incomplete]")).unwrap_or_default()
+    // Goes first: `cut` keeps the start of the result, so a note at the end would never reach the model.
+    stop.map(|s| format!("[stopped: {s} reached, result incomplete]\n")).unwrap_or_default()
 }
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
     let (f, stop) = files(ctx, Some(pattern))?;
-    Ok(f.join("\n") + &note(stop))
+    Ok(note(stop) + &f.join("\n"))
 }
 
 fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> {
@@ -158,29 +161,65 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         }
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
             if re.is_match(l) {
-                hits.push(format!("{f}:{}:{l}", i + 1));
+                let cut = l.char_indices().nth(MAX_LINE).map(|(k, _)| &l[..k]);
+                hits.push(format!("{f}:{}:{}{}", i + 1, cut.unwrap_or(l), if cut.is_some() { " [line cut at 500 characters]" } else { "" }));
                 if hits.len() >= 200 {
                     break 'f;
                 }
             }
         }
     }
-    Ok(hits.join("\n") + &note(stop))
+    Ok(note(stop) + &hits.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> Tmp {
+        let d = std::env::temp_dir().join(format!("alethite-tools-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Tmp(d)
+    }
+    fn ctx(d: &Tmp, chars: usize, secs: u64, max_entries: usize) -> Ctx {
+        Ctx { root: fence::canon_root(d.0.to_str().unwrap()).unwrap(), result_chars: chars, deadline: Deadline::new(secs), max_entries }
+    }
     #[test]
     fn spent_deadline_stops_tools_with_a_note() {
-        let d = std::env::temp_dir().join(format!("alethite-tools-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a.txt"), "hit\n").unwrap();
-        let ctx = Ctx { root: fence::canon_root(d.to_str().unwrap()).unwrap(), result_chars: 1000, deadline: Deadline::new(0) };
+        let d = tmp("dl");
+        std::fs::write(d.0.join("a.txt"), "hit\n").unwrap();
+        let ctx = ctx(&d, 1000, 0, MAX_ENTRIES);
         for (n, a) in [("list_files", json!({"pattern": "*"})), ("grep", json!({"pattern": "hit"})), ("read_file", json!({"path": "a.txt"}))] {
             let r = call(&ctx, n, &a);
             assert!(r.contains("[stopped: time limit"), "{n}: {r}");
         }
-        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn entry_cap_note_survives_the_cut() {
+        // The cap is lowered to 5 entries (the real one is 20 000); result_chars is far smaller than the file list.
+        let d = tmp("cap");
+        for i in 0..50 {
+            std::fs::write(d.0.join(format!("a-long-file-name-{i:03}.txt")), "hit\n").unwrap();
+        }
+        let ctx = ctx(&d, 60, 60, 5);
+        for (n, a) in [("list_files", json!({"pattern": "*"})), ("grep", json!({"pattern": "hit"}))] {
+            let r = call(&ctx, n, &a);
+            assert!(r.starts_with("[stopped: file limit reached"), "{n}: {r}");
+        }
+        let long = call(&ctx, "list_files", &json!({"pattern": "*"}));
+        assert!(long.contains("[stopped: file limit"), "{long}");
+    }
+    #[test]
+    fn grep_cuts_long_lines() {
+        let d = tmp("line");
+        std::fs::write(d.0.join("a.txt"), format!("hit{}\n", "x".repeat(10_000))).unwrap();
+        let r = call(&ctx(&d, 20_000, 60, MAX_ENTRIES), "grep", &json!({"pattern": "hit"}));
+        assert!(r.starts_with("a.txt:1:hit") && r.contains("[line cut at 500 characters]") && r.len() < 700, "{}", r.len());
     }
 }

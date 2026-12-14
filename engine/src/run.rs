@@ -41,7 +41,7 @@ pub fn run(t: RunTask) -> RunResult {
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let root = crate::fence::canon_root(&t.root).map_err(|r| r.0)?;
     let deadline = Deadline::new(t.limits.seconds);
-    let ctx = tools::Ctx { root, result_chars: t.limits.result_chars, deadline };
+    let ctx = tools::Ctx { root, result_chars: t.limits.result_chars, deadline, max_entries: tools::MAX_ENTRIES };
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(&t.role);
     // Network goes only to the backend.

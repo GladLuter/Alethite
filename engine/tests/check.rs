@@ -132,6 +132,20 @@ fn probe_text_without_tool_call_fails() {
 }
 
 #[test]
+fn redirect_from_ollama_is_an_error_and_not_followed() {
+    let target = Mock::start();
+    target.route("/api/version", json!({"version": "0.40.21"}));
+    let m = Mock::start();
+    let to = format!("{}/api/version", target.url);
+    m.route_fn("/api/version", move |_| (302, to.clone()));
+    let (code, r) = run_check(&m.url);
+    assert_eq!(code, 0);
+    assert_eq!(r["ollama"]["ok"], false);
+    assert!(r["ollama"]["error"].as_str().unwrap().contains("302"), "{r}");
+    assert!(target.requests().is_empty());
+}
+
+#[test]
 fn ollama_down_is_reported() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (code, r) = run_check(&format!("http://127.0.0.1:{port}"));

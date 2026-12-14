@@ -4,11 +4,13 @@ use std::time::Duration;
 
 fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> Result<Value, String> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let agent = ureq::AgentBuilder::new().redirects(0).build(); // a redirect could send the request to another host
     let r = match body {
-        Some(b) => ureq::post(&url).timeout(t).send_string(&b.to_string()),
-        None => ureq::get(&url).timeout(t).call(),
+        Some(b) => agent.post(&url).timeout(t).send_string(&b.to_string()),
+        None => agent.get(&url).timeout(t).call(),
     };
     match r {
+        Ok(r) if r.status() >= 300 => Err(format!("{path}: HTTP {} (redirects are not followed)", r.status())),
         Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}")),
         Err(ureq::Error::Status(c, _)) => Err(format!("{path}: HTTP {c}")),
         Err(e) => Err(format!("{path}: {e}")),
