@@ -115,6 +115,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-bg [order <numbers> \| remove <number> \| resume]` | The queue of background runs: the list, its order, remove a waiting one, continue a stopped queue |
 | `/al-encrypt [on \| join \| off \| status]` | Encryption of the index and the sync folder (Windows) |
 | `/al-index-dir [folder]` | Moves the index to another local disk (Windows). Without a folder, a window asks for one |
+| `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <address> \| openrouter on\|off \| minutes <N>]` | Cheap agents (Windows): no argument shows the state, `check` tests this computer |
 | `/al-cleanup [on \| off]` | Deletes the old chat from disk after a New worker handoff, once all of it is in the index. Off by default. Permanent |
 
 ---
@@ -183,6 +184,12 @@ Full walkthrough: [INSTALL.md](INSTALL.md).
 
 Alethite ships six agent types (`scout`, `researcher`, `reviewer`, `coder`, `resident`, `browser`) that start with only the tools they need. They start with 5-11k tokens, against about 64k for the built-in `general-purpose` on the author's computer. The main chat is told to pick them. Types, tools and details are in [INSTALL.md](INSTALL.md#lean-agent-types).
 
+## 🤖 Cheap agents
+
+The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. It has a `cheap_agent` tool for this, and while the agent works the band shows a row with an orange bar. A scout (`scout`) reads and searches inside the project only. A coder (`coder`) edits files and runs only the commands the main chat named word for word. Files with secret-looking names (`.git`, `.env*`, `id_rsa`, `*.pem`, `*.key` and similar) are invisible to the agents. Everything is off until you turn it on. On each computer start with `/al-agents check`. External AI (OpenRouter, Ollama on a public address, `:cloud` models) works only in projects where you ran `/al-agents external on`. What leaves your computer and the limits are in [INSTALL.md](INSTALL.md#cheap-agents).
+
+The main chat also has `worker_later`: it can schedule a delayed "New worker" in the same chat by itself, for example after the limit resets.
+
 ## 📋 Requirements
 
 - The Claude Code desktop app, engine 2.1.295 or newer
@@ -194,7 +201,7 @@ Alethite ships six agent types (`scout`, `researcher`, `reviewer`, `coder`, `res
 
 ## 🔒 Privacy
 
-The index and the vectors hold your conversations. They stay on your computers and your network folder. They are never in this repository and never sent anywhere else. The only network calls go to your local Ollama, to your shared folder and, for `/al-stats`, to your Obsidian MCP server.
+The index and the vectors hold your conversations. They stay on your computers and your network folder. They are never in this repository and never sent anywhere else. The only network calls go to your local Ollama, to your shared folder and, for `/al-stats`, to your Obsidian MCP server. If you turn on cheap agents, calls to your Ollama, to OpenRouter and a download of `alethite-engine.exe` from GitHub are added. The full list is in "What the mod runs, reads and sends" in [INSTALL.md](INSTALL.md#what-the-mod-runs-reads-and-sends).
 
 ## 📄 License
 

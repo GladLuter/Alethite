@@ -98,6 +98,8 @@ The plugin installed from GitHub updates in three steps.
 2. Quit the desktop app completely and open it again. The update applies after the restart.
 3. Check: type `/al-health`.
 
+The update will not come by itself: third-party marketplaces have auto-update off by default. Turn it on: `/plugin` → Marketplaces → alethite → auto-update.
+
 ### With a clone
 
 The plugin is then read straight from the clone folder, so an update is a `git pull`.
@@ -375,6 +377,48 @@ Prompts to lean agents and their final replies are written in terse English, bec
 The mod does not let a lean agent run a command in the background. It refuses the call and tells the agent to run it again in the foreground.
 
 Use `alethite:<name>`, for example `alethite:scout`. `resident` is expensive: it keeps a one-hour cache (a cache write costs 1.6 times more than the 5-minute one). Take it only when several tasks share one big picture of the project and pause for 5 to 60 minutes between them, and continue it with SendMessage. After an hour start a new one. Otherwise take `reviewer`. In a workflow, `agent()` takes the type in its `agentType` option. The new types show up after `/reload-plugins` or in a new chat, because Claude Code reads the agent list only at session start and on reload.
+
+### Cheap agents
+
+The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. A separate program does the work, `alethite-engine.exe`, Windows only. Everything is off by default.
+
+1. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed and looks for free OpenRouter models that can call tools. Then it offers to write the recommended ones.
+2. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`.
+3. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
+4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. The default is `off`, per project.
+
+| Command | What it does |
+|---|---|
+| `/al-agents` | The state, including today's OpenRouter request count |
+| `/al-agents check` | Checks this computer |
+| `/al-agents key` | A window for the OpenRouter key |
+| `/al-agents external on\|off` | Allow or forbid external AI in this project |
+| `/al-agents ollama on\|off` | Turn Ollama on or off |
+| `/al-agents url <address>` | The Ollama address |
+| `/al-agents openrouter on\|off` | Turn OpenRouter on or off |
+| `/al-agents minutes <N>` | Time limit of one agent, 1 to 1440 minutes, 45 by default |
+
+Above 55 minutes the main chat's cache may go cold while it waits. The mod shows a warning.
+
+The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`.
+
+- `scout` reads, lists and searches, inside the project only.
+- `coder` edits files and runs only the commands the main chat named verbatim. It has no shell.
+
+An agent takes at most 30 steps. One tool result is cut at 20 000 characters. While it works, the band shows a row with an orange bar. It is worth checking the result: look at the diff and run the tests.
+
+Agents cannot see files and folders with secret-looking names at any depth: `.git`, names starting with `.env`, `id_rsa`, `id_ed25519`, `credentials`, `secrets`, and names ending in `.pem`, `.key`, `.pfx`, `.p12`. To them these files do not exist.
+
+What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
+
+Separately, the main chat has `worker_later`. It schedules a delayed "New worker" in the same chat, for example after the limit resets. The band shows it with a Cancel button. It fires only while the app and this chat are open.
+
+### What the mod runs, reads and sends
+
+- **`alethite-engine.exe`** is started only by `cg.py`, and only on Windows. GitHub Actions builds it. Check where it came from with `gh attestation verify alethite-engine.exe -R GladLuter/Alethite`.
+- **Download.** On first use the mod fetches the exe from the address in `plugin/engine.json` and checks its sha256. If the sum does not match or the download was cut, the file is deleted and the rest of the mod keeps working. A local build, `engine/target/release/alethite-engine.exe`, is used first when you work from a clone.
+- **Requests** go to Ollama at the address you set and to OpenRouter, only when you turned them on.
+- **Reads.** An agent reads only project files, without secret-looking names. Those files and the task text go to external AI when it is allowed.
 
 ## Only if you used an older build
 
