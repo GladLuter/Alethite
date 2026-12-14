@@ -27,7 +27,7 @@ GRACE = 60  # seconds over maxMinutes before cg.py kills the engine itself (the 
 CHECK_SECONDS = 900
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
-Refusal = collections.namedtuple('Refusal', 'text_key')
+Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
 ROLES, BACKENDS = ('scout', 'coder'), ('auto', 'ollama', 'openrouter')
 RANK = {'agents_no_model': 1, 'agents_no_key': 2, 'agents_not_allowed': 3}  # which refusal got furthest
 
@@ -55,7 +55,10 @@ def odd_url(url):
     """A URL the engine's parser may read differently from urllib: anything but a plain http(s) URL without credentials, backslashes or whitespace."""
     if not isinstance(url, str) or any(c in url for c in '\\@') or any(ord(c) <= 32 or ord(c) == 127 for c in url):
         return True
-    return urllib.parse.urlparse(url).scheme not in ('http', 'https')
+    try:
+        return urllib.parse.urlparse(url).scheme not in ('http', 'https')
+    except ValueError:  # e.g. an unclosed [ : fail closed
+        return True
 
 
 def is_external(kind, url, model):
@@ -82,9 +85,9 @@ def allowed(project, cfg):
 def pick(role, backend, cfg, project, has_key):
     """{kind, url, model} for the role, or Refusal(text key). `auto` tries Ollama, then OpenRouter."""
     if role not in ROLES:
-        return Refusal('agents_bad_role')
+        return Refusal('agents_bad_role', role)
     if backend not in BACKENDS:
-        return Refusal('agents_bad_backend')
+        return Refusal('agents_bad_backend', backend)
     refusal = None
     for kind in ('ollama', 'openrouter') if backend == 'auto' else (backend,):
         c = cfg.get(kind)
@@ -238,15 +241,26 @@ def _exec(cmd, task, key, seconds, out):
         for raw in proc.stdout:
             lines.put(raw)
         lines.put(None)
-    threading.Thread(target=reader, daemon=True).start()
-    try:
-        proc.stdin.write(json.dumps(task).encode('utf-8'))
-        proc.stdin.close()
-    except OSError:
-        pass  # it exited early: its output says why
+    rt = threading.Thread(target=reader, daemon=True)
+    rt.start()
     deadline = time.monotonic() + seconds
+
+    def writer():  # a thread: an engine that never reads stdin must not hold us past the deadline
+        try:
+            proc.stdin.write(json.dumps(task).encode('utf-8'))
+        except (OSError, ValueError):
+            pass  # it exited early (its output says why) or was killed
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    wt = threading.Thread(target=writer, daemon=True)
+    wt.start()
     last, timed_out = '', False
     while True:
+        if time.monotonic() >= deadline:  # also when the engine floods lines
+            timed_out = True
+            break
         try:
             raw = lines.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
@@ -274,8 +288,16 @@ def _exec(cmd, task, key, seconds, out):
             last = line
     if timed_out or proc.poll() is None:
         _kill(proc)
-    if not timed_out:
-        proc.stdout.close()  # the reader has seen EOF
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    wt.join(5)
+    rt.join(5)  # EOF comes once the tree is dead; an orphan holding the pipe is closed on a side thread so we never wait for it
+    if rt.is_alive():
+        threading.Thread(target=proc.stdout.close, daemon=True).start()
+    else:
+        proc.stdout.close()
     if timed_out:
         return {'ok': False, 'error': t('agents_timeout', s=int(seconds))}
     try:
@@ -293,7 +315,7 @@ def run(task, cwd, home, plugin_dir, out=sys.stdout):
     backend = task.get('backend', 'auto')
     b = pick(task.get('role'), backend, cfg, project_key(cwd), bool(key))
     if isinstance(b, Refusal):
-        return {'ok': False, 'error': t(b.text_key)}
+        return {'ok': False, 'error': t(b.text_key, value=b.value)}
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}

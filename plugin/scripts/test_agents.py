@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 import unittest
+import gc
+import warnings
 from unittest import mock
 import agents
 import cg
@@ -34,7 +36,7 @@ if mode == 'progress':
 elif mode == 'hang':
     time.sleep(120)
 elif mode == 'orphan':  # a grandchild keeps stdout open after this process is gone
-    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])
+    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])
     print(json.dumps({'ok': True, 'text': 'done'}), flush=True)
 elif mode == 'garbage':
     print('this is not json')
@@ -137,10 +139,14 @@ class PolicyTest(unittest.TestCase):
         c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': 'http://x'}))
         for role, backend, key in (('on', 'auto', 'agents_bad_role'), (None, 'auto', 'agents_bad_role'), ('url', 'ollama', 'agents_bad_role'),
                                    ('scout', 'maxMinutes', 'agents_bad_backend'), ('scout', ['a'], 'agents_bad_backend')):
-            self.assertEqual(agents.pick(role, backend, c, 'P', False), Refusal(key))
+            self.assertEqual(agents.pick(role, backend, c, 'P', False), Refusal(key, role if key == 'agents_bad_role' else backend))
         for k in ('agents_bad_role', 'agents_bad_backend'):
             for lang in ('en', 'ru', 'uk'):
                 self.assertIn(k, texts.TABLES[lang])
+
+    def test_unparseable_urls_are_external(self):
+        for u in ('http://[127.0.0.1]', 'http://[::1'):
+            self.assertTrue(agents.is_external('ollama', u, 'm'), u)
 
     def test_a_cloud_model_on_local_ollama_needs_permission(self):
         c = agents.config(settings_with(ollama={'on': True, 'scout': 'qwen3:cloud'}))
@@ -197,6 +203,52 @@ class RunTest(Base):
         self.assertLess(time.time() - t0, 30)
         self.assertEqual(r['ok'], False)
         self.assertIn('stopped', r['error'])
+
+    def test_bad_role_and_backend_through_run_and_cg(self):
+        for task, key, v in (({'role': 'on'}, 'agents_bad_role', 'on'), ({'role': 'scout', 'backend': 'maxMinutes'}, 'agents_bad_backend', 'maxMinutes')):
+            r = agents.run(task, self.cwd, self.home, self.tmp, io.StringIO())
+            self.assertEqual((r['ok'], r['error']), (False, texts.t(key, value=v)))
+        code, out = self.cg('agents-run', '--cwd', self.cwd, stdin=json.dumps({'role': 'on'}))
+        self.assertEqual(out[-1]['error'], texts.t('agents_bad_role', value='on'))
+
+    def own_stub(self, body):
+        path = os.path.join(self.tmp, 'own.py')
+        with open(path, 'w') as f:
+            f.write(body)
+        p = mock.patch.object(agents, '_spawn_cmd', lambda plugin_dir, home: [sys.executable, path])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def short_deadline(self):
+        cfg = agents.config(self.read_settings())
+        cfg['maxMinutes'] = 0.03
+        for p in (mock.patch.object(agents, 'config', return_value=cfg), mock.patch.object(agents, 'GRACE', 0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_flooding_engine_times_out(self):
+        self.own_stub("while True:\n    print('x', flush=True)\n")
+        self.short_deadline()
+        t0 = time.time()
+        r = self.run_task()
+        self.assertLess(time.time() - t0, 8)
+        self.assertEqual(r['ok'], False)
+
+    def test_an_engine_that_never_reads_stdin_times_out(self):
+        self.own_stub('import time\ntime.sleep(60)\n')
+        self.short_deadline()
+        t0 = time.time()
+        r = self.run_task('x' * (3 * 1024 * 1024))
+        self.assertLess(time.time() - t0, 8)
+        self.assertEqual(r['ok'], False)
+
+    def test_no_resource_warning_after_a_timeout(self):
+        self.short_deadline()
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            self.run_task('hang')
+            gc.collect()
+        self.assertEqual([str(x.message) for x in w if x.category is ResourceWarning], [])
 
     def test_the_subcommand_reaches_the_engine(self):
         self.assertEqual(self.run_task()['argv'][1:], ['run'])
@@ -264,6 +316,21 @@ class CommandsTest(Base):
         super().setUp()
         self.cwd = os.path.join(self.tmp, 'proj')
         os.makedirs(self.cwd)
+
+    def test_an_unparseable_url_is_refused_by_set(self):
+        self.settings({'other': 1})
+        before = self.read_settings()
+        for u in ('http://[::1', 'http://[127.0.0.1]'):
+            code, out = self.cg('agents-set', '--url', u)
+            self.assertEqual(code, 1)
+            self.assertIn(texts.t('agents_bad_url', value=u), out[-1]['error'])
+        self.assertEqual(self.read_settings(), before)
+
+    def test_status_survives_an_unparseable_stored_url(self):
+        self.settings(settings_with(ollama={'on': True, 'url': 'http://[::1', 'scout': 'm'}))
+        code, out = self.cg('agents-status', '--cwd', self.cwd)
+        self.assertEqual(code, 0)
+        self.assertEqual(out[-1]['roles'], {'scout': False, 'coder': False})
 
     def test_minutes_refused_leaves_the_file(self):
         self.settings({'other': 1})
