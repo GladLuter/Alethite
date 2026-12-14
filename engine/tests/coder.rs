@@ -283,3 +283,58 @@ fn write_to_the_root_itself_is_refused_before_any_file_is_made() {
     assert!(res.iter().all(|x| x.contains("project folder")), "{res:?}");
     assert_eq!(listing(&parent), ["root"]);
 }
+
+#[test]
+fn multi_line_edit_works_on_a_crlf_file() {
+    let root = tmp("crlf");
+    std::fs::write(root.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+    let m = Mock::start();
+    script(&m, vec![call("edit_file", json!({"path": "a.txt", "old": "one\ntwo", "new": "1\n2"}))]);
+    run(&m, &root, &[], 30, 60);
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "1\r\n2\r\nthree\r\n", "{:?}", tool_results(&m));
+}
+
+#[test]
+fn command_does_not_see_tokens_keys_or_the_session() {
+    let root = tmp("env");
+    let cmd = "python -c \"import os; print(sorted(os.environ))\"";
+    let m = Mock::start();
+    script(&m, vec![call("run_command", json!({"command": cmd}))]);
+    let bad = ["CLAUDE_CODE_MESSAGING_TOKEN", "claude_code_user_email", "ANTHROPIC_BASE_URL", "MY_API_KEY", "DB_Password", "SOME_SECRET", "CLAUDEX", "ALETHITE_OPENROUTER_KEY"];
+    let env: Vec<(&str, &str)> = bad.iter().map(|k| (*k, "x")).chain([("KEEP_ME", "y")]).collect();
+    run_with(&m, &root, &[cmd], 30, 60, &env, None);
+    let out = tool_results(&m).remove(0).to_uppercase();
+    assert!(out.contains("KEEP_ME") && out.contains("'PATH'"), "{out}");
+    for k in bad {
+        assert!(!out.contains(&format!("'{}'", k.to_uppercase())), "{k} leaked: {out}");
+    }
+}
+
+#[test]
+fn command_output_keeps_head_and_tail_without_a_second_cut() {
+    let root = tmp("tail");
+    let cmd = "python -c \"import sys; print('HEAD' + 'x'*100000 + 'TAIL'); sys.stderr.write('E' + 'y'*100000 + 'ETAIL')\"";
+    let m = Mock::start();
+    script(&m, vec![call("run_command", json!({"command": cmd}))]);
+    run(&m, &root, &[cmd], 30, 60);
+    let r = &tool_results(&m)[0];
+    assert!(r.contains("HEAD") && r.contains("TAIL") && r.contains("ETAIL"), "{}", r.len());
+    assert!(!r.contains("[truncated") && r.chars().count() <= 20000, "{}", r.len());
+}
+
+#[test]
+fn write_through_verbatim_path_with_a_slash_is_refused() {
+    let base = tmp("verb");
+    let (root, outer) = (base.join("root"), base.join("outer"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outer).unwrap();
+    if !junction(&root.join("inner"), &outer) {
+        return eprintln!("skip junction: mklink /J failed");
+    }
+    let p = format!(r"\\?\{}/inner/x.txt", root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
+    let m = Mock::start();
+    script(&m, vec![call("write_file", json!({"path": p, "content": "BAD"}))]);
+    run(&m, &root, &[], 30, 60);
+    assert!(tool_results(&m)[0].starts_with("refused"), "{:?}", tool_results(&m));
+    assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 0);
+}

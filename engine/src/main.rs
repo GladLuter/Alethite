@@ -6,15 +6,20 @@ mod limits;
 mod ollama;
 mod proto;
 mod run;
+#[cfg(test)]
+mod testutil;
 mod tools;
 mod usage;
 
 use std::io::Read;
 
-/// A closed stdout must not panic.
+/// One output line. Never panics on a closed stdout; exits with 3 instead.
 fn out(s: &str) {
     use std::io::Write;
-    let _ = writeln!(std::io::stdout(), "{s}").and_then(|_| std::io::stdout().flush());
+    // A closed stdout means the reader is gone (python died): stop now instead of working on.
+    if writeln!(std::io::stdout(), "{s}").and_then(|_| std::io::stdout().flush()).is_err() {
+        std::process::exit(3);
+    }
 }
 
 fn fail(msg: &str) -> ! {

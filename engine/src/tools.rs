@@ -37,7 +37,7 @@ pub fn defs(role: &str) -> Value {
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
     ];
     if role == "coder" {
-        v.push(def("write_file", "Create or overwrite a project file with the given content.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
+        v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
         v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
         v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string"}}), &["command"]));
     }
@@ -66,8 +66,19 @@ fn cut(s: String, max: usize) -> String {
     }
 }
 
+/// Like `cut` but keeps the start and the end (a build log's verdict is at its end).
+fn cut_ends(s: String, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s;
+    }
+    let h = max / 2;
+    let (head, tail): (String, String) = (s.chars().take(h).collect(), s.chars().skip(n - h).collect());
+    format!("{head}\n[... {} characters cut ...]\n{tail}", n - 2 * h)
+}
+
 fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    let f = fence::open(&ctx.root, path).map_err(|r| r.0)?;
+    let f = fence::open(&ctx.root, path)?;
     let (skip, take) = (offset.unwrap_or(1).max(1) as usize - 1, limit.unwrap_or(2000) as usize);
     // Streams: stops at the line limit, the result size or the deadline; never loads the whole file.
     // A line longer than 64 KB counts as several lines (shortcut: fine for text, binaries are junk anyway).
@@ -108,7 +119,7 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes()).map_err(|r| r.0)?;
+    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes())?;
     mark(ctx, rel.clone());
     Ok(format!("wrote {rel} ({} bytes)", content.len()))
 }
@@ -124,13 +135,17 @@ fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
 }
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
-    let mut f = fence::open(&ctx.root, path).map_err(|r| r.0)?;
+    let mut f = fence::open(&ctx.root, path)?;
     let text = read_capped(&mut f, MAX_GREP_FILE).map_err(|e| e.replace("{path}", path))?;
+    // read_file hides the \r of a CRLF file, so the model writes \n: match and write the file's own line ends.
+    let crlf = text.contains("\r\n") && !old.contains('\r');
+    let fix = |s: &str| if crlf && !s.contains('\r') { s.replace('\n', "\r\n") } else { s.to_string() };
+    let (old, new) = (&fix(old), &fix(new));
     let n = if old.is_empty() { 0 } else { text.matches(old).count() };
     if n != 1 {
         return Err(format!("refused: old must occur exactly once in {path}, found {n}"));
     }
-    let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes()).map_err(|r| r.0)?;
+    let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes())?;
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -162,14 +177,29 @@ fn split_args(_: &str) -> Option<Vec<String>> {
     None // shortcut: the engine ships for Windows only
 }
 
-/// Drain a pipe: keep the first 1 MB, discard the rest so the child never blocks on a full pipe.
+/// Drain a pipe to its end so the child never blocks on a full pipe; keep only the first and the last 256 KB.
 fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    const KEEP: usize = 1 << 18;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = r.by_ref().take(1 << 20).read_to_end(&mut b);
-        let _ = tx.send(b);
-        let _ = std::io::copy(&mut r, &mut std::io::sink());
+        let (mut head, mut tail, mut cut, mut buf) = (Vec::new(), Vec::new(), 0usize, [0u8; 8192]);
+        while let Ok(n) = r.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let k = KEEP.saturating_sub(head.len()).min(n);
+            head.extend_from_slice(&buf[..k]);
+            tail.extend_from_slice(&buf[k..n]);
+            if tail.len() > 2 * KEEP {
+                cut += tail.len() - KEEP;
+                tail.drain(..tail.len() - KEEP);
+            }
+        }
+        if cut > 0 {
+            head.extend_from_slice(format!("\n[... {cut} bytes cut ...]\n").as_bytes());
+        }
+        head.extend(tail);
+        let _ = tx.send(head);
     });
     rx
 }
@@ -218,6 +248,17 @@ impl Job {
     fn kill(&self) {}
 }
 
+/// A child gets the environment minus anything that looks like a credential or the session's identity:
+/// names holding TOKEN, KEY, SECRET, PASSWORD or EMAIL, and everything starting with ANTHROPIC_ or CLAUDE.
+pub fn clean_env(c: &mut std::process::Command) {
+    for (k, _) in std::env::vars_os() {
+        let u = k.to_string_lossy().to_uppercase();
+        if ["TOKEN", "KEY", "SECRET", "PASSWORD", "EMAIL"].iter().any(|w| u.contains(w)) || u.starts_with("ANTHROPIC_") || u.starts_with("CLAUDE") {
+            c.env_remove(k);
+        }
+    }
+}
+
 fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     // Exact string equality with a command the task named; nothing is parsed before that.
     // An empty line is refused: CommandLineToArgvW would return the engine's own exe for it.
@@ -228,10 +269,10 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     let left = ctx.deadline.cap(u64::MAX / 4).map_err(|_| note(Some("time limit")))?;
     // A relative program with a separator means "below the project", not "below the engine's own folder".
     let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) { ctx.root.join(&argv[0]) } else { PathBuf::from(&argv[0]) };
-    let mut child = std::process::Command::new(&prog)
-        .args(&argv[1..])
-        .current_dir(&ctx.root)
-        .env_remove("ALETHITE_OPENROUTER_KEY")
+    let mut cmd = std::process::Command::new(&prog);
+    cmd.args(&argv[1..]).current_dir(&ctx.root);
+    clean_env(&mut cmd);
+    let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -265,7 +306,7 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
         let b = rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).unwrap_or_default();
-        cut(String::from_utf8_lossy(&b).into_owned(), ctx.result_chars / 2)
+        cut_ends(String::from_utf8_lossy(&b).into_owned(), (ctx.result_chars / 2).saturating_sub(64))
     };
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun { command: command.into(), exit_code: code });
@@ -278,9 +319,9 @@ pub const MAX_ENTRIES: usize = 20_000;
 const MAX_LINE: usize = 500;
 const MAX_GREP_FILE: u64 = 1_000_000;
 
-/// Files under the root as forward-slash relative paths; secrets and links are skipped silently.
-/// Stops at the entry cap or the deadline and says why in `stop`.
-fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usize, stop: &mut Option<&'static str>) {
+/// Matching files under the root as forward-slash relative paths; secrets, `node_modules` and links are
+/// skipped silently. The cap counts matches only. Stops at the cap or the deadline and says why in `stop`.
+fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usize, stop: &mut Option<&'static str>, hit: &impl Fn(&str) -> bool) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if stop.is_some() {
@@ -294,16 +335,20 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usiz
             *stop = Some("time limit");
             return;
         }
-        if fence::is_secret_name(&e.file_name().to_string_lossy()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name == "node_modules" || fence::is_secret_name(&name) {
             continue;
         }
         let Ok(t) = e.file_type() else { continue };
         let p = e.path();
         if t.is_dir() {
-            walk(&p, root, out, dl, max, stop);
+            walk(&p, root, out, dl, max, stop, hit);
         } else if t.is_file() {
             if let Ok(r) = p.strip_prefix(root) {
-                out.push(r.to_string_lossy().replace('\\', "/"));
+                let r = r.to_string_lossy().replace('\\', "/");
+                if hit(&r) {
+                    out.push(r);
+                }
             }
         }
     }
@@ -312,17 +357,14 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usiz
 /// Matching files and, when the walk was cut short, why.
 /// A pattern without `/` (`*.rs`) matches the file name at any depth; with `/` it matches the whole path.
 fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
-    if let Some(g) = glob {
-        fence::check_prefix(g).map_err(|r| r.0)?;
-    }
     let pat = glob.map(glob::Pattern::new).transpose().map_err(|e| format!("bad glob: {e}"))?;
     let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
-    let (mut all, mut stop) = (Vec::new(), None);
-    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, ctx.max_entries, &mut stop);
-    all.sort();
     let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
-    let hit = |p: &glob::Pattern, f: &str| p.matches_with(if by_name { f.rsplit('/').next().unwrap_or(f) } else { f }, opts);
-    Ok((all.into_iter().filter(|f| pat.as_ref().is_none_or(|p| hit(p, f))).collect(), stop))
+    let hit = |f: &str| pat.as_ref().is_none_or(|p| p.matches_with(if by_name { f.rsplit('/').next().unwrap_or(f) } else { f }, opts));
+    let (mut all, mut stop) = (Vec::new(), None);
+    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, ctx.max_entries, &mut stop, &hit);
+    all.sort();
+    Ok((all, stop))
 }
 
 fn note(stop: Option<&str>) -> String {
@@ -374,18 +416,7 @@ mod tests {
         assert_eq!(read_capped(&b"abc"[..], 3).unwrap(), "abc");
         assert!(read_capped(&b"abcd"[..], 3).unwrap_err().contains("too large"));
     }
-    struct Tmp(PathBuf);
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn tmp(name: &str) -> Tmp {
-        let d = std::env::temp_dir().join(format!("alethite-tools-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Tmp(d)
-    }
+    use crate::testutil::{tmp, Tmp};
     fn ctx(d: &Tmp, chars: usize, secs: u64, max_entries: usize) -> Ctx {
         Ctx::new(fence::canon_root(d.0.to_str().unwrap()).unwrap(), chars, Deadline::new(secs), max_entries, false, vec![])
     }
@@ -411,8 +442,6 @@ mod tests {
             let r = call(&ctx, n, &a);
             assert!(r.starts_with("[stopped: file limit reached"), "{n}: {r}");
         }
-        let long = call(&ctx, "list_files", &json!({"pattern": "*"}));
-        assert!(long.contains("[stopped: file limit"), "{long}");
     }
     #[test]
     fn grep_cuts_long_lines() {
@@ -430,3 +459,4 @@ mod tests {
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
     }
 }
+

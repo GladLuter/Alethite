@@ -39,7 +39,7 @@ pub fn run(t: RunTask) -> RunResult {
 }
 
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
-    let root = crate::fence::canon_root(&t.root).map_err(|r| r.0)?;
+    let root = crate::fence::canon_root(&t.root)?;
     let deadline = Deadline::new(t.limits.seconds);
     let ctx = tools::Ctx::new(root, t.limits.result_chars, deadline, tools::MAX_ENTRIES, t.role == "coder", t.commands.clone());
     let deadline = &ctx.deadline;
@@ -50,21 +50,17 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         "ollama" => (format!("{}/v1", t.backend.url.trim_end_matches('/')), None),
         k => return Err(format!("unknown backend kind: {k}")),
     };
-    let usage = t.usage_file.as_deref().map(crate::usage::Usage::new);
+    let usage = key.as_ref().and(t.usage_file.as_deref()).map(crate::usage::Usage::new); // only OpenRouter requests are counted
     let mut msgs: Vec<Value> = vec![json!({"role": "system", "content": system(&t.role, &t.commands)}), json!({"role": "user", "content": t.task})];
     let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
     for step in 1..=t.limits.steps {
-        let timeout = deadline.cap(t.limits.seconds).map_err(|_| time_err())?;
+        if deadline.expired() {
+            return Err(time_err());
+        }
         res.steps = step;
         crate::out(&json!({"progress": {"step": step, "of": t.limits.steps}}).to_string());
-        let m = match &key {
-            Some(k) => chat::complete_counted(&base, k, &t.backend.model, &msgs, &tool_defs, t.limits.seconds, deadline, usage.as_ref(), &mut res.requests),
-            None => {
-                res.requests += 1;
-                chat::complete(&base, None, &t.backend.model, &msgs, &tool_defs, timeout)
-            }
-        }
-        .map_err(|e| if deadline.expired() { time_err() } else { e })?;
+        let m = chat::complete_counted(&base, key.as_deref(), &t.backend.model, &msgs, &tool_defs, t.limits.seconds, deadline, usage.as_ref(), &mut res.requests)
+            .map_err(|e| if deadline.expired() { time_err() } else { e })?;
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
             return Ok(m["content"].as_str().unwrap_or("").to_string());
@@ -73,12 +69,16 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
             break; // the model would never see these results: do not run them
         }
         msgs.push(m);
-        for c in calls {
+        // At most 16 calls per step, none after the deadline.
+        for c in calls.into_iter().take(16) {
+            if deadline.expired() {
+                break;
+            }
             let args: Value = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
             let out = tools::call(&ctx, c["function"]["name"].as_str().unwrap_or(""), &args);
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
-            (res.files_changed, res.commands_run) = (ctx.changed.borrow().clone(), ctx.ran.borrow().clone());
         }
+        (res.files_changed, res.commands_run) = (ctx.changed.borrow().clone(), ctx.ran.borrow().clone());
     }
     Err(format!("step limit of {} reached", t.limits.steps))
 }

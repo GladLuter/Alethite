@@ -6,15 +6,15 @@ use crate::usage::Usage;
 use serde_json::{json, Value};
 
 pub fn run(task: CheckTask) -> CheckReport {
+    // cg.py passes the budget it has left in ALETHITE_CHECK_SECONDS (never more than CHECK_SECONDS); the tests use a tiny one.
+    let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS).min(CHECK_SECONDS);
+    let deadline = Deadline::new(secs); // started first: hardware detection spends from it too
     let hardware = crate::hw::detect();
     let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
-    // ALETHITE_CHECK_SECONDS only exists so tests can use a tiny deadline.
-    let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS).min(CHECK_SECONDS);
-    let deadline = Deadline::new(secs);
-    // OpenRouter first: it is fast; slow Ollama measuring must not eat its budget.
-    let openrouter = task.openrouter.map(|o| check_openrouter(&o, task.usage_file.as_deref().map(Usage::new), &deadline));
+    // OpenRouter first, with a share of its own: its probes must not eat the Ollama measuring.
+    let openrouter = task.openrouter.map(|o| check_openrouter(&o, task.usage_file.as_deref().map(Usage::new), &Deadline::new(openrouter_seconds(secs))));
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
-    CheckReport { pull: Some(Pull { class: pull_class(vram).into() }), hardware, ollama, openrouter }
+    CheckReport { pull: Pull { class: pull_class(vram).into() }, hardware, ollama, openrouter }
 }
 
 fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
@@ -44,7 +44,7 @@ fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
         rep.models.push(m);
     }
     for n in loaded {
-        ollama::unload(base, &n);
+        ollama::unload(base, &n, d);
     }
     rep.stopped_early = stopped;
     rep
@@ -52,6 +52,10 @@ fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
 
 /// Fills `m`; returns true when the whole check should stop early.
 fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<String>) -> bool {
+    if m.name.ends_with(":cloud") || m.name.ends_with("-cloud") {
+        m.reason = "cloud model, not local".into();
+        return false;
+    }
     let info = match ollama::show(base, &m.name, d) {
         Ok(i) => i,
         Err(e) => {
@@ -110,27 +114,16 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
 }
 
 /// Two chat requests with one tool: the model must call read_file, then answer 4817.
-/// `chat_base` ends with /v1; `key` is set for OpenRouter (then every request is counted).
-fn probe(chat_base: &str, key: Option<&str>, model: &str, d: &Deadline, usage: Option<&Usage>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join(format!("alethite-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(dir.join("n.txt"), "4817"))
-        .map_err(|e| format!("probe could not prepare its folder: {e}"))?;
-    let r = probe_in(chat_base, key, model, &dir, d, usage);
-    let _ = std::fs::remove_dir_all(&dir);
-    r
-}
-
-fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d: &Deadline, usage: Option<&Usage>) -> Result<bool, String> {
+/// `base` ends with /v1; `key` is set for OpenRouter (then every request is counted).
+fn probe(base: &str, key: Option<&str>, model: &str, d: &Deadline, usage: Option<&Usage>) -> Result<bool, String> {
     // Err only when the daily limit is spent: then no more probes make sense.
     let daily = std::cell::RefCell::new(None);
-    let ask = |msgs: &[Value], tools: &Value| match key {
-        Some(k) => chat::complete_counted(base, k, model, msgs, tools, 900, d, usage, &mut 0).inspect_err(|e| {
+    let ask = |msgs: &[Value], tools: &Value| {
+        chat::complete_counted(base, key, model, msgs, tools, 900, d, usage, &mut 0).inspect_err(|e| {
             if e == chat::DAILY_LIMIT {
                 *daily.borrow_mut() = Some(e.clone());
             }
-        }),
-        None => d.cap(900).and_then(|t| chat::complete(base, None, model, msgs, tools, t)),
+        })
     };
     let ok = (|| {
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
@@ -141,14 +134,13 @@ fn probe_in(base: &str, key: Option<&str>, model: &str, dir: &std::path::Path, d
     if call["function"]["name"] != "read_file" {
         return false;
     }
-    // Only the one probe file is ever served; any other path fails the probe.
+    // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
     let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
     if args["path"].as_str() != Some("n.txt") {
         return false;
     }
-    let text = std::fs::read_to_string(dir.join("n.txt")).unwrap_or_default();
     msgs.push(first.clone());
-    msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": text}));
+    msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
     ask(&msgs, &tools).is_ok_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
     })();
     daily.into_inner().map_or(Ok(ok), Err)
@@ -168,15 +160,9 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     // No key: keep the free list, skip the probes.
     let key = if cfg.probe { chat::openrouter_key().map_err(|e| error = Some(e)).ok() } else { None };
     if let Some(key) = key {
-        let mut ids: Vec<String> = free.iter().take(3).map(|m| m.0.clone()).collect();
-        for m in &cfg.models {
-            if !ids.contains(m) {
-                ids.push(m.clone());
-            }
-        }
-        for id in ids {
+        for (id, _) in free.iter().take(3) {
             let t = std::time::Instant::now();
-            let r = probe(&base, Some(&key), &id, d, usage.as_ref());
+            let r = probe(&base, Some(&key), id, d, usage.as_ref());
             let ok = *r.as_ref().unwrap_or(&false);
             probes.push(json!({"model": id, "ok": ok, "seconds": t.elapsed().as_secs_f64()}));
             if r.as_ref().is_err_and(|e| e == chat::DAILY_LIMIT) {
@@ -199,13 +185,7 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
 /// Free models that support tools, biggest context first. The catalog needs no key.
 // The catalog GET is not counted: the counter mirrors the free-model daily limit, which only model requests spend.
 fn catalog(base: &str, d: &Deadline) -> Result<Vec<(String, u64)>, String> {
-    let url = format!("{}/models", base.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new().redirects(0).build();
-    let r = agent.get(&url).timeout(d.cap(30)?).call().map_err(|e| match e {
-        ureq::Error::Status(c, _) => format!("model list: HTTP {c}"),
-        e => format!("model list: {e}"),
-    })?;
-    let v: Value = serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("model list: {e}"))?;
+    let v = ollama::call(base, "/models", None, d.cap(30)?)?;
     let mut free: Vec<(String, u64)> = v["data"]
         .as_array()
         .map(|a| {

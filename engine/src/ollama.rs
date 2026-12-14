@@ -2,7 +2,7 @@ use crate::limits::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> Result<Value, String> {
+pub(crate) fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> Result<Value, String> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let agent = ureq::AgentBuilder::new().redirects(0).build(); // a redirect could send the request to another host
     let r = match body {
@@ -89,8 +89,10 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
 }
 
 /// Ask Ollama to drop the model from memory; errors are ignored.
-pub fn unload(base: &str, name: &str) {
-    let _ = call(base, "/api/generate", Some(json!({"model": name, "keep_alive": 0})), Duration::from_secs(10));
+pub fn unload(base: &str, name: &str, d: &Deadline) {
+    // What is left of the budget, but at least 2 s so a slow unload still gets a fair try.
+    let t = d.left().clamp(Duration::from_secs(2), Duration::from_secs(10));
+    let _ = call(base, "/api/generate", Some(json!({"model": name, "keep_alive": 0})), t);
 }
 
 /// True when this model sits fully in video memory.

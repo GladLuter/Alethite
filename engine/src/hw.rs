@@ -16,7 +16,6 @@ pub fn detect() -> Hardware {
 fn nvidia() -> Vec<Gpu> {
     let mut c = Command::new("nvidia-smi");
     c.args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
-    c.env_remove("ALETHITE_OPENROUTER_KEY");
     run_limited(&mut c).map(|s| parse_nvidia(&s)).unwrap_or_default()
 }
 
@@ -34,13 +33,13 @@ fn registry() -> Vec<Gpu> {
     let k = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     let mut c = Command::new("reg");
     c.args(["query", k, "/s"]);
-    c.env_remove("ALETHITE_OPENROUTER_KEY");
     run_limited(&mut c).map(|s| parse_reg(&s)).unwrap_or_default()
 }
 
 /// stdout of a successful command; killed after 10 s (None = no data).
 fn run_limited(c: &mut Command) -> Option<String> {
     use std::io::Read;
+    crate::tools::clean_env(c);
     let mut ch = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = ch.stdout.take()?;
     // Reader thread so a full pipe cannot block the child.
@@ -94,34 +93,16 @@ pub fn parse_reg(s: &str) -> Vec<Gpu> {
     out
 }
 
-#[cfg(windows)]
 fn ram_mb() -> u64 {
-    #[repr(C)]
-    struct MemStatus {
-        len: u32,
-        load: u32,
-        total_phys: u64,
-        rest: [u64; 6],
-    }
-    extern "system" {
-        fn GlobalMemoryStatusEx(s: *mut MemStatus) -> i32;
-    }
-    let mut s = MemStatus { len: std::mem::size_of::<MemStatus>() as u32, load: 0, total_phys: 0, rest: [0; 6] };
-    // SAFETY: s is a valid MEMORYSTATUSEX-shaped struct (64 bytes) with len set.
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: s is a zeroed MEMORYSTATUSEX with dwLength set.
     if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 {
-        s.total_phys >> 20
+        s.ullTotalPhys >> 20
     } else {
         0
     }
-}
-
-#[cfg(not(windows))]
-fn ram_mb() -> u64 {
-    // shortcut: Windows-only product; Linux reads /proc/meminfo.
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|s| s.lines().next()?.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .map_or(0, |kb| kb >> 10)
 }
 
 #[cfg(test)]

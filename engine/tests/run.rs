@@ -253,3 +253,55 @@ fn redirect_is_an_error_and_not_followed() {
     assert!(r["error"].as_str().unwrap().contains("302"), "{r}");
     assert!(target.requests().is_empty());
 }
+
+#[test]
+fn huge_seconds_value_is_clamped_not_a_panic() {
+    let root = tmp("huge");
+    let m = Mock::start();
+    m.route(CHAT, say("hi"));
+    let r = run(&m, &root, 30, u64::MAX).pop().unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn more_secret_names_are_refused() {
+    let root = tmp("names");
+    let names = [".npmrc", "id_ecdsa", "id_dsa", ".git-credentials", ".netrc", ".pypirc"];
+    for n in names {
+        std::fs::write(root.join(n), "TOPSECRET").unwrap();
+    }
+    refused(&root, &names);
+}
+
+#[test]
+fn at_most_16_tool_calls_run_per_step() {
+    let root = tmp("many");
+    let m = Mock::start();
+    let one = call("list_files", json!({"pattern": "*"}));
+    let calls: Vec<Value> = (0..20).map(|_| one["choices"][0]["message"]["tool_calls"][0].clone()).collect();
+    let many = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}]});
+    m.seq(CHAT, vec![many, say("end")]);
+    run(&m, &root, 30, 60);
+    assert_eq!(tool_results(&m).len(), 16);
+}
+
+#[test]
+fn closed_stdout_stops_the_engine_at_once() {
+    let root = tmp("pipe");
+    let m = Mock::start();
+    m.route(CHAT, call("list_files", json!({"pattern": "*"})));
+    let task = json!({"role": "scout", "task": "look", "commands": [], "root": *root,
+        "backend": {"kind": "ollama", "url": m.url, "model": "m"},
+        "limits": {"steps": 30, "seconds": 60, "resultChars": 20000}, "usageFile": "x"});
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
+        .arg("run")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(c.stdout.take()); // the reader is gone before the first progress line
+    std::io::Write::write_all(&mut c.stdin.take().unwrap(), task.to_string().as_bytes()).unwrap();
+    let st = c.wait().unwrap();
+    assert!(!st.success(), "{st:?}");
+    assert_eq!(m.count(CHAT), 0);
+}

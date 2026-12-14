@@ -29,6 +29,11 @@ fn is_date(k: &str) -> bool {
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
+/// Requests counted for one day.
+fn count(m: &Map<String, Value>, day: &str) -> u64 {
+    m.get(day).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0)
+}
+
 impl Usage {
     pub fn new(path: &str) -> Usage {
         Usage(path.into())
@@ -40,7 +45,7 @@ impl Usage {
     }
 
     pub fn today(&self) -> u64 {
-        self.load().get(&today()).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0)
+        count(&self.load(), &today())
     }
 
     /// Exclusive lock file next to the usage file (Windows frees it when the process dies); None after ~2 s.
@@ -69,9 +74,9 @@ impl Usage {
         let _lock = self.lock();
         let mut m = self.load();
         let day = today();
-        let n = m.get(&day).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0) + 1;
-        m.insert(day, json!({"openrouter": n}));
-        m.retain(|k, _| is_date(k));
+        let n = count(&m, &day) + 1;
+        m.insert(day.clone(), json!({"openrouter": n}));
+        m.retain(|k, _| is_date(k) && *k <= day); // a future day would push real days out
         let mut keys: Vec<String> = m.keys().cloned().collect();
         keys.sort();
         let extra = keys.len().saturating_sub(DAYS_KEPT);

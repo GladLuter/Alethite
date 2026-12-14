@@ -1,5 +1,5 @@
 mod common;
-use common::{engine, Mock};
+use common::{engine, tmp, Mock};
 use serde_json::{json, Value};
 
 fn run_check(url: &str) -> (i32, Value) {
@@ -11,6 +11,17 @@ fn run_check_env(url: &str, env: &[(&str, &str)]) -> (i32, Value) {
     let out = engine("check", task.to_string(), env, None);
     let v = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("bad stdout: {:?}", out));
     (out.status.code().unwrap(), v)
+}
+
+/// Seconds of the check budget: what hardware detection needs on this computer (it spends from the budget) plus `extra`.
+fn budget(extra: u64) -> String {
+    static HW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let hw = *HW.get_or_init(|| {
+        let t = std::time::Instant::now();
+        engine("check", r#"{"ollama":null,"openrouter":null}"#, &[], None);
+        t.elapsed().as_secs() + 1
+    });
+    (hw + extra).to_string()
 }
 
 /// (name, size-label, capabilities, prefill tok/s, gen tok/s)
@@ -200,9 +211,9 @@ fn spent_time_budget_skips_remaining_models() {
         (200, "{}".into())
     });
     let t = std::time::Instant::now();
-    let (code, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", "1")]);
+    let (code, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", &budget(1))]);
     assert_eq!(code, 0);
-    assert!(t.elapsed().as_secs() < 8);
+    assert!(t.elapsed().as_secs() < 8 + budget(0).parse::<u64>().unwrap());
     assert_eq!(r["ollama"]["stoppedEarly"], false);
     assert_eq!(model(&r, "b:4b")["reason"], "check time budget spent");
     assert_eq!(measured(&m), 1);
@@ -241,7 +252,7 @@ fn budget_spent_inside_probe_is_reported_as_such() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         (200, "{}".into())
     });
-    let (_, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", "1")]);
+    let (_, r) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", &budget(1))]);
     let x = model(&r, "big:8b");
     assert_eq!(x["scout"], false);
     assert_eq!(x["reason"], "check time budget spent");
@@ -252,4 +263,49 @@ fn utf8_bom_on_stdin_is_ignored() {
     let out = engine("check", b"\xEF\xBB\xBF{\"ollama\":null,\"openrouter\":null,\"usageFile\":\"x\"}", &[], None);
     assert_eq!(out.status.code(), Some(0));
     assert!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["hardware"].is_object());
+}
+
+#[test]
+fn cloud_models_are_not_measured() {
+    let m = ollama(&[("kimi-k2:cloud", "1T", vec!["completion", "tools"], 400.0, 45.0), ("glm-cloud", "9B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    let (_, r) = run_check(&m.url);
+    for n in ["kimi-k2:cloud", "glm-cloud"] {
+        assert_eq!((model(&r, n)["scout"].clone(), model(&r, n)["reason"].clone()), (json!(false), json!("cloud model, not local")));
+    }
+    assert_eq!((measured(&m), m.count("/api/show")), (0, 0));
+}
+
+#[test]
+fn unload_cannot_run_far_past_the_deadline() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    m.route_fn("/api/generate", |b| {
+        if b.get("keep_alive").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+        (200, json!({"prompt_eval_count": 2000, "prompt_eval_duration": 5_000_000_000u64, "eval_count": 64, "eval_duration": 1_000_000_000u64}).to_string())
+    });
+    let t = std::time::Instant::now();
+    let (code, _) = run_check_env(&m.url, &[("ALETHITE_CHECK_SECONDS", &budget(2))]);
+    assert_eq!(code, 0);
+    assert!(m.requests().iter().any(|r| r.body.get("keep_alive").is_some()), "the model was never unloaded");
+    assert!(t.elapsed().as_secs() < 6 + budget(0).parse::<u64>().unwrap(), "{:?}", t.elapsed());
+}
+
+#[test]
+fn slow_openrouter_cannot_starve_ollama() {
+    let m = ollama(&[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)], true);
+    let or = Mock::start();
+    or.route("/api/v1/models", json!({"data": [{"id": "free/a", "context_length": 9, "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["tools"]}]}));
+    or.route_fn("/api/v1/chat/completions", |_| {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        (200, "{}".into())
+    });
+    let d = tmp("starve");
+    // OpenRouter may take at most 5/16 of the budget, so Ollama still has plenty
+    let task = json!({"ollama": {"url": m.url}, "openrouter": {"probe": true}, "usageFile": d.join("u.json")});
+    let url = format!("{}/api/v1", or.url);
+    let out = engine("check", task.to_string(), &[("ALETHITE_CHECK_SECONDS", &budget(16)), ("ALETHITE_OPENROUTER_URL", &url), ("ALETHITE_OPENROUTER_KEY", "k")], None);
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["openrouter"]["probes"][0]["ok"], false, "{r}");
+    assert_eq!(model(&r, "big:8b")["scout"], true, "{r}");
 }

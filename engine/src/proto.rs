@@ -3,9 +3,9 @@ use serde_json::Value;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
+// An older cg.py may still send a `models` list: unknown keys are ignored, so it is accepted and unused.
 pub struct OrCfg {
     pub probe: bool,
-    pub models: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +73,7 @@ pub struct Pull {
 pub struct CheckReport {
     pub hardware: Hardware,
     pub ollama: Option<OllamaReport>,
-    pub pull: Option<Pull>,
+    pub pull: Pull,
     pub openrouter: Option<Value>,
 }
 

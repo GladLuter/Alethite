@@ -19,12 +19,15 @@ jobs:
         shell: pwsh
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: sha256
         run: (Get-FileHash target/release/alethite-engine.exe -Algorithm SHA256).Hash.ToLower() | Set-Content -NoNewline -Encoding ascii target/release/alethite-engine.exe.sha256
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: engine/target/release/alethite-engine.exe
       - name: prerelease

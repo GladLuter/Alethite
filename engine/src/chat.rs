@@ -41,20 +41,13 @@ fn send(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &
     v["choices"][0]["message"].as_object().map(|_| v["choices"][0]["message"].clone()).ok_or_else(|| Fail::Other("chat: no message in answer".into()))
 }
 
-/// `base` ends with /v1 (Ollama `<url>/v1`, OpenRouter `https://openrouter.ai/api/v1`).
-/// Returns `choices[0].message`. `key` goes only into the Authorization header.
-pub fn complete(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value, timeout: Duration) -> Result<Value, String> {
-    send(base, key, model, messages, tools, timeout).map_err(|f| match f {
-        Fail::Limited(..) => "chat HTTP 429".into(),
-        Fail::Other(e) => e,
-    })
-}
-
-/// Like `complete`, for OpenRouter: every attempt is counted (`requests`, `usage`), a 429 is waited out
-/// by Retry-After inside the deadline, a spent daily limit stops at once. The key is scrubbed from errors.
+/// `base` ends with /v1 (Ollama `<url>/v1`, OpenRouter `https://openrouter.ai/api/v1`); returns `choices[0].message`.
+/// `key` (OpenRouter only) goes just into the Authorization header and is scrubbed from errors. Every attempt is
+/// counted (`requests`, and `usage` when given); a 429 is waited out by Retry-After inside the deadline,
+/// a spent daily limit stops at once.
 #[allow(clippy::too_many_arguments)]
 pub fn complete_counted(
-    base: &str, key: &str, model: &str, messages: &[Value], tools: &Value, cap_secs: u64, d: &Deadline, usage: Option<&Usage>, requests: &mut u32,
+    base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value, cap_secs: u64, d: &Deadline, usage: Option<&Usage>, requests: &mut u32,
 ) -> Result<Value, String> {
     for attempt in 1..=MAX_429_ATTEMPTS {
         let timeout = d.cap(cap_secs)?;
@@ -62,9 +55,12 @@ pub fn complete_counted(
         if let Some(u) = usage {
             u.bump();
         }
-        match send(base, Some(key), model, messages, tools, timeout) {
+        match send(base, key, model, messages, tools, timeout) {
             Ok(m) => return Ok(m),
-            Err(Fail::Other(e)) => return Err(e.replace(key, "***")),
+            Err(Fail::Other(e)) => return Err(match key {
+                Some(k) => e.replace(k, "***"),
+                None => e,
+            }),
             Err(Fail::Limited(body, wait)) => {
                 let low = body.to_lowercase();
                 if low.contains("per-day") || low.contains("daily") {
@@ -77,13 +73,13 @@ pub fn complete_counted(
                 let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
                 // Never sleep past the deadline.
                 if d.left() <= wait + Duration::from_millis(200) {
-                    return Err("OpenRouter rate limit (429) did not clear within the time limit".into());
+                    return Err("rate limit (429) did not clear within the time limit".into());
                 }
                 std::thread::sleep(wait);
             }
         }
     }
-    Err(format!("OpenRouter rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"))
+    Err(format!("rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"))
 }
 
 /// Spent-daily-limit error text (also how `check` recognises it).

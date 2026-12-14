@@ -123,7 +123,7 @@ fn catalog_keeps_free_models_with_tools() {
         model("free/small", "0", 32000, true), model("free/big", "0", 128000, true)]}));
     let d = tmp("cat");
     let usage = d.join("usage.json");
-    let task = json!({"ollama": null, "openrouter": {"probe": false, "models": []}, "usageFile": usage, "_url": format!("{}/api/v1", m.url)});
+    let task = json!({"ollama": null, "openrouter": {"probe": false, "models": ["old/key-from-an-older-cg-py"]}, "usageFile": usage, "_url": format!("{}/api/v1", m.url)});
     let (_, v) = spawn("check", task);
     let o = &v["openrouter"];
     assert_eq!(o["ok"], true, "{o}");
@@ -176,10 +176,11 @@ fn junk_usage_keys_are_dropped() {
     let m = Mock::start();
     m.route(CHAT, say("x"));
     let d = tmp("junk");
-    std::fs::write(d.join("usage.json"), r#"{"zzzz":{"openrouter":9},"2020-01-01":{"openrouter":1}}"#).unwrap();
+    std::fs::write(d.join("usage.json"), r#"{"zzzz":{"openrouter":9},"2099-01-01":{"openrouter":9},"2020-01-01":{"openrouter":1}}"#).unwrap();
     let (_, _, usage) = run(&m, &d, 30);
     let u: Value = serde_json::from_str(&usage).unwrap();
     assert!(u.get("zzzz").is_none(), "{u}");
+    assert!(u.get("2099-01-01").is_none(), "a future day must not push real days out: {u}");
     assert!(u.get("2020-01-01").is_some(), "{u}");
     // a corrupt file starts fresh
     std::fs::write(d.join("usage.json"), "not json").unwrap();
@@ -188,7 +189,7 @@ fn junk_usage_keys_are_dropped() {
 }
 
 fn probe_task(d: &Tmp, m: &Mock) -> Value {
-    json!({"ollama": null, "openrouter": {"probe": true, "models": []}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
+    json!({"ollama": null, "openrouter": {"probe": true}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
 }
 
 fn three_free(m: &Mock) {
