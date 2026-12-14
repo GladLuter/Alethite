@@ -72,3 +72,56 @@ pub struct CheckReport {
     pub pull: Option<Pull>,
     pub openrouter: Option<Value>,
 }
+
+#[derive(Deserialize)]
+pub struct Backend {
+    pub kind: String,
+    pub url: String,
+    pub model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    pub steps: u32,
+    pub seconds: u64,
+    pub result_chars: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunTask {
+    pub role: String,
+    pub task: String,
+    #[serde(default)]
+    pub commands: Vec<String>,
+    pub root: String,
+    pub backend: Backend,
+    pub limits: Limits,
+    // Task 8 counts requests here.
+    #[allow(dead_code)]
+    pub usage_file: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CommandRun {
+    pub command: String,
+    #[serde(rename = "exitCode")]
+    pub exit_code: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunResult {
+    pub ok: bool,
+    pub text: String,
+    pub backend: String,
+    pub model: String,
+    pub steps: u32,
+    pub requests: u32,
+    pub seconds: f64,
+    pub files_changed: Vec<String>,
+    pub commands_run: Vec<CommandRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

@@ -1,16 +1,19 @@
 mod chat;
 mod check;
+mod fence;
 mod hw;
 mod limits;
 mod ollama;
 mod proto;
+mod run;
+mod tools;
 
 use std::io::Read;
 
 /// A closed stdout must not panic.
 fn out(s: &str) {
     use std::io::Write;
-    let _ = writeln!(std::io::stdout(), "{s}");
+    let _ = writeln!(std::io::stdout(), "{s}").and_then(|_| std::io::stdout().flush());
 }
 
 fn fail(msg: &str) -> ! {
@@ -34,7 +37,12 @@ fn main() {
             let task: proto::CheckTask = serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad CheckTask: {e}")));
             out(&serde_json::to_string(&check::run(task)).unwrap());
         }
+        Some("run") => {
+            let s = read_stdin();
+            let task: proto::RunTask = serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad RunTask: {e}")));
+            out(&serde_json::to_string(&run::run(task)).unwrap());
+        }
         Some(c) => fail(&format!("unknown command: {c}")),
-        None => fail("usage: alethite-engine check"),
+        None => fail("usage: alethite-engine check|run"),
     }
 }
