@@ -1,10 +1,68 @@
 //! Fake HTTP server: scripted answers per path, records every request.
 #![allow(dead_code)]
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+
+/// A chat answer with one tool call.
+pub fn call(name: &str, args: Value) -> Value {
+    json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
+}
+
+/// A plain-text chat answer.
+pub fn say(t: &str) -> Value {
+    json!({"choices": [{"message": {"role": "assistant", "content": t}}]})
+}
+
+/// Temp folder, removed when the test ends.
+pub struct Tmp(PathBuf);
+impl std::ops::Deref for Tmp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn tmp(name: &str) -> Tmp {
+    let d = std::env::temp_dir().join(format!("alethite-it-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Tmp(d)
+}
+
+/// NTFS junction (needs no privilege); false when mklink fails.
+pub fn junction(link: &Path, target: &Path) -> bool {
+    Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Runs the engine (`check` or `run`) with `stdin` and the extra environment. The OpenRouter key is
+/// only present when a test passes it.
+pub fn engine(cmd: &str, stdin: impl AsRef<[u8]>, env: &[(&str, &str)], cwd: Option<&Path>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"));
+    c.arg(cmd).env_remove("ALETHITE_OPENROUTER_KEY").envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped());
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
+    let mut c = c.spawn().unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_ref()).unwrap();
+    c.wait_with_output().unwrap()
+}
+
+/// Tool results the model saw in the last request.
+pub fn tool_results(m: &Mock) -> Vec<String> {
+    let reqs = m.requests();
+    reqs.last().unwrap().body["messages"].as_array().unwrap().iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap().to_string()).collect()
+}
 
 pub type Handler = Box<dyn FnMut(&Value) -> (u16, String) + Send>;
 

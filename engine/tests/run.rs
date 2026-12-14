@@ -1,44 +1,9 @@
 mod common;
-use common::Mock;
+use common::{call, engine, junction, say, tmp, tool_results, Mock};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 const CHAT: &str = "/v1/chat/completions";
-
-fn call(name: &str, args: Value) -> Value {
-    json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
-        {"id": "c1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
-}
-fn say(t: &str) -> Value {
-    json!({"choices": [{"message": {"role": "assistant", "content": t}}]})
-}
-
-/// Temp folder, removed when the test ends.
-struct Tmp(PathBuf);
-impl std::ops::Deref for Tmp {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn tmp(name: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("alethite-run-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
-}
-
-fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
-    Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
-}
 
 /// Run read_file on each path; every answer must be a refusal that leaks nothing.
 fn refused(root: &PathBuf, paths: &[&str]) {
@@ -54,7 +19,7 @@ fn refused(root: &PathBuf, paths: &[&str]) {
     }
 }
 
-/// (exit code, stdout lines as JSON)
+/// stdout lines as JSON
 fn run(m: &Mock, root: &PathBuf, steps: u64, seconds: u64) -> Vec<Value> {
     run_kind(m, root, steps, seconds, "ollama")
 }
@@ -63,21 +28,8 @@ fn run_kind(m: &Mock, root: &PathBuf, steps: u64, seconds: u64, kind: &str) -> V
     let task = json!({"role": "scout", "task": "look", "commands": [], "root": root,
         "backend": {"kind": kind, "url": m.url, "model": "m"},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
-    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
-        .arg("run")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    c.stdin.take().unwrap().write_all(task.to_string().as_bytes()).unwrap();
-    let out = c.wait_with_output().unwrap();
+    let out = engine("run", task.to_string(), &[], None);
     String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("bad line {l}"))).collect()
-}
-
-/// Tool results the model saw in the last request.
-fn tool_results(m: &Mock) -> Vec<String> {
-    let reqs = m.requests();
-    reqs.last().unwrap().body["messages"].as_array().unwrap().iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap().to_string()).collect()
 }
 
 #[test]
@@ -105,23 +57,14 @@ fn escape_by_dotdot_junction_and_absolute_is_refused() {
     std::fs::create_dir_all(&outer).unwrap();
     std::fs::write(outer.join("s.txt"), "OUTSIDE").unwrap();
     let mut paths = vec!["../x".to_string(), "C:\\Windows\\win.ini".to_string()];
-    let ok = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(root.join("inner")).arg(&outer).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    if ok {
+    if junction(&root.join("inner"), &outer) {
         paths.push("inner/s.txt".into());
+        // verbatim prefix with a forward slash: Windows would not resolve `inner` there
+        paths.push(format!(r"\\?\{}/inner/s.txt", root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")));
     } else {
         eprintln!("skip junction: mklink /J failed");
     }
-    let m = Mock::start();
-    let mut v: Vec<Value> = paths.iter().map(|p| call("read_file", json!({"path": p}))).collect();
-    v.push(say("end"));
-    m.seq(CHAT, v);
-    run(&m, &root, 30, 60);
-    let res = tool_results(&m);
-    assert_eq!(res.len(), paths.len());
-    for r in res {
-        assert!(r.starts_with("refused"), "{r}");
-        assert!(!r.contains("OUTSIDE") && !r.contains("[fonts]") && !r.contains("for 16-bit"));
-    }
+    refused(&root, &paths.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
 #[test]

@@ -1,8 +1,6 @@
 mod common;
-use common::Mock;
+use common::{engine, Mock};
 use serde_json::{json, Value};
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 fn run_check(url: &str) -> (i32, Value) {
     run_check_env(url, &[])
@@ -10,15 +8,7 @@ fn run_check(url: &str) -> (i32, Value) {
 
 fn run_check_env(url: &str, env: &[(&str, &str)]) -> (i32, Value) {
     let task = json!({"ollama": {"url": url}, "openrouter": null, "usageFile": "x"});
-    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
-        .arg("check")
-        .envs(env.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    c.stdin.take().unwrap().write_all(task.to_string().as_bytes()).unwrap();
-    let out = c.wait_with_output().unwrap();
+    let out = engine("check", task.to_string(), env, None);
     let v = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("bad stdout: {:?}", out));
     (out.status.code().unwrap(), v)
 }
@@ -156,7 +146,7 @@ fn ollama_down_is_reported() {
 
 #[test]
 fn bad_input_exits_2() {
-    let out = Command::new(env!("CARGO_BIN_EXE_alethite-engine")).arg("run").output().unwrap();
+    let out = engine("run", "", &[], None);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["ok"], false);
 }
@@ -259,14 +249,7 @@ fn budget_spent_inside_probe_is_reported_as_such() {
 
 #[test]
 fn utf8_bom_on_stdin_is_ignored() {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
-        .arg("check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    c.stdin.take().unwrap().write_all(b"\xEF\xBB\xBF{\"ollama\":null,\"openrouter\":null,\"usageFile\":\"x\"}").unwrap();
-    let out = c.wait_with_output().unwrap();
+    let out = engine("check", b"\xEF\xBB\xBF{\"ollama\":null,\"openrouter\":null,\"usageFile\":\"x\"}", &[], None);
     assert_eq!(out.status.code(), Some(0));
     assert!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["hardware"].is_object());
 }

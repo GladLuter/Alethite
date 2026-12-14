@@ -1,39 +1,10 @@
 mod common;
-use common::Mock;
+use common::{call, engine, junction, say, tmp, tool_results, Mock};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 const CHAT: &str = "/v1/chat/completions";
 const PRINT1: &str = "python -c \"print(1)\"";
-
-fn call(name: &str, args: Value) -> Value {
-    json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
-        {"id": "c1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
-}
-fn say(t: &str) -> Value {
-    json!({"choices": [{"message": {"role": "assistant", "content": t}}]})
-}
-
-struct Tmp(PathBuf);
-impl std::ops::Deref for Tmp {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn tmp(name: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("alethite-coder-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
-}
 
 /// Runs the engine as coder; returns the final result line.
 fn run(m: &Mock, root: &PathBuf, commands: &[&str], steps: u64, seconds: u64) -> Value {
@@ -44,21 +15,9 @@ fn run_with(m: &Mock, root: &PathBuf, commands: &[&str], steps: u64, seconds: u6
     let task = json!({"role": "coder", "task": "work", "commands": commands, "root": root,
         "backend": {"kind": "ollama", "url": m.url, "model": "m"},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alethite-engine"));
-    cmd.arg("run").stdin(Stdio::piped()).stdout(Stdio::piped()).envs(env.iter().copied());
-    if let Some(d) = cwd {
-        cmd.current_dir(d);
-    }
-    let mut c = cmd.spawn().unwrap();
-    c.stdin.take().unwrap().write_all(task.to_string().as_bytes()).unwrap();
-    let out = c.wait_with_output().unwrap();
+    let out = engine("run", task.to_string(), env, cwd.map(|p| p.as_path()));
     let last = String::from_utf8_lossy(&out.stdout).lines().last().unwrap().to_string();
     serde_json::from_str(&last).unwrap()
-}
-
-fn tool_results(m: &Mock) -> Vec<String> {
-    let reqs = m.requests();
-    reqs.last().unwrap().body["messages"].as_array().unwrap().iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap().to_string()).collect()
 }
 
 /// One scripted call per item, then a final answer.
@@ -134,8 +93,7 @@ fn writes_are_fenced() {
     let out_dir = base.join("outside");
     std::fs::create_dir_all(&out_dir).unwrap();
     for (name, target) in [("jmiss", base.join("nowhere")), ("jreal", out_dir.clone())] {
-        let st = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(root.join(name)).arg(target).stdout(Stdio::null()).status().unwrap();
-        assert!(st.success());
+        assert!(junction(&root.join(name), &target));
     }
     paths.extend(["jmiss/x.txt".to_string(), "jreal/x.txt".to_string()]);
     let refused = paths.len();
