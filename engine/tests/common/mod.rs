@@ -93,10 +93,12 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
             Some(f) => f(&body),
             None => (404, "{}".into()),
         };
-        let resp = format!(
-            "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{out}",
-            out.len()
-        );
+        // A 3xx answer carries its body as the Location target.
+        let resp = if (300..400).contains(&code) {
+            format!("HTTP/1.1 {code} X\r\nLocation: {out}\r\nContent-Length: 0\r\n\r\n")
+        } else {
+            format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{out}", out.len())
+        };
         if w.write_all(resp.as_bytes()).is_err() {
             return;
         }

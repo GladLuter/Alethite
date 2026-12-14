@@ -1,11 +1,13 @@
 //! Tools the model may call. Scout tools go to every role; add role extras in `defs` and `call`.
-use crate::fence;
+use crate::{fence, limits::Deadline};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub struct Ctx {
     pub root: PathBuf,
     pub result_chars: usize,
+    pub deadline: Deadline,
 }
 
 fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
@@ -20,7 +22,7 @@ pub fn defs(_role: &str) -> Value {
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
         def("list_files", "List project files matching a glob pattern such as **/*.rs, from the project root.",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
-        def("grep", "Search project files line by line with a regular expression. Output path:line:text, at most 200 matches. glob narrows the files.",
+        def("grep", "Search project files line by line with a regular expression. Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
     ])
 }
@@ -44,24 +46,65 @@ fn cut(s: String, max: usize) -> String {
 }
 
 fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    let p = fence::resolve(&ctx.root, path).map_err(|r| r.0)?;
-    let bytes = std::fs::read(p).map_err(|e| format!("cannot read: {e}"))?;
-    let text = String::from_utf8_lossy(&bytes);
+    let f = fence::open(&ctx.root, path).map_err(|r| r.0)?;
     let (skip, take) = (offset.unwrap_or(1).max(1) as usize - 1, limit.unwrap_or(2000) as usize);
-    Ok(text.lines().skip(skip).take(take).collect::<Vec<_>>().join("\n"))
+    // Streams: stops at the line limit, the result size or the deadline; never loads the whole file.
+    // A line longer than 64 KB counts as several lines (shortcut: fine for text, binaries are junk anyway).
+    let mut r = BufReader::new(f);
+    let (mut out, mut buf) = (String::new(), Vec::new());
+    let mut n = 0usize;
+    loop {
+        if n >= skip.saturating_add(take) {
+            break;
+        }
+        buf.clear();
+        if r.by_ref().take(65536).read_until(b'\n', &mut buf).map_err(|e| format!("cannot read: {e}"))? == 0 {
+            break;
+        }
+        if n.is_multiple_of(1024) && ctx.deadline.expired() {
+            out.push_str("\n[stopped: time limit reached]");
+            break;
+        }
+        if n >= skip {
+            if n > skip {
+                out.push('\n');
+            }
+            out.push_str(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']));
+            if out.len() > ctx.result_chars.saturating_mul(4) {
+                break; // `cut` adds the notice
+            }
+        }
+        n += 1;
+    }
+    Ok(out)
 }
 
+const MAX_ENTRIES: usize = 20_000;
+const MAX_GREP_FILE: u64 = 1_000_000;
+
 /// Files under the root as forward-slash relative paths; secrets and links are skipped silently.
-fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+/// Stops at the entry cap or the deadline and says why in `stop`.
+fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, stop: &mut Option<&'static str>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
+        if stop.is_some() {
+            return;
+        }
+        if out.len() >= MAX_ENTRIES {
+            *stop = Some("file limit");
+            return;
+        }
+        if dl.expired() {
+            *stop = Some("time limit");
+            return;
+        }
         if fence::is_secret_name(&e.file_name().to_string_lossy()) {
             continue;
         }
         let Ok(t) = e.file_type() else { continue };
         let p = e.path();
         if t.is_dir() {
-            walk(&p, root, out);
+            walk(&p, root, out, dl, stop);
         } else if t.is_file() {
             if let Ok(r) = p.strip_prefix(root) {
                 out.push(r.to_string_lossy().replace('\\', "/"));
@@ -70,24 +113,49 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn files(ctx: &Ctx, glob: Option<&str>) -> Result<Vec<String>, String> {
+/// Matching files and, when the walk was cut short, why.
+/// A pattern without `/` (`*.rs`) matches the file name at any depth; with `/` it matches the whole path.
+fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
+    if let Some(g) = glob {
+        fence::check_prefix(g).map_err(|r| r.0)?;
+    }
     let pat = glob.map(glob::Pattern::new).transpose().map_err(|e| format!("bad glob: {e}"))?;
-    let mut all = Vec::new();
-    walk(&ctx.root, &ctx.root, &mut all);
+    let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
+    let (mut all, mut stop) = (Vec::new(), None);
+    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, &mut stop);
     all.sort();
     let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
-    Ok(all.into_iter().filter(|f| pat.as_ref().is_none_or(|p| p.matches_with(f, opts))).collect())
+    let hit = |p: &glob::Pattern, f: &str| p.matches_with(if by_name { f.rsplit('/').next().unwrap_or(f) } else { f }, opts);
+    Ok((all.into_iter().filter(|f| pat.as_ref().is_none_or(|p| hit(p, f))).collect(), stop))
+}
+
+fn note(stop: Option<&str>) -> String {
+    stop.map(|s| format!("\n[stopped: {s} reached, result incomplete]")).unwrap_or_default()
 }
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
-    Ok(files(ctx, Some(pattern))?.join("\n"))
+    let (f, stop) = files(ctx, Some(pattern))?;
+    Ok(f.join("\n") + &note(stop))
 }
 
 fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> {
     let re = regex::Regex::new(pattern).map_err(|e| format!("bad regex: {e}"))?;
+    let (list, mut stop) = files(ctx, glob)?;
     let mut hits = Vec::new();
-    'f: for f in files(ctx, glob)? {
-        let Ok(b) = std::fs::read(ctx.root.join(&f)) else { continue };
+    'f: for f in list {
+        if ctx.deadline.expired() {
+            stop = Some("time limit");
+            break;
+        }
+        // Opened through the fence, so a link swapped in after the walk is refused; big files are skipped.
+        let Ok(file) = fence::open(&ctx.root, &f) else { continue };
+        if file.metadata().map(|m| m.len() > MAX_GREP_FILE).unwrap_or(true) {
+            continue;
+        }
+        let mut b = Vec::new();
+        if file.take(MAX_GREP_FILE).read_to_end(&mut b).is_err() {
+            continue;
+        }
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
             if re.is_match(l) {
                 hits.push(format!("{f}:{}:{l}", i + 1));
@@ -97,5 +165,22 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
             }
         }
     }
-    Ok(hits.join("\n"))
+    Ok(hits.join("\n") + &note(stop))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spent_deadline_stops_tools_with_a_note() {
+        let d = std::env::temp_dir().join(format!("alethite-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), "hit\n").unwrap();
+        let ctx = Ctx { root: fence::canon_root(d.to_str().unwrap()).unwrap(), result_chars: 1000, deadline: Deadline::new(0) };
+        for (n, a) in [("list_files", json!({"pattern": "*"})), ("grep", json!({"pattern": "hit"})), ("read_file", json!({"path": "a.txt"}))] {
+            let r = call(&ctx, n, &a);
+            assert!(r.contains("[stopped: time limit"), "{n}: {r}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

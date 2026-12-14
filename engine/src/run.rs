@@ -40,14 +40,16 @@ pub fn run(t: RunTask) -> RunResult {
 
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let root = crate::fence::canon_root(&t.root).map_err(|r| r.0)?;
-    let ctx = tools::Ctx { root, result_chars: t.limits.result_chars };
+    let deadline = Deadline::new(t.limits.seconds);
+    let ctx = tools::Ctx { root, result_chars: t.limits.result_chars, deadline };
+    let deadline = &ctx.deadline;
     let tool_defs = tools::defs(&t.role);
     // Network goes only to the backend.
     let base = match t.backend.kind.as_str() {
         "openrouter" => "https://openrouter.ai/api/v1".to_string(),
-        _ => format!("{}/v1", t.backend.url.trim_end_matches('/')),
+        "ollama" => format!("{}/v1", t.backend.url.trim_end_matches('/')),
+        k => return Err(format!("unknown backend kind: {k}")),
     };
-    let deadline = Deadline::new(t.limits.seconds);
     let mut msgs: Vec<Value> = vec![json!({"role": "system", "content": system(&t.role, &t.commands)}), json!({"role": "user", "content": t.task})];
     let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
     for step in 1..=t.limits.steps {
@@ -59,6 +61,9 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
             return Ok(m["content"].as_str().unwrap_or("").to_string());
+        }
+        if step == t.limits.steps {
+            break; // the model would never see these results: do not run them
         }
         msgs.push(m);
         for c in calls {
