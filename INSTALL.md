@@ -382,9 +382,9 @@ Use `alethite:<name>`, for example `alethite:scout`. `resident` is expensive: it
 
 The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. A separate program does the work, `alethite-engine.exe`, Windows only. Everything is off by default.
 
-1. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (only when Ollama is on) and looks for free OpenRouter models that can call tools (only when OpenRouter is on). Do steps 2 and 3 first. Then it offers to write the recommended ones.
-2. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`.
-3. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
+1. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`. For agent runs set the environment variable `OLLAMA_CONTEXT_LENGTH` to 32768 or more on the Ollama computer. The check measures models at that size, and a run cannot set it.
+2. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
+3. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (when Ollama is on) and looks for free OpenRouter models that can call tools (when OpenRouter is on). Then it offers to write the recommended ones.
 4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. The default is `off`, per project.
 
 | Command | What it does |
@@ -403,11 +403,11 @@ Above 55 minutes the main chat's cache may go cold while it waits. The mod shows
 The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`.
 
 - `scout` reads, lists and searches, inside the project only.
-- `coder` edits files and runs only the commands the main chat named verbatim. It has no shell.
+- `coder` edits files and runs only the commands the main chat named verbatim. It has no shell. A named command such as `npm test` runs project code the coder may have changed (tests, build scripts), with network access. So name only commands you would run on that code yourself. Variables with TOKEN, KEY, SECRET, PASSWORD or EMAIL in the name, and those starting with ANTHROPIC_ or CLAUDE, are removed from its environment.
 
 An agent takes at most 30 steps. One tool result is cut at 20 000 characters. While it works, the band shows a row with an orange bar. It is worth checking the result: look at the diff and run the tests.
 
-Agents cannot see files and folders with secret-looking names at any depth: `.git`, names starting with `.env`, `id_rsa`, `id_ed25519`, `credentials`, `secrets`, and names ending in `.pem`, `.key`, `.pfx`, `.p12`.
+Agents cannot see files and folders with secret-looking names at any depth: `.git`, names starting with `.env`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa`, `credentials`, `secrets`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, and names ending in `.pem`, `.key`, `.pfx`, `.p12`.
 
 What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
 
