@@ -273,6 +273,13 @@ def rec(typ='coder', ts=T, model='claude-sonnet-5-5', usage=(0, 0, 8000, 2000), 
 REF = {'w': 50000, 'r': 10000, 'start': 60000, 'n': 3, 'since': T}
 
 
+NOW = 1_800_000_000
+
+
+def iso(days, now=NOW):
+    return time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
+
+
 class LeanTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -315,7 +322,6 @@ class LeanTest(unittest.TestCase):
 
     def test_reference_takes_the_14_day_median_per_source(self):
         now = 1_800_000_000
-        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
         gp = lambda ts, w, r: rec('general-purpose', ts, usage=(0, w, 0, r))
         ref = savings.reference([gp(iso(1), 10, 100), gp(iso(2), 30, 300), gp(iso(3), 20, 200), gp(iso(20), 9999, 9999),
                                  rec('workflow-subagent', iso(1), usage=(0, 5, 0, 7), workflow=True)], now)
@@ -333,7 +339,6 @@ class LeanTest(unittest.TestCase):
 
     def test_reference_skips_one_call_starts(self):
         now = 1_800_000_000
-        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
         probes = [rec('general-purpose', iso(1), usage=(0, 0, 0, 48490), calls=1) for _ in range(9)]
         real = [rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)]
         ref = savings.reference(probes + real, now)['agent']
@@ -341,7 +346,6 @@ class LeanTest(unittest.TestCase):
 
     def test_reference_kept_when_disk_is_empty(self):
         now = 1_800_000_000
-        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
         cache = {}
         real = [rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)]
         self.assertEqual(savings.reference(real, now, cache)['agent']['start'], 64380)
@@ -352,11 +356,44 @@ class LeanTest(unittest.TestCase):
 
     def test_kept_reference_needs_five_starts(self):
         now = 1_800_000_000
-        iso = lambda days: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now - days * 86400))
         cache = {}
         savings.reference([rec('general-purpose', iso(2), usage=(0, 0, 0, 64380), calls=5) for _ in range(5)], now, cache)
         savings.reference([rec('general-purpose', iso(1), usage=(0, 0, 0, 1000), calls=5) for _ in range(4)], now, cache)
         self.assertEqual(cache['ref']['agent']['start'], 64380)
+
+    def test_few_starts_do_not_beat_a_kept_reference_but_beat_nothing(self):
+        now = NOW
+        gp = lambda n, u: [rec('general-purpose', iso(1), usage=(0, 0, 0, u), calls=5) for _ in range(n)]
+        cache = {}
+        self.assertEqual(savings.reference(gp(3, 1000), now, cache)['agent']['start'], 1000)  # nothing kept: the fresh one
+        self.assertNotIn('ref', cache)
+        savings.reference(gp(5, 64380), now, cache)
+        self.assertEqual(savings.reference(gp(3, 1000), now, cache)['agent']['start'], 64380)  # kept wins
+        self.assertEqual(savings.reference(gp(5, 2000), now, cache)['agent']['start'], 2000)  # 5+ wins and is stored
+        self.assertEqual(cache['ref']['agent']['start'], 2000)
+
+    def test_workflow_reference_drops_probes_and_is_kept(self):
+        now = NOW
+        wf = lambda n, u, c: [rec('workflow-subagent', iso(1), usage=(0, 0, 0, u), calls=c, workflow=True) for _ in range(n)]
+        cache = {}
+        ref = savings.reference(wf(9, 100, 1) + wf(5, 700, 4), now, cache)['workflow']
+        self.assertEqual((ref['start'], ref['n']), (700, 5))
+        self.assertEqual(savings.reference([], now, cache)['workflow']['start'], 700)
+
+    def test_corrupt_kept_reference_is_ignored(self):
+        for bad in ({'agent': {'x': 1}}, {'agent': 5}, {'agent': {'w': 'a', 'r': 1, 'start': 2}}, [1], 'x', {'agent': {'w': True, 'r': 1, 'start': 2}}):
+            self.assertEqual(savings.reference([], NOW, {'ref': bad}), {'agent': None, 'workflow': None}, bad)
+
+    def test_lean_stats_stores_the_reference_in_the_file_and_reuses_it(self):
+        self.main(A, [call('oa', T, cr=OLD)])
+        for n in range(5):
+            self.agent(A, 'agent-g%d' % n, 'general-purpose', [acall('g%d' % n, T, c5=50000, cr=10000), acall('h%d' % n, T, cr=60000)])
+        first = savings.lean_stats(self.dir, '2000-01-01', None, {}, time.time(), self.cache)
+        with open(self.cache, encoding='utf-8') as f:
+            self.assertEqual(json.load(f)['ref']['agent']['start'], 60000)
+        shutil.rmtree(os.path.join(self.dir, 'p', A))  # no agent start on the disk any more
+        again = savings.lean_stats(self.dir, '2000-01-01', None, {}, time.time(), self.cache)
+        self.assertEqual((first['ref_tokens'], again['ref_tokens']), (60000, 60000))
 
     def p(self):
         return cc_token_audit.price('claude-sonnet-5-5', 10000)[0]

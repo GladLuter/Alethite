@@ -231,17 +231,21 @@ def _age(ts, now):
 
 def reference(records, now, cache=None):
     """{'agent', 'workflow'}: the median start of the general-purpose agents of the last 14 days (else of the last 20 records), or None.
-    One-call starts are probes and stay out. With `cache`, a sample of 5+ is kept in cache['ref'] and used when the disk has no start at all."""
-    out, kept = {}, (cache or {}).get('ref') or {}
+    One-call starts are probes and stay out. With `cache`, a sample of 5+ is kept in cache['ref']; fewer than 5 starts (or none) use the kept one if there is one."""
+    ok = lambda e: isinstance(e, dict) and all(isinstance(e.get(k), (int, float)) and not isinstance(e.get(k), bool) for k in ('w', 'r', 'start'))
+    raw = (cache or {}).get('ref')
+    kept = {n: e for n, e in (raw if isinstance(raw, dict) else {}).items() if n in ('agent', 'workflow') and ok(e)}
+    out = {}
     for name, kind, wf in (('agent', 'general-purpose', False), ('workflow', 'workflow-subagent', True)):
         rs = [r for r in records if r['type'] == kind and r['workflow'] == wf and r['calls'] > 1]
         timed = sorted((r for r in rs if _age(r['ts'], now) is not None), key=lambda r: r['ts'], reverse=True)
         pick = [r for r in timed if _age(r['ts'], now) <= WINDOW] or (timed + [r for r in rs if _age(r['ts'], now) is None])[:SPARE]
         med = lambda f: statistics.median(f(r['usage']) for r in pick)
-        out[name] = pick and {'w': med(lambda u: u[1] + u[2]), 'r': med(lambda u: u[3]), 'start': med(sum), 'n': len(pick),
-                              'since': min((r['ts'] for r in pick if r['ts']), default=None)} or kept.get(name)
-        if cache is not None and pick and len(pick) >= 5:
-            kept = cache['ref'] = {**kept, name: out[name], 'at': now}
+        fresh = pick and {'w': med(lambda u: u[1] + u[2]), 'r': med(lambda u: u[3]), 'start': med(sum), 'n': len(pick),
+                          'since': min((r['ts'] for r in pick if r['ts']), default=None)}
+        out[name] = fresh if len(pick) >= 5 else kept.get(name) or fresh or None
+        if cache is not None and len(pick) >= 5:
+            kept = cache['ref'] = {**kept, name: fresh, 'at': now}
     return out
 
 
