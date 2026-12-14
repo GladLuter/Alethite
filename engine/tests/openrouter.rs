@@ -258,3 +258,41 @@ fn probes_stop_at_the_daily_limit() {
     assert!(o["error"].as_str().unwrap().contains("daily"), "{o}");
     assert_eq!(o["free"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn probe_429_without_retry_after_is_bounded_and_moves_on() {
+    let m = Mock::start();
+    m.route("/api/v1/models", json!({"data": [model("free/a", "0", 3, true), model("free/b", "0", 2, true)]}));
+    m.route_fn(CHAT, |_| (429, "{}".into()));
+    let d = dir("pbound");
+    let t = std::time::Instant::now();
+    let (_, v) = spawn("check", probe_task(&d, &m));
+    let o = &v["openrouter"];
+    assert!(t.elapsed() < std::time::Duration::from_secs(50), "{:?}", t.elapsed());
+    assert_eq!(o["probes"].as_array().unwrap().len(), 2, "{o}");
+    assert_eq!(m.count(CHAT), 8, "4 tries per model: {o}");
+    assert_eq!(o["today"], 8, "{o}");
+}
+
+#[test]
+fn probe_429_with_retry_after_then_succeeds() {
+    let m = Mock::start();
+    m.route("/api/v1/models", json!({"data": [model("free/a", "0", 3, true)]}));
+    let call = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"n.txt\"}"}}]}}]}).to_string();
+    let mut n = 0;
+    m.route_fn(CHAT, move |_| {
+        n += 1;
+        match n {
+            1 => (429, "{}".into()),
+            2 => (200, call.clone()),
+            _ => (200, say("4817").to_string()),
+        }
+    });
+    m.retry_after(1);
+    let d = dir("pra");
+    let (_, v) = spawn("check", probe_task(&d, &m));
+    let o = &v["openrouter"];
+    assert_eq!(o["probes"][0]["ok"], true, "{o}");
+    assert_eq!(m.count(CHAT), 3, "{o}");
+}

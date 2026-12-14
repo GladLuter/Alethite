@@ -11,8 +11,9 @@ pub fn run(task: CheckTask) -> CheckReport {
     // ALETHITE_CHECK_SECONDS only exists so tests can use a tiny deadline.
     let secs = std::env::var("ALETHITE_CHECK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_SECONDS).min(CHECK_SECONDS);
     let deadline = Deadline::new(secs);
-    let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
+    // OpenRouter first: it is fast; slow Ollama measuring must not eat its budget.
     let openrouter = task.openrouter.map(|o| check_openrouter(&o, task.usage_file.as_deref().map(Usage::new), &deadline));
+    let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport { pull: Some(Pull { class: pull_class(vram).into() }), hardware, ollama, openrouter }
 }
 

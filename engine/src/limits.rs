@@ -6,8 +6,9 @@ pub const MAX_START_SECONDS: f64 = 60.0;
 pub const MIN_GEN_TPS: f64 = 20.0;
 pub const CODER_MIN_PARAMS_B: f64 = 7.0;
 pub const EARLY_STOP_FACTOR: f64 = 4.0;
-/// Deadline of the whole check.
-pub const CHECK_SECONDS: u64 = 900;
+/// Deadline of the whole check. The mod caps the cg.py call at 600 s and cg.py waits for the engine
+/// ~570 s minus any download, so the engine must finish well inside that.
+pub const CHECK_SECONDS: u64 = 480;
 
 /// Time left for the whole check; every request is capped by it.
 pub struct Deadline(std::time::Instant);

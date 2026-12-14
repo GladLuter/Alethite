@@ -7,6 +7,9 @@ use std::time::Duration;
 /// Wait after a 429 without Retry-After.
 const DEFAULT_WAIT_SECS: u64 = 2;
 
+/// Tries per call when OpenRouter keeps answering 429 (each try spends free quota).
+const MAX_429_ATTEMPTS: u32 = 4;
+
 enum Fail {
     /// 429: body text and Retry-After seconds.
     Limited(String, Option<u64>),
@@ -53,7 +56,7 @@ pub fn complete(base: &str, key: Option<&str>, model: &str, messages: &[Value], 
 pub fn complete_counted(
     base: &str, key: &str, model: &str, messages: &[Value], tools: &Value, cap_secs: u64, d: &Deadline, usage: Option<&Usage>, requests: &mut u32,
 ) -> Result<Value, String> {
-    loop {
+    for attempt in 1..=MAX_429_ATTEMPTS {
         let timeout = d.cap(cap_secs)?;
         *requests += 1;
         if let Some(u) = usage {
@@ -67,7 +70,11 @@ pub fn complete_counted(
                 if low.contains("per-day") || low.contains("daily") {
                     return Err(DAILY_LIMIT.into());
                 }
-                let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS).max(1));
+                if attempt == MAX_429_ATTEMPTS {
+                    break;
+                }
+                // 2, 4, 8 s without Retry-After.
+                let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
                 // Never sleep past the deadline.
                 if d.left() <= wait + Duration::from_millis(200) {
                     return Err("OpenRouter rate limit (429) did not clear within the time limit".into());
@@ -76,6 +83,7 @@ pub fn complete_counted(
             }
         }
     }
+    Err(format!("OpenRouter rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"))
 }
 
 /// Spent-daily-limit error text (also how `check` recognises it).
