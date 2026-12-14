@@ -1,7 +1,8 @@
 //! Tools the model may call. Scout tools go to every role; add role extras in `defs` and `call`.
-use crate::{fence, limits::Deadline};
+use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 pub struct Ctx {
@@ -9,6 +10,16 @@ pub struct Ctx {
     pub result_chars: usize,
     pub deadline: Deadline,
     pub max_entries: usize, // walk cap; a field so a test can lower it
+    coder: bool,
+    commands: Vec<String>,
+    pub changed: RefCell<Vec<String>>,
+    pub ran: RefCell<Vec<CommandRun>>,
+}
+
+impl Ctx {
+    pub fn new(root: PathBuf, result_chars: usize, deadline: Deadline, max_entries: usize, coder: bool, commands: Vec<String>) -> Ctx {
+        Ctx { root, result_chars, deadline, max_entries, coder, commands, changed: Default::default(), ran: Default::default() }
+    }
 }
 
 fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
@@ -16,16 +27,21 @@ fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
         "parameters": {"type": "object", "properties": props, "required": req}}})
 }
 
-pub fn defs(_role: &str) -> Value {
-    // Task 7: when _role == "coder", push the coder tools here.
-    Value::Array(vec![
+pub fn defs(role: &str) -> Value {
+    let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
         def("list_files", "List project files matching a glob pattern such as **/*.rs. A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
         def("grep", "Search project files line by line with a regular expression. Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
-    ])
+    ];
+    if role == "coder" {
+        v.push(def("write_file", "Create or overwrite a project file with the given content.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
+        v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
+        v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string"}}), &["command"]));
+    }
+    Value::Array(v)
 }
 
 pub fn call(ctx: &Ctx, name: &str, args: &Value) -> String {
@@ -34,6 +50,10 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> String {
         "read_file" => read_file(ctx, s("path"), args["offset"].as_u64(), args["limit"].as_u64()),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
+        "write_file" | "edit_file" | "run_command" if !ctx.coder => Err(format!("refused: {name} is not available to this role")),
+        "write_file" => write_file(ctx, s("path"), s("content")),
+        "edit_file" => edit_file(ctx, s("path"), s("old"), s("new")),
+        "run_command" => run_command(ctx, s("command")),
         _ => Err(format!("unknown tool: {name}")),
     };
     cut(out.unwrap_or_else(|e| e), ctx.result_chars)
@@ -78,6 +98,110 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
         n += 1;
     }
     Ok(if late { note(Some("time limit")) + &out } else { out })
+}
+
+fn mark(ctx: &Ctx, rel: String) {
+    let mut c = ctx.changed.borrow_mut();
+    if !c.contains(&rel) {
+        c.push(rel);
+    }
+}
+
+fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
+    let (mut f, rel) = fence::open_write(&ctx.root, path, false).map_err(|r| r.0)?;
+    f.set_len(0).and_then(|_| f.write_all(content.as_bytes())).map_err(|e| format!("cannot write: {e}"))?;
+    mark(ctx, rel.clone());
+    Ok(format!("wrote {rel} ({} bytes)", content.len()))
+}
+
+fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
+    let (mut f, rel) = fence::open_write(&ctx.root, path, true).map_err(|r| r.0)?;
+    let mut text = String::new();
+    f.read_to_string(&mut text).map_err(|e| format!("cannot read as text: {e}"))?;
+    let n = if old.is_empty() { 0 } else { text.matches(old).count() };
+    if n != 1 {
+        return Err(format!("refused: old must occur exactly once in {rel}, found {n}"));
+    }
+    let out = text.replacen(old, new, 1);
+    f.rewind().and_then(|_| f.set_len(0)).and_then(|_| f.write_all(out.as_bytes())).map_err(|e| format!("cannot write: {e}"))?;
+    mark(ctx, rel.clone());
+    Ok(format!("edited {rel}"))
+}
+
+/// Windows argv rules (CommandLineToArgvW); `None` when the line cannot be split.
+#[cfg(windows)]
+fn split_args(line: &str) -> Option<Vec<String>> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
+    // An empty first word would make the API return the executable's own name.
+    let w: Vec<u16> = std::ffi::OsStr::new(line).encode_wide().chain([0]).collect();
+    let mut n = 0;
+    let p = unsafe { CommandLineToArgvW(w.as_ptr(), &mut n) };
+    if p.is_null() {
+        return None;
+    }
+    let v = (0..n as usize)
+        .map(|i| unsafe {
+            let a = *p.add(i);
+            let len = (0..).take_while(|&k| *a.add(k) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(a, len)).to_string_lossy().into_owned()
+        })
+        .collect();
+    unsafe { LocalFree(p as _) };
+    Some(v)
+}
+
+#[cfg(not(windows))]
+fn split_args(_: &str) -> Option<Vec<String>> {
+    None // shortcut: the engine ships for Windows only
+}
+
+/// Drain a pipe: keep the first 1 MB, discard the rest so the child never blocks on a full pipe.
+fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = r.by_ref().take(1 << 20).read_to_end(&mut b);
+        let _ = tx.send(b);
+        let _ = std::io::copy(&mut r, &mut std::io::sink());
+    });
+    rx
+}
+
+fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
+    // Exact string equality with a command the task named; nothing is parsed before that.
+    if !ctx.commands.iter().any(|c| c == command) {
+        return Err("refused: not one of the allowed commands".into());
+    }
+    let argv = split_args(command).filter(|a| !a.is_empty()).ok_or("refused: cannot split the command into arguments")?;
+    let left = ctx.deadline.cap(u64::MAX / 4).map_err(|_| note(Some("time limit")))?;
+    let mut child = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(&ctx.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the command: {e}"))?; // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
+    let (out, err) = (drain(child.stdout.take().unwrap()), drain(child.stderr.take().unwrap()));
+    let end = std::time::Instant::now() + left;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| format!("cannot wait: {e}"))? {
+            break Some(s);
+        }
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    // A grandchild may keep a pipe open: do not wait for it forever.
+    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| String::from_utf8_lossy(&rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default()).into_owned();
+    let code = status.and_then(|s| s.code()).unwrap_or(-1);
+    ctx.ran.borrow_mut().push(CommandRun { command: command.into(), exit_code: code });
+    let head = if status.is_none() { note(Some("time limit")) + "command killed\n" } else { String::new() };
+    Ok(format!("{head}exit code: {code}\n{}{}", get(out), get(err)))
 }
 
 pub const MAX_ENTRIES: usize = 20_000;
@@ -188,7 +312,7 @@ mod tests {
         Tmp(d)
     }
     fn ctx(d: &Tmp, chars: usize, secs: u64, max_entries: usize) -> Ctx {
-        Ctx { root: fence::canon_root(d.0.to_str().unwrap()).unwrap(), result_chars: chars, deadline: Deadline::new(secs), max_entries }
+        Ctx::new(fence::canon_root(d.0.to_str().unwrap()).unwrap(), chars, Deadline::new(secs), max_entries, false, vec![])
     }
     #[test]
     fn spent_deadline_stops_tools_with_a_note() {

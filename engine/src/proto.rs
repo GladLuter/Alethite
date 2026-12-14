@@ -103,7 +103,7 @@ pub struct RunTask {
     pub usage_file: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct CommandRun {
     pub command: String,
     #[serde(rename = "exitCode")]

@@ -41,7 +41,7 @@ pub fn run(t: RunTask) -> RunResult {
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let root = crate::fence::canon_root(&t.root).map_err(|r| r.0)?;
     let deadline = Deadline::new(t.limits.seconds);
-    let ctx = tools::Ctx { root, result_chars: t.limits.result_chars, deadline, max_entries: tools::MAX_ENTRIES };
+    let ctx = tools::Ctx::new(root, t.limits.result_chars, deadline, tools::MAX_ENTRIES, t.role == "coder", t.commands.clone());
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(&t.role);
     // Network goes only to the backend.
@@ -70,6 +70,7 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
             let args: Value = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
             let out = tools::call(&ctx, c["function"]["name"].as_str().unwrap_or(""), &args);
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
+            (res.files_changed, res.commands_run) = (ctx.changed.borrow().clone(), ctx.ran.borrow().clone());
         }
     }
     Err(format!("step limit of {} reached", t.limits.steps))

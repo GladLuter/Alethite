@@ -118,6 +118,26 @@ pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, Refusal> {
     Ok(f)
 }
 
+/// Open a project file for writing; returns the handle and its path below the root (forward slashes).
+/// `edit` = the file must exist. A new file is made with `create_new`, which never follows a link;
+/// an existing one is opened without truncation and only emptied after the final-path re-check.
+pub fn open_write(root: &Path, rel: &str, edit: bool) -> Result<(std::fs::File, String), Refusal> {
+    use std::io::ErrorKind::AlreadyExists;
+    let real = resolve(root, rel)?;
+    let bad = |e: std::io::Error| Refusal(format!("cannot write: {e}"));
+    let made = if edit { Err(AlreadyExists.into()) } else { std::fs::OpenOptions::new().write(true).create_new(true).open(&real) };
+    let f = match made {
+        Ok(f) => f,
+        Err(e) if e.kind() == AlreadyExists => std::fs::OpenOptions::new().read(true).write(true).open(&real).map_err(bad)?,
+        Err(e) => return Err(bad(e)),
+    };
+    if let Some(fin) = final_path(&f) {
+        check_final(root, &fin)?;
+    }
+    let inside = real.strip_prefix(root).map_err(|_| no("not a path inside the project"))?;
+    Ok((f, inside.to_string_lossy().replace('\\', "/")))
+}
+
 #[cfg(windows)]
 fn final_path(f: &std::fs::File) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
