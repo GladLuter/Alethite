@@ -384,6 +384,13 @@ class LeanTest(unittest.TestCase):
         for bad in ({'agent': {'x': 1}}, {'agent': 5}, {'agent': {'w': 'a', 'r': 1, 'start': 2}}, [1], 'x', {'agent': {'w': True, 'r': 1, 'start': 2}}):
             self.assertEqual(savings.reference([], NOW, {'ref': bad}), {'agent': None, 'workflow': None}, bad)
 
+    def test_lean_stats_survives_a_kept_reference_without_since(self):
+        for since in ({}, {'since': 5}):
+            with open(self.cache, 'w', encoding='utf-8') as f:
+                json.dump({'v': savings.CACHE_VERSION, 'files': {}, 'ref': {'agent': {'w': 1, 'r': 2, 'start': 3, **since}}}, f)
+            r = savings.lean_stats(self.dir, '2000-01-01', None, {}, time.time(), self.cache)
+            self.assertEqual((r['ref_tokens'], r['ref_since']), (3, None))
+
     def test_lean_stats_stores_the_reference_in_the_file_and_reuses_it(self):
         self.main(A, [call('oa', T, cr=OLD)])
         for n in range(5):

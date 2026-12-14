@@ -333,7 +333,7 @@ def lean_stats(projects, since, until, gone, now, cache_path=None):
     lean = [r for r in mine if r['type'].startswith('alethite:')]
     a = ref['agent']
     return {'agents': len(mine), 'lean': len(lean), 'usd': sum(lean_usd(r, ref['workflow' if r['workflow'] else 'agent']) for r in lean),
-            'ref_tokens': a and round(a['start']), 'ref_since': a and a['since'] and a['since'][:10]}
+            'ref_tokens': a and round(a['start']), 'ref_since': a and isinstance(a.get('since'), str) and a['since'][:10] or None}
 
 
 def savings(projects, session, convs, cache_path, gone=None):
