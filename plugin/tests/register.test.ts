@@ -3643,6 +3643,12 @@ test('worker_later after_reset without limits is refused', async ($, on) => {
   expect(m.store.has('delayed:id')).toBe(false)
 })
 
+test('worker_later after_reset beyond 8 days is refused', async ($, on) => {
+  const { m } = await delayed($, on, '', new Map(), nearLimit(new Date(NOW + 9 * 86_400_000).toISOString()))
+  expect(await later($, { at: 'after_reset', note: 'n' })).toEqual({ deny: T.laterBadTime })
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
 test("worker_later never touches the owner's wait", async ($, on) => {
   const { m } = await delayed($, on, '', OWNERS())
   expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.laterOwners })
