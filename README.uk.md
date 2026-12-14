@@ -9,10 +9,15 @@
 Безкоштовний плагін за ліцензією MIT для десктопного застосунку Claude Code на Windows.
 
 [![Ліцензія: MIT](https://img.shields.io/badge/%D0%BB%D1%96%D1%86%D0%B5%D0%BD%D0%B7%D1%96%D1%8F-MIT-4ea1ff?style=flat-square)](LICENSE)
+[![Реліз](https://img.shields.io/github/v/release/GladLuter/Alethite?label=%D1%80%D0%B5%D0%BB%D1%96%D0%B7&style=flat-square)](https://github.com/GladLuter/Alethite/releases)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-%D0%BF%D0%BB%D0%B0%D0%B3%D1%96%D0%BD-d97757?style=flat-square)
 [![M8ven Score](https://m8ven.ai/badge/mcp/gladluter-alethite-38tvmt?v=d663767207d139b069596e903cc0be29)](https://m8ven.ai/mcp/gladluter-alethite-38tvmt?s=readme)
 ![Windows](https://img.shields.io/badge/Windows-0078d4?style=flat-square)
 ![Мови](https://img.shields.io/badge/EN%20%C2%B7%20RU%20%C2%B7%20UK-3fb68b?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.8%2B-3776ab?style=flat-square)
+![TypeScript](https://img.shields.io/badge/TypeScript-%D0%BC%D0%BE%D0%B4-3178c6?style=flat-square)
+[![Rust](https://img.shields.io/badge/Rust-%D1%80%D1%83%D1%88%D1%96%D0%B9%20%D0%B4%D0%B5%D1%88%D0%B5%D0%B2%D0%B8%D1%85%20%D0%B0%D0%B3%D0%B5%D0%BD%D1%82%D1%96%D0%B2-b7410e?logo=rust&style=flat-square)](engine)
+![Дешеві агенти](https://img.shields.io/badge/%D0%B4%D0%B5%D1%88%D0%B5%D0%B2%D1%96%20%D0%B0%D0%B3%D0%B5%D0%BD%D1%82%D0%B8-Ollama%20%C2%B7%20OpenRouter-e8853d?style=flat-square)
 [![XERJ Corpus Hub](https://hub.xerj.org/contributors/GladLuter/badge.svg)](https://hub.xerj.org/contributors/GladLuter)
 
 [English](README.md) · [Русский](README.ru.md) · **Українська**
