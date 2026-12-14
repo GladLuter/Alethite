@@ -275,6 +275,16 @@ test("another mod's band is not covered: it stays, and ours goes last, right abo
   expect(JSON.stringify(band.children[1])).toContain(SHIELD) // the second child is the part of Alethite
 })
 
+test('terminal: the collapsed row and the armed frame show the shield and no Svg', async ($, on) => {
+  wire(on, [], () => ({ value: usage }))
+  const ui = await mountBand($)
+  expect(await texts(ui)).toContain(SHIELD)
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+  await ui.press({ key: 'launch' })
+  expect(await texts(ui)).toContain(SHIELD)
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+})
+
 test('new worker: the first press arms the band: two ways to go, cancel and the @files hint; cancel disarms', async ($, on) => {
   wire(on, [], () => ({ value: usage }))
   const ui = await mountBand($)
@@ -4405,7 +4415,7 @@ test('the row of a chain says the running job and the rest of the queue', async 
   expect(row).toContain(T.bgMore(1))
 })
 
-// the owner's order on both surfaces: title -> shield, short saving, no saving, no size, short price, no price, no cache
+// the owner's order on both surfaces: short saving, no saving, no size, short price, no price, no cache
 const rowAt = async ($: any, surface: string, bodyColumns: number) => texts(await $.ui.mount({ ...(UI as object), surface, props: { ...props, bodyColumns } } as never))
 test('terminal row at 80, 60, 45, 36 columns: the tokens go in the owner order', async ($, on) => {
   await bandData($, on, ran(JSON.stringify(worker)))

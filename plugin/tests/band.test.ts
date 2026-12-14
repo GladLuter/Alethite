@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, CARD_COLORS, CRYSTAL_SVG, SHIELD, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth } from '../hooks/band'
+import { baseTrouble, CARD_COLORS, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
@@ -325,5 +325,7 @@ test('five tiles at 80 columns: no word is wider than its column (a long line wr
 test('the crystal: one small svg under the Svg limit, and the shield is one char', () => {
   expect(CRYSTAL_SVG.length).toBeLessThanOrEqual(131_072)
   expect(CRYSTAL_SVG.startsWith('<svg')).toBe(true)
+  for (const part of ['id="ga"', '#46e3d2', 'rotate(-24 16 17)', 'clip-path="url(#fa)"']) expect(CRYSTAL_SVG).toContain(part) // variant A
+  expect(CRYSTAL_CELLS).toBe(3)
   expect(SHIELD).toBe('🛡')
 })
