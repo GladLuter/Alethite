@@ -20,18 +20,30 @@ fn civil(days: i64) -> String {
 }
 
 fn today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     civil((secs / 86_400) as i64)
 }
 
 fn is_date(k: &str) -> bool {
     let b = k.as_bytes();
-    b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 /// Requests counted for one day.
 fn count(m: &Map<String, Value>, day: &str) -> u64 {
-    m.get(day).and_then(|d| d["openrouter"].as_u64()).unwrap_or(0)
+    m.get(day)
+        .and_then(|d| d["openrouter"].as_u64())
+        .unwrap_or(0)
 }
 
 impl Usage {
@@ -41,7 +53,10 @@ impl Usage {
 
     fn load(&self) -> Map<String, Value> {
         // A missing or corrupt file starts fresh: the counts are advisory.
-        std::fs::read_to_string(&self.0).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
     }
 
     pub fn today(&self) -> u64 {
@@ -56,9 +71,17 @@ impl Usage {
         p.push(".lock");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            match std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&p) {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&p)
+            {
                 Ok(f) => return Some(f),
-                Err(_) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(_) if std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
                 Err(_) => return None,
             }
         }

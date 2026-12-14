@@ -11,12 +11,24 @@ fn run(m: &Mock, root: &PathBuf, commands: &[&str], steps: u64, seconds: u64) ->
     run_with(m, root, commands, steps, seconds, &[], None)
 }
 
-fn run_with(m: &Mock, root: &PathBuf, commands: &[&str], steps: u64, seconds: u64, env: &[(&str, &str)], cwd: Option<&PathBuf>) -> Value {
+fn run_with(
+    m: &Mock,
+    root: &PathBuf,
+    commands: &[&str],
+    steps: u64,
+    seconds: u64,
+    env: &[(&str, &str)],
+    cwd: Option<&PathBuf>,
+) -> Value {
     let task = json!({"role": "coder", "task": "work", "commands": commands, "root": root,
         "backend": {"kind": "ollama", "url": m.url, "model": "m"},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
     let out = engine("run", task.to_string(), env, cwd.map(|p| p.as_path()));
-    let last = String::from_utf8_lossy(&out.stdout).lines().last().unwrap().to_string();
+    let last = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .to_string();
     serde_json::from_str(&last).unwrap()
 }
 
@@ -32,12 +44,27 @@ fn coder_edits_and_runs_the_named_command() {
     let root = tmp("ok");
     std::fs::write(root.join("a.py"), "print(0)\n").unwrap();
     let m = Mock::start();
-    script(&m, vec![call("edit_file", json!({"path": "a.py", "old": "print(0)", "new": "print(2)"})), call("run_command", json!({"command": PRINT1}))]);
+    script(
+        &m,
+        vec![
+            call(
+                "edit_file",
+                json!({"path": "a.py", "old": "print(0)", "new": "print(2)"}),
+            ),
+            call("run_command", json!({"command": PRINT1})),
+        ],
+    );
     let r = run(&m, &root, &[PRINT1], 30, 60);
     assert_eq!(r["ok"], json!(true), "{r}");
     assert_eq!(r["filesChanged"], json!(["a.py"]));
-    assert_eq!(r["commandsRun"], json!([{"command": PRINT1, "exitCode": 0}]));
-    assert_eq!(std::fs::read_to_string(root.join("a.py")).unwrap(), "print(2)\n");
+    assert_eq!(
+        r["commandsRun"],
+        json!([{"command": PRINT1, "exitCode": 0}])
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.py")).unwrap(),
+        "print(2)\n"
+    );
     let res = tool_results(&m);
     assert!(res[1].starts_with("exit code: 0\nstdout:\n1"), "{res:?}");
 }
@@ -54,7 +81,12 @@ fn command_not_named_is_refused() {
         "PYTHON -c \"print(1)\"".to_string(),
     ];
     let m = Mock::start();
-    script(&m, bad.iter().map(|c| call("run_command", json!({"command": c}))).collect());
+    script(
+        &m,
+        bad.iter()
+            .map(|c| call("run_command", json!({"command": c})))
+            .collect(),
+    );
     let r = run(&m, &root, &[PRINT1], 30, 60);
     assert_eq!(r["commandsRun"], json!([]));
     let res = tool_results(&m);
@@ -68,11 +100,29 @@ fn edit_needs_exactly_one_match() {
     let root = tmp("edit");
     std::fs::write(root.join("a.txt"), "x x").unwrap();
     let m = Mock::start();
-    script(&m, vec![call("edit_file", json!({"path": "a.txt", "old": "y", "new": "z"})), call("edit_file", json!({"path": "a.txt", "old": "x", "new": "z"}))]);
+    script(
+        &m,
+        vec![
+            call(
+                "edit_file",
+                json!({"path": "a.txt", "old": "y", "new": "z"}),
+            ),
+            call(
+                "edit_file",
+                json!({"path": "a.txt", "old": "x", "new": "z"}),
+            ),
+        ],
+    );
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
-    assert!(res[0].starts_with("refused") && res[0].contains("found 0"), "{res:?}");
-    assert!(res[1].starts_with("refused") && res[1].contains("found 2"), "{res:?}");
+    assert!(
+        res[0].starts_with("refused") && res[0].contains("found 0"),
+        "{res:?}"
+    );
+    assert!(
+        res[1].starts_with("refused") && res[1].contains("found 2"),
+        "{res:?}"
+    );
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "x x");
     assert_eq!(r["filesChanged"], json!([]));
 }
@@ -82,7 +132,12 @@ fn writes_are_fenced() {
     let base = tmp("fence");
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let mut paths = vec!["../x".to_string(), ".env".to_string(), "sub/.env.local".to_string(), "C:\\Windows\\alethite-x.txt".to_string()];
+    let mut paths = vec![
+        "../x".to_string(),
+        ".env".to_string(),
+        "sub/.env.local".to_string(),
+        "C:\\Windows\\alethite-x.txt".to_string(),
+    ];
     // Dangling links inside the root that point outside are never followed: the write replaces the link
     // itself (rename) and nothing lands outside. Symlinks need rights (else skipped); junctions need none.
     let mut links = vec!["jmiss".to_string()];
@@ -99,14 +154,32 @@ fn writes_are_fenced() {
     let refused = paths.len();
     paths.extend(links.clone());
     let m = Mock::start();
-    script(&m, paths.iter().map(|p| call("write_file", json!({"path": p, "content": "BAD"}))).collect());
+    script(
+        &m,
+        paths
+            .iter()
+            .map(|p| call("write_file", json!({"path": p, "content": "BAD"})))
+            .collect(),
+    );
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
     assert_eq!(res.len(), paths.len());
     assert!(!base.join("nowhere").exists() && std::fs::read_dir(&out_dir).unwrap().count() == 0);
-    assert!(res[..refused].iter().all(|x| x.starts_with("refused") || x.starts_with("cannot")), "{res:?}");
-    assert!(res[refused..].iter().all(|x| x.starts_with("wrote")), "{res:?}");
-    assert!(!base.join("x").exists() && !base.join("outside.txt").exists() && !root.join(".env").exists());
+    assert!(
+        res[..refused]
+            .iter()
+            .all(|x| x.starts_with("refused") || x.starts_with("cannot")),
+        "{res:?}"
+    );
+    assert!(
+        res[refused..].iter().all(|x| x.starts_with("wrote")),
+        "{res:?}"
+    );
+    assert!(
+        !base.join("x").exists()
+            && !base.join("outside.txt").exists()
+            && !root.join(".env").exists()
+    );
     assert_eq!(r["filesChanged"], json!(links));
     assert_eq!(std::fs::read_to_string(root.join("jmiss")).unwrap(), "BAD");
 }
@@ -115,10 +188,23 @@ fn writes_are_fenced() {
 fn write_creates_and_overwrites_inside_the_root() {
     let root = tmp("write");
     let m = Mock::start();
-    script(&m, vec![call("write_file", json!({"path": "d/n.txt", "content": "one"})), call("write_file", json!({"path": "n.txt", "content": "longer text"})), call("write_file", json!({"path": "n.txt", "content": "s"}))]);
+    script(
+        &m,
+        vec![
+            call("write_file", json!({"path": "d/n.txt", "content": "one"})),
+            call(
+                "write_file",
+                json!({"path": "n.txt", "content": "longer text"}),
+            ),
+            call("write_file", json!({"path": "n.txt", "content": "s"})),
+        ],
+    );
     std::fs::create_dir_all(root.join("d")).unwrap();
     let r = run(&m, &root, &[], 30, 60);
-    assert_eq!(std::fs::read_to_string(root.join("d/n.txt")).unwrap(), "one");
+    assert_eq!(
+        std::fs::read_to_string(root.join("d/n.txt")).unwrap(),
+        "one"
+    );
     assert_eq!(std::fs::read_to_string(root.join("n.txt")).unwrap(), "s");
     assert_eq!(r["filesChanged"], json!(["d/n.txt", "n.txt"]));
 }
@@ -127,7 +213,13 @@ fn write_creates_and_overwrites_inside_the_root() {
 fn write_requested_on_the_last_step_is_not_executed() {
     let root = tmp("last");
     let m = Mock::start();
-    script(&m, vec![call("write_file", json!({"path": "late.txt", "content": "x"}))]);
+    script(
+        &m,
+        vec![call(
+            "write_file",
+            json!({"path": "late.txt", "content": "x"}),
+        )],
+    );
     let r = run(&m, &root, &[], 1, 60);
     assert_eq!(r["ok"], json!(false));
     assert!(!root.join("late.txt").exists());
@@ -142,7 +234,11 @@ fn command_runs_without_a_shell() {
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
     let r = run(&m, &root, &[cmd], 30, 60);
     assert_eq!(r["commandsRun"], json!([{"command": cmd, "exitCode": 0}]));
-    assert!(tool_results(&m)[0].contains("['a|b']"), "{:?}", tool_results(&m));
+    assert!(
+        tool_results(&m)[0].contains("['a|b']"),
+        "{:?}",
+        tool_results(&m)
+    );
 }
 
 #[test]
@@ -150,16 +246,29 @@ fn command_is_killed_when_time_runs_out() {
     let root = tmp("slow");
     let cmd = "python -c \"import time; time.sleep(30)\"";
     let m = Mock::start();
-    script(&m, vec![call("run_command", json!({"command": cmd})), call("run_command", json!({"command": cmd}))]);
+    script(
+        &m,
+        vec![
+            call("run_command", json!({"command": cmd})),
+            call("run_command", json!({"command": cmd})),
+        ],
+    );
     let t = std::time::Instant::now();
     let r = run(&m, &root, &[cmd], 30, 3);
     assert!(t.elapsed().as_secs() < 15);
     // The budget is spent with the kill, so the model gets no further turn: the record is the proof.
-    assert_eq!(r["commandsRun"], json!([{"command": cmd, "exitCode": -1}]), "{r}");
+    assert_eq!(
+        r["commandsRun"],
+        json!([{"command": cmd, "exitCode": -1}]),
+        "{r}"
+    );
 }
 
 fn listing(d: &PathBuf) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     v.sort();
     v
 }
@@ -170,23 +279,48 @@ fn child_does_not_see_the_openrouter_key() {
     let cmd = "python -c \"import os; print(os.environ.get('ALETHITE_OPENROUTER_KEY'))\"";
     let m = Mock::start();
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
-    run_with(&m, &root, &[cmd], 30, 60, &[("ALETHITE_OPENROUTER_KEY", "test-secret")], None);
+    run_with(
+        &m,
+        &root,
+        &[cmd],
+        30,
+        60,
+        &[("ALETHITE_OPENROUTER_KEY", "test-secret")],
+        None,
+    );
     let res = tool_results(&m);
-    assert!(res[0].contains("None") && !res[0].contains("test-secret"), "{res:?}");
+    assert!(
+        res[0].contains("None") && !res[0].contains("test-secret"),
+        "{res:?}"
+    );
 }
 
 #[test]
 fn timeout_kills_grandchildren() {
     let root = tmp("grand");
-    std::fs::write(root.join("child.py"), "import time\ntime.sleep(4)\nopen('marker','w').write('x')\n").unwrap();
+    std::fs::write(
+        root.join("child.py"),
+        "import time\ntime.sleep(4)\nopen('marker','w').write('x')\n",
+    )
+    .unwrap();
     std::fs::write(root.join("parent.py"), "import subprocess, sys, time\nsubprocess.Popen([sys.executable, 'child.py'])\ntime.sleep(30)\n").unwrap();
     let m = Mock::start();
-    script(&m, vec![call("run_command", json!({"command": "python parent.py"}))]);
+    script(
+        &m,
+        vec![call("run_command", json!({"command": "python parent.py"}))],
+    );
     let t = std::time::Instant::now();
     let r = run(&m, &root, &["python parent.py"], 30, 1);
-    assert_eq!(r["commandsRun"], json!([{"command": "python parent.py", "exitCode": -1}]), "{r}");
+    assert_eq!(
+        r["commandsRun"],
+        json!([{"command": "python parent.py", "exitCode": -1}]),
+        "{r}"
+    );
     std::thread::sleep(std::time::Duration::from_secs(6).saturating_sub(t.elapsed()));
-    assert!(!root.join("marker").exists(), "grandchild survived the kill");
+    assert!(
+        !root.join("marker").exists(),
+        "grandchild survived the kill"
+    );
 }
 
 #[test]
@@ -201,18 +335,37 @@ fn relative_program_resolves_against_the_root() {
     let m = Mock::start();
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
     let r = run_with(&m, &root, &[cmd], 30, 60, &[], Some(&other));
-    assert_eq!(r["commandsRun"], json!([{"command": cmd, "exitCode": 0}]), "{r}");
-    assert!(tool_results(&m)[0].contains("from-root"), "{:?}", tool_results(&m));
+    assert_eq!(
+        r["commandsRun"],
+        json!([{"command": cmd, "exitCode": 0}]),
+        "{r}"
+    );
+    assert!(
+        tool_results(&m)[0].contains("from-root"),
+        "{:?}",
+        tool_results(&m)
+    );
 }
 
 #[test]
 fn empty_command_is_refused() {
     let root = tmp("empty");
     let m = Mock::start();
-    script(&m, vec![call("run_command", json!({"command": ""})), call("run_command", json!({"command": "  "})), call("run_command", json!({}))]);
+    script(
+        &m,
+        vec![
+            call("run_command", json!({"command": ""})),
+            call("run_command", json!({"command": "  "})),
+            call("run_command", json!({})),
+        ],
+    );
     let r = run(&m, &root, &["", "  "], 30, 60);
     assert_eq!(r["commandsRun"], json!([]));
-    assert!(tool_results(&m).iter().all(|x| x.starts_with("refused")), "{:?}", tool_results(&m));
+    assert!(
+        tool_results(&m).iter().all(|x| x.starts_with("refused")),
+        "{:?}",
+        tool_results(&m)
+    );
 }
 
 #[test]
@@ -227,7 +380,13 @@ fn failed_write_keeps_the_original_and_leaves_no_temp_file() {
     };
     ro(true);
     let m = Mock::start();
-    script(&m, vec![call("write_file", json!({"path": "a.txt", "content": "new"})), call("write_file", json!({"path": "b.txt", "content": "ok"}))]);
+    script(
+        &m,
+        vec![
+            call("write_file", json!({"path": "a.txt", "content": "new"})),
+            call("write_file", json!({"path": "b.txt", "content": "ok"})),
+        ],
+    );
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
     ro(false);
@@ -242,10 +401,19 @@ fn edit_refuses_a_big_file() {
     let root = tmp("big");
     std::fs::write(root.join("big.txt"), "a".repeat(1_000_001)).unwrap();
     let m = Mock::start();
-    script(&m, vec![call("edit_file", json!({"path": "big.txt", "old": "a", "new": "b"}))]);
+    script(
+        &m,
+        vec![call(
+            "edit_file",
+            json!({"path": "big.txt", "old": "a", "new": "b"}),
+        )],
+    );
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
-    assert!(res[0].starts_with("refused") && res[0].contains("too large"), "{res:?}");
+    assert!(
+        res[0].starts_with("refused") && res[0].contains("too large"),
+        "{res:?}"
+    );
     assert_eq!(r["filesChanged"], json!([]));
 }
 
@@ -257,7 +425,11 @@ fn command_output_is_labelled_and_stderr_survives_big_stdout() {
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
     run(&m, &root, &[cmd], 30, 60);
     let r = &tool_results(&m)[0];
-    assert!(r.starts_with("exit code: 0\nstdout:\nxxx") && r.contains("\nstderr:\nERRMARK"), "{}", &r[..60]);
+    assert!(
+        r.starts_with("exit code: 0\nstdout:\nxxx") && r.contains("\nstderr:\nERRMARK"),
+        "{}",
+        &r[..60]
+    );
 }
 
 #[test]
@@ -277,7 +449,15 @@ fn write_to_the_root_itself_is_refused_before_any_file_is_made() {
     let root = parent.join("root");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     let m = Mock::start();
-    script(&m, vec![call("write_file", json!({"path": "", "content": "x"})), call("write_file", json!({"path": ".", "content": "x"})), call("write_file", json!({"path": "sub/..", "content": "x"})), call("write_file", json!({"content": "x"}))]);
+    script(
+        &m,
+        vec![
+            call("write_file", json!({"path": "", "content": "x"})),
+            call("write_file", json!({"path": ".", "content": "x"})),
+            call("write_file", json!({"path": "sub/..", "content": "x"})),
+            call("write_file", json!({"content": "x"})),
+        ],
+    );
     run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
     assert!(res.iter().all(|x| x.contains("project folder")), "{res:?}");
@@ -289,9 +469,20 @@ fn multi_line_edit_works_on_a_crlf_file() {
     let root = tmp("crlf");
     std::fs::write(root.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
     let m = Mock::start();
-    script(&m, vec![call("edit_file", json!({"path": "a.txt", "old": "one\ntwo", "new": "1\n2"}))]);
+    script(
+        &m,
+        vec![call(
+            "edit_file",
+            json!({"path": "a.txt", "old": "one\ntwo", "new": "1\n2"}),
+        )],
+    );
     run(&m, &root, &[], 30, 60);
-    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "1\r\n2\r\nthree\r\n", "{:?}", tool_results(&m));
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "1\r\n2\r\nthree\r\n",
+        "{:?}",
+        tool_results(&m)
+    );
 }
 
 #[test]
@@ -300,13 +491,29 @@ fn command_does_not_see_tokens_keys_or_the_session() {
     let cmd = "python -c \"import os; print(sorted(os.environ))\"";
     let m = Mock::start();
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
-    let bad = ["CLAUDE_CODE_MESSAGING_TOKEN", "claude_code_user_email", "ANTHROPIC_BASE_URL", "MY_API_KEY", "DB_Password", "SOME_SECRET", "CLAUDEX", "ALETHITE_OPENROUTER_KEY"];
-    let env: Vec<(&str, &str)> = bad.iter().map(|k| (*k, "x")).chain([("KEEP_ME", "y")]).collect();
+    let bad = [
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "claude_code_user_email",
+        "ANTHROPIC_BASE_URL",
+        "MY_API_KEY",
+        "DB_Password",
+        "SOME_SECRET",
+        "CLAUDEX",
+        "ALETHITE_OPENROUTER_KEY",
+    ];
+    let env: Vec<(&str, &str)> = bad
+        .iter()
+        .map(|k| (*k, "x"))
+        .chain([("KEEP_ME", "y")])
+        .collect();
     run_with(&m, &root, &[cmd], 30, 60, &env, None);
     let out = tool_results(&m).remove(0).to_uppercase();
     assert!(out.contains("KEEP_ME") && out.contains("'PATH'"), "{out}");
     for k in bad {
-        assert!(!out.contains(&format!("'{}'", k.to_uppercase())), "{k} leaked: {out}");
+        assert!(
+            !out.contains(&format!("'{}'", k.to_uppercase())),
+            "{k} leaked: {out}"
+        );
     }
 }
 
@@ -318,8 +525,16 @@ fn command_output_keeps_head_and_tail_without_a_second_cut() {
     script(&m, vec![call("run_command", json!({"command": cmd}))]);
     run(&m, &root, &[cmd], 30, 60);
     let r = &tool_results(&m)[0];
-    assert!(r.contains("HEAD") && r.contains("TAIL") && r.contains("ETAIL"), "{}", r.len());
-    assert!(!r.contains("[truncated") && r.chars().count() <= 20000, "{}", r.len());
+    assert!(
+        r.contains("HEAD") && r.contains("TAIL") && r.contains("ETAIL"),
+        "{}",
+        r.len()
+    );
+    assert!(
+        !r.contains("[truncated") && r.chars().count() <= 20000,
+        "{}",
+        r.len()
+    );
 }
 
 #[test]
@@ -331,10 +546,23 @@ fn write_through_verbatim_path_with_a_slash_is_refused() {
     if !junction(&root.join("inner"), &outer) {
         return eprintln!("skip junction: mklink /J failed");
     }
-    let p = format!(r"\\?\{}/inner/x.txt", root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
+    let p = format!(
+        r"\\?\{}/inner/x.txt",
+        root.canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+    );
     let m = Mock::start();
-    script(&m, vec![call("write_file", json!({"path": p, "content": "BAD"}))]);
+    script(
+        &m,
+        vec![call("write_file", json!({"path": p, "content": "BAD"}))],
+    );
     run(&m, &root, &[], 30, 60);
-    assert!(tool_results(&m)[0].starts_with("refused"), "{:?}", tool_results(&m));
+    assert!(
+        tool_results(&m)[0].starts_with("refused"),
+        "{:?}",
+        tool_results(&m)
+    );
     assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 0);
 }

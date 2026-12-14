@@ -17,7 +17,10 @@ use std::io::Read;
 fn out(s: &str) {
     use std::io::Write;
     // A closed stdout means the reader is gone (python died): stop now instead of working on.
-    if writeln!(std::io::stdout(), "{s}").and_then(|_| std::io::stdout().flush()).is_err() {
+    if writeln!(std::io::stdout(), "{s}")
+        .and_then(|_| std::io::stdout().flush())
+        .is_err()
+    {
         std::process::exit(3);
     }
 }
@@ -40,12 +43,14 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("check") => {
             let s = read_stdin();
-            let task: proto::CheckTask = serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad CheckTask: {e}")));
+            let task: proto::CheckTask =
+                serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad CheckTask: {e}")));
             out(&serde_json::to_string(&check::run(task)).unwrap());
         }
         Some("run") => {
             let s = read_stdin();
-            let task: proto::RunTask = serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad RunTask: {e}")));
+            let task: proto::RunTask =
+                serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad RunTask: {e}")));
             out(&serde_json::to_string(&run::run(task)).unwrap());
         }
         Some(c) => fail(&format!("unknown command: {c}")),

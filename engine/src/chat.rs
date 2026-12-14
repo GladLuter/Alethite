@@ -16,10 +16,21 @@ enum Fail {
     Other(String),
 }
 
-fn send(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value, timeout: Duration) -> Result<Value, Fail> {
+fn send(
+    base: &str,
+    key: Option<&str>,
+    model: &str,
+    messages: &[Value],
+    tools: &Value,
+    timeout: Duration,
+) -> Result<Value, Fail> {
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     // No redirects: a redirect would send the whole conversation to another host.
-    let mut req = ureq::AgentBuilder::new().redirects(0).build().post(&url).timeout(timeout);
+    let mut req = ureq::AgentBuilder::new()
+        .redirects(0)
+        .build()
+        .post(&url)
+        .timeout(timeout);
     if let Some(k) = key {
         req = req.set("Authorization", &format!("Bearer {k}"));
     }
@@ -28,17 +39,28 @@ fn send(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &
         ureq::Error::Status(429, r) => {
             let wait = r.header("Retry-After").and_then(|s| s.trim().parse().ok());
             let mut text = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(r.into_reader(), 4096), &mut text);
+            let _ = std::io::Read::read_to_string(
+                &mut std::io::Read::take(r.into_reader(), 4096),
+                &mut text,
+            );
             Fail::Limited(text, wait)
         }
         ureq::Error::Status(c, _) => Fail::Other(format!("chat HTTP {c}")),
         e => Fail::Other(format!("chat failed: {e}")),
     })?;
     if resp.status() >= 300 {
-        return Err(Fail::Other(format!("chat HTTP {} (redirects are not followed)", resp.status())));
+        return Err(Fail::Other(format!(
+            "chat HTTP {} (redirects are not followed)",
+            resp.status()
+        )));
     }
-    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| Fail::Other(e.to_string()))?).map_err(|e| Fail::Other(e.to_string()))?;
-    v["choices"][0]["message"].as_object().map(|_| v["choices"][0]["message"].clone()).ok_or_else(|| Fail::Other("chat: no message in answer".into()))
+    let v: Value =
+        serde_json::from_str(&resp.into_string().map_err(|e| Fail::Other(e.to_string()))?)
+            .map_err(|e| Fail::Other(e.to_string()))?;
+    v["choices"][0]["message"]
+        .as_object()
+        .map(|_| v["choices"][0]["message"].clone())
+        .ok_or_else(|| Fail::Other("chat: no message in answer".into()))
 }
 
 /// `base` ends with /v1 (Ollama `<url>/v1`, OpenRouter `https://openrouter.ai/api/v1`); returns `choices[0].message`.
@@ -47,7 +69,15 @@ fn send(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &
 /// a spent daily limit stops at once.
 #[allow(clippy::too_many_arguments)]
 pub fn complete_counted(
-    base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value, cap_secs: u64, d: &Deadline, usage: Option<&Usage>, requests: &mut u32,
+    base: &str,
+    key: Option<&str>,
+    model: &str,
+    messages: &[Value],
+    tools: &Value,
+    cap_secs: u64,
+    d: &Deadline,
+    usage: Option<&Usage>,
+    requests: &mut u32,
 ) -> Result<Value, String> {
     for attempt in 1..=MAX_429_ATTEMPTS {
         let timeout = d.cap(cap_secs)?;
@@ -57,10 +87,12 @@ pub fn complete_counted(
         }
         match send(base, key, model, messages, tools, timeout) {
             Ok(m) => return Ok(m),
-            Err(Fail::Other(e)) => return Err(match key {
-                Some(k) => e.replace(k, "***"),
-                None => e,
-            }),
+            Err(Fail::Other(e)) => {
+                return Err(match key {
+                    Some(k) => e.replace(k, "***"),
+                    None => e,
+                })
+            }
             Err(Fail::Limited(body, wait)) => {
                 let low = body.to_lowercase();
                 if low.contains("per-day") || low.contains("daily") {
@@ -70,7 +102,8 @@ pub fn complete_counted(
                     break;
                 }
                 // 2, 4, 8 s without Retry-After.
-                let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
+                let wait =
+                    Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
                 // Never sleep past the deadline.
                 if d.left() <= wait + Duration::from_millis(200) {
                     return Err("rate limit (429) did not clear within the time limit".into());
@@ -79,7 +112,9 @@ pub fn complete_counted(
             }
         }
     }
-    Err(format!("rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"))
+    Err(format!(
+        "rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"
+    ))
 }
 
 /// Spent-daily-limit error text (also how `check` recognises it).
@@ -88,10 +123,17 @@ pub const DAILY_LIMIT: &str = "OpenRouter daily limit of free requests is spent"
 /// OpenRouter base URL. The override exists only in debug builds (tests with a fake server):
 /// the shipped exe never sends the key anywhere but openrouter.ai.
 pub fn openrouter_base() -> String {
-    let url = if cfg!(debug_assertions) { std::env::var("ALETHITE_OPENROUTER_URL").ok() } else { None };
+    let url = if cfg!(debug_assertions) {
+        std::env::var("ALETHITE_OPENROUTER_URL").ok()
+    } else {
+        None
+    };
     url.unwrap_or_else(|| "https://openrouter.ai/api/v1".into())
 }
 
 pub fn openrouter_key() -> Result<String, String> {
-    std::env::var("ALETHITE_OPENROUTER_KEY").ok().filter(|k| !k.is_empty()).ok_or_else(|| "ALETHITE_OPENROUTER_KEY is not set".into())
+    std::env::var("ALETHITE_OPENROUTER_KEY")
+        .ok()
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| "ALETHITE_OPENROUTER_KEY is not set".into())
 }

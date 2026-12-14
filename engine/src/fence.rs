@@ -6,8 +6,24 @@ pub fn is_secret_name(name: &str) -> bool {
     // Windows drops trailing dots and spaces, so `x.pem.` is `x.pem`.
     let n = name.trim_end_matches(['.', ' ']).to_lowercase();
     n == ".git"
-        || [".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", "secrets", ".npmrc", ".netrc", ".pypirc", ".git-credentials"].iter().any(|p| n.starts_with(p))
-        || [".pem", ".key", ".pfx", ".p12"].iter().any(|s| n.ends_with(s))
+        || [
+            ".env",
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "id_dsa",
+            "credentials",
+            "secrets",
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p))
+        || [".pem", ".key", ".pfx", ".p12"]
+            .iter()
+            .any(|s| n.ends_with(s))
 }
 
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
@@ -24,7 +40,9 @@ fn secret_in(p: &Path) -> bool {
 
 /// Canonical root.
 pub fn canon_root(root: &str) -> Result<PathBuf, String> {
-    Path::new(root).canonicalize().map_err(|e| format!("bad root: {e}"))
+    Path::new(root)
+        .canonicalize()
+        .map_err(|e| format!("bad root: {e}"))
 }
 
 fn no(why: &str) -> String {
@@ -35,7 +53,11 @@ fn no(why: &str) -> String {
 /// verbatim non-disk paths are refused first, so Windows never resolves them (no SMB, no named pipe).
 fn check_prefix(p: &str) -> Result<(), String> {
     match Path::new(p).components().next() {
-        Some(Component::Prefix(x)) if !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => Err(no("network or device path")),
+        Some(Component::Prefix(x))
+            if !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+        {
+            Err(no("network or device path"))
+        }
         _ => Ok(()),
     }
 }
@@ -43,15 +65,31 @@ fn check_prefix(p: &str) -> Result<(), String> {
 /// DOS device names (`NUL`, `CON`, `COM1`...) open a device on Windows, with or without an extension.
 fn is_device_name(c: &str) -> bool {
     // `NUL.txt` and the stream form `nul:x` both open the device; COM and LPT also take the superscript digits.
-    let n: Vec<char> = c.trim_end_matches(['.', ' ']).split(['.', ':']).next().unwrap_or("").trim_end().to_lowercase().chars().collect();
+    let n: Vec<char> = c
+        .trim_end_matches(['.', ' '])
+        .split(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_lowercase()
+        .chars()
+        .collect();
     let s: String = n.iter().collect();
-    matches!(s.as_str(), "nul" | "con" | "aux" | "prn" | "conin$" | "conout$")
-        || (n.len() == 4 && (s.starts_with("com") || s.starts_with("lpt")) && matches!(n[3], '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+    matches!(
+        s.as_str(),
+        "nul" | "con" | "aux" | "prn" | "conin$" | "conout$"
+    ) || (n.len() == 4
+        && (s.starts_with("com") || s.starts_with("lpt"))
+        && matches!(n[3], '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
 /// Lower-case, forward slashes to backslashes, no `\?\` prefix, no trailing separator.
 fn norm(p: &str) -> String {
-    p.replace('/', "\\").to_lowercase().trim_start_matches("\\\\?\\").trim_end_matches('\\').to_string()
+    p.replace('/', "\\")
+        .to_lowercase()
+        .trim_start_matches("\\\\?\\")
+        .trim_end_matches('\\')
+        .to_string()
 }
 
 /// String-only checks, run before any file-system call: no network/device prefix, absolute input must
@@ -64,7 +102,10 @@ fn pre_check(root: &Path, rel: &str) -> Result<(), String> {
     }
     let p = Path::new(rel);
     let mut rest = rel.to_string();
-    if p.has_root() || p.is_absolute() || matches!(p.components().next(), Some(Component::Prefix(_))) {
+    if p.has_root()
+        || p.is_absolute()
+        || matches!(p.components().next(), Some(Component::Prefix(_)))
+    {
         let (r, n) = (norm(&root.to_string_lossy()), norm(rel));
         match n.strip_prefix(&r) {
             Some(t) if t.is_empty() || t.starts_with('\\') => rest = t.to_string(),
@@ -92,7 +133,10 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let real = match joined.canonicalize() {
         Ok(p) => p,
         Err(_) => {
-            let (parent, name) = (joined.parent().ok_or_else(outside)?, joined.file_name().ok_or_else(outside)?);
+            let (parent, name) = (
+                joined.parent().ok_or_else(outside)?,
+                joined.file_name().ok_or_else(outside)?,
+            );
             parent.canonicalize().map_err(|_| outside())?.join(name)
         }
     };
@@ -127,8 +171,15 @@ pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, String> {
 /// Unique per write (pid + counter + nanos), so a leftover from a killed engine never blocks a later write.
 fn temp_name() -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    format!(".alethite-tmp-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!(
+        ".alethite-tmp-{}-{}-{nanos}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
@@ -137,13 +188,19 @@ fn temp_name() -> String {
 pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
     use std::io::Write;
     let real = resolve(root, rel)?;
-    let inside = real.strip_prefix(root).map_err(|_| no("not a path inside the project"))?;
+    let inside = real
+        .strip_prefix(root)
+        .map_err(|_| no("not a path inside the project"))?;
     if inside.as_os_str().is_empty() {
         return Err(no("the target is the project folder itself")); // a temp file would land above the root
     }
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
-    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(bad)?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(bad)?;
     let done = (|| {
         check_final(root, &f)?;
         let mut f = f;
@@ -166,7 +223,14 @@ fn final_path(f: &std::fs::File) -> Option<PathBuf> {
     let mut buf = vec![0u16; 1024];
     loop {
         // flags 0 = normalized name in DOS volume form (`\\?\C:\...`), as `canonicalize` gives.
-        let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                f.as_raw_handle() as _,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0,
+            )
+        } as usize;
         if n == 0 {
             return Some(PathBuf::new()); // cannot tell: fail closed (never inside the root)
         }
@@ -192,7 +256,22 @@ mod tests {
     }
     #[test]
     fn names() {
-        for n in [".git", ".ENV.local", "a.PEM", "ID_RSA.pub", "credentials.json", "Secrets.yml", "x.key", ".npmrc", "id_ecdsa", "ID_DSA.pub", ".git-credentials", ".NETRC", ".pypirc", "a.pem."] {
+        for n in [
+            ".git",
+            ".ENV.local",
+            "a.PEM",
+            "ID_RSA.pub",
+            "credentials.json",
+            "Secrets.yml",
+            "x.key",
+            ".npmrc",
+            "id_ecdsa",
+            "ID_DSA.pub",
+            ".git-credentials",
+            ".NETRC",
+            ".pypirc",
+            "a.pem.",
+        ] {
             assert!(is_secret_name(n), "{n}");
         }
         assert!(!is_secret_name("main.rs") && !is_secret_name("keyboard.rs"));
@@ -200,7 +279,12 @@ mod tests {
     #[test]
     fn unc_and_device_refused_before_any_file_call() {
         // check_prefix is a pure string check and resolve calls it first, so these never reach the file system.
-        for p in [r"\\localhost\C$\x", r"\\?\UNC\localhost\C$\x", r"\\.\pipe\x", r"\\?\GLOBALROOT\x"] {
+        for p in [
+            r"\\localhost\C$\x",
+            r"\\?\UNC\localhost\C$\x",
+            r"\\.\pipe\x",
+            r"\\?\GLOBALROOT\x",
+        ] {
             assert!(check_prefix(p).is_err(), "{p}");
             assert!(resolve(Path::new("C:\\"), p).is_err(), "{p}");
         }
@@ -226,10 +310,40 @@ mod tests {
     #[test]
     fn outside_absolute_and_device_names_are_refused_before_any_lookup() {
         let root = Path::new(r"\\?\C:\p\root");
-        for p in [r"Z:\x", "C:x", r"C:\p\rootx\a", r"C:\Windows\win.ini", r"\x", r"\\?\C:\other\a", "a/NUL", "con.txt", "sub/Aux.tar.gz", "COM1", "lpt9", r"a\PRN. ", r"C:\p\root\COM1", "../../COM3", r"\\?\C:\p\root/inner/x", "COM\u{b9}", "lpt\u{b3}", "nul:x", "NUL", "NUL.txt", "a/com\u{b2}.log"] {
+        for p in [
+            r"Z:\x",
+            "C:x",
+            r"C:\p\rootx\a",
+            r"C:\Windows\win.ini",
+            r"\x",
+            r"\\?\C:\other\a",
+            "a/NUL",
+            "con.txt",
+            "sub/Aux.tar.gz",
+            "COM1",
+            "lpt9",
+            r"a\PRN. ",
+            r"C:\p\root\COM1",
+            "../../COM3",
+            r"\\?\C:\p\root/inner/x",
+            "COM\u{b9}",
+            "lpt\u{b3}",
+            "nul:x",
+            "NUL",
+            "NUL.txt",
+            "a/com\u{b2}.log",
+        ] {
             assert!(pre_check(root, p).is_err(), "{p}");
         }
-        for p in [r"C:\p\root\a.rs", r"c:/P/ROOT/a.rs", r"\\?\C:\p\root\sub\a", "src/a.rs", "com10.txt", "console.rs", "nulls"] {
+        for p in [
+            r"C:\p\root\a.rs",
+            r"c:/P/ROOT/a.rs",
+            r"\\?\C:\p\root\sub\a",
+            "src/a.rs",
+            "com10.txt",
+            "console.rs",
+            "nulls",
+        ] {
             assert!(pre_check(root, p).is_ok(), "{p}");
         }
     }

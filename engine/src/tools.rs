@@ -17,8 +17,24 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(root: PathBuf, result_chars: usize, deadline: Deadline, max_entries: usize, coder: bool, commands: Vec<String>) -> Ctx {
-        Ctx { root, result_chars, deadline, max_entries, coder, commands, changed: Default::default(), ran: Default::default() }
+    pub fn new(
+        root: PathBuf,
+        result_chars: usize,
+        deadline: Deadline,
+        max_entries: usize,
+        coder: bool,
+        commands: Vec<String>,
+    ) -> Ctx {
+        Ctx {
+            root,
+            result_chars,
+            deadline,
+            max_entries,
+            coder,
+            commands,
+            changed: Default::default(),
+            ran: Default::default(),
+        }
     }
 }
 
@@ -47,10 +63,17 @@ pub fn defs(role: &str) -> Value {
 pub fn call(ctx: &Ctx, name: &str, args: &Value) -> String {
     let s = |k: &str| args[k].as_str().unwrap_or("");
     let out = match name {
-        "read_file" => read_file(ctx, s("path"), args["offset"].as_u64(), args["limit"].as_u64()),
+        "read_file" => read_file(
+            ctx,
+            s("path"),
+            args["offset"].as_u64(),
+            args["limit"].as_u64(),
+        ),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
-        "write_file" | "edit_file" | "run_command" if !ctx.coder => Err(format!("refused: {name} is not available to this role")),
+        "write_file" | "edit_file" | "run_command" if !ctx.coder => {
+            Err(format!("refused: {name} is not available to this role"))
+        }
         "write_file" => write_file(ctx, s("path"), s("content")),
         "edit_file" => edit_file(ctx, s("path"), s("old"), s("new")),
         "run_command" => run_command(ctx, s("command")),
@@ -73,13 +96,22 @@ fn cut_ends(s: String, max: usize) -> String {
         return s;
     }
     let h = max / 2;
-    let (head, tail): (String, String) = (s.chars().take(h).collect(), s.chars().skip(n - h).collect());
+    let (head, tail): (String, String) =
+        (s.chars().take(h).collect(), s.chars().skip(n - h).collect());
     format!("{head}\n[... {} characters cut ...]\n{tail}", n - 2 * h)
 }
 
-fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+fn read_file(
+    ctx: &Ctx,
+    path: &str,
+    offset: Option<u64>,
+    limit: Option<u64>,
+) -> Result<String, String> {
     let f = fence::open(&ctx.root, path)?;
-    let (skip, take) = (offset.unwrap_or(1).max(1) as usize - 1, limit.unwrap_or(2000) as usize);
+    let (skip, take) = (
+        offset.unwrap_or(1).max(1) as usize - 1,
+        limit.unwrap_or(2000) as usize,
+    );
     // Streams: stops at the line limit, the result size or the deadline; never loads the whole file.
     // A line longer than 64 KB counts as several lines (shortcut: fine for text, binaries are junk anyway).
     let mut r = BufReader::new(f);
@@ -90,7 +122,12 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
             break;
         }
         buf.clear();
-        if r.by_ref().take(65536).read_until(b'\n', &mut buf).map_err(|e| format!("cannot read: {e}"))? == 0 {
+        if r.by_ref()
+            .take(65536)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| format!("cannot read: {e}"))?
+            == 0
+        {
             break;
         }
         if n.is_multiple_of(1024) && ctx.deadline.expired() {
@@ -108,7 +145,11 @@ fn read_file(ctx: &Ctx, path: &str, offset: Option<u64>, limit: Option<u64>) -> 
         }
         n += 1;
     }
-    Ok(if late { note(Some("time limit")) + &out } else { out })
+    Ok(if late {
+        note(Some("time limit")) + &out
+    } else {
+        out
+    })
 }
 
 fn mark(ctx: &Ctx, rel: String) {
@@ -127,9 +168,13 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
 /// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
 fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
     let mut text = String::new();
-    r.take(cap + 1).read_to_string(&mut text).map_err(|e| format!("cannot read as text: {e}"))?;
+    r.take(cap + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read as text: {e}"))?;
     if text.len() as u64 > cap {
-        return Err(format!("refused: {{path}} is too large to edit (over {cap} bytes)"));
+        return Err(format!(
+            "refused: {{path}} is too large to edit (over {cap} bytes)"
+        ));
     }
     Ok(text)
 }
@@ -139,11 +184,23 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
     let text = read_capped(&mut f, MAX_GREP_FILE).map_err(|e| e.replace("{path}", path))?;
     // read_file hides the \r of a CRLF file, so the model writes \n: match and write the file's own line ends.
     let crlf = text.contains("\r\n") && !old.contains('\r');
-    let fix = |s: &str| if crlf && !s.contains('\r') { s.replace('\n', "\r\n") } else { s.to_string() };
+    let fix = |s: &str| {
+        if crlf && !s.contains('\r') {
+            s.replace('\n', "\r\n")
+        } else {
+            s.to_string()
+        }
+    };
     let (old, new) = (&fix(old), &fix(new));
-    let n = if old.is_empty() { 0 } else { text.matches(old).count() };
+    let n = if old.is_empty() {
+        0
+    } else {
+        text.matches(old).count()
+    };
     if n != 1 {
-        return Err(format!("refused: old must occur exactly once in {path}, found {n}"));
+        return Err(format!(
+            "refused: old must occur exactly once in {path}, found {n}"
+        ));
     }
     let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes())?;
     mark(ctx, rel.clone());
@@ -155,7 +212,10 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
 fn split_args(line: &str) -> Option<Vec<String>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
-    let w: Vec<u16> = std::ffi::OsStr::new(line).encode_wide().chain([0]).collect();
+    let w: Vec<u16> = std::ffi::OsStr::new(line)
+        .encode_wide()
+        .chain([0])
+        .collect();
     let mut n = 0;
     let p = unsafe { CommandLineToArgvW(w.as_ptr(), &mut n) };
     if p.is_null() {
@@ -165,7 +225,9 @@ fn split_args(line: &str) -> Option<Vec<String>> {
         .map(|i| unsafe {
             let a = *p.add(i);
             let len = (0..).take_while(|&k| *a.add(k) != 0).count();
-            std::ffi::OsString::from_wide(std::slice::from_raw_parts(a, len)).to_string_lossy().into_owned()
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(a, len))
+                .to_string_lossy()
+                .into_owned()
         })
         .collect();
     unsafe { LocalFree(p as _) };
@@ -222,8 +284,14 @@ impl Job {
             let job = Job(h); // closes on any early return below
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let set = SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32);
-            (set != 0 && AssignProcessToJobObject(h, child.as_raw_handle() as _) != 0).then_some(job)
+            let set = SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as _,
+                std::mem::size_of_val(&info) as u32,
+            );
+            (set != 0 && AssignProcessToJobObject(h, child.as_raw_handle() as _) != 0)
+                .then_some(job)
         }
     }
     fn kill(&self) {
@@ -253,7 +321,12 @@ impl Job {
 pub fn clean_env(c: &mut std::process::Command) {
     for (k, _) in std::env::vars_os() {
         let u = k.to_string_lossy().to_uppercase();
-        if ["TOKEN", "KEY", "SECRET", "PASSWORD", "EMAIL"].iter().any(|w| u.contains(w)) || u.starts_with("ANTHROPIC_") || u.starts_with("CLAUDE") {
+        if ["TOKEN", "KEY", "SECRET", "PASSWORD", "EMAIL"]
+            .iter()
+            .any(|w| u.contains(w))
+            || u.starts_with("ANTHROPIC_")
+            || u.starts_with("CLAUDE")
+        {
             c.env_remove(k);
         }
     }
@@ -265,10 +338,19 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
         return Err("refused: not one of the allowed commands".into());
     }
-    let argv = split_args(command).filter(|a| !a.is_empty()).ok_or("refused: cannot split the command into arguments")?;
-    let left = ctx.deadline.cap(u64::MAX / 4).map_err(|_| note(Some("time limit")))?;
+    let argv = split_args(command)
+        .filter(|a| !a.is_empty())
+        .ok_or("refused: cannot split the command into arguments")?;
+    let left = ctx
+        .deadline
+        .cap(u64::MAX / 4)
+        .map_err(|_| note(Some("time limit")))?;
     // A relative program with a separator means "below the project", not "below the engine's own folder".
-    let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) { ctx.root.join(&argv[0]) } else { PathBuf::from(&argv[0]) };
+    let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) {
+        ctx.root.join(&argv[0])
+    } else {
+        PathBuf::from(&argv[0])
+    };
     let mut cmd = std::process::Command::new(&prog);
     cmd.args(&argv[1..]).current_dir(&ctx.root);
     clean_env(&mut cmd);
@@ -279,7 +361,11 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| {
             // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
-            let hint = if e.kind() == std::io::ErrorKind::NotFound && !argv[0].contains('.') { "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd" } else { "" };
+            let hint = if e.kind() == std::io::ErrorKind::NotFound && !argv[0].contains('.') {
+                "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd"
+            } else {
+                ""
+            };
             format!("cannot start the command: {e}{hint}")
         })?;
     let Some(job) = Job::new(&child) else {
@@ -287,7 +373,10 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
         let _ = child.wait();
         return Err("refused: cannot set up a job object to contain the command".into());
     };
-    let (out, err) = (drain(child.stdout.take().unwrap()), drain(child.stderr.take().unwrap()));
+    let (out, err) = (
+        drain(child.stdout.take().unwrap()),
+        drain(child.stderr.take().unwrap()),
+    );
     let end = std::time::Instant::now() + left;
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| format!("cannot wait: {e}"))? {
@@ -302,15 +391,27 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     drop(job); // also ends anything the command left running
-    // One shared 2 s budget for both pipes: a grandchild may keep one open.
+               // One shared 2 s budget for both pipes: a grandchild may keep one open.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let b = rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).unwrap_or_default();
-        cut_ends(String::from_utf8_lossy(&b).into_owned(), (ctx.result_chars / 2).saturating_sub(64))
+        let b = rx
+            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_default();
+        cut_ends(
+            String::from_utf8_lossy(&b).into_owned(),
+            (ctx.result_chars / 2).saturating_sub(64),
+        )
     };
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
-    ctx.ran.borrow_mut().push(CommandRun { command: command.into(), exit_code: code });
-    let head = if status.is_none() { "killed: time limit reached".to_string() } else { format!("exit code: {code}") };
+    ctx.ran.borrow_mut().push(CommandRun {
+        command: command.into(),
+        exit_code: code,
+    });
+    let head = if status.is_none() {
+        "killed: time limit reached".to_string()
+    } else {
+        format!("exit code: {code}")
+    };
     let (o, e) = (get(out), get(err));
     Ok(format!("{head}\nstdout:\n{o}\nstderr:\n{e}"))
 }
@@ -321,8 +422,18 @@ const MAX_GREP_FILE: u64 = 1_000_000;
 
 /// Matching files under the root as forward-slash relative paths; secrets, `node_modules` and links are
 /// skipped silently. The cap counts matches only. Stops at the cap or the deadline and says why in `stop`.
-fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usize, stop: &mut Option<&'static str>, hit: &impl Fn(&str) -> bool) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+fn walk(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<String>,
+    dl: &Deadline,
+    max: usize,
+    stop: &mut Option<&'static str>,
+    hit: &impl Fn(&str) -> bool,
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         if stop.is_some() {
             return;
@@ -357,19 +468,45 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, dl: &Deadline, max: usiz
 /// Matching files and, when the walk was cut short, why.
 /// A pattern without `/` (`*.rs`) matches the file name at any depth; with `/` it matches the whole path.
 fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
-    let pat = glob.map(glob::Pattern::new).transpose().map_err(|e| format!("bad glob: {e}"))?;
+    let pat = glob
+        .map(glob::Pattern::new)
+        .transpose()
+        .map_err(|e| format!("bad glob: {e}"))?;
     let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
-    let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
-    let hit = |f: &str| pat.as_ref().is_none_or(|p| p.matches_with(if by_name { f.rsplit('/').next().unwrap_or(f) } else { f }, opts));
+    let opts = glob::MatchOptions {
+        require_literal_separator: true,
+        ..Default::default()
+    };
+    let hit = |f: &str| {
+        pat.as_ref().is_none_or(|p| {
+            p.matches_with(
+                if by_name {
+                    f.rsplit('/').next().unwrap_or(f)
+                } else {
+                    f
+                },
+                opts,
+            )
+        })
+    };
     let (mut all, mut stop) = (Vec::new(), None);
-    walk(&ctx.root, &ctx.root, &mut all, &ctx.deadline, ctx.max_entries, &mut stop, &hit);
+    walk(
+        &ctx.root,
+        &ctx.root,
+        &mut all,
+        &ctx.deadline,
+        ctx.max_entries,
+        &mut stop,
+        &hit,
+    );
     all.sort();
     Ok((all, stop))
 }
 
 fn note(stop: Option<&str>) -> String {
     // Goes first: `cut` keeps the start of the result, so a note at the end would never reach the model.
-    stop.map(|s| format!("[stopped: {s} reached, result incomplete]\n")).unwrap_or_default()
+    stop.map(|s| format!("[stopped: {s} reached, result incomplete]\n"))
+        .unwrap_or_default()
 }
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
@@ -387,8 +524,14 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
             break;
         }
         // Opened through the fence, so a link swapped in after the walk is refused; big files are skipped.
-        let Ok(file) = fence::open(&ctx.root, &f) else { continue };
-        if file.metadata().map(|m| m.len() > MAX_GREP_FILE).unwrap_or(true) {
+        let Ok(file) = fence::open(&ctx.root, &f) else {
+            continue;
+        };
+        if file
+            .metadata()
+            .map(|m| m.len() > MAX_GREP_FILE)
+            .unwrap_or(true)
+        {
             continue;
         }
         let mut b = Vec::new();
@@ -398,7 +541,16 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
             if re.is_match(l) {
                 let cut = l.char_indices().nth(MAX_LINE).map(|(k, _)| &l[..k]);
-                hits.push(format!("{f}:{}:{}{}", i + 1, cut.unwrap_or(l), if cut.is_some() { " [line cut at 500 characters]" } else { "" }));
+                hits.push(format!(
+                    "{f}:{}:{}{}",
+                    i + 1,
+                    cut.unwrap_or(l),
+                    if cut.is_some() {
+                        " [line cut at 500 characters]"
+                    } else {
+                        ""
+                    }
+                ));
                 if hits.len() >= 200 {
                     break 'f;
                 }
@@ -414,18 +566,31 @@ mod tests {
     #[test]
     fn read_capped_stops_at_the_cap() {
         assert_eq!(read_capped(&b"abc"[..], 3).unwrap(), "abc");
-        assert!(read_capped(&b"abcd"[..], 3).unwrap_err().contains("too large"));
+        assert!(read_capped(&b"abcd"[..], 3)
+            .unwrap_err()
+            .contains("too large"));
     }
     use crate::testutil::{tmp, Tmp};
     fn ctx(d: &Tmp, chars: usize, secs: u64, max_entries: usize) -> Ctx {
-        Ctx::new(fence::canon_root(d.0.to_str().unwrap()).unwrap(), chars, Deadline::new(secs), max_entries, false, vec![])
+        Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            chars,
+            Deadline::new(secs),
+            max_entries,
+            false,
+            vec![],
+        )
     }
     #[test]
     fn spent_deadline_stops_tools_with_a_note() {
         let d = tmp("dl");
         std::fs::write(d.0.join("a.txt"), "hit\n").unwrap();
         let ctx = ctx(&d, 1000, 0, MAX_ENTRIES);
-        for (n, a) in [("list_files", json!({"pattern": "*"})), ("grep", json!({"pattern": "hit"})), ("read_file", json!({"path": "a.txt"}))] {
+        for (n, a) in [
+            ("list_files", json!({"pattern": "*"})),
+            ("grep", json!({"pattern": "hit"})),
+            ("read_file", json!({"path": "a.txt"})),
+        ] {
             let r = call(&ctx, n, &a);
             assert!(r.contains("[stopped: time limit"), "{n}: {r}");
         }
@@ -438,7 +603,10 @@ mod tests {
             std::fs::write(d.0.join(format!("a-long-file-name-{i:03}.txt")), "hit\n").unwrap();
         }
         let ctx = ctx(&d, 60, 60, 5);
-        for (n, a) in [("list_files", json!({"pattern": "*"})), ("grep", json!({"pattern": "hit"}))] {
+        for (n, a) in [
+            ("list_files", json!({"pattern": "*"})),
+            ("grep", json!({"pattern": "hit"})),
+        ] {
             let r = call(&ctx, n, &a);
             assert!(r.starts_with("[stopped: file limit reached"), "{n}: {r}");
         }
@@ -447,16 +615,32 @@ mod tests {
     fn grep_cuts_long_lines() {
         let d = tmp("line");
         std::fs::write(d.0.join("a.txt"), format!("hit{}\n", "x".repeat(10_000))).unwrap();
-        let r = call(&ctx(&d, 20_000, 60, MAX_ENTRIES), "grep", &json!({"pattern": "hit"}));
-        assert!(r.starts_with("a.txt:1:hit") && r.contains("[line cut at 500 characters]") && r.len() < 700, "{}", r.len());
+        let r = call(
+            &ctx(&d, 20_000, 60, MAX_ENTRIES),
+            "grep",
+            &json!({"pattern": "hit"}),
+        );
+        assert!(
+            r.starts_with("a.txt:1:hit")
+                && r.contains("[line cut at 500 characters]")
+                && r.len() < 700,
+            "{}",
+            r.len()
+        );
     }
     #[test]
     fn killed_command_says_so() {
         let d = tmp("kill");
         let cmd = "python -c \"import time; time.sleep(30)\"";
-        let ctx = Ctx::new(fence::canon_root(d.0.to_str().unwrap()).unwrap(), 1000, Deadline::new(1), MAX_ENTRIES, true, vec![cmd.into()]);
+        let ctx = Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            1000,
+            Deadline::new(1),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.into()],
+        );
         let r = call(&ctx, "run_command", &json!({"command": cmd}));
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
     }
 }
-

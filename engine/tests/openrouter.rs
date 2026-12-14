@@ -11,7 +11,14 @@ fn spawn(cmd: &str, task: Value) -> (String, Value) {
 
 fn spawn_key(cmd: &str, task: Value, key: bool) -> (String, Value) {
     let url = task["_url"].as_str().unwrap();
-    let env = if key { vec![("ALETHITE_OPENROUTER_URL", url), ("ALETHITE_OPENROUTER_KEY", KEY)] } else { vec![("ALETHITE_OPENROUTER_URL", url)] };
+    let env = if key {
+        vec![
+            ("ALETHITE_OPENROUTER_URL", url),
+            ("ALETHITE_OPENROUTER_KEY", KEY),
+        ]
+    } else {
+        vec![("ALETHITE_OPENROUTER_URL", url)]
+    };
     let out = engine(cmd, task.to_string(), &env, None);
     let s = String::from_utf8_lossy(&out.stdout).into_owned();
     let last = serde_json::from_str(s.lines().last().unwrap()).unwrap();
@@ -35,9 +42,15 @@ fn key_goes_in_header_only() {
     let d = tmp("key");
     let (stdout, v, usage) = run(&m, &d, 30);
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(m.header(CHAT, "authorization").as_deref(), Some("Bearer test-key"));
+    assert_eq!(
+        m.header(CHAT, "authorization").as_deref(),
+        Some("Bearer test-key")
+    );
     assert!(!stdout.contains(KEY) && !usage.contains(KEY));
-    assert!(m.requests().iter().all(|r| !r.body.to_string().contains(KEY)));
+    assert!(m
+        .requests()
+        .iter()
+        .all(|r| !r.body.to_string().contains(KEY)));
 }
 
 #[test]
@@ -46,15 +59,25 @@ fn rate_limit_waits_then_stops() {
     let mut n = 0;
     m.route_fn(CHAT, move |_| {
         n += 1;
-        if n == 1 { (429, "{\"error\":{\"message\":\"slow down\"}}".into()) } else { (200, say("ok").to_string()) }
+        if n == 1 {
+            (429, "{\"error\":{\"message\":\"slow down\"}}".into())
+        } else {
+            (200, say("ok").to_string())
+        }
     });
     m.retry_after(1);
     let d = tmp("rl1");
     let (_, v, _) = run(&m, &d, 30);
-    assert_eq!((v["ok"].clone(), v["requests"].clone()), (json!(true), json!(2)), "{v}");
+    assert_eq!(
+        (v["ok"].clone(), v["requests"].clone()),
+        (json!(true), json!(2)),
+        "{v}"
+    );
 
     let m = Mock::start();
-    m.route_fn(CHAT, |_| (429, "{\"error\":{\"message\":\"slow down\"}}".into()));
+    m.route_fn(CHAT, |_| {
+        (429, "{\"error\":{\"message\":\"slow down\"}}".into())
+    });
     m.retry_after(1);
     let d = tmp("rl2");
     let (_, v, usage) = run(&m, &d, 3);
@@ -64,11 +87,19 @@ fn rate_limit_waits_then_stops() {
     assert!(n >= 2, "{n}");
     assert_eq!(v["requests"], json!(n));
     let u: Value = serde_json::from_str(&usage).unwrap();
-    assert_eq!(u.as_object().unwrap().values().next().unwrap()["openrouter"], json!(n));
+    assert_eq!(
+        u.as_object().unwrap().values().next().unwrap()["openrouter"],
+        json!(n)
+    );
 
     // a spent daily limit is final at once
     let m = Mock::start();
-    m.route_fn(CHAT, |_| (429, "{\"error\":{\"message\":\"Rate limit exceeded: free-models-per-day\"}}".into()));
+    m.route_fn(CHAT, |_| {
+        (
+            429,
+            "{\"error\":{\"message\":\"Rate limit exceeded: free-models-per-day\"}}".into(),
+        )
+    });
     m.retry_after(1);
     let d = tmp("rl3");
     let (_, v, _) = run(&m, &d, 30);
@@ -91,14 +122,22 @@ fn daily_counter_counts_failures() {
     });
     let d = tmp("daily");
     let _ = run(&m, &d, 30);
-    let u: Value = serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
-    assert_eq!(u.as_object().unwrap().values().next().unwrap()["openrouter"], json!(2));
+    let u: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
+    assert_eq!(
+        u.as_object().unwrap().values().next().unwrap()["openrouter"],
+        json!(2)
+    );
     // a second run adds to the same day: 1 more request
     let m2 = Mock::start();
     m2.route(CHAT, say("x"));
     let _ = run(&m2, &d, 30);
-    let u: Value = serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
-    assert_eq!(u.as_object().unwrap().values().next().unwrap()["openrouter"], json!(3));
+    let u: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
+    assert_eq!(
+        u.as_object().unwrap().values().next().unwrap()["openrouter"],
+        json!(3)
+    );
 }
 
 #[test]
@@ -107,7 +146,11 @@ fn text_instead_of_tool_call_is_a_plain_answer() {
     m.route(CHAT, say("I think the answer is 42"));
     let d = tmp("text");
     let (_, v, _) = run(&m, &d, 30);
-    assert_eq!((v["ok"].clone(), v["text"].clone()), (json!(true), json!("I think the answer is 42")), "{v}");
+    assert_eq!(
+        (v["ok"].clone(), v["text"].clone()),
+        (json!(true), json!("I think the answer is 42")),
+        "{v}"
+    );
 }
 
 fn model(id: &str, price: &str, ctx: u64, tools: bool) -> Value {
@@ -118,16 +161,22 @@ fn model(id: &str, price: &str, ctx: u64, tools: bool) -> Value {
 #[test]
 fn catalog_keeps_free_models_with_tools() {
     let m = Mock::start();
-    m.route("/api/v1/models", json!({"data": [
+    m.route(
+        "/api/v1/models",
+        json!({"data": [
         model("paid/a", "0.001", 900000, true), model("free/notools", "0", 800000, false),
-        model("free/small", "0", 32000, true), model("free/big", "0", 128000, true)]}));
+        model("free/small", "0", 32000, true), model("free/big", "0", 128000, true)]}),
+    );
     let d = tmp("cat");
     let usage = d.join("usage.json");
     let task = json!({"ollama": null, "openrouter": {"probe": false, "models": ["old/key-from-an-older-cg-py"]}, "usageFile": usage, "_url": format!("{}/api/v1", m.url)});
     let (_, v) = spawn("check", task);
     let o = &v["openrouter"];
     assert_eq!(o["ok"], true, "{o}");
-    assert_eq!(o["free"], json!([{"id": "free/big", "context": 128000}, {"id": "free/small", "context": 32000}]));
+    assert_eq!(
+        o["free"],
+        json!([{"id": "free/big", "context": 128000}, {"id": "free/small", "context": 32000}])
+    );
     assert_eq!(m.count(CHAT), 0);
     assert_eq!(o["today"], 0);
 }
@@ -140,10 +189,18 @@ fn missing_key_is_an_error_without_a_request() {
     let task = json!({"role": "scout", "task": "look", "commands": [], "root": *d,
         "backend": {"kind": "openrouter", "url": "", "model": "m"},
         "limits": {"steps": 2, "seconds": 10, "resultChars": 100}, "usageFile": d.join("u.json")});
-    let out = engine("run", task.to_string(), &[("ALETHITE_OPENROUTER_URL", &format!("{}/api/v1", m.url))], None);
+    let out = engine(
+        "run",
+        task.to_string(),
+        &[("ALETHITE_OPENROUTER_URL", &format!("{}/api/v1", m.url))],
+        None,
+    );
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], false);
-    assert!(v["error"].as_str().unwrap().contains("ALETHITE_OPENROUTER_KEY"));
+    assert!(v["error"]
+        .as_str()
+        .unwrap()
+        .contains("ALETHITE_OPENROUTER_KEY"));
     assert_eq!(m.count(CHAT), 0);
 }
 
@@ -153,14 +210,22 @@ fn retry_after_zero_is_floored_at_one_second() {
     let mut n = 0;
     m.route_fn(CHAT, move |_| {
         n += 1;
-        if n == 1 { (429, "{}".into()) } else { (200, say("ok").to_string()) }
+        if n == 1 {
+            (429, "{}".into())
+        } else {
+            (200, say("ok").to_string())
+        }
     });
     m.retry_after(0);
     let d = tmp("ra0");
     let t = std::time::Instant::now();
     let (_, v, _) = run(&m, &d, 30);
     assert_eq!(v["ok"], true, "{v}");
-    assert!(t.elapsed() >= std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() >= std::time::Duration::from_secs(1),
+        "{:?}",
+        t.elapsed()
+    );
 
     let m = Mock::start();
     m.route_fn(CHAT, |_| (429, "{}".into()));
@@ -176,16 +241,30 @@ fn junk_usage_keys_are_dropped() {
     let m = Mock::start();
     m.route(CHAT, say("x"));
     let d = tmp("junk");
-    std::fs::write(d.join("usage.json"), r#"{"zzzz":{"openrouter":9},"2099-01-01":{"openrouter":9},"2020-01-01":{"openrouter":1}}"#).unwrap();
+    std::fs::write(
+        d.join("usage.json"),
+        r#"{"zzzz":{"openrouter":9},"2099-01-01":{"openrouter":9},"2020-01-01":{"openrouter":1}}"#,
+    )
+    .unwrap();
     let (_, _, usage) = run(&m, &d, 30);
     let u: Value = serde_json::from_str(&usage).unwrap();
     assert!(u.get("zzzz").is_none(), "{u}");
-    assert!(u.get("2099-01-01").is_none(), "a future day must not push real days out: {u}");
+    assert!(
+        u.get("2099-01-01").is_none(),
+        "a future day must not push real days out: {u}"
+    );
     assert!(u.get("2020-01-01").is_some(), "{u}");
     // a corrupt file starts fresh
     std::fs::write(d.join("usage.json"), "not json").unwrap();
     let (_, _, usage) = run(&m, &d, 30);
-    assert_eq!(serde_json::from_str::<Value>(&usage).unwrap().as_object().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&usage)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 fn probe_task(d: &Tmp, m: &Mock) -> Value {
@@ -205,7 +284,10 @@ fn probe_without_key_keeps_the_free_list() {
     let o = &v["openrouter"];
     assert_eq!(o["ok"], false, "{o}");
     assert_eq!(o["free"].as_array().unwrap().len(), 3, "{o}");
-    assert!(o["error"].as_str().unwrap().contains("ALETHITE_OPENROUTER_KEY"));
+    assert!(o["error"]
+        .as_str()
+        .unwrap()
+        .contains("ALETHITE_OPENROUTER_KEY"));
     assert_eq!(m.count(CHAT), 0);
 }
 
@@ -213,7 +295,9 @@ fn probe_without_key_keeps_the_free_list() {
 fn probes_stop_at_the_daily_limit() {
     let m = Mock::start();
     three_free(&m);
-    m.route_fn(CHAT, |_| (429, r#"{"error":{"message":"free-models-per-day"}}"#.into()));
+    m.route_fn(CHAT, |_| {
+        (429, r#"{"error":{"message":"free-models-per-day"}}"#.into())
+    });
     let d = tmp("pdaily");
     let (_, v) = spawn("check", probe_task(&d, &m));
     let o = &v["openrouter"];
@@ -226,13 +310,20 @@ fn probes_stop_at_the_daily_limit() {
 #[test]
 fn probe_429_without_retry_after_is_bounded_and_moves_on() {
     let m = Mock::start();
-    m.route("/api/v1/models", json!({"data": [model("free/a", "0", 3, true), model("free/b", "0", 2, true)]}));
+    m.route(
+        "/api/v1/models",
+        json!({"data": [model("free/a", "0", 3, true), model("free/b", "0", 2, true)]}),
+    );
     m.route_fn(CHAT, |_| (429, "{}".into()));
     let d = tmp("pbound");
     let t = std::time::Instant::now();
     let (_, v) = spawn("check", probe_task(&d, &m));
     let o = &v["openrouter"];
-    assert!(t.elapsed() < std::time::Duration::from_secs(50), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(50),
+        "{:?}",
+        t.elapsed()
+    );
     assert_eq!(o["probes"].as_array().unwrap().len(), 2, "{o}");
     assert_eq!(m.count(CHAT), 8, "4 tries per model: {o}");
     assert_eq!(o["today"], 8, "{o}");
@@ -241,7 +332,10 @@ fn probe_429_without_retry_after_is_bounded_and_moves_on() {
 #[test]
 fn probe_429_with_retry_after_then_succeeds() {
     let m = Mock::start();
-    m.route("/api/v1/models", json!({"data": [model("free/a", "0", 3, true)]}));
+    m.route(
+        "/api/v1/models",
+        json!({"data": [model("free/a", "0", 3, true)]}),
+    );
     let tool = call("read_file", json!({"path": "n.txt"})).to_string();
     let mut n = 0;
     m.route_fn(CHAT, move |_| {

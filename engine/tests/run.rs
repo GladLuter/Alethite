@@ -8,14 +8,20 @@ const CHAT: &str = "/v1/chat/completions";
 /// Run read_file on each path; every answer must be a refusal that leaks nothing.
 fn refused(root: &PathBuf, paths: &[&str]) {
     let m = Mock::start();
-    let mut v: Vec<Value> = paths.iter().map(|p| call("read_file", json!({"path": p}))).collect();
+    let mut v: Vec<Value> = paths
+        .iter()
+        .map(|p| call("read_file", json!({"path": p})))
+        .collect();
     v.push(say("end"));
     m.seq(CHAT, v);
     run(&m, root, 30, 60);
     let res = tool_results(&m);
     assert_eq!(res.len(), paths.len());
     for (p, r) in paths.iter().zip(res) {
-        assert!(r.starts_with("refused") && !r.contains("TOPSECRET") && !r.contains("OUTSIDE"), "{p}: {r}");
+        assert!(
+            r.starts_with("refused") && !r.contains("TOPSECRET") && !r.contains("OUTSIDE"),
+            "{p}: {r}"
+        );
     }
 }
 
@@ -29,7 +35,10 @@ fn run_kind(m: &Mock, root: &PathBuf, steps: u64, seconds: u64, kind: &str) -> V
         "backend": {"kind": kind, "url": m.url, "model": "m"},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
     let out = engine("run", task.to_string(), &[], None);
-    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("bad line {l}"))).collect()
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("bad line {l}")))
+        .collect()
 }
 
 #[test]
@@ -37,13 +46,24 @@ fn scout_reads_and_answers() {
     let root = tmp("read");
     std::fs::write(root.join("a.txt"), "hello").unwrap();
     let m = Mock::start();
-    m.seq(CHAT, vec![call("read_file", json!({"path": "a.txt"})), say("done 42")]);
+    m.seq(
+        CHAT,
+        vec![call("read_file", json!({"path": "a.txt"})), say("done 42")],
+    );
     let l = run(&m, &root, 30, 60);
     assert_eq!(l.len(), 3);
     assert_eq!(l[0], json!({"progress": {"step": 1, "of": 30}}));
     assert_eq!(l[1], json!({"progress": {"step": 2, "of": 30}}));
     let r = &l[2];
-    assert_eq!((r["ok"].clone(), r["text"].clone(), r["steps"].clone(), r["requests"].clone()), (json!(true), json!("done 42"), json!(2), json!(2)));
+    assert_eq!(
+        (
+            r["ok"].clone(),
+            r["text"].clone(),
+            r["steps"].clone(),
+            r["requests"].clone()
+        ),
+        (json!(true), json!("done 42"), json!(2), json!(2))
+    );
     assert!(tool_results(&m)[0].contains("hello"));
 }
 
@@ -60,7 +80,13 @@ fn escape_by_dotdot_junction_and_absolute_is_refused() {
     if junction(&root.join("inner"), &outer) {
         paths.push("inner/s.txt".into());
         // verbatim prefix with a forward slash: Windows would not resolve `inner` there
-        paths.push(format!(r"\\?\{}/inner/s.txt", root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")));
+        paths.push(format!(
+            r"\\?\{}/inner/s.txt",
+            root.canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+        ));
     } else {
         eprintln!("skip junction: mklink /J failed");
     }
@@ -77,22 +103,39 @@ fn secret_files_are_refused() {
     std::fs::write(root.join(".git/config"), "TOPSECRET").unwrap();
     std::fs::write(root.join("ok.txt"), "TOPSECRET fine").unwrap();
     let m = Mock::start();
-    m.seq(CHAT, vec![
-        call("read_file", json!({"path": ".env"})),
-        call("read_file", json!({"path": "sub/ID_RSA"})),
-        call("read_file", json!({"path": ".git/config"})),
-        call("list_files", json!({"pattern": "**/*"})),
-        call("grep", json!({"pattern": "TOPSECRET"})),
-        say("end"),
-    ]);
+    m.seq(
+        CHAT,
+        vec![
+            call("read_file", json!({"path": ".env"})),
+            call("read_file", json!({"path": "sub/ID_RSA"})),
+            call("read_file", json!({"path": ".git/config"})),
+            call("list_files", json!({"pattern": "**/*"})),
+            call("grep", json!({"pattern": "TOPSECRET"})),
+            say("end"),
+        ],
+    );
     run(&m, &root, 30, 60);
     let res = tool_results(&m);
     assert_eq!(res.len(), 5);
     for r in &res[..3] {
         assert!(r.starts_with("refused") && !r.contains("TOPSECRET"), "{r}");
     }
-    assert!(res[3].contains("ok.txt") && !res[3].contains(".env") && !res[3].contains("ID_RSA") && !res[3].contains("config"), "{}", res[3]);
-    assert!(res[4].contains("ok.txt:1:") && !res[4].contains(".env") && !res[4].contains("ID_RSA") && !res[4].contains("config"), "{}", res[4]);
+    assert!(
+        res[3].contains("ok.txt")
+            && !res[3].contains(".env")
+            && !res[3].contains("ID_RSA")
+            && !res[3].contains("config"),
+        "{}",
+        res[3]
+    );
+    assert!(
+        res[4].contains("ok.txt:1:")
+            && !res[4].contains(".env")
+            && !res[4].contains("ID_RSA")
+            && !res[4].contains("config"),
+        "{}",
+        res[4]
+    );
 }
 
 #[test]
@@ -127,10 +170,20 @@ fn big_result_is_cut() {
     let root = tmp("big");
     std::fs::write(root.join("big.txt"), "a".repeat(50_000)).unwrap();
     let m = Mock::start();
-    m.seq(CHAT, vec![call("read_file", json!({"path": "big.txt", "limit": 100000})), say("end")]);
+    m.seq(
+        CHAT,
+        vec![
+            call("read_file", json!({"path": "big.txt", "limit": 100000})),
+            say("end"),
+        ],
+    );
     run(&m, &root, 30, 60);
     let r = &tool_results(&m)[0];
-    assert!(r.chars().count() <= 20000 + 100 && r.contains("truncated"), "{}", r.len());
+    assert!(
+        r.chars().count() <= 20000 + 100 && r.contains("truncated"),
+        "{}",
+        r.len()
+    );
 }
 
 #[test]
@@ -149,7 +202,14 @@ fn scout_has_no_write_tools() {
 #[test]
 fn unc_and_device_paths_are_refused() {
     let root = tmp("unc");
-    refused(&root, &[r"\\localhost\C$\x", r"\\?\UNC\localhost\C$\x", r"\\.\pipe\x"]);
+    refused(
+        &root,
+        &[
+            r"\\localhost\C$\x",
+            r"\\?\UNC\localhost\C$\x",
+            r"\\.\pipe\x",
+        ],
+    );
 }
 
 #[test]
@@ -160,7 +220,9 @@ fn short_names_and_streams_are_refused() {
     std::fs::write(root.join(".git/config"), "TOPSECRET").unwrap();
     std::fs::write(root.join("x.pem"), "TOPSECRET").unwrap();
     refused(&root, &["x.pem::$DATA", "x.pem.", "x.pem "]);
-    if std::fs::read(root.join("ENV~1")).is_ok() && std::fs::read(root.join("GIT~1\\config")).is_ok() {
+    if std::fs::read(root.join("ENV~1")).is_ok()
+        && std::fs::read(root.join("GIT~1\\config")).is_ok()
+    {
         refused(&root, &["ENV~1", "GIT~1\\config"]);
     } else {
         eprintln!("skip 8.3 names: short names are off on this volume");
@@ -187,7 +249,13 @@ fn absolute_path_under_secret_looking_root_is_allowed() {
     std::fs::write(root.join("a.txt"), "FINE").unwrap();
     let canon = root.canonicalize().unwrap();
     let m = Mock::start();
-    m.seq(CHAT, vec![call("read_file", json!({"path": canon.join("a.txt")})), say("end")]);
+    m.seq(
+        CHAT,
+        vec![
+            call("read_file", json!({"path": canon.join("a.txt")})),
+            say("end"),
+        ],
+    );
     run(&m, &root, 30, 60);
     assert!(tool_results(&m)[0].contains("FINE"));
 }
@@ -197,7 +265,16 @@ fn big_file_read_is_cut_by_the_line_limit() {
     let root = tmp("bigread");
     std::fs::write(root.join("big.txt"), "line\n".repeat(4_000_000)).unwrap(); // 20 MB
     let m = Mock::start();
-    m.seq(CHAT, vec![call("read_file", json!({"path": "big.txt", "offset": 3, "limit": 2})), say("end")]);
+    m.seq(
+        CHAT,
+        vec![
+            call(
+                "read_file",
+                json!({"path": "big.txt", "offset": 3, "limit": 2}),
+            ),
+            say("end"),
+        ],
+    );
     run(&m, &root, 30, 60);
     assert_eq!(tool_results(&m)[0], "line\nline");
 }
@@ -209,12 +286,28 @@ fn grep_skips_big_files_and_glob_matches_any_depth() {
     std::fs::write(root.join("a.rs"), "NEEDLE\n").unwrap();
     std::fs::write(root.join("sub/b.rs"), "NEEDLE\n").unwrap();
     std::fs::write(root.join("c.txt"), "NEEDLE\n").unwrap();
-    std::fs::write(root.join("big.rs"), format!("NEEDLE\n{}", "x".repeat(1_100_000))).unwrap();
+    std::fs::write(
+        root.join("big.rs"),
+        format!("NEEDLE\n{}", "x".repeat(1_100_000)),
+    )
+    .unwrap();
     let m = Mock::start();
-    m.seq(CHAT, vec![call("grep", json!({"pattern": "NEEDLE", "glob": "*.rs"})), say("end")]);
+    m.seq(
+        CHAT,
+        vec![
+            call("grep", json!({"pattern": "NEEDLE", "glob": "*.rs"})),
+            say("end"),
+        ],
+    );
     run(&m, &root, 30, 60);
     let r = &tool_results(&m)[0];
-    assert!(r.contains("a.rs:1:") && r.contains("sub/b.rs:1:") && !r.contains("c.txt") && !r.contains("big.rs"), "{r}");
+    assert!(
+        r.contains("a.rs:1:")
+            && r.contains("sub/b.rs:1:")
+            && !r.contains("c.txt")
+            && !r.contains("big.rs"),
+        "{r}"
+    );
 }
 
 #[test]
@@ -224,7 +317,13 @@ fn unknown_backend_kind_is_refused() {
     m.route(CHAT, say("hi"));
     let r = run_kind(&m, &root, 30, 60, "weird").pop().unwrap();
     assert_eq!(r["ok"], false);
-    assert!(r["error"].as_str().unwrap().contains("unknown backend kind"), "{r}");
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown backend kind"),
+        "{r}"
+    );
     assert_eq!(m.count(CHAT), 0);
 }
 
@@ -266,7 +365,14 @@ fn huge_seconds_value_is_clamped_not_a_panic() {
 #[test]
 fn more_secret_names_are_refused() {
     let root = tmp("names");
-    let names = [".npmrc", "id_ecdsa", "id_dsa", ".git-credentials", ".netrc", ".pypirc"];
+    let names = [
+        ".npmrc",
+        "id_ecdsa",
+        "id_dsa",
+        ".git-credentials",
+        ".netrc",
+        ".pypirc",
+    ];
     for n in names {
         std::fs::write(root.join(n), "TOPSECRET").unwrap();
     }
@@ -278,7 +384,9 @@ fn at_most_16_tool_calls_run_per_step() {
     let root = tmp("many");
     let m = Mock::start();
     let one = call("list_files", json!({"pattern": "*"}));
-    let calls: Vec<Value> = (0..20).map(|_| one["choices"][0]["message"]["tool_calls"][0].clone()).collect();
+    let calls: Vec<Value> = (0..20)
+        .map(|_| one["choices"][0]["message"]["tool_calls"][0].clone())
+        .collect();
     let many = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}]});
     m.seq(CHAT, vec![many, say("end")]);
     run(&m, &root, 30, 60);

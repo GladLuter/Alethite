@@ -42,14 +42,30 @@ pub fn tmp(name: &str) -> Tmp {
 
 /// NTFS junction (needs no privilege); false when mklink fails.
 pub fn junction(link: &Path, target: &Path) -> bool {
-    Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// Runs the engine (`check` or `run`) with `stdin` and the extra environment. The OpenRouter key is
 /// only present when a test passes it.
-pub fn engine(cmd: &str, stdin: impl AsRef<[u8]>, env: &[(&str, &str)], cwd: Option<&Path>) -> Output {
+pub fn engine(
+    cmd: &str,
+    stdin: impl AsRef<[u8]>,
+    env: &[(&str, &str)],
+    cwd: Option<&Path>,
+) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_alethite-engine"));
-    c.arg(cmd).env_remove("ALETHITE_OPENROUTER_KEY").envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped());
+    c.arg(cmd)
+        .env_remove("ALETHITE_OPENROUTER_KEY")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     if let Some(d) = cwd {
         c.current_dir(d);
     }
@@ -61,7 +77,13 @@ pub fn engine(cmd: &str, stdin: impl AsRef<[u8]>, env: &[(&str, &str)], cwd: Opt
 /// Tool results the model saw in the last request.
 pub fn tool_results(m: &Mock) -> Vec<String> {
     let reqs = m.requests();
-    reqs.last().unwrap().body["messages"].as_array().unwrap().iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap().to_string()).collect()
+    reqs.last().unwrap().body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["role"] == "tool")
+        .map(|x| x["content"].as_str().unwrap().to_string())
+        .collect()
 }
 
 pub type Handler = Box<dyn FnMut(&Value) -> (u16, String) + Send>;
@@ -95,7 +117,12 @@ impl Mock {
                 std::thread::spawn(move || serve(stream, r, l, ra));
             }
         });
-        Mock { url, routes, log, retry }
+        Mock {
+            url,
+            routes,
+            log,
+            retry,
+        }
     }
     /// Constant 200 answer.
     pub fn route(&self, path: &str, body: Value) -> &Self {
@@ -111,7 +138,11 @@ impl Mock {
             (200, b)
         })
     }
-    pub fn route_fn(&self, path: &str, f: impl FnMut(&Value) -> (u16, String) + Send + 'static) -> &Self {
+    pub fn route_fn(
+        &self,
+        path: &str,
+        f: impl FnMut(&Value) -> (u16, String) + Send + 'static,
+    ) -> &Self {
         self.routes.lock().unwrap().insert(path.into(), Box::new(f));
         self
     }
@@ -132,7 +163,12 @@ impl Mock {
     }
 }
 
-fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>>>, log: Arc<Mutex<Vec<Req>>>, retry: Arc<Mutex<Option<u64>>>) {
+fn serve(
+    stream: std::net::TcpStream,
+    routes: Arc<Mutex<HashMap<String, Handler>>>,
+    log: Arc<Mutex<Vec<Req>>>,
+    retry: Arc<Mutex<Option<u64>>>,
+) {
     let mut rd = BufReader::new(stream.try_clone().unwrap());
     let mut w = stream;
     loop {
@@ -141,7 +177,10 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
             return;
         }
         let mut it = line.split_whitespace();
-        let (method, path) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string());
+        let (method, path) = (
+            it.next().unwrap_or("").to_string(),
+            it.next().unwrap_or("").to_string(),
+        );
         let mut len = 0usize;
         let mut headers = vec![];
         loop {
@@ -160,7 +199,12 @@ fn serve(stream: std::net::TcpStream, routes: Arc<Mutex<HashMap<String, Handler>
         let mut buf = vec![0u8; len];
         rd.read_exact(&mut buf).unwrap();
         let body: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
-        log.lock().unwrap().push(Req { method, path: path.clone(), body: body.clone(), headers });
+        log.lock().unwrap().push(Req {
+            method,
+            path: path.clone(),
+            body: body.clone(),
+            headers,
+        });
         let (code, out) = match routes.lock().unwrap().get_mut(&path) {
             Some(f) => f(&body),
             None => (404, "{}".into()),

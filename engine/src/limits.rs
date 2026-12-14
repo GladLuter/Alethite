@@ -57,7 +57,10 @@ mod tests {
     use super::*;
     #[test]
     fn openrouter_gets_a_fixed_share() {
-        assert_eq!((openrouter_seconds(CHECK_SECONDS), openrouter_seconds(16)), (150, 5));
+        assert_eq!(
+            (openrouter_seconds(CHECK_SECONDS), openrouter_seconds(16)),
+            (150, 5)
+        );
     }
     #[test]
     fn classes() {

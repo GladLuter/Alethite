@@ -15,15 +15,23 @@ pub fn detect() -> Hardware {
 
 fn nvidia() -> Vec<Gpu> {
     let mut c = Command::new("nvidia-smi");
-    c.args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
-    run_limited(&mut c).map(|s| parse_nvidia(&s)).unwrap_or_default()
+    c.args([
+        "--query-gpu=name,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    run_limited(&mut c)
+        .map(|s| parse_nvidia(&s))
+        .unwrap_or_default()
 }
 
 pub fn parse_nvidia(s: &str) -> Vec<Gpu> {
     s.lines()
         .filter_map(|l| {
             let (n, m) = l.rsplit_once(',')?;
-            Some(Gpu { name: n.trim().into(), vram_mb: m.trim().parse().ok()? })
+            Some(Gpu {
+                name: n.trim().into(),
+                vram_mb: m.trim().parse().ok()?,
+            })
         })
         .collect()
 }
@@ -33,14 +41,21 @@ fn registry() -> Vec<Gpu> {
     let k = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     let mut c = Command::new("reg");
     c.args(["query", k, "/s"]);
-    run_limited(&mut c).map(|s| parse_reg(&s)).unwrap_or_default()
+    run_limited(&mut c)
+        .map(|s| parse_reg(&s))
+        .unwrap_or_default()
 }
 
 /// stdout of a successful command; killed after 10 s (None = no data).
 fn run_limited(c: &mut Command) -> Option<String> {
     use std::io::Read;
     crate::tools::clean_env(c);
-    let mut ch = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut ch = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut out = ch.stdout.take()?;
     // Reader thread so a full pipe cannot block the child.
     let rd = std::thread::spawn(move || {
@@ -52,7 +67,9 @@ fn run_limited(c: &mut Command) -> Option<String> {
     let ok = loop {
         match ch.try_wait() {
             Ok(Some(st)) => break st.success(),
-            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
             _ => {
                 let _ = ch.kill();
                 let _ = ch.wait();
@@ -68,7 +85,10 @@ pub fn parse_reg(s: &str) -> Vec<Gpu> {
     let (mut out, mut name, mut mem) = (vec![], String::new(), 0u64);
     let mut flush = |name: &mut String, mem: &mut u64| {
         if *mem > 0 {
-            out.push(Gpu { name: std::mem::take(name), vram_mb: *mem >> 20 });
+            out.push(Gpu {
+                name: std::mem::take(name),
+                vram_mb: *mem >> 20,
+            });
         }
         name.clear();
         *mem = 0;
@@ -85,7 +105,9 @@ pub fn parse_reg(s: &str) -> Vec<Gpu> {
                 u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)
             } else {
                 // REG_BINARY: little-endian hex bytes
-                (0..v.len() / 2).rev().fold(0u64, |a, i| (a << 8) | u64::from_str_radix(&v[i * 2..i * 2 + 2], 16).unwrap_or(0))
+                (0..v.len() / 2).rev().fold(0u64, |a, i| {
+                    (a << 8) | u64::from_str_radix(&v[i * 2..i * 2 + 2], 16).unwrap_or(0)
+                })
             };
         }
     }
@@ -111,7 +133,10 @@ mod tests {
     #[test]
     fn nvidia_lines() {
         let g = parse_nvidia("NVIDIA GeForce RTX 3060, 12288\n");
-        assert_eq!((g[0].name.as_str(), g[0].vram_mb), ("NVIDIA GeForce RTX 3060", 12288));
+        assert_eq!(
+            (g[0].name.as_str(), g[0].vram_mb),
+            ("NVIDIA GeForce RTX 3060", 12288)
+        );
     }
     #[test]
     fn reg_binary_and_qword() {

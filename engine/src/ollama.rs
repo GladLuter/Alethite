@@ -2,7 +2,12 @@ use crate::limits::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub(crate) fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> Result<Value, String> {
+pub(crate) fn call(
+    base: &str,
+    path: &str,
+    body: Option<Value>,
+    t: Duration,
+) -> Result<Value, String> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let agent = ureq::AgentBuilder::new().redirects(0).build(); // a redirect could send the request to another host
     let r = match body {
@@ -10,15 +15,22 @@ pub(crate) fn call(base: &str, path: &str, body: Option<Value>, t: Duration) -> 
         None => agent.get(&url).timeout(t).call(),
     };
     match r {
-        Ok(r) if r.status() >= 300 => Err(format!("{path}: HTTP {} (redirects are not followed)", r.status())),
-        Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}")),
+        Ok(r) if r.status() >= 300 => Err(format!(
+            "{path}: HTTP {} (redirects are not followed)",
+            r.status()
+        )),
+        Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?)
+            .map_err(|e| format!("{path}: {e}")),
         Err(ureq::Error::Status(c, _)) => Err(format!("{path}: HTTP {c}")),
         Err(e) => Err(format!("{path}: {e}")),
     }
 }
 
 pub fn version(base: &str, d: &Deadline) -> Result<String, String> {
-    Ok(call(base, "/api/version", None, d.cap(10)?)?["version"].as_str().unwrap_or("").into())
+    Ok(call(base, "/api/version", None, d.cap(10)?)?["version"]
+        .as_str()
+        .unwrap_or("")
+        .into())
 }
 
 /// Model names, smallest file first.
@@ -26,7 +38,16 @@ pub fn tags(base: &str, d: &Deadline) -> Result<Vec<String>, String> {
     let v = call(base, "/api/tags", None, d.cap(10)?)?;
     let mut m: Vec<(u64, String)> = v["models"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| Some((x["size"].as_u64().unwrap_or(0), x["name"].as_str()?.to_string()))).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    Some((
+                        x["size"].as_u64().unwrap_or(0),
+                        x["name"].as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     m.sort();
     Ok(m.into_iter().map(|x| x.1).collect())
@@ -40,7 +61,10 @@ pub struct Info {
 
 pub fn show(base: &str, name: &str, d: &Deadline) -> Result<Info, String> {
     let v = call(base, "/api/show", Some(json!({"model": name})), d.cap(30)?)?;
-    let caps: Vec<&str> = v["capabilities"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let caps: Vec<&str> = v["capabilities"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
     Ok(Info {
         params_b: parse_params(v["details"]["parameter_size"].as_str().unwrap_or("")),
         tools: caps.contains(&"tools"),
@@ -74,7 +98,8 @@ fn tps(count: &Value, ns: &Value, what: &str) -> Result<f64, String> {
 
 pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
     // A constant filler is enough.
-    let filler = "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10);
+    let filler =
+        "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10);
     let v = call(
         base,
         "/api/generate",
@@ -83,7 +108,11 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
         d.cap(1800)?,
     )?;
     Ok(Speed {
-        prefill_tps: tps(&v["prompt_eval_count"], &v["prompt_eval_duration"], "prompt reading")?,
+        prefill_tps: tps(
+            &v["prompt_eval_count"],
+            &v["prompt_eval_duration"],
+            "prompt reading",
+        )?,
         gen_tps: tps(&v["eval_count"], &v["eval_duration"], "answering")?,
     })
 }
@@ -91,8 +120,15 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
 /// Ask Ollama to drop the model from memory; errors are ignored.
 pub fn unload(base: &str, name: &str, d: &Deadline) {
     // What is left of the budget, but at least 2 s so a slow unload still gets a fair try.
-    let t = d.left().clamp(Duration::from_secs(2), Duration::from_secs(10));
-    let _ = call(base, "/api/generate", Some(json!({"model": name, "keep_alive": 0})), t);
+    let t = d
+        .left()
+        .clamp(Duration::from_secs(2), Duration::from_secs(10));
+    let _ = call(
+        base,
+        "/api/generate",
+        Some(json!({"model": name, "keep_alive": 0})),
+        t,
+    );
 }
 
 /// True when this model sits fully in video memory.
@@ -100,8 +136,16 @@ pub fn fully_in_gpu(base: &str, name: &str, d: &Deadline) -> bool {
     let Ok(t) = d.cap(10) else { return false };
     call(base, "/api/ps", None, t)
         .ok()
-        .and_then(|v| v["models"].as_array()?.iter().find(|m| m["name"] == name || m["model"] == name).cloned())
-        .is_some_and(|m| m["size"].as_u64().unwrap_or(0) > 0 && m["size_vram"].as_u64() >= m["size"].as_u64())
+        .and_then(|v| {
+            v["models"]
+                .as_array()?
+                .iter()
+                .find(|m| m["name"] == name || m["model"] == name)
+                .cloned()
+        })
+        .is_some_and(|m| {
+            m["size"].as_u64().unwrap_or(0) > 0 && m["size_vram"].as_u64() >= m["size"].as_u64()
+        })
 }
 
 #[cfg(test)]
