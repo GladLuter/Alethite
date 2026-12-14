@@ -92,15 +92,20 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
             break; // the model would never see these results: do not run them
         }
         msgs.push(m);
-        // At most 16 calls per step, none after the deadline.
-        for c in calls.into_iter().take(16) {
-            if deadline.expired() {
-                break;
-            }
-            let args: Value =
-                serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
-                    .unwrap_or(Value::Null);
-            let out = tools::call(&ctx, c["function"]["name"].as_str().unwrap_or(""), &args);
+        // At most 16 calls per step run, none after the deadline; every call still gets an answer,
+        // since OpenAI-compatible APIs refuse a request where a tool call has no tool message.
+        for (i, c) in calls.into_iter().enumerate() {
+            let out = if i >= 16 {
+                "refused: more than 16 tool calls in one step, repeat it in the next step"
+                    .to_string()
+            } else if deadline.expired() {
+                "refused: the time limit is reached".to_string()
+            } else {
+                let args: Value =
+                    serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
+                        .unwrap_or(Value::Null);
+                tools::call(&ctx, c["function"]["name"].as_str().unwrap_or(""), &args)
+            };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
         (res.files_changed, res.commands_run) =

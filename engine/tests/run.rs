@@ -380,7 +380,7 @@ fn more_secret_names_are_refused() {
 }
 
 #[test]
-fn at_most_16_tool_calls_run_per_step() {
+fn at_most_16_tool_calls_run_per_step_and_every_call_gets_an_answer() {
     let root = tmp("many");
     let m = Mock::start();
     let one = call("list_files", json!({"pattern": "*"}));
@@ -390,7 +390,16 @@ fn at_most_16_tool_calls_run_per_step() {
     let many = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}]});
     m.seq(CHAT, vec![many, say("end")]);
     run(&m, &root, 30, 60);
-    assert_eq!(tool_results(&m).len(), 16);
+    // OpenAI-compatible APIs refuse a request where a tool call has no tool message.
+    let r = tool_results(&m);
+    assert_eq!(r.len(), 20);
+    assert!(r[..16].iter().all(|x| !x.starts_with("refused")), "{r:?}");
+    assert!(
+        r[16..]
+            .iter()
+            .all(|x| x.starts_with("refused: more than 16 tool calls")),
+        "{r:?}"
+    );
 }
 
 #[test]
