@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { agentRow, agentsArg, drain, feed, lines } from '../hooks/agents'
+import { agentRefusalText, agentResultText, agentRow, agentsArg, drain, feed, hasRecommendation } from '../hooks/agents'
 import { T } from '../hooks/text'
 
 test('agentsArg: every form, and anything else is null', () => {
@@ -32,11 +32,32 @@ test('agentRow: the bar follows the steps when they are ahead, the time when it 
   expect(agentRow(slow, startedAt + 99 * 60_000).bar).toBe('▰▰▰▰▰▰▰▰▰▰')
 })
 
-test('lines: pieces cut in the middle of a line are joined', () => {
-  expect(lines(['{"progress":{"st', 'ep":1}}\n{"ok"', ':true}'])).toEqual(['{"progress":{"step":1}}', '{"ok":true}'])
-  expect(lines(['a\nb\n\n'])).toEqual(['a', 'b'])
-  expect(lines([])).toEqual([])
+test('feed: pieces cut in the middle of a line are joined', () => {
+  const a = feed('', '{"progress":{"st')
+  const b = feed(a.rest, 'ep":1}}\n{"ok"')
+  expect(b.lines).toEqual(['{"progress":{"step":1}}'])
+  expect(feed(b.rest, ':true}\n').lines).toEqual(['{"ok":true}'])
   expect(feed('x', 'y\nz')).toEqual({ lines: ['xy'], rest: 'z' })
+})
+
+// C1: the engine writes camelCase (engine/src/proto.rs)
+test('agentResultText: the files and commands come after the text, and a long text is cut before them', () => {
+  const r = { text: 'x'.repeat(30_000), filesChanged: ['a.ts', 'b.ts'], commandsRun: [{ command: 'npm test' }, { command: 'ls' }] }
+  const out = agentResultText(r)
+  expect(out.endsWith(`${T.agentsFiles('a.ts, b.ts')}\n${T.agentsCommands(2)}`)).toBe(true)
+  expect(out.startsWith('x'.repeat(20_000) + '\n')).toBe(true)
+  expect(agentResultText({ text: 'hi', filesChanged: [], commandsRun: [] })).toBe('hi')
+})
+
+test('agentRefusalText: the reason, and what was changed before the run stopped', () => {
+  expect(agentRefusalText({ ok: false, error: 'step limit', filesChanged: ['a.ts'], commandsRun: [{}] })).toBe(`step limit\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1)}`)
+  expect(agentRefusalText({ ok: false, error: 'no model' })).toBe('no model')
+})
+
+test('hasRecommendation: any model in recommend, whatever ok says', () => {
+  expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: 'a', coder: '' } } })).toBe(true)
+  expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: '', coder: '' } } })).toBe(false)
+  expect(hasRecommendation({ ok: false })).toBe(false)
 })
 
 // I1: the abort of an interrupted turn lets the child go: the loop ends and the stream is closed

@@ -1,10 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
+import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
-import type { AgentRun, AgentsStatus } from './agents'
+import { agentModel, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
+import type { AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
@@ -232,7 +232,7 @@ const dropWait = async ($: EngineInterface, key: string, ids?: number[]) => {
 
 // Marks results as told; the record goes when the chain is over and all are told. A wait holding one of them goes too: one delivery per result.
 const chainTold = async ($: EngineInterface, key: string, ids: number[]) => {
-  const cur = (await $.store.get(key)) as BgRecord | undefined
+  const cur = (await $.store.get(key)) as BgChain | undefined
   if (!isChain(cur)) return
   const delivered = [...new Set([...cur.delivered, ...ids])]
   let q: BgQueue | undefined
@@ -246,7 +246,7 @@ const chainTold = async ($: EngineInterface, key: string, ids: number[]) => {
 
 // Marks results as "show" in the record (kept across restarts, so a cancelled New worker or wait does not come back): they go as the owner's note, not by launch or wait again.
 const chainShown = async ($: EngineInterface, key: string, ids: number[]) => {
-  const cur = (await $.store.get(key)) as BgRecord | undefined // the record as it is now (a read before an await may be stale), never recreated
+  const cur = (await $.store.get(key)) as BgChain | undefined // the record as it is now (a read before an await may be stale), never recreated
   if (isChain(cur)) await $.store.set(key, { ...cur, shown: [...new Set([...(cur.shown ?? []), ...ids])] })
 }
 
@@ -273,7 +273,7 @@ const watchBgOnce = async ($: EngineInterface) => {
   const [id, now] = [await $.session.id(), await $.clock.now()]
   let view: BgView | null = null
   for (const key of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
-    const rec = (await $.store.get(key)) as BgRecord | undefined
+    const rec = (await $.store.get(key)) as BgChain | undefined
     if (!rec) continue
     if (isChain(rec)) {
       try {
@@ -316,7 +316,7 @@ const bgCheckChain = async ($: EngineInterface, python: string, chain: string) =
 // A chain whose wrapper is gone is resumed or its job lost.
 const bgCheck = async ($: EngineInterface, python: string) => {
   for (const key of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
-    const rec = (await $.store.get(key)) as BgRecord | undefined // it may be gone since keys() was read
+    const rec = (await $.store.get(key)) as BgChain | undefined // it may be gone since keys() was read
     if (isChain(rec)) await guarded($, 'bg', () => bgCheckChain($, python, rec.chain))
   }
   await watchBg($)
@@ -382,7 +382,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
       await wake($, text, () => chainTold($, key, ids), name, tag) // not marked told on a failure: the next tick tries again
     } else if (action === 'newWorker') {
       const r = await startWorker($, python, 'send', compression, undefined, text, ids) // startWorker marks them told and moves the record
-      const cur = (await $.store.get(key)) as BgRecord | undefined
+      const cur = (await $.store.get(key)) as BgChain | undefined
       if (r !== false && isChain(cur) && !ids.every(i => cur.delivered.includes(i))) {
         await chainShown($, key, ids)
         await bgFailure($, name, tag, T.bgNotLaunched)
@@ -406,7 +406,7 @@ const finishOwn = async ($: EngineInterface, python: string, compression: string
     const id = await $.session.id()
     const key = `bg:${id}`
     if (await read($, isBusy)) return // a launch in flight: a wake now would be cut by its /clear
-    const rec = (await $.store.get(key)) as BgRecord | undefined
+    const rec = (await $.store.get(key)) as BgChain | undefined
     if (isChain(rec)) await finishChain($, python, compression, key, rec)
   } finally {
     isFinishing = false
@@ -854,7 +854,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
       draft: async () => (await $.prompt.read()).text,
       handoff: async () => {
         const [id, now, dir] = await Promise.all([$.session.id(), $.clock.now(), memoryDir($)])
-        const rec = (await $.store.get(`bg:${id}`)) as BgRecord | undefined
+        const rec = (await $.store.get(`bg:${id}`)) as BgChain | undefined
         let note: string[] = []
         if (rec) from = id
         if (isChain(rec)) {
@@ -889,7 +889,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
     }
     outcome = await launch(io, mode, model, finish)
     if (from !== undefined) {
-      const [to, rec] = await Promise.all([$.session.id(), $.store.get(`bg:${from}`) as Promise<BgRecord | undefined>])
+      const [to, rec] = await Promise.all([$.session.id(), $.store.get(`bg:${from}`) as Promise<BgChain | undefined>])
       if (isChain(rec)) {
         // the chain follows the owner as it is (its path); what was said goes in `delivered` only when it was sent
         if (to !== from) {
@@ -920,7 +920,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
 const bgLists = new Map<string, { rev: number; waiting: BgWaiting[] }>() // by chain: a rev belongs to one queue.json and starts at 1 in each
 const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>) => {
   const id = await $.session.id()
-  const rec = (await $.store.get(`bg:${id}`)) as BgRecord | undefined
+  const rec = (await $.store.get(`bg:${id}`)) as BgChain | undefined
   if (!isChain(rec)) return T.bgNoQueue
   const ask = async (...args: string[]) => {
     const r = (await runCg($, python, ['bg-queue', `--chain=${rec.chain}`, ...args], 40_000)) as unknown as NonNullable<ReturnType<typeof bgLists.get>> & { stale: boolean }
@@ -1045,7 +1045,7 @@ export const register: Register = (on, options) => {
     await guarded($, 'session.start', () => refresh($, python))
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
-    agentsStart = guarded($, 'session.start', () => agentsLoad($, python, 8_000))
+    agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
     await guarded($, 'session.start', async () => {
       // a wait of a chat that is closed for good is never read again: drop what is over a day old
       for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {
@@ -1054,7 +1054,7 @@ export const register: Register = (on, options) => {
       }
       const live = new Set<string>() // the chains that keep a record: the toast marks of the others go
       for (const k of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
-        const rec = (await $.store.get(k)) as BgRecord | undefined
+        const rec = (await $.store.get(k)) as BgChain | undefined
         if (isChain(rec)) {
           if (!(await $.fs.exists(`${rec.chain}/queue.json`))) await $.store.delete(k) // its folder was cleaned away
           else live.add(rec.chain)
@@ -1465,7 +1465,7 @@ export const register: Register = (on, options) => {
     const input = e as unknown as { agentId?: string; name?: unknown; command?: unknown; cwd?: unknown; status_file?: unknown; if_cold?: unknown; report?: unknown; expected_minutes?: unknown }
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const id = await $.session.id()
-    const old = (await $.store.get(`bg:${id}`)) as BgRecord | undefined
+    const old = (await $.store.get(`bg:${id}`)) as BgChain | undefined
     const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
@@ -1551,39 +1551,33 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-agents' }, async ($, e) => {
     const a = agentsArg(e.args)
     if (a === null) return { text: T.agentsUsage }
-    let isSet = false
     try {
       const root = await $.session.root()
       if (a.verb === 'status') return { text: agentsStatusText(await agentsLoad($, python)) }
       if (a.verb === 'check') {
         const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000) // python's own budget (570 s) ends first
-        const text = String(rep.report ?? rep.error ?? '')
+        const text = String(rep.report ?? '')
         if (!hasRecommendation(rep)) return { text }
         // read whatever ok says: a failed OpenRouter probe still names free models
         const answer = await $.ui.ask(T.agentsWriteAsk, [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
         if (answer !== T.agentsWriteYes) return { text }
         await runCg($, python, ['agents-write', '--rec', JSON.stringify(rep.recommend)])
-        await agentsLoad($, python).catch(() => undefined)
         return { text: `${text}\n${T.agentsWritten}` }
       }
       if (a.verb === 'key') {
         const r = await runCg($, python, ['agents-key'], 600_000) // a window: the owner's time counts, the key never comes back
-        await agentsLoad($, python).catch(() => undefined)
         return { text: r.saved === true ? T.agentsKeySaved : T.agentsKeyNotSaved }
       }
-      isSet = true
       if (a.verb === 'external') {
         const r = await runCg($, python, ['agents-external', '--cwd', root, a.value === 'on' ? '--on' : '--off'])
-        await agentsLoad($, python).catch(() => undefined)
         return { text: T.agentsExternalSet(r.external === true) }
       }
       const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!])
-      await agentsLoad($, python).catch(() => undefined)
       return { text: typeof r.warning === 'string' ? `${T.agentsSetDone}\n${r.warning}` : T.agentsSetDone }
     } catch (err) {
-      if (!isSet) return await failedCmd($, 'al-agents', err)
-      await fail($, 'al-agents', err)
-      return { text: message(err) } // a refused value: cg.py says which and why, in the owner's language
+      return await failedCmd($, 'al-agents', new Error(message(err).replace(/^\w*(Error|Exception|Broken): /, ''))) // the reason cg.py gives, without the Python class
+    } finally {
+      if (a.verb !== 'status') await agentsLoad($, python).catch(() => undefined) // what a verb changed: the band and the status read it
     }
   })
 
@@ -1630,7 +1624,7 @@ export const register: Register = (on, options) => {
       }
       if (signal?.aborted) return (refusal = T.agentsNoResult) // the owner stopped it: not an error
       if (result === undefined) throw new Error([T.agentsNoResult, stderr.trim()].filter(Boolean).join(' '))
-      if (result.ok !== true) return (refusal = String(result.error ?? T.agentsNoResult))
+      if (result.ok !== true) return (refusal = agentRefusalText(result))
       return agentResultText(result)
     }, msg => msg)
     return refusal !== undefined ? { deny: refusal } : out
@@ -1720,7 +1714,7 @@ export const register: Register = (on, options) => {
       } catch {}
       try {
         const key = `bg:${await $.session.id()}`
-        const rec = (await $.store.get(key)) as BgRecord | undefined
+        const rec = (await $.store.get(key)) as BgChain | undefined
         if (isChain(rec)) {
           const jobs = readyAll(await readQueue($, rec.chain), rec.delivered, isAliveOf(rec.chain))
           if (jobs.length) {
@@ -2016,7 +2010,7 @@ export const register: Register = (on, options) => {
       if (!r.text) return null
       const remove = () => guarded($, 'band', async () => {
         const key = `bg:${await $.session.id()}`
-        const cur = (await $.store.get(key)) as BgRecord | undefined
+        const cur = (await $.store.get(key)) as BgChain | undefined
         // a chain: only the job of the row is told (the queue goes on, the other results stay); its result is not told again
         if (isChain(cur)) {
           const j = rowJob(await readQueue($, cur.chain))

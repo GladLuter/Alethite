@@ -4512,7 +4512,7 @@ const spawning = (on: any, pieces: (string | Promise<void>)[], seen: { req?: any
   return seen
 }
 const agentCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'scout', task: 'find the config', ...over })
-const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, files_changed: [], commands_run: [] })
+const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {
   const m = await agentRig($, on)
@@ -4564,6 +4564,12 @@ test('/al-agents: set verbs go to agents-set / agents-external, a long wait show
   expect((await run('nonsense')).text).toBe(T.agentsUsage)
 })
 
+test('/al-agents minutes 0: the reply is the reason, with no Python class in it', async ($, on) => {
+  await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? failed('ValueError: The number of minutes must be a whole number from 1 to 1440, got: 0') : undefined) })
+  const r = await ($ as any).command.run({ command: 'al-agents', args: 'minutes 0' })
+  expect(r.text).toBe(T.cmdFailed('al-agents', 'The number of minutes must be a whole number from 1 to 1440, got: 0'))
+})
+
 test('cheap_agent: spawns agents-run with the task in input and no timeout; the bar shows the step, the result clears it', async ($, on) => {
   const gate = (() => { let open!: () => void; const p = new Promise<void>(r => (open = r)); return { p, open } })()
   const seen = spawning(on, ['{"progress":{"step":2,', '"of":30}}\n', gate.p, `${OKRUN}\n`])
@@ -4589,6 +4595,18 @@ test('cheap_agent: ok false is a refusal with the reason; a stream with no resul
   // M2: a normal refusal is no failure: no toast, nothing kept for /al-health
   expect(m.toasts).toEqual([])
   expect(m.store.get('lastError')).toBeUndefined()
+})
+
+test('cheap_agent: the files changed and commands run reach the main chat, also after a run that stopped half way', async ($, on) => {
+  spawning(on, [`${JSON.stringify({ ok: true, text: 'done', filesChanged: ['src/a.ts'], commandsRun: [{ command: 'npm test' }] })}\n`])
+  await agentRig($, on)
+  expect(await agentCall($)).toEqual({ result: `done\n${T.agentsFiles('src/a.ts')}\n${T.agentsCommands(1)}` })
+})
+
+test('cheap_agent: a failed run that changed files says so in the refusal', async ($, on) => {
+  spawning(on, [`${JSON.stringify({ ok: false, error: 'out of steps', filesChanged: ['src/a.ts'], commandsRun: [] })}\n`])
+  await agentRig($, on)
+  expect(await agentCall($)).toEqual({ deny: `out of steps\n${T.agentsFiles('src/a.ts')}` })
 })
 
 test('cheap_agent: a stream with no result is a real failure: a toast and /al-health keep it', async ($, on) => {

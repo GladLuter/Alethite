@@ -363,7 +363,7 @@ export const en = {
   agentsBadInput: 'cheap_agent needs role (scout or coder), a non-empty task, commands as a list of strings and backend auto, ollama or openrouter.',
   agentsNoResult: 'The cheap agent ended without a result (the turn was interrupted or the engine stopped).',
   agentsRow: (role: string, model: string, step: number, of: number, min: number) => `${role} · ${model} · ${step}/${of} · ${min} min`,
-  agentsToday: (n: number) => `OpenRouter today: ${n}/1000`,
+  agentsToday: (n: number) => `OpenRouter today: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Agent engine: ${e.version || '?'} (${e.source}), ${e.path}` : 'Agent engine: not installed'),
   agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'on' : 'off'}, ${url}, scout ${scout}, coder ${coder}`,
   agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'on' : 'off'}, key ${hasKey ? 'set' : 'not set'}, scout ${scout}, coder ${coder}`,

@@ -361,7 +361,7 @@ export const ru: Partial<Texts> = {
   agentsBadInput: 'cheap_agent нужны role (scout или coder), непустой task, commands — список строк и backend auto, ollama или openrouter.',
   agentsNoResult: 'Дешёвый агент закончил без результата (ход прерван или двигатель остановлен).',
   agentsRow: (role: string, model: string, step: number, of: number, min: number) => `${role} · ${model} · ${step}/${of} · ${min} мин`,
-  agentsToday: (n: number) => `OpenRouter сегодня: ${n}/1000`,
+  agentsToday: (n: number) => `OpenRouter сегодня: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Двигатель агентов: ${e.version || '?'} (${e.source}), ${e.path}` : 'Двигатель агентов: не установлен'),
   agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'включён' : 'выключен'}, ${url}, разведчик ${scout}, кодер ${coder}`,
   agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'включён' : 'выключен'}, ключ ${hasKey ? 'задан' : 'не задан'}, разведчик ${scout}, кодер ${coder}`,

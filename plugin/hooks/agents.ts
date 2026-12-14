@@ -1,8 +1,8 @@
 // Pure side of the cheap agents: the words of /al-agents, the band row, the result text. `$` lives in register.tsx.
 import { progressBar, minutes } from './bg'
 import { T } from './text'
+import type { AgentRun } from '../types'
 
-export type AgentRun = { id: number; role: string; model: string; startedAt: number; step: number; of: number; limitMs: number }
 type Backend = { on?: boolean; url?: string; scout?: string; coder?: string; hasKey?: boolean; today?: number }
 export type AgentsStatus = {
   engine?: { path?: string | null; source?: string; version?: string }
@@ -38,16 +38,6 @@ export const feed = (rest: string, text: string) => {
   const parts = (rest + text).split('\n')
   return { lines: parts.slice(0, -1), rest: parts.at(-1)! }
 }
-export const lines = (chunks: string[]) => {
-  let rest = ''
-  const out: string[] = []
-  for (const c of chunks) {
-    const f = feed(rest, c)
-    out.push(...f.lines)
-    rest = f.rest
-  }
-  return [...out, rest].filter(Boolean)
-}
 
 // The model a call will most likely use, for the row: Ollama first when it is on (what `auto` tries), else OpenRouter.
 export const agentModel = (s: AgentsStatus | undefined, role: string, backend: string) => {
@@ -69,17 +59,21 @@ export const agentsStatusText = (s: AgentsStatus) =>
     T.agentsLimit(s.maxMinutes ?? 0),
   ].join('\n')
 
-// What the model reads of a finished run: the text and what it changed or ran, one result at most 20 000 characters.
-export const agentResultText = (r: Record<string, unknown>) => {
-  const files = Array.isArray(r.files_changed) ? r.files_changed.map(String) : []
-  const cmds = Array.isArray(r.commands_run) ? r.commands_run.length : 0
-  const tail = [...(files.length ? [T.agentsFiles(files.join(', '))] : []), ...(cmds ? [T.agentsCommands(cmds)] : [])]
-  return [String(r.text ?? ''), ...tail].join('\n').slice(0, 20_000)
+// What a run changed or ran (the engine's filesChanged and commandsRun), also when it stopped half way: edits made before a limit are still on disk.
+const tailOf = (r: Record<string, unknown>) => {
+  const files = Array.isArray(r.filesChanged) ? r.filesChanged.map(String) : []
+  const cmds = Array.isArray(r.commandsRun) ? r.commandsRun.length : 0
+  return [...(files.length ? [T.agentsFiles(files.join(', '))] : []), ...(cmds ? [T.agentsCommands(cmds)] : [])]
 }
 
-// A CheckReport names a model to write (an Ollama one fit for a role, or what OpenRouter recommends), whatever its `ok` says.
-export const hasRecommendation = (rep: Record<string, any>) =>
-  Boolean(rep.hardware) && (((rep.ollama?.models ?? []) as { scout?: boolean; coder?: boolean }[]).some(m => m.scout || m.coder) || Object.values(rep.openrouter?.recommend ?? {}).some(Boolean))
+// What the model reads of a finished run: the text (at most 20 000 characters) and then what it changed or ran, never cut.
+export const agentResultText = (r: Record<string, unknown>) => [String(r.text ?? '').slice(0, 20_000), ...tailOf(r)].join('\n')
+
+// A run that did not finish: the engine's reason, and the tail when it changed files or ran commands before it stopped.
+export const agentRefusalText = (r: Record<string, unknown>) => [String(r.error ?? T.agentsNoResult), ...tailOf(r)].join('\n')
+
+// A CheckReport names a model to write (what python put in `recommend`: an Ollama one fit for a role, or what OpenRouter recommends), whatever its `ok` says.
+export const hasRecommendation = (rep: Record<string, any>) => Object.values((rep.recommend ?? {}) as Record<string, Record<string, unknown>>).some(r => Object.values(r).some(Boolean))
 
 // Reads a child's pieces to its end, or until `signal` aborts: then the loop is left and the child closed. An interrupted turn goes on without the tool's hook,
 // so only this lets the child (a coder may keep editing files) go.
