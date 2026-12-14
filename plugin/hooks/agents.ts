@@ -2,7 +2,7 @@
 import { progressBar, minutes } from './bg'
 import { T } from './text'
 
-export type AgentRun = { role: string; model: string; startedAt: number; step: number; of: number; limitMs: number }
+export type AgentRun = { id: number; role: string; model: string; startedAt: number; step: number; of: number; limitMs: number }
 type Backend = { on?: boolean; url?: string; scout?: string; coder?: string; hasKey?: boolean; today?: number }
 export type AgentsStatus = {
   engine?: { path?: string | null; source?: string; version?: string }
@@ -80,3 +80,18 @@ export const agentResultText = (r: Record<string, unknown>) => {
 // A CheckReport names a model to write (an Ollama one fit for a role, or what OpenRouter recommends), whatever its `ok` says.
 export const hasRecommendation = (rep: Record<string, any>) =>
   Boolean(rep.hardware) && (((rep.ollama?.models ?? []) as { scout?: boolean; coder?: boolean }[]).some(m => m.scout || m.coder) || Object.values(rep.openrouter?.recommend ?? {}).some(Boolean))
+
+// Reads a child's pieces to its end, or until `signal` aborts: then the loop is left and the child closed. An interrupted turn goes on without the tool's hook,
+// so only this lets the child (a coder may keep editing files) go.
+export const drain = async (child: AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, unknown>, signal: AbortSignal | undefined, onPiece: (piece: { stream: 'stdout' | 'stderr'; text: string }) => Promise<void>) => {
+  const stop = () => void child.return(undefined).catch(() => {})
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    for await (const piece of child) {
+      if (signal?.aborted) break
+      await onPiece(piece)
+    }
+  } finally {
+    signal?.removeEventListener('abort', stop)
+  }
+}

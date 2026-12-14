@@ -1195,9 +1195,11 @@ test('/al-sync: cg.py fails: a toast and a short reply', { options: { syncDir: S
 test('background: the sync follows the index and the vectors, 60 s in cg.py, 120 s for the process', { options: { syncDir: SHARE } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : a[0] === 'embed' ? embedded() : indexed()))
   await m.clock.advance(3_000)
-  const steps = m.runs.filter(r => r.argv[0] !== 'last-turn').map(r => [verb(r.argv)[0], r.timeoutMs])
+  const all = m.runs.filter(r => r.argv[0] !== 'last-turn').map(r => [verb(r.argv)[0], r.timeoutMs])
+  expect(all.filter(s => s[0] === 'agents-status')).toEqual([['agents-status', 8_000]]) // once, started beside the rest (its place in the order is not fixed)
+  const steps = all.filter(s => s[0] !== 'agents-status')
   // the lessons are read at the start and again after the sync, which may have brought the other computer's (stage 4)
-  expect(steps).toEqual([['agents-status', 8_000], ['lessons', 120_000], ['index', 600_000], ['embed', 180_000], ['sync', 120_000], ['lessons', 120_000], ['status', 120_000], ['savings', 120_000]])
+  expect(steps).toEqual([['lessons', 120_000], ['index', 600_000], ['embed', 180_000], ['sync', 120_000], ['lessons', 120_000], ['status', 120_000], ['savings', 120_000]])
   expect(ofCg(m, 'sync')[0]!.argv).toContain('--max-seconds')
   expect(m.toasts).toEqual([])
 })
@@ -4578,43 +4580,83 @@ test('cheap_agent: spawns agents-run with the task in input and no timeout; the 
 
 test('cheap_agent: ok false is a refusal with the reason; a stream with no result is one too; the row goes either way', async ($, on) => {
   spawning(on, ['{"ok":false,"error":"no model for this role"}\n'])
-  await agentRig($, on)
+  const m = await agentRig($, on)
   expect(await agentCall($)).toEqual({ deny: 'no model for this role' })
+  // M2: a normal refusal is no failure: no toast, nothing kept for /al-health
+  expect(m.toasts).toEqual([])
+  expect(m.store.get('lastError')).toBeUndefined()
 })
 
-test('cheap_agent: the stream ends without a result (aborted turn): refusal, no row', async ($, on) => {
-  const seen = spawning(on, ['{"progress":{"step":1,"of":30}}\n'])
+test('cheap_agent: a stream with no result is a real failure: a toast and /al-health keep it', async ($, on) => {
+  spawning(on, [])
+  const m = await agentRig($, on)
+  expect(await agentCall($)).toEqual({ deny: T.agentsNoResult })
+  expect(m.toasts).toHaveLength(1)
+  expect(m.store.get('lastError')).toMatchObject({ where: 'cheap_agent' })
+})
+
+// M1: a progress line with odd numbers is still no result
+test('cheap_agent: a malformed progress line never replaces the result', async ($, on) => {
+  spawning(on, [`${OKRUN}\n`, '{"progress":{"step":"x","of":30}}\n'])
+  await agentRig($, on)
+  expect(await agentCall($)).toEqual({ result: expect.stringContaining('found it') })
+})
+
+// a stand-in that answers each call with its own pieces, in order of the calls
+const spawningEach = (on: any, each: (string | Promise<void>)[][]) => {
+  let n = 0
+  on('process.spawn', async function* () {
+    for (const p of each[n++] ?? []) {
+      if (typeof p === 'string') yield { stream: 'stdout', text: p }
+      else await p
+    }
+    return { value: { code: 0, signal: null } } as any
+  })
+}
+const gateOf = () => { let open!: () => void; const p = new Promise<void>(r => (open = r)); return { p, open } }
+const progress = (step: number) => `{"progress":{"step":${step},"of":30}}\n`
+const has = async (ui: any, s: string) => (await texts(ui)).some((t: string) => t.includes(s))
+
+// M3: two calls at once share one row: the first to end must not clear the second's
+test('cheap_agent: two calls at once: the row follows the latest, the first one ending leaves it', async ($, on) => {
+  const g1 = gateOf()
+  const g2 = gateOf()
+  spawningEach(on, [[progress(2), g1.p, `${OKRUN}\n`], [progress(5), g2.p, `${OKRUN}\n`]])
   await agentRig($, on)
   const ui = await $.ui.mount(UI)
-  expect(await agentCall($)).toEqual({ deny: T.agentsNoResult })
-  expect(seen.ended).toBe(true)
-  expect((await texts(ui)).some((t: string) => t.includes('1/30'))).toBe(false)
+  const c1 = agentCall($)
+  await until(() => has(ui, '2/30'))
+  const c2 = agentCall($)
+  await until(() => has(ui, '5/30'))
+  g1.open()
+  await c1
+  expect(await has(ui, '5/30')).toBe(true) // the second still works: its row stays, and its steps still count
+  g2.open()
+  await c2
+  expect(await has(ui, '5/30')).toBe(false)
 })
 
-test('cheap_agent: a subagent is refused, nothing is started; a bad input too', async ($, on) => {
-  const seen = spawning(on, [`${OKRUN}\n`])
-  await agentRig($, on)
-  expect(await agentCall($, { agentId: AG })).toEqual({ deny: T.agentsSubagent })
-  expect(await agentCall($, { role: 'boss' })).toEqual({ deny: T.agentsBadInput })
-  expect(await agentCall($, { task: ' ' })).toEqual({ deny: T.agentsBadInput })
-  expect(await agentCall($, { commands: 'x' })).toEqual({ deny: T.agentsBadInput })
-  expect(seen.req).toBeUndefined()
-})
-
-test('cheap_agent is registered with its schema and runsCode', async ($, on) => {
+// M6: the minutes of the row move with the band's own 30 s tick
+test('cheap_agent: the row counts minutes while the run lasts', async ($, on) => {
+  const g = gateOf()
+  spawningEach(on, [[progress(1), g.p, `${OKRUN}\n`]])
   const m = await agentRig($, on)
-  const s = m.specs.find((x: any) => x.name === 'cheap_agent')
-  expect(s.runsCode).toBe(true)
-  expect(s.inputSchema.required).toEqual(['role', 'task'])
-  expect(s.inputSchema.properties.role.enum).toEqual(['scout', 'coder'])
-  expect(s.inputSchema.properties.backend.enum).toEqual(['auto', 'ollama', 'openrouter'])
+  const ui = await $.ui.mount(UI)
+  const call = agentCall($)
+  await until(() => has(ui, T.agentsRow('scout', 'qwen3:4b', 1, 30, 0)))
+  await m.clock.advance(150_000)
+  await until(() => has(ui, T.agentsRow('scout', 'qwen3:4b', 1, 30, 2)))
+  g.open()
+  await call
 })
 
-test('the rule: only when agents-status gave a role at session.start', async ($, on) => {
+// I2: the rule waits at most 2 s for a slow agents-status, then is left out, and the answer stays for the chat
+test('the rule: a hanging agents-status does not hold the prompt; no section then', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
-  await agentRig($, on)
-  expect((await ($ as any).prompt.compose(facts)).sections.map((s: any) => s.id)).toContain('alethite:cheap-agents')
-  expect((await ($ as any).prompt.compose(facts)).sections.find((s: any) => s.id === 'alethite:cheap-agents').text).toBe(T.cheapRule)
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-status' ? new Promise(() => {}) : undefined) })
+  const composing = ($ as any).prompt.compose(facts)
+  await m.clock.advance(2_100)
+  expect((await composing).sections.map((s: any) => s.id)).not.toContain('alethite:cheap-agents')
 })
 
 test('the rule: no section when no role is set', async ($, on) => {

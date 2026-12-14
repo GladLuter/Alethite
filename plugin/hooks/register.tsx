@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentResultText, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
+import { agentModel, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
 import type { AgentRun, AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -147,8 +147,26 @@ const served = async ($: EngineInterface, where: string, work: () => Promise<str
 // What agents-status said last (the roles, the models, today's OpenRouter requests, the time limit): memory only, asked again after a change and a run.
 let agentsInfo: AgentsStatus | undefined
 const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000) => (agentsInfo = (await runCg($, python, ['agents-status', '--cwd', await $.session.root()], timeoutMs)) as AgentsStatus)
-// Whether this chat's start found a role: the rule is fixed then, so a change of settings does not rewrite the system prompt mid-chat.
-let agentsRule = false
+// The first agents-status of a session start, running beside the rest of it, and what each chat's first compose made of it: the rule is fixed then,
+// so a change of settings does not rewrite the system prompt mid-chat.
+let agentsStart: Promise<unknown> = Promise.resolve()
+const agentsRuleOf = new Map<string, boolean>()
+let agentRunSeq = 0 // each cheap_agent call gets a number: the row is the latest one's, and a call touches the row only while it is its own
+
+// Does this chat get the cheap-agents rule: decided once, at the chat's first compose, after waiting at most 2 s for the first agents-status; any failure is no rule.
+const agentsRuleOn = async ($: EngineInterface) => {
+  try {
+    const id = await $.session.id()
+    const kept = agentsRuleOf.get(id)
+    if (kept !== undefined) return kept
+    const isDone = await Promise.race([agentsStart.then(() => true), $.clock.sleep(2_000).then(() => false)])
+    const isOn = isDone && (agentsInfo?.roles?.scout === true || agentsInfo?.roles?.coder === true)
+    agentsRuleOf.set(id, isOn)
+    return isOn
+  } catch {
+    return false
+  }
+}
 
 // The settings file that is there now: the new one, else the old one, even if only its folder is there (cg.py moves that folder on its first run, and
 // a folder made here first would stand beside it and strand the index there), else the new one, to be written. Asked at every use: the move happens
@@ -1024,12 +1042,9 @@ export const register: Register = (on, options) => {
         }),
     )
     await guarded($, 'session.start', () => refresh($, python))
-    agentsRule = false
-    // a short wait: the rule below needs the answer at the first compose; a failure means no rule
-    await guarded($, 'session.start', async () => {
-      const a = await agentsLoad($, python, 8_000)
-      agentsRule = a.roles?.scout === true || a.roles?.coder === true
-    })
+    agentsRuleOf.clear()
+    // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
+    agentsStart = guarded($, 'session.start', () => agentsLoad($, python, 8_000))
     await guarded($, 'session.start', async () => {
       // a wait of a chat that is closed for good is never read again: drop what is over a day old
       for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {
@@ -1573,45 +1588,51 @@ export const register: Register = (on, options) => {
 
   // The cheap agent: cg.py agents-run through $.process.spawn, with no limit of ours (the engine stops itself at maxMinutes, cg.py kills it a minute later).
   // Leaving the loop (an interrupted turn, an unloaded mod) kills the child, so the row goes in `finally` whatever happens.
-  on('tool.call', { tool: 'mcp__alethite__cheap_agent' }, async ($, e) => {
+  on('tool.call', { tool: 'mcp__alethite__cheap_agent' }, async ($, e, next) => {
     const input = e as unknown as { agentId?: string; role?: unknown; task?: unknown; commands?: unknown; backend?: unknown }
     if (input.agentId !== undefined) return { deny: T.agentsSubagent }
     const { role, task, commands = [], backend = 'auto' } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
-    return served($, 'cheap_agent', async () => {
+    let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
+    const signal = next.signal as AbortSignal | undefined
+    const out = await served($, 'cheap_agent', async () => {
       const root = await $.session.root()
       const info = agentsInfo ?? (await agentsLoad($, python).catch(() => undefined))
       const now = await $.clock.now()
-      await update($, agentRun, () => ({ role, model: agentModel(info, role, backend), startedAt: now, step: 0, of: 30, limitMs: (info?.maxMinutes ?? 45) * 60_000 }) as AgentRun)
+      const id = ++agentRunSeq
+      // shortcut: the row shows the model of the backend most likely used (`auto` tries Ollama first); the real choice is Python's pick, and the engine's result names the one used
+      await update($, agentRun, () => ({ id, role, model: agentModel(info, role, backend), startedAt: now, step: 0, of: 30, limitMs: (info?.maxMinutes ?? 45) * 60_000 }) as AgentRun)
       let result: Record<string, unknown> | undefined
       let stderr = ''
       const take = async (line: string) => {
         const j = parseJson(line)
         const p = j?.progress as { step?: unknown; of?: unknown } | undefined
-        if (p && typeof p.step === 'number' && typeof p.of === 'number') await update($, agentRun, r => (r ? { ...r, step: p.step as number, of: p.of as number } : r))
-        else if (j) result = j
+        if (p && typeof p.step === 'number' && typeof p.of === 'number') await update($, agentRun, r => (r && r.id === id ? { ...r, step: p.step as number, of: p.of as number } : r))
+        else if (j && !('progress' in j)) result = j // a progress line of odd shape is no result
       }
       try {
         const child = $.process.spawn({ argv: [python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), 'agents-run', '--cwd', root], input: JSON.stringify({ role, task, commands, backend }) })
         let rest = ''
-        for await (const { stream, text } of child) {
+        await drain(child, signal, async ({ stream, text }) => {
           if (stream === 'stderr') {
             stderr = (stderr + text).slice(-300)
-            continue
+            return
           }
           const f = feed(rest, text)
           rest = f.rest
           for (const line of f.lines) await take(line)
-        }
-        if (rest.trim()) await take(rest)
+        })
+        if (rest.trim() && !signal?.aborted) await take(rest)
       } finally {
-        await update($, agentRun, () => null)
+        await update($, agentRun, r => (r && r.id === id ? null : r))
         void guarded($, 'agents', () => agentsLoad($, python)) // today's requests moved
       }
+      if (signal?.aborted) return (refusal = T.agentsNoResult) // the owner stopped it: not an error
       if (result === undefined) throw new Error([T.agentsNoResult, stderr.trim()].filter(Boolean).join(' '))
-      if (result.ok !== true) throw new Error(String(result.error ?? T.agentsNoResult))
+      if (result.ok !== true) return (refusal = String(result.error ?? T.agentsNoResult))
       return agentResultText(result)
     }, msg => msg)
+    return refusal !== undefined ? { deny: refusal } : out
   })
 
   on('command.run', { command: 'al-job' }, async ($, e) => {
@@ -1804,7 +1825,7 @@ export const register: Register = (on, options) => {
   // Fixed at the chat's first compose; the first one of the process waits up to 5 s for the first read of the lesson list. Any failure: no section, nothing fixed.
   // last and on the session side: every shared section must precede it; the rules section differs by chat but is fixed within one, so the prompt cache is not spent
   on('prompt.compose', async ($, e, next) => {
-    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }, ...(agentsRule ? [{ id: 'alethite:cheap-agents', text: T.cheapRule, scope: 'session' as const }] : [])]
+    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }, ...(await agentsRuleOn($) ? [{ id: 'alethite:cheap-agents', text: T.cheapRule, scope: 'session' as const }] : [])]
     let rules: string | undefined
     try {
       const id = await $.session.id()
