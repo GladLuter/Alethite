@@ -352,6 +352,33 @@ export const en = {
   cgBgHint: '[order <numbers> | remove <number> | resume]',
   cgBgUsage: 'Use: /al-bg, /al-bg order 3 1 2, /al-bg remove 2, /al-bg resume.',
   turnStarted: 'a turn started meanwhile, a New worker was not started',
+  // cheap agents (0.13): /al-agents, the cheap_agent tool, the band row, the rule
+  cgAgentsDescription: 'Cheap agents (Ollama, free OpenRouter models): status, computer check, key, settings',
+  cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <address> | minutes <N>]',
+  agentsUsage: 'Use: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45.',
+  cheapAgentDescription: 'Hands a small job to a cheap agent that runs on a local Ollama model or a free OpenRouter model: scout reads and searches the project (read-only); coder also edits files and runs only the commands you list in `commands`. It works up to 30 steps and returns its text. Check the result yourself (diff, tests).',
+  cheapRule:
+    'Cheap agents (Alethite). cheap_agent runs a free or local model: use it for scouting (find, read, summarise) and for small edits that have tests, not for design or hard debugging. Give it a narrow task and, for a coder, the exact commands it may run. An external backend works only in a project the owner allowed. Its answer can be wrong: check it (git diff, run the tests) before relying on it. If it refuses or fails, do the job with an alethite:* subagent.',
+  agentsSubagent: 'Alethite: cheap agents start from the main chat only, not from a subagent.',
+  agentsBadInput: 'cheap_agent needs role (scout or coder), a non-empty task, commands as a list of strings and backend auto, ollama or openrouter.',
+  agentsNoResult: 'The cheap agent ended without a result (the turn was interrupted or the engine stopped).',
+  agentsRow: (role: string, model: string, step: number, of: number, min: number) => `${role} · ${model} · ${step}/${of} · ${min} min`,
+  agentsToday: (n: number) => `OpenRouter today: ${n}/1000`,
+  agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Agent engine: ${e.version || '?'} (${e.source}), ${e.path}` : 'Agent engine: not installed'),
+  agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'on' : 'off'}, ${url}, scout ${scout}, coder ${coder}`,
+  agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'on' : 'off'}, key ${hasKey ? 'set' : 'not set'}, scout ${scout}, coder ${coder}`,
+  agentsRoles: (scout: boolean, coder: boolean) => `Ready here: scout ${scout ? 'yes' : 'no'}, coder ${coder ? 'yes' : 'no'}`,
+  agentsExternal: (on: boolean) => `External AI in this project: ${on ? 'allowed' : 'not allowed'}`,
+  agentsLimit: (min: number) => `Time limit of one run: ${min} min`,
+  agentsFiles: (files: string) => `Files changed: ${files}`,
+  agentsCommands: (n: number) => `Commands run: ${n}`,
+  agentsWriteAsk: 'Write the recommended models into the settings?',
+  agentsWriteYes: 'Yes, write them',
+  agentsWritten: 'The recommended models are in the settings.',
+  agentsKeySaved: 'The OpenRouter key is saved.',
+  agentsKeyNotSaved: 'No key was entered, nothing saved.',
+  agentsSetDone: 'Saved.',
+  agentsExternalSet: (on: boolean): string => (on ? 'External AI is allowed in this project.' : 'External AI is not allowed in this project.'),
 }
 
 export type Texts = typeof en

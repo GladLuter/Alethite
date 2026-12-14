@@ -66,6 +66,8 @@ declare module 'claude-code' {
       delayedAt: number | null
       // this chat's background run as the band shows it
       bgView: BgView | null
+      // the cheap agent that works now: the band draws its row
+      agentRun: { role: string; model: string; startedAt: number; step: number; of: number; limitMs: number } | null
     }
   }
 }

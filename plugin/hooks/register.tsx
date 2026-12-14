@@ -3,6 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgChain, BgQueue, BgRecord, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, RULE_SVG, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
+import { agentModel, agentResultText, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
+import type { AgentRun, AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
@@ -40,6 +42,8 @@ const isDetails = atom({ plugin: 'alethite', key: 'isDetails' } as const, false)
 const delayedAt = atom({ plugin: 'alethite', key: 'delayedAt' } as const, null)
 // what the band shows of this chat's background runs: a BgView (v1: a 0.11 record, its row as it was)
 const bgView = atom({ plugin: 'alethite', key: 'bgView' } as const, null)
+// the cheap agent that works now (null: none): the band draws a row for it
+const agentRun = atom({ plugin: 'alethite', key: 'agentRun' } as const, null)
 // the New worker picker closes and opens next time at its first level
 const disarm = ($: EngineInterface) => Promise.all([update($, isArmed, () => false), update($, afterLevel, () => null)])
 
@@ -139,6 +143,12 @@ const served = async ($: EngineInterface, where: string, work: () => Promise<str
     return { deny: failed(message(err)) }
   }
 }
+
+// What agents-status said last (the roles, the models, today's OpenRouter requests, the time limit): memory only, asked again after a change and a run.
+let agentsInfo: AgentsStatus | undefined
+const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000) => (agentsInfo = (await runCg($, python, ['agents-status', '--cwd', await $.session.root()], timeoutMs)) as AgentsStatus)
+// Whether this chat's start found a role: the rule is fixed then, so a change of settings does not rewrite the system prompt mid-chat.
+let agentsRule = false
 
 // The settings file that is there now: the new one, else the old one, even if only its folder is there (cg.py moves that folder on its first run, and
 // a folder made here first would stand beside it and strand the index there), else the new one, to be written. Asked at every use: the move happens
@@ -1014,6 +1024,12 @@ export const register: Register = (on, options) => {
         }),
     )
     await guarded($, 'session.start', () => refresh($, python))
+    agentsRule = false
+    // a short wait: the rule below needs the answer at the first compose; a failure means no rule
+    await guarded($, 'session.start', async () => {
+      const a = await agentsLoad($, python, 8_000)
+      agentsRule = a.roles?.scout === true || a.roles?.coder === true
+    })
     await guarded($, 'session.start', async () => {
       // a wait of a chat that is closed for good is never read again: drop what is over a day old
       for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {
@@ -1053,6 +1069,7 @@ export const register: Register = (on, options) => {
       () => $.command.register({ name: 'al-index-dir', description: T.cgIndexDirDescription, argumentHint: T.cgIndexDirHint }),
       () => $.command.register({ name: 'al-cleanup', description: T.cgCleanupDescription, argumentHint: T.cgCleanupHint }),
       () => $.command.register({ name: 'al-bg', description: T.cgBgDescription, argumentHint: T.cgBgHint }),
+      () => $.command.register({ name: 'al-agents', description: T.cgAgentsDescription, argumentHint: T.cgAgentsHint }),
       () =>
         $.tool.register({
           name: 'recall',
@@ -1145,6 +1162,23 @@ export const register: Register = (on, options) => {
             required: ['action'],
           },
           isDeferred: false,
+        }),
+      () =>
+        $.tool.register({
+          name: 'cheap_agent',
+          description: T.cheapAgentDescription,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              role: { type: 'string', enum: ['scout', 'coder'] },
+              task: { type: 'string' },
+              commands: { type: 'array', items: { type: 'string' } },
+              backend: { type: 'string', enum: ['auto', 'ollama', 'openrouter'] },
+            },
+            required: ['role', 'task'],
+          },
+          isDeferred: false,
+          runsCode: true,
         }),
     ]
     for (const work of registrations) await guarded($, 'register', work)
@@ -1240,8 +1274,9 @@ export const register: Register = (on, options) => {
       const lessons = { count: ok.filter(l => !l.global).length, shown: counts.shown ?? 0, chars: counts.chars ?? 0, stopped: counts.stopped ?? 0, isOn: isLessonsOn }
       const rules = { global: ok.filter(l => l.global).length, tokens: sectionTokens(await rulesOf($, lessonList)) } // what this computer's chats get
       if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // after the status run, which may have moved the folder
+      const agents = await agentsLoad($, python).catch(() => undefined) // a failure leaves the line out: the rest of the report stands
       return {
-        text: healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }).join('\n'),
+        text: [...healthLines({ version, index, memory, root, embedCmd, lastError: lastError as LastError | undefined, syncDir, compression, settingsFile, shareCipher, lessons, rules, homeNotes: typeof index === 'string' ? [] : (index.home_notes as string[] | undefined) }), ...(agents ? [T.agentsHealth(agents.engine ?? {})] : [])].join('\n'),
       }
     } catch (err) {
       return await failedCmd($, 'al-health', err)
@@ -1497,6 +1532,88 @@ export const register: Register = (on, options) => {
     }
   })
 
+  on('command.run', { command: 'al-agents' }, async ($, e) => {
+    const a = agentsArg(e.args)
+    if (a === null) return { text: T.agentsUsage }
+    let isSet = false
+    try {
+      const root = await $.session.root()
+      if (a.verb === 'status') return { text: agentsStatusText(await agentsLoad($, python)) }
+      if (a.verb === 'check') {
+        const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000)
+        const text = String(rep.report ?? rep.error ?? '')
+        if (!hasRecommendation(rep)) return { text }
+        // read whatever ok says: a failed OpenRouter probe still names free models
+        const answer = await $.ui.ask(T.agentsWriteAsk, [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
+        if (answer !== T.agentsWriteYes) return { text }
+        await runCg($, python, ['agents-check', '--cwd', root, '--write'], 600_000)
+        await agentsLoad($, python).catch(() => undefined)
+        return { text: `${text}\n${T.agentsWritten}` }
+      }
+      if (a.verb === 'key') {
+        const r = await runCg($, python, ['agents-key'], 600_000) // a window: the owner's time counts, the key never comes back
+        await agentsLoad($, python).catch(() => undefined)
+        return { text: r.saved === true ? T.agentsKeySaved : T.agentsKeyNotSaved }
+      }
+      isSet = true
+      if (a.verb === 'external') {
+        const r = await runCg($, python, ['agents-external', '--cwd', root, a.value === 'on' ? '--on' : '--off'])
+        await agentsLoad($, python).catch(() => undefined)
+        return { text: T.agentsExternalSet(r.external === true) }
+      }
+      const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!])
+      await agentsLoad($, python).catch(() => undefined)
+      return { text: typeof r.warning === 'string' ? `${T.agentsSetDone}\n${r.warning}` : T.agentsSetDone }
+    } catch (err) {
+      if (!isSet) return await failedCmd($, 'al-agents', err)
+      await fail($, 'al-agents', err)
+      return { text: message(err) } // a refused value: cg.py says which and why, in the owner's language
+    }
+  })
+
+  // The cheap agent: cg.py agents-run through $.process.spawn, with no limit of ours (the engine stops itself at maxMinutes, cg.py kills it a minute later).
+  // Leaving the loop (an interrupted turn, an unloaded mod) kills the child, so the row goes in `finally` whatever happens.
+  on('tool.call', { tool: 'mcp__alethite__cheap_agent' }, async ($, e) => {
+    const input = e as unknown as { agentId?: string; role?: unknown; task?: unknown; commands?: unknown; backend?: unknown }
+    if (input.agentId !== undefined) return { deny: T.agentsSubagent }
+    const { role, task, commands = [], backend = 'auto' } = input
+    if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
+    return served($, 'cheap_agent', async () => {
+      const root = await $.session.root()
+      const info = agentsInfo ?? (await agentsLoad($, python).catch(() => undefined))
+      const now = await $.clock.now()
+      await update($, agentRun, () => ({ role, model: agentModel(info, role, backend), startedAt: now, step: 0, of: 30, limitMs: (info?.maxMinutes ?? 45) * 60_000 }) as AgentRun)
+      let result: Record<string, unknown> | undefined
+      let stderr = ''
+      const take = async (line: string) => {
+        const j = parseJson(line)
+        const p = j?.progress as { step?: unknown; of?: unknown } | undefined
+        if (p && typeof p.step === 'number' && typeof p.of === 'number') await update($, agentRun, r => (r ? { ...r, step: p.step as number, of: p.of as number } : r))
+        else if (j) result = j
+      }
+      try {
+        const child = $.process.spawn({ argv: [python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), 'agents-run', '--cwd', root], input: JSON.stringify({ role, task, commands, backend }) })
+        let rest = ''
+        for await (const { stream, text } of child) {
+          if (stream === 'stderr') {
+            stderr = (stderr + text).slice(-300)
+            continue
+          }
+          const f = feed(rest, text)
+          rest = f.rest
+          for (const line of f.lines) await take(line)
+        }
+        if (rest.trim()) await take(rest)
+      } finally {
+        await update($, agentRun, () => null)
+        void guarded($, 'agents', () => agentsLoad($, python)) // today's requests moved
+      }
+      if (result === undefined) throw new Error([T.agentsNoResult, stderr.trim()].filter(Boolean).join(' '))
+      if (result.ok !== true) throw new Error(String(result.error ?? T.agentsNoResult))
+      return agentResultText(result)
+    }, msg => msg)
+  })
+
   on('command.run', { command: 'al-job' }, async ($, e) => {
     const args = jobArgs(e.args)
     if (args === null) return { text: T.cgJobUsage }
@@ -1687,7 +1804,7 @@ export const register: Register = (on, options) => {
   // Fixed at the chat's first compose; the first one of the process waits up to 5 s for the first read of the lesson list. Any failure: no section, nothing fixed.
   // last and on the session side: every shared section must precede it; the rules section differs by chat but is fixed within one, so the prompt cache is not spent
   on('prompt.compose', async ($, e, next) => {
-    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }]
+    const sections = [...(await next(e)).sections, { id: 'alethite:lean-agents', text: T.leanRule, scope: 'session' as const }, { id: 'alethite:memory-rule', text: T.memoryRule, scope: 'session' as const }, ...(agentsRule ? [{ id: 'alethite:cheap-agents', text: T.cheapRule, scope: 'session' as const }] : [])]
     let rules: string | undefined
     try {
       const id = await $.session.id()
@@ -1758,6 +1875,7 @@ export const register: Register = (on, options) => {
     const isOpen = await read($, isDetails)
     const rawLevel = await read($, afterLevel)
     const bg = await read($, bgView)
+    const run = await read($, agentRun)
 
     isWorking = e.props.isWorking // /clear in the middle of a turn is dangerous: no New worker then, and no waiting one either
     if (s === null || e.props.hasSurvey || s.id === hidden) return next(e)
@@ -1859,6 +1977,17 @@ export const register: Register = (on, options) => {
     const toggle = () => guarded($, 'band', async () => (await update($, isDetails, () => !isOpen), await $.store.set('details', !isOpen)))
     const waitText = wait === null ? '' : T.waitingAt(when(new Date(wait).toISOString(), s.now))
     const cancelWait = () => guarded($, 'band', async () => (await Promise.all([$.store.delete(`delayed:${s.id}`), $.store.delete(`delayed:${await $.session.id()}`)]), await update($, delayedAt, () => null)))
+    // a cheap agent at work: an orange row of its own, no button (leaving the call is the model's turn to stop)
+    const agentLine = (() => {
+      if (run === null) return null
+      const r = agentRow(run, s.now)
+      return (
+        <Box gap={1}>
+          <Text color={r.barTone}>{r.bar}</Text>
+          <Text wrap="truncate-end">{r.text}</Text>
+        </Box>
+      )
+    })()
     // the run of this chat, a line of its own above the band row
     const bgLine = (() => {
       if (bg === null) return null
@@ -1907,6 +2036,7 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column">
           {rule}
+          {agentLine}
           {bgLine}
           <Box gap={1}>
             {title}
@@ -1936,7 +2066,7 @@ export const register: Register = (on, options) => {
       pinned = typeof kept === 'string' ? kept || null : undefined // not pinned yet: no rules to count
     }
     const stopped = [...stoppedIn].reduce((n, [k, v]) => (k.startsWith(`${chatId}:`) ? n + v.size : n), 0)
-    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg)
+    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg, agentsInfo?.openrouter?.on ? (agentsInfo.openrouter.today ?? 0) : null)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (
@@ -1958,6 +2088,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         {rule}
+        {agentLine}
         {bgLine}
         <Box gap={1}>
           {title}

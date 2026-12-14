@@ -107,7 +107,7 @@ const short = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: us
 const lines = (parts: string[], tone?: Hue): Line[] => parts.filter(Boolean).map(text => ({ text, tone }))
 
 // The Details columns, one source for the terminal's columns and the desktop's card (isTerm: the terminal's labels and the last handoff's sizes); a value that is not known leaves its line out. Every line is short, none joined, so no number is cut for width.
-export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: BgView | null): Col[] => {
+export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm: boolean, lessons: LessonsView, bg: BgView | null, agentsToday: number | null = null): Col[] => {
   const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
@@ -131,6 +131,7 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
       ...(last ? lines([T.lastHandoff(last.text)], last.tone) : []),
       ...(isTerm && sv?.last ? lines([`${size(sv.last.old_tokens)} → ${size(sv.last.new_tokens)}`]) : []),
       ...(lean && lean.agents > 0 ? [{ text: T.leanSub(short(lean.usd).text, lean.agents), tone: short(lean.usd).tone }] : []),
+      ...(agentsToday === null ? [] : [{ text: T.agentsToday(agentsToday) }]),
       ...(sv?.project ? [{ text: T.projectSub(upTo(short(sv.project.usd)), sv.project.links), tone: short(sv.project.usd).tone }] : []),
     ],
   }

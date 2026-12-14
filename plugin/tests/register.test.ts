@@ -427,8 +427,9 @@ test('memory tools: all in the prompt, not behind ToolSearch', async ($, on) => 
     ['background_run', false, T.bgDescription],
     ['worker_later', false, T.laterDescription],
     ['background_queue', false, T.bgQueueDescription],
+    ['cheap_agent', false, T.cheapAgentDescription],
   ])
-  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['worker_later', undefined, undefined, undefined], ['background_queue', undefined, undefined, undefined]])
+  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['worker_later', undefined, undefined, undefined], ['background_queue', undefined, undefined, undefined], ['cheap_agent', undefined, undefined, true]])
   // stage 4: how to search for an error is told by the parameters, the description stays short
   expect(m.specs[0].inputSchema.properties.query.description).toBe(T.recallQuery)
   expect(m.specs[0].inputSchema.properties.also).toEqual({ type: 'array', items: { type: 'string' }, maxItems: 3, description: T.recallAlso })
@@ -626,7 +627,7 @@ test('toasts start with the mod name, once; status lines do not (the engine adds
   for (const t of m.toasts) expect(t).toMatch(/^Alethite: (?!.*Alethite)/s)
 })
 
-test('exactly eleven commands are registered, all al-*, none cg-*', async ($, on) => {
+test('exactly twelve commands are registered, all al-*, none cg-*', async ($, on) => {
   const names: string[] = []
   on('command.register', (_: unknown, e: { name: string }) => (names.push(e.name), { value: { command: e.name } }))
   on('tool.register', () => ({ value: { tool: 'x' } }))
@@ -634,7 +635,7 @@ test('exactly eleven commands are registered, all al-*, none cg-*', async ($, on
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   wire(on, [], () => ({ value: usage }))
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
-  expect(names).toEqual(['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'])
+  expect(names).toEqual(['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg', 'al-agents'])
   expect(names.filter(n => n.startsWith('cg-'))).toEqual([])
 })
 
@@ -663,7 +664,7 @@ test('session.start: a refused registration leaves the status line, the timers a
   expect(statuses.at(-1)!.startsWith(T.statusError(''))).toBe(true) // ...and the refusal is the last word
   expect(statuses.at(-1)).toContain('schema refused')
   expect(store.get('lastError')).toMatchObject({ where: 'register', msg: expect.stringContaining('schema refused') })
-  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'worker_later', 'background_queue'] }) // every tool was tried, the commands went through
+  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg', 'al-agents'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'worker_later', 'background_queue', 'cheap_agent'] }) // every tool was tried, the commands went through
   await clock.advance(30_000) // the timers run
   expect(statuses.at(-1)).toMatch(/^ctx /)
 })
@@ -946,7 +947,7 @@ test('language ru: the mod speaks Russian to the owner and to the model, and so 
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'ru'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(ru.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.laterDescription, ru.bgQueueDescription])
+  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.laterDescription, ru.bgQueueDescription, ru.cheapAgentDescription])
   expect((await ($ as any).prompt.compose(facts)).sections).toEqual([{ id: 'alethite:lean-agents', text: ru.leanRule, scope: 'session' }, { id: 'alethite:memory-rule', text: ru.memoryRule, scope: 'session' }])
 })
 
@@ -963,7 +964,7 @@ test('language uk: Ukrainian to the owner and to the model, and to cg.py', { opt
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'uk'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(uk.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.laterDescription, uk.bgQueueDescription])
+  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.laterDescription, uk.bgQueueDescription, uk.cheapAgentDescription])
 })
 
 test('a language the mod does not know is English', { options: { language: 'xx' } }, async ($, on) => {
@@ -1196,7 +1197,7 @@ test('background: the sync follows the index and the vectors, 60 s in cg.py, 120
   await m.clock.advance(3_000)
   const steps = m.runs.filter(r => r.argv[0] !== 'last-turn').map(r => [verb(r.argv)[0], r.timeoutMs])
   // the lessons are read at the start and again after the sync, which may have brought the other computer's (stage 4)
-  expect(steps).toEqual([['lessons', 120_000], ['index', 600_000], ['embed', 180_000], ['sync', 120_000], ['lessons', 120_000], ['status', 120_000], ['savings', 120_000]])
+  expect(steps).toEqual([['agents-status', 8_000], ['lessons', 120_000], ['index', 600_000], ['embed', 180_000], ['sync', 120_000], ['lessons', 120_000], ['status', 120_000], ['savings', 120_000]])
   expect(ofCg(m, 'sync')[0]!.argv).toContain('--max-seconds')
   expect(m.toasts).toEqual([])
 })
@@ -4484,4 +4485,149 @@ test('Details: the Lessons tile does not count a held project lesson (open share
   const ui = await mountBand($)
   await ui.press({ key: 'details' })
   expect(await texts(ui)).toContain(T.lessonsProject(1))
+})
+
+// ---- Task 10: /al-agents, cheap_agent, the band row, the rule
+const AGENTS = { engine: { path: 'C:/e/alethite-engine.exe', source: 'bin', version: '0.1.0' }, ollama: { on: true, url: 'http://localhost:11434', scout: 'qwen3:4b', coder: '' }, openrouter: { on: true, hasKey: true, scout: '', coder: '', today: 12 }, external: false, roles: { scout: true, coder: false }, maxMinutes: 45 }
+const agentRig = async ($: any, on: any, over: { status?: object; answer?: (a: string[]) => unknown; store?: Map<string, unknown> } = {}) => {
+  const status = over.status ?? AGENTS
+  const m = await started($, on, a => over.answer?.(a) ?? (a[0] === 'agents-status' ? ran(JSON.stringify(status)) : a[0] === 'embed' ? embedded() : indexed()), [], () => ({ value: usage }), {}, noTurn, over.store)
+  return m
+}
+// stands for $.process.spawn (the test engine has none): a generator that yields `pieces` (a function may wait between them) and returns how the child ended
+const spawning = (on: any, pieces: (string | Promise<void>)[], seen: { req?: any; ended: boolean } = { ended: false }) => {
+  on('process.spawn', async function* (_: unknown, e: any) {
+    seen.req = e
+    try {
+      for (const p of pieces) {
+        if (typeof p === 'string') yield { stream: 'stdout', text: p }
+        else await p
+      }
+    } finally {
+      seen.ended = true
+    }
+    return { value: { code: 0, signal: null } } as any // the test engine reads a stand-in's end as { value }
+  })
+  return seen
+}
+const agentCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'scout', task: 'find the config', ...over })
+const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, files_changed: [], commands_run: [] })
+
+test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {
+  const m = await agentRig($, on)
+  const r = await ($ as any).command.run({ command: 'al-agents', args: '' })
+  expect(ofCg(m, 'agents-status').at(-1)!.argv).toEqual(['agents-status', '--cwd', 'C:/w'])
+  expect(r.text).toContain('qwen3:4b')
+  expect(r.text).toContain(T.agentsToday(12))
+})
+
+test('/al-agents check: the report, then a question; Yes writes the recommendations', async ($, on) => {
+  const asked = answering(on, T.agentsWriteYes)
+  const report = { ok: false, hardware: { cores: 8 }, openrouter: { ok: false, error: 'x', free: ['a'], recommend: { scout: 'a' } }, report: 'THE REPORT' }
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify(a.includes('--write') ? { ...report, written: true } : report)) : undefined) })
+  const r = await ($ as any).command.run({ command: 'al-agents', args: 'check' })
+  expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w'], ['agents-check', '--cwd', 'C:/w', '--write']])
+  expect(asked).toEqual([T.agentsWriteAsk])
+  expect(r.text).toContain('THE REPORT')
+})
+
+test('/al-agents check: No writes nothing', async ($, on) => {
+  answering(on, T.ruleAskNo)
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify({ ok: true, hardware: {}, report: 'R' })) : undefined) })
+  await ($ as any).command.run({ command: 'al-agents', args: 'check' })
+  expect(ofCg(m, 'agents-check')).toHaveLength(1)
+})
+
+test('/al-agents key: agents-key runs, the key is in no argument and no answer', async ($, on) => {
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-key' ? ran('{"saved":true}') : undefined) })
+  const r = await ($ as any).command.run({ command: 'al-agents', args: 'key' })
+  expect(ofCg(m, 'agents-key').map(x => x.argv)).toEqual([['agents-key']])
+  expect(r.text).toBe(T.agentsKeySaved)
+})
+
+test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran(JSON.stringify({ coolWarning: true, warning: 'WARM', maxMinutes: 90 })) : a[0] === 'agents-external' ? ran('{"external":true}') : undefined) })
+  const run = (args: string) => ($ as any).command.run({ command: 'al-agents', args })
+  expect((await run('minutes 90')).text).toContain('WARM')
+  await run('ollama off')
+  await run('openrouter on')
+  await run('url http://h:1')
+  await run('external on')
+  expect(ofCg(m, 'agents-set').map(x => x.argv)).toEqual([['agents-set', '--minutes', '90'], ['agents-set', '--ollama', 'off'], ['agents-set', '--openrouter', 'on'], ['agents-set', '--url', 'http://h:1']])
+  expect(ofCg(m, 'agents-external').map(x => x.argv)).toEqual([['agents-external', '--cwd', 'C:/w', '--on']])
+  expect((await run('nonsense')).text).toBe(T.agentsUsage)
+})
+
+test('cheap_agent: spawns agents-run with the task in input and no timeout; the bar shows the step, the result clears it', async ($, on) => {
+  const gate = (() => { let open!: () => void; const p = new Promise<void>(r => (open = r)); return { p, open } })()
+  const seen = spawning(on, ['{"progress":{"step":2,', '"of":30}}\n', gate.p, `${OKRUN}\n`])
+  const m = await agentRig($, on)
+  const ui = await $.ui.mount(UI)
+  const call = agentCall($, { commands: ['npm test'], backend: 'ollama' })
+  await until(async () => (await texts(ui)).some((t: string) => t.includes('2/30')))
+  expect((await ui.findAll({ type: 'Text' })).some((t: any) => t.props.color === 'claude')).toBe(true)
+  gate.open()
+  expect(await call).toEqual({ result: expect.stringContaining('found it') })
+  expect(seen.req.argv.slice(2)).toEqual(['--lang', 'en', 'agents-run', '--cwd', 'C:/w'])
+  expect(seen.req.argv).toContain('agents-run')
+  expect(JSON.parse(seen.req.input)).toEqual({ role: 'scout', task: 'find the config', commands: ['npm test'], backend: 'ollama' })
+  expect(seen.req.timeoutMs).toBeUndefined()
+  expect((await texts(ui)).some((t: string) => t.includes('2/30'))).toBe(false)
+  void m
+})
+
+test('cheap_agent: ok false is a refusal with the reason; a stream with no result is one too; the row goes either way', async ($, on) => {
+  spawning(on, ['{"ok":false,"error":"no model for this role"}\n'])
+  await agentRig($, on)
+  expect(await agentCall($)).toEqual({ deny: 'no model for this role' })
+})
+
+test('cheap_agent: the stream ends without a result (aborted turn): refusal, no row', async ($, on) => {
+  const seen = spawning(on, ['{"progress":{"step":1,"of":30}}\n'])
+  await agentRig($, on)
+  const ui = await $.ui.mount(UI)
+  expect(await agentCall($)).toEqual({ deny: T.agentsNoResult })
+  expect(seen.ended).toBe(true)
+  expect((await texts(ui)).some((t: string) => t.includes('1/30'))).toBe(false)
+})
+
+test('cheap_agent: a subagent is refused, nothing is started; a bad input too', async ($, on) => {
+  const seen = spawning(on, [`${OKRUN}\n`])
+  await agentRig($, on)
+  expect(await agentCall($, { agentId: AG })).toEqual({ deny: T.agentsSubagent })
+  expect(await agentCall($, { role: 'boss' })).toEqual({ deny: T.agentsBadInput })
+  expect(await agentCall($, { task: ' ' })).toEqual({ deny: T.agentsBadInput })
+  expect(await agentCall($, { commands: 'x' })).toEqual({ deny: T.agentsBadInput })
+  expect(seen.req).toBeUndefined()
+})
+
+test('cheap_agent is registered with its schema and runsCode', async ($, on) => {
+  const m = await agentRig($, on)
+  const s = m.specs.find((x: any) => x.name === 'cheap_agent')
+  expect(s.runsCode).toBe(true)
+  expect(s.inputSchema.required).toEqual(['role', 'task'])
+  expect(s.inputSchema.properties.role.enum).toEqual(['scout', 'coder'])
+  expect(s.inputSchema.properties.backend.enum).toEqual(['auto', 'ollama', 'openrouter'])
+})
+
+test('the rule: only when agents-status gave a role at session.start', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  await agentRig($, on)
+  expect((await ($ as any).prompt.compose(facts)).sections.map((s: any) => s.id)).toContain('alethite:cheap-agents')
+  expect((await ($ as any).prompt.compose(facts)).sections.find((s: any) => s.id === 'alethite:cheap-agents').text).toBe(T.cheapRule)
+})
+
+test('the rule: no section when no role is set', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  await agentRig($, on, { status: { ...AGENTS, roles: { scout: false, coder: false } } })
+  expect((await ($ as any).prompt.compose(facts)).sections.map((s: any) => s.id)).not.toContain('alethite:cheap-agents')
+})
+
+test('Details: the worker column shows the OpenRouter requests of today when OpenRouter is on; /al-health the engine line', async ($, on) => {
+  const m = await agentRig($, on)
+  await m.clock.advance(3_000)
+  const ui = await $.ui.mount(UI)
+  await ui.press({ key: 'details' })
+  expect(await texts(ui)).toContain(T.agentsToday(12))
+  expect((await ($ as any).command.run({ command: 'al-health', args: '' })).text).toContain(T.agentsHealth(AGENTS.engine as any))
 })
