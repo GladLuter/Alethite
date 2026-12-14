@@ -1,0 +1,33 @@
+name: engine
+
+# Builds alethite-engine.exe for an engine tag (engine-v0.13.0), attests where it was built,
+# and publishes it with its sha256 as a prerelease. plugin/engine.json then pins that sum.
+on:
+  push:
+    tags: ['engine-v*']
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: sha256
+        run: (Get-FileHash target/release/alethite-engine.exe -Algorithm SHA256).Hash.ToLower() | Set-Content -NoNewline -Encoding ascii target/release/alethite-engine.exe.sha256
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: engine/target/release/alethite-engine.exe
+      - name: prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:GITHUB_REF_NAME" target/release/alethite-engine.exe target/release/alethite-engine.exe.sha256 --prerelease --title "$env:GITHUB_REF_NAME" --notes "Engine for cheap agents. Check: gh attestation verify alethite-engine.exe -R $env:GITHUB_REPOSITORY"
