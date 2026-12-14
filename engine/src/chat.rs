@@ -1,0 +1,19 @@
+//! OpenAI-compatible /v1/chat/completions client with tools.
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// Returns `choices[0].message`. `key` goes only into the Authorization header.
+pub fn complete(base: &str, key: Option<&str>, model: &str, messages: &[Value], tools: &Value) -> Result<Value, String> {
+    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
+    let mut req = ureq::post(&url).timeout(Duration::from_secs(900));
+    if let Some(k) = key {
+        req = req.set("Authorization", &format!("Bearer {k}"));
+    }
+    let body = json!({"model": model, "messages": messages, "tools": tools, "stream": false});
+    let resp = req.send_string(&body.to_string()).map_err(|e| match e {
+        ureq::Error::Status(c, _) => format!("chat HTTP {c}"),
+        e => format!("chat failed: {e}"),
+    })?;
+    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    v["choices"][0]["message"].as_object().map(|_| v["choices"][0]["message"].clone()).ok_or_else(|| "chat: no message in answer".into())
+}
