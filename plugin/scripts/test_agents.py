@@ -250,6 +250,23 @@ class RunTest(Base):
             gc.collect()
         self.assertEqual([str(x.message) for x in w if x.category is ResourceWarning], [])
 
+    def test_the_output_reader_ends_quietly_when_its_pipe_is_closed(self):
+        class Stdout:  # one line, then the pipe is closed under the reader
+            def __iter__(self):
+                yield b'{"ok": true, "text": "done"}\n'
+                raise ValueError('I/O operation on closed file.')
+
+            def close(self):
+                pass
+        proc = mock.Mock(stdout=Stdout(), returncode=0)
+        proc.poll.return_value = 0
+        proc.wait.return_value = 0
+        with mock.patch.object(agents.subprocess, 'Popen', return_value=proc), mock.patch.object(agents, '_kill'), \
+                mock.patch.object(threading, 'excepthook') as hook:
+            r = agents._exec(['engine'], {}, None, 5, None)
+        self.assertFalse(hook.called, hook.call_args)
+        self.assertEqual(r, {'ok': True, 'text': 'done'})
+
     def test_the_subcommand_reaches_the_engine(self):
         self.assertEqual(self.run_task()['argv'][1:], ['run'])
         self.assertEqual(agents.check(self.cwd, self.home, self.tmp)['hardware']['cores'], 2)

@@ -238,8 +238,11 @@ def _exec(cmd, task, key, seconds, out):
     lines = queue.Queue()
 
     def reader():  # a thread, so the deadline below never waits for the pipe to close
-        for raw in proc.stdout:
-            lines.put(raw)
+        try:
+            for raw in proc.stdout:
+                lines.put(raw)
+        except (ValueError, OSError):  # the pipe was closed under us after a timeout
+            pass
         lines.put(None)
     rt = threading.Thread(target=reader, daemon=True)
     rt.start()
