@@ -407,7 +407,7 @@ The main chat calls `cheap_agent` with one of two roles and with the backend `au
 
 An agent takes at most 30 steps. One tool result is cut at 20 000 characters. While it works, the band shows a row with an orange bar. It is worth checking the result: look at the diff and run the tests.
 
-Agents cannot see files and folders with secret-looking names at any depth: `.git`, names starting with `.env`, `id_rsa`, `id_ed25519`, `credentials`, `secrets`, and names ending in `.pem`, `.key`, `.pfx`, `.p12`. To them these files do not exist.
+Agents cannot see files and folders with secret-looking names at any depth: `.git`, names starting with `.env`, `id_rsa`, `id_ed25519`, `credentials`, `secrets`, and names ending in `.pem`, `.key`, `.pfx`, `.p12`.
 
 What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
 
@@ -416,7 +416,7 @@ Separately, the main chat has `worker_later`. It schedules a delayed "New worker
 ### What the mod runs, reads and sends
 
 - **`alethite-engine.exe`** is started only by `cg.py`, and only on Windows. GitHub Actions builds it. Check where it came from with `gh attestation verify alethite-engine.exe -R GladLuter/Alethite`.
-- **Download.** On first use the mod fetches the exe from the address in `plugin/engine.json` and checks its sha256. If the sum does not match or the download was cut, the file is deleted and the rest of the mod keeps working. A local build, `engine/target/release/alethite-engine.exe`, is used first when you work from a clone.
+- **Download.** The first `/al-agents check` on a computer fetches the exe, if no local build is found, from the address in `plugin/engine.json` and checks its sha256. If the sum does not match or the download was cut, the file is deleted and the rest of the mod keeps working. A local build, `engine/target/release/alethite-engine.exe`, is used first when you work from a clone.
 - **Requests** go to Ollama at the address you set and to OpenRouter, only when you turned them on.
 - **Reads.** An agent reads only project files, without secret-looking names. Those files and the task text go to external AI when it is allowed.
 

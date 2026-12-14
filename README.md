@@ -186,7 +186,7 @@ Alethite ships six agent types (`scout`, `researcher`, `reviewer`, `coder`, `res
 
 ## 🤖 Cheap agents
 
-The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. It has a `cheap_agent` tool for this, and while the agent works the band shows a row with an orange bar. A scout (`scout`) reads and searches inside the project only. A coder (`coder`) edits files and runs only the commands the main chat named word for word. Files with secret-looking names (`.git`, `.env*`, `id_rsa`, `*.pem`, `*.key` and similar) are invisible to the agents. Everything is off until you turn it on. On each computer start with `/al-agents check`. External AI (OpenRouter, Ollama on a public address, `:cloud` models) works only in projects where you ran `/al-agents external on`. What leaves your computer and the limits are in [INSTALL.md](INSTALL.md#cheap-agents).
+The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. It has a `cheap_agent` tool for this, and while the agent works the band shows a row with an orange bar. A scout (`scout`) reads and searches inside the project only. A coder (`coder`) edits files and runs only the commands the main chat named word for word. Files with secret-looking names (`.git`, `.env*`, `id_rsa`, `*.pem`, `*.key` and similar) are invisible to the agents. On each computer start with `/al-agents check`. External AI (OpenRouter, Ollama on a public address, `:cloud` models) works only in projects where you ran `/al-agents external on`. What leaves your computer and the limits are in [INSTALL.md](INSTALL.md#cheap-agents).
 
 The main chat also has `worker_later`: it can schedule a delayed "New worker" in the same chat by itself, for example after the limit resets.
 
