@@ -1,0 +1,328 @@
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+import agents
+import cg
+import crypto
+import texts
+from agents import Refusal
+from test_texts import use_lang
+from transcripts import project_key
+
+STUB = r'''
+import json, os, sys, time
+raw = sys.stdin.buffer.read()
+task = json.loads(raw.decode('utf-8-sig'))
+mode = 'check' if 'role' not in task else task.get('task')
+if mode == 'progress':
+    print(json.dumps({'progress': {'step': 1, 'of': 3}}), flush=True)
+    time.sleep(2)
+    print(json.dumps({'ok': True, 'text': 'done'}), flush=True)
+elif mode == 'hang':
+    time.sleep(120)
+elif mode == 'garbage':
+    print('this is not json')
+elif mode == 'check':
+    print(json.dumps({'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
+        'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]},
+        'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}}))
+else:
+    print(json.dumps({'ok': True, 'argv': sys.argv, 'stdin': raw.decode('utf-8'), 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY')}))
+'''
+KEY = 'sk-or-test-SECRET'
+
+
+def settings_with(**agents_cfg):
+    return {'agents': agents_cfg}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        use_lang(self, 'en')
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = d.name
+        self.home = os.path.join(d.name, 'home')
+        os.makedirs(self.home)
+        self.stub = os.path.join(d.name, 'stub.py')
+        with open(self.stub, 'w') as f:
+            f.write(STUB)
+        self.db = os.path.join(self.home, 'index.db')
+        for name, fn in (('protect', lambda b: b), ('unprotect', lambda b: b)):  # no DPAPI in a test
+            p = mock.patch.object(crypto, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def settings(self, obj):
+        with open(os.path.join(self.home, 'settings.json'), 'w', encoding='utf-8') as f:
+            json.dump(obj, f)
+
+    def read_settings(self):
+        with open(os.path.join(self.home, 'settings.json'), encoding='utf-8') as f:
+            return json.load(f)
+
+    def stubbed(self):
+        p = mock.patch.object(agents, '_spawn_cmd', lambda plugin_dir, home: [sys.executable, self.stub])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def cg(self, *args, stdin=None):
+        out = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        inp = io.TextIOWrapper(io.BytesIO((stdin or '').encode('utf-8')), encoding='utf-8')
+        with mock.patch.object(sys, 'stdout', out), mock.patch.object(sys, 'stdin', inp):
+            code = cg.main(['--db', self.db, *args])
+        out.flush()
+        return code, [json.loads(l) for l in out.buffer.getvalue().decode('utf-8').splitlines()]
+
+
+class PolicyTest(unittest.TestCase):
+    def test_is_external(self):
+        self.assertTrue(agents.is_external('openrouter', '', 'x:free'))
+        self.assertFalse(agents.is_external('ollama', 'http://localhost:11434', 'qwen3.5:4b'))
+        self.assertFalse(agents.is_external('ollama', 'http://10.0.0.5:11434', 'qwen3.5:4b'))
+        self.assertTrue(agents.is_external('ollama', 'http://8.8.8.8:11434', 'qwen3.5:4b'))
+        self.assertTrue(agents.is_external('ollama', 'http://localhost:11434', 'gpt-oss:120b-cloud'))
+        self.assertTrue(agents.is_external('ollama', 'http://localhost:11434', 'qwen3:cloud'))
+
+    def test_an_unresolvable_host_is_external(self):
+        with mock.patch.object(agents.socket, 'getaddrinfo', side_effect=OSError('no')):
+            self.assertTrue(agents.is_external('ollama', 'http://nowhere.invalid', 'm'))
+
+    def test_config_defaults_and_bad_values(self):
+        c = agents.config({})
+        self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://localhost:11434', []))
+        for bad in (0, 1441, 'abc', True, 1.5):
+            self.assertEqual(agents.config({'agents': {'maxMinutes': bad}})['maxMinutes'], 45)
+        self.assertEqual(agents.config({'agents': {'maxMinutes': 90}})['maxMinutes'], 90)
+
+    def test_pick(self):
+        on = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'coder': ''}, openrouter={'on': True, 'scout': 'a:free', 'coder': 'a:free'}))
+        orr = agents.config(settings_with(openrouter={'on': True, 'scout': 'a:free'}))
+        self.assertEqual(agents.pick('scout', 'openrouter', orr, 'P', True), Refusal('agents_not_allowed'))
+        orr['externalProjects'] = ['P']
+        self.assertEqual(agents.pick('scout', 'auto', orr, 'P', True)['kind'], 'openrouter')
+        self.assertEqual(agents.pick('scout', 'auto', orr, 'P', False), Refusal('agents_no_key'))
+        self.assertEqual(agents.pick('coder', 'auto', orr, 'P', True), Refusal('agents_no_model'))
+        self.assertEqual(agents.pick('scout', 'auto', on, 'P', True)['kind'], 'ollama')  # Ollama first
+        self.assertEqual(agents.pick('coder', 'auto', on, 'P', True), Refusal('agents_no_model'))  # no coder on Ollama; OpenRouter is not allowed here: the first reason stays
+        self.assertEqual(agents.pick('scout', 'auto', agents.config({}), 'P', True), Refusal('agents_off'))
+
+    def test_a_cloud_model_on_local_ollama_needs_permission(self):
+        c = agents.config(settings_with(ollama={'on': True, 'scout': 'qwen3:cloud'}))
+        self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False), Refusal('agents_not_allowed'))
+        c['externalProjects'] = ['P']
+        self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False)['model'], 'qwen3:cloud')
+
+
+class RunTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.stubbed()
+        self.cwd = os.path.join(self.tmp, 'proj')
+        os.makedirs(self.cwd)
+        agents.save_key(self.home, KEY)
+        self.settings(settings_with(openrouter={'on': True, 'scout': 'a:free', 'coder': 'a:free'}, externalProjects=[project_key(self.cwd)]))
+
+    def run_task(self, task='echo', out=None):
+        return agents.run({'role': 'scout', 'task': task, 'commands': [], 'backend': 'openrouter'}, self.cwd, self.home, self.tmp, out or io.StringIO())
+
+    def test_the_key_is_in_the_env_only_and_the_limits_are_set(self):
+        r = self.run_task()
+        self.assertEqual(r['envKey'], KEY)
+        self.assertNotIn(KEY, json.dumps(r['argv']) + r['stdin'])
+        job = json.loads(r['stdin'])
+        self.assertEqual(job['limits'], {'steps': 30, 'seconds': 2700, 'resultChars': 20000})
+        self.assertEqual(job['backend'], {'kind': 'openrouter', 'url': '', 'model': 'a:free'})
+        self.assertEqual(job['usageFile'], os.path.join(self.home, 'agents-usage.json'))
+
+    def test_a_refusal_does_not_start_the_engine(self):
+        self.settings(settings_with(openrouter={'on': True, 'scout': 'a:free'}))  # the project is not allowed
+        r = self.run_task()
+        self.assertEqual((r['ok'], r['error']), (False, texts.t('agents_not_allowed')))
+
+    def test_progress_arrives_before_the_end(self):
+        class Out(io.StringIO):
+            def flush(self):
+                super().flush()
+                self.times.append(time.time())
+        out = Out()
+        out.times = []
+        t0 = time.time()
+        r = self.run_task('progress', out)
+        self.assertEqual(json.loads(out.getvalue()), {'progress': {'step': 1, 'of': 3}})
+        self.assertLess(out.times[0] - t0, time.time() - t0 - 1)  # at least a second before the engine ended
+        self.assertEqual(r['text'], 'done')
+
+    def test_a_hanging_engine_is_killed(self):
+        cfg = agents.config(self.read_settings())
+        cfg['maxMinutes'] = 0.02
+        with mock.patch.object(agents, 'config', return_value=cfg), mock.patch.object(agents, 'GRACE', 0):
+            t0 = time.time()
+            r = self.run_task('hang')
+        self.assertLess(time.time() - t0, 30)
+        self.assertEqual(r['ok'], False)
+        self.assertIn('stopped', r['error'])
+
+    def test_not_json_is_an_error(self):
+        r = self.run_task('garbage')
+        self.assertEqual(r['ok'], False)
+        self.assertNotIn(KEY, json.dumps(r))
+
+    def test_an_exe_windows_refuses_is_an_error(self):
+        with mock.patch.object(agents.subprocess, 'Popen', side_effect=OSError(225, 'blocked')):
+            r = self.run_task()
+        self.assertEqual(r['ok'], False)
+        self.assertIn('blocked', r['error'])
+
+    def test_no_engine(self):
+        with mock.patch.object(agents, '_spawn_cmd', return_value=None):
+            self.assertEqual(self.run_task()['error'], texts.t('agents_no_engine'))
+
+    def test_check_reads_the_recommendations_whatever_ok_says(self):
+        rep = agents.check(self.cwd, self.home, self.tmp)
+        self.assertIn('q:30b', rep['report'])
+        self.assertEqual(agents.recommendations(rep), {'ollama': {'scout': 'q:4b', 'coder': 'q:30b'}, 'openrouter': {'scout': 'a/b:free', 'coder': 'a/b:free'}})
+
+    def test_the_usage_count_survives_a_broken_file(self):
+        self.assertEqual(agents.usage_today(self.home), 0)
+        path = os.path.join(self.home, 'agents-usage.json')
+        with open(path, 'w') as f:
+            f.write('{"2')
+        self.assertEqual(agents.usage_today(self.home), 0)
+        day = agents.datetime.datetime.now(agents.datetime.timezone.utc).strftime('%Y-%m-%d')
+        with open(path, 'w') as f:
+            json.dump({day: {'openrouter': 7}}, f)
+        self.assertEqual(agents.usage_today(self.home), 7)
+
+
+class CommandsTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.cwd = os.path.join(self.tmp, 'proj')
+        os.makedirs(self.cwd)
+
+    def test_minutes_refused_leaves_the_file(self):
+        self.settings({'other': 1})
+        before = self.read_settings()
+        for bad in ('0', '1441', 'abc'):
+            code, out = self.cg('agents-set', '--minutes', bad)
+            self.assertEqual(code, 1)
+            self.assertIn('error', out[-1])
+        self.assertEqual(self.read_settings(), before)
+
+    def test_minutes_and_the_cool_warning(self):
+        code, out = self.cg('agents-set', '--minutes', '45')
+        self.assertEqual((out[-1]['maxMinutes'], out[-1]['coolWarning']), (45, False))
+        code, out = self.cg('agents-set', '--minutes', '90')
+        self.assertEqual((out[-1]['maxMinutes'], out[-1]['coolWarning']), (90, True))
+        self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning'))
+        self.assertEqual(self.read_settings()['agents']['maxMinutes'], 90)
+
+    def test_set_switches_and_url(self):
+        self.cg('agents-set', '--ollama', 'on', '--url', 'http://10.0.0.5:11434')
+        a = self.read_settings()['agents']
+        self.assertEqual((a['ollama']['on'], a['ollama']['url']), (True, 'http://10.0.0.5:11434'))
+        self.assertEqual(self.cg('agents-set', '--url', 'ftp://x')[0], 1)
+
+    def test_external_on_off_without_duplicates(self):
+        key = project_key(self.cwd)
+        self.cg('agents-external', '--cwd', self.cwd, '--on')
+        self.cg('agents-external', '--cwd', self.cwd, '--on')
+        self.assertEqual(self.read_settings()['agents']['externalProjects'], [key])
+        self.cg('agents-external', '--cwd', self.cwd, '--off')
+        self.assertEqual(self.read_settings()['agents']['externalProjects'], [])
+
+    def test_check_write_keeps_the_other_keys(self):
+        self.stubbed()
+        self.settings({'other': 1, 'agents': {'externalProjects': ['P'], 'maxMinutes': 50}})
+        code, out = self.cg('agents-check', '--cwd', self.cwd, '--write')
+        self.assertTrue(out[-1]['written'])
+        s = self.read_settings()
+        self.assertEqual(s['other'], 1)
+        self.assertEqual((s['agents']['ollama']['scout'], s['agents']['ollama']['coder'], s['agents']['openrouter']['coder']), ('q:4b', 'q:30b', 'a/b:free'))
+        self.assertEqual((s['agents']['externalProjects'], s['agents']['maxMinutes']), (['P'], 50))
+
+    def test_status_and_key_never_printed(self):
+        with mock.patch('dialogs.WindowsUI') as ui:
+            ui.return_value.ask_code.return_value = KEY
+            code, out = self.cg('agents-key')
+        self.assertEqual(out[-1], {'saved': True})
+        with mock.patch.object(agents, 'engine_path', return_value=None):
+            code, out = self.cg('agents-status', '--cwd', self.cwd)
+        st = out[-1]
+        self.assertNotIn(KEY, json.dumps(st))
+        self.assertEqual((st['openrouter']['hasKey'], st['engine']['source'], st['maxMinutes'], st['external']), (True, 'none', 45, False))
+
+    def test_agents_run_prints_progress_then_the_result(self):
+        self.stubbed()
+        self.settings(settings_with(ollama={'on': True, 'scout': 'q'}))
+        task = json.dumps({'role': 'scout', 'task': 'progress', 'commands': [], 'backend': 'ollama'})
+        code, out = self.cg('agents-run', '--cwd', self.cwd, stdin=task)
+        self.assertEqual(out[0], {'progress': {'step': 1, 'of': 3}})
+        self.assertEqual(out[-1]['text'], 'done')
+
+
+class FetchTest(Base):
+    def plugin(self, data, sha=None):
+        plug = os.path.join(self.tmp, 'plugin')
+        os.makedirs(plug, exist_ok=True)
+        with open(os.path.join(plug, 'engine.json'), 'w') as f:
+            json.dump({'version': '1', 'sha256': sha or hashlib.sha256(data).hexdigest(), 'url': 'https://example.invalid/e.exe'}, f)
+        return plug
+
+    @staticmethod
+    def opener(chunks, fail_after=False):
+        class R(io.BytesIO):
+            def read(self, n=-1):
+                b = super().read(n)
+                if not b and fail_after:
+                    raise OSError('connection dropped')
+                return b
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        return lambda url, timeout=None: R(chunks)
+
+    def leftovers(self):
+        return [f for _, _, fs in os.walk(os.path.join(self.home, 'bin')) for f in fs]
+
+    def test_good_download(self):
+        data = b'MZ' + b'x' * 1000
+        plug = self.plugin(data)
+        path = agents.fetch_engine(plug, self.home, self.opener(data))
+        with open(path, 'rb') as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(agents.engine_path(plug, self.home), path)
+        self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
+
+    def test_wrong_sum_and_drop_leave_nothing(self):
+        data = b'abc'
+        with self.assertRaises(ValueError):
+            agents.fetch_engine(self.plugin(data, sha='0' * 64), self.home, self.opener(data))
+        with self.assertRaises(ValueError):
+            agents.fetch_engine(self.plugin(data), self.home, self.opener(data, fail_after=True))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_over_50_mb_is_refused(self):
+        data = b'0' * (50 * 1024 * 1024 + 1)
+        with self.assertRaises(ValueError) as e:
+            agents.fetch_engine(self.plugin(data), self.home, self.opener(data))
+        self.assertIn('50', str(e.exception))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_local_build_wins(self):
+        plug = os.path.join(self.tmp, 'repo', 'plugin')
+        exe = os.path.join(self.tmp, 'repo', 'engine', 'target', 'release', agents.EXE)
+        os.makedirs(os.path.dirname(exe))
+        os.makedirs(plug)
+        open(exe, 'wb').close()
+        self.assertEqual(agents.engine_path(plug, self.home), os.path.normpath(exe))
+
+
+if __name__ == '__main__':
+    unittest.main()

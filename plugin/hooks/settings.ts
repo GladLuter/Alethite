@@ -8,7 +8,7 @@ export const settingsPath = (home: string) => at(home, 'alethite')
 export const oldSettingsPath = (home: string) => at(home, 'cacheguard')
 
 // Keys cg.py writes or reads in the file itself (the encryption key under DPAPI, the index folder, the aliases of a project, /al-cleanup on; showLimits, a removed option, is dropped silently): no option, never reported, never shown.
-const SILENT = ['encryptionKey', 'indexDir', 'projectAliases', 'deleteOldChats', 'showLimits']
+const SILENT = ['encryptionKey', 'indexDir', 'projectAliases', 'deleteOldChats', 'showLimits', 'agents']
 
 // The options with the file's values over them, and the file's keys that are not a field or not of the field's type, left out.
 export const withFile = (options: Record<string, unknown>, text: string) => {

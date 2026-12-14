@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-run', 'agents-key', 'agents-external', 'agents-set')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -505,6 +505,93 @@ def _bg_alive(a):
     return {'alive': bg.alive(a.dir)}
 
 
+def _agents_home(a):  # the folder of the settings file: the key, the usage count and the downloaded engine live beside it
+    return os.path.dirname(crypto.settings_path(a.db))
+
+
+def _plugin_dir():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _agents_cfg(a):
+    import agents
+    return agents.config(_settings(crypto.settings_path(a.db))[0])
+
+
+def _agents_put(a, cfg):
+    crypto.set_fields(crypto.settings_path(a.db), {'agents': cfg})
+
+
+def _agents_status(a):
+    import agents
+    home, plug = _agents_home(a), _plugin_dir()
+    cfg, project, key = _agents_cfg(a), project_key(a.cwd), agents.load_key(home)
+    path = agents.engine_path(plug, home)
+    role = lambda r: not isinstance(agents.pick(r, 'auto', cfg, project, bool(key)), agents.Refusal)
+    return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
+            'ollama': cfg['ollama'],
+            'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home)},
+            'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes']}
+
+
+def _agents_check(a):
+    import agents
+    rep = agents.check(a.cwd, _agents_home(a), _plugin_dir())
+    if a.write and 'hardware' in rep:
+        cfg, rec = _agents_cfg(a), agents.recommendations(rep)
+        for kind in rec:
+            cfg[kind].update({r: m for r, m in rec[kind].items() if m})
+        _agents_put(a, cfg)
+        rep['written'] = True
+    return rep
+
+
+def _agents_run(a):
+    import agents
+    task = json.loads(sys.stdin.read().lstrip('\ufeff'))
+    if not isinstance(task, dict):
+        raise ValueError('stdin: not an object')
+    return agents.run(task, a.cwd, _agents_home(a), _plugin_dir(), sys.stdout)
+
+
+def _agents_key(a):
+    import agents, dialogs
+    key = dialogs.WindowsUI().ask_code(texts.t('agents_key_prompt'))
+    key = key.strip() if key else ''
+    if key:
+        agents.save_key(_agents_home(a), key)
+    return {'saved': bool(key)}  # the key itself is never in an answer
+
+
+def _agents_external(a):
+    cfg, project = _agents_cfg(a), project_key(a.cwd)
+    keep = [p for p in cfg['externalProjects'] if p != project]
+    cfg['externalProjects'] = keep + [project] if a.on else keep
+    _agents_put(a, cfg)
+    return {'external': bool(a.on)}
+
+
+def _agents_set(a):
+    cfg, out = _agents_cfg(a), {}
+    if a.minutes is not None:
+        if not re.fullmatch(r'\d{1,4}', a.minutes) or not 1 <= int(a.minutes) <= 1440:
+            raise ValueError(texts.t('agents_bad_minutes', value=a.minutes))
+        cfg['maxMinutes'] = int(a.minutes)
+        out['coolWarning'] = cfg['maxMinutes'] > 55  # the main chat's cache is cold after that wait
+        if out['coolWarning']:
+            out['warning'] = texts.t('agents_cool_warning')
+    if a.url is not None:
+        if not re.match(r'https?://[^\s/]', a.url):
+            raise ValueError(texts.t('agents_bad_url', value=a.url))
+        cfg['ollama']['url'] = a.url
+    for kind in ('ollama', 'openrouter'):
+        v = getattr(a, kind)
+        if v:
+            cfg[kind]['on'] = v == 'on'
+    _agents_put(a, cfg)
+    return {**out, 'maxMinutes': cfg['maxMinutes'], 'ollama': cfg['ollama'], 'openrouter': cfg['openrouter']}
+
+
 def _parser():
     p = _Parser(prog='cg.py')
     p.add_argument('--db')  # the index file; without it `main` asks indexdir.resolve (the home settings), with it they are not read at all
@@ -631,6 +718,23 @@ def _parser():
     s.add_argument('--conv', required=True)
     s.add_argument('--pos', type=int, required=True)
     s.add_argument('--dry-run', action='store_true')  # list the texts, delete nothing
+    s = add('agents-status', _agents_status)
+    s.add_argument('--cwd', required=True)
+    s = add('agents-check', _agents_check)
+    s.add_argument('--cwd', required=True)
+    s.add_argument('--write', action='store_true')  # the recommended models go into the settings
+    add('agents-run', _agents_run).add_argument('--cwd', required=True)  # the task is JSON on stdin; progress lines come before the answer
+    add('agents-key', _agents_key)
+    s = add('agents-external', _agents_external)
+    s.add_argument('--cwd', required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument('--on', action='store_true')
+    g.add_argument('--off', action='store_true')
+    s = add('agents-set', _agents_set)
+    s.add_argument('--ollama', choices=('on', 'off'))
+    s.add_argument('--openrouter', choices=('on', 'off'))
+    s.add_argument('--url')
+    s.add_argument('--minutes')  # checked by hand: argparse's own error would not name the range
     s = add('stats', _stats)
     s.add_argument('--since', type=_day, required=True)
     s.add_argument('--until', type=_day)

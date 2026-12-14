@@ -128,12 +128,12 @@ def _window_show_code(tkinter, root, code):
     root.mainloop()
 
 
-def _window_code(tkinter, root):
+def _window_code(tkinter, root, prompt=None):
     """The code typed into a window with a hidden field: the string, None when cancelled."""
     root.title(t('dlg_title'))
     root.attributes('-topmost', True)
     root.resizable(False, False)
-    tkinter.Label(root, text=t('dlg_ask_code'), padx=12, pady=8).pack()
+    tkinter.Label(root, text=prompt or t('dlg_ask_code'), padx=12, pady=8).pack()
     entry = tkinter.Entry(root, show='•', width=48)
     entry.pack(padx=12)
     typed = []
@@ -153,13 +153,13 @@ def _window_code(tkinter, root):
     return typed[0] if typed else None
 
 
-def _console_code():
+def _console_code(prompt=None):
     """The code typed in a console of its own, for a Python without tkinter: closing it or Ctrl+C ends the child with an error, which is a
     cancel; the child's own errors go nowhere. -I: with -c the folder this runs from would be searched for modules first, and a getpass.py
     there would be handed the code. pythonw.exe gets no console of its own, so the python.exe beside it runs the entry."""
     head, tail = os.path.split(sys.executable)
     python = os.path.join(head, 'python.exe') if tail.lower() == 'pythonw.exe' else sys.executable
-    r = subprocess.run([python, '-I', '-c', _GETPASS, t('dlg_ask_code') + ' '], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    r = subprocess.run([python, '-I', '-c', _GETPASS, (prompt or t('dlg_ask_code')) + ' '], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                        creationflags=CREATE_NEW_CONSOLE)
     return r.stdout.decode('utf-8') if r.returncode == 0 else None
 
@@ -197,13 +197,13 @@ class WindowsUI:
         # No is the default button: an Enter held down to close the box before closes this one too, and must never answer Yes
         return _box(text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, title=title) == IDYES
 
-    def ask_code(self):
+    def ask_code(self, prompt=None):
         try:
             import tkinter
             root = tkinter.Tk()
         except Exception:  # no tkinter, or no Tcl/Tk behind it (ImportError, TclError)
-            return _console_code()
-        return _window_code(tkinter, root)
+            return _console_code(prompt)
+        return _window_code(tkinter, root, prompt)
 
     def pick_folder(self):
         return pick_folder(t('dlg_pick_index_dir'))
