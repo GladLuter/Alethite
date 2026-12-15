@@ -1,0 +1,218 @@
+{
+  "_comment": "The source of CATALOG.md (python plugin/scripts/catalog.py page) and of /al-lessons catalog. A record's text never changes once it is released: a new wording is a new id, and the old record leaves the catalog. Otherwise /al-lessons add after an update would save a second copy.",
+  "lessons": [
+    {
+      "id": "verify-before-report",
+      "category": "all",
+      "scope": "all",
+      "fix": "Before you report a number, a count or a result, check each one with a cheap command (a count, a search, a test run) and say how you checked it.",
+      "why": {
+        "en": "The agent reports a count or a result it never checked, and you find the mistake later.",
+        "ru": "Агент сообщает число или результат, которые не проверял, и ошибку вы находите потом.",
+        "uk": "Агент повідомляє число чи результат, які не перевіряв, і помилку ви знаходите потім."
+      },
+      "signals": ["you miscounted", "that number is wrong", "is not correct"]
+    },
+    {
+      "id": "docs-out-of-repo",
+      "category": "all",
+      "scope": "all",
+      "fix": "Keep plans, reports and design notes out of git: write them to a folder outside the repository unless the owner asks for them in it.",
+      "why": {
+        "en": "Plans and reports get committed and pushed next to the code.",
+        "ru": "Планы и отчёты попадают в коммиты и уходят на GitHub вместе с кодом.",
+        "uk": "Плани й звіти потрапляють у коміти і йдуть на GitHub разом із кодом."
+      },
+      "signals": ["docs/plans/", "remove the plan from the repo"]
+    },
+    {
+      "id": "lean-subagent-briefs",
+      "category": "all",
+      "scope": "all",
+      "fix": "Give a subagent only the tools it needs and a short brief in plain English: names, paths and numbers verbatim, no background it will not use.",
+      "why": {
+        "en": "Subagents start with a long brief and every tool, and the start costs more than the task.",
+        "ru": "Субагент стартует с длинным заданием и всеми инструментами, и старт стоит дороже самой задачи.",
+        "uk": "Субагент стартує з довгим завданням і всіма інструментами, і старт коштує дорожче за саму задачу."
+      },
+      "signals": ["subagent_type", "general-purpose agent"]
+    },
+    {
+      "id": "cheap-model-first",
+      "category": "all",
+      "scope": "all",
+      "fix": "Use the cheapest model that can do the task. Do not run many expensive agents in parallel when one cheaper agent is enough.",
+      "why": {
+        "en": "Many expensive agents run at once and the usage limit is gone in an hour.",
+        "ru": "Много дорогих агентов работают разом, и лимит кончается за час.",
+        "uk": "Багато дорогих агентів працюють разом, і ліміт закінчується за годину."
+      },
+      "signals": ["usage limit reached", "limit will reset", "rate limit exceeded"]
+    },
+    {
+      "id": "long-run-progress",
+      "category": "all",
+      "scope": "all",
+      "fix": "For a run longer than 10 minutes, have the script write its progress as one line N/M or N% to a status file, and pass that file to background_run as status_file together with expected_minutes.",
+      "why": {
+        "en": "A long run shows no progress, and you cannot tell whether it is stuck. Needs Alethite 0.12 or newer.",
+        "ru": "Долгий прогон не показывает ход, и непонятно, не завис ли он. Нужен Alethite 0.12 или новее.",
+        "uk": "Довгий прогін не показує хід, і незрозуміло, чи не завис він. Потрібен Alethite 0.12 або новіший."
+      },
+      "signals": ["run_in_background", "is it still running"]
+    },
+    {
+      "id": "heredoc-backslashes",
+      "category": "windows",
+      "scope": "project",
+      "action": "Wrote a file with Windows paths through a bash heredoc",
+      "symptom": "Backslashes in the paths were lost or changed in the written file",
+      "cause": "An unquoted heredoc delimiter lets the shell treat backslashes as escapes",
+      "fix": "Quote the delimiter (<<'EOF') or write the file with the Write tool",
+      "why": {
+        "en": "Paths in a file written from the shell lose their backslashes.",
+        "ru": "Пути в файле, записанном из оболочки, теряют обратные слеши.",
+        "uk": "Шляхи у файлі, записаному з оболонки, втрачають зворотні слеші."
+      },
+      "signals": ["heredoc backslashes", "backslashes were lost"]
+    },
+    {
+      "id": "heredoc-too-long",
+      "category": "windows",
+      "scope": "project",
+      "action": "Passed a large file body to a command through a heredoc or one long argument",
+      "symptom": "The command failed with: Argument list too long, or: The command line is too long",
+      "cause": "Windows limits one command line to about 32 thousand characters",
+      "fix": "Write the content to a file with the Write tool and pass the file path instead",
+      "why": {
+        "en": "A command with a big file inside it fails on Windows with a too-long error.",
+        "ru": "Команда с большим файлом внутри падает в Windows с ошибкой о слишком длинной строке.",
+        "uk": "Команда з великим файлом усередині падає у Windows з помилкою про задовгий рядок."
+      },
+      "signals": ["Argument list too long", "command line is too long"]
+    },
+    {
+      "id": "python-utf8-stdout",
+      "category": "python",
+      "scope": "project",
+      "action": "Printed non-ASCII text from a Python script on Windows",
+      "symptom": "UnicodeEncodeError: 'charmap' codec can't encode character",
+      "cause": "Python on Windows writes to a console or a pipe in the ANSI code page",
+      "fix": "Set PYTHONUTF8=1 or call sys.stdout.reconfigure(encoding='utf-8') at the start of the script",
+      "why": {
+        "en": "A script that prints Cyrillic, emoji or other non-ASCII text crashes on Windows.",
+        "ru": "Скрипт, который печатает кириллицу, эмодзи или другой не-ASCII текст, падает в Windows.",
+        "uk": "Скрипт, що друкує кирилицю, емодзі чи інший не-ASCII текст, падає у Windows."
+      },
+      "signals": ["'charmap' codec can't encode", "UnicodeEncodeError"]
+    },
+    {
+      "id": "raw-windows-paths",
+      "category": "python",
+      "scope": "project",
+      "action": "Wrote a Windows path in a normal Python string literal",
+      "symptom": "SyntaxWarning: invalid escape sequence, or a path with a tab or a newline in it",
+      "cause": "Backslash sequences like \\t, \\n and \\U are escapes in a normal string",
+      "fix": "Use a raw string (r'C:\\dir\\file') or forward slashes",
+      "why": {
+        "en": "A Windows path in Python code turns into a different path or a syntax error.",
+        "ru": "Путь Windows в коде Python превращается в другой путь или в синтаксическую ошибку.",
+        "uk": "Шлях Windows у коді Python перетворюється на інший шлях або на синтаксичну помилку."
+      },
+      "signals": ["invalid escape sequence", "truncated \\UXXXXXXXX escape"]
+    },
+    {
+      "id": "gh-release-after-ci",
+      "category": "git",
+      "scope": "project",
+      "action": "Created a GitHub release right after pushing its tag",
+      "symptom": "The release had no build files: the workflow for the tag had not finished",
+      "cause": "gh release create does not wait for the workflow that builds the files",
+      "fix": "Wait until the tag's workflow run succeeds (gh run watch), then create or publish the release",
+      "trigger": "gh release create",
+      "why": {
+        "en": "A release goes out without the files that CI was still building.",
+        "ru": "Релиз выходит без файлов, которые CI ещё собирал.",
+        "uk": "Реліз виходить без файлів, які CI ще збирав."
+      },
+      "signals": ["gh release create", "gh run watch"]
+    },
+    {
+      "id": "worktree-remove-ignored",
+      "category": "git",
+      "scope": "project",
+      "action": "Removed a git worktree with git worktree remove",
+      "symptom": "Ignored files in it (local settings, notes, a local CLAUDE.md) were deleted with it",
+      "cause": "git worktree remove checks only for modified and untracked files, ignored ones go without a question",
+      "fix": "Copy the ignored files you still need out of the worktree before removing it",
+      "trigger": "git worktree remove",
+      "why": {
+        "en": "Local files that git ignores vanish together with the worktree.",
+        "ru": "Локальные файлы, которые git не отслеживает, пропадают вместе с рабочей копией.",
+        "uk": "Локальні файли, яких git не відстежує, зникають разом із робочою копією."
+      },
+      "signals": ["git worktree remove"]
+    },
+    {
+      "id": "no-stash-shared-worktree",
+      "category": "git",
+      "scope": "project",
+      "action": "Ran git stash in a working copy that another chat or agent was also editing",
+      "symptom": "The other session's uncommitted changes disappeared into the stash",
+      "cause": "git stash takes every uncommitted change in the working copy, not only yours",
+      "fix": "Do not stash in a shared working copy: commit your own files, or work in a separate worktree",
+      "trigger": "git stash",
+      "why": {
+        "en": "Another chat's unsaved work disappears from the folder you share.",
+        "ru": "Несохранённая работа другого чата пропадает из общей папки.",
+        "uk": "Незбережена робота іншого чату зникає зі спільної теки."
+      },
+      "signals": ["git stash pop", "git stash list"]
+    },
+    {
+      "id": "float-sum-order",
+      "category": "ml",
+      "scope": "project",
+      "action": "Compared two runs of the same computation for an exact match",
+      "symptom": "The totals differed in the last digits",
+      "cause": "Floating point addition is not associative: another order (parallel reduction, another batch size) changes the result",
+      "fix": "Compare floats with a tolerance, or sum in a fixed order (math.fsum) where exact repeats matter",
+      "why": {
+        "en": "A test fails on the last digits of a float and looks like a real bug.",
+        "ru": "Тест падает на последних цифрах дробного числа и выглядит как настоящая ошибка.",
+        "uk": "Тест падає на останніх цифрах дробового числа і виглядає як справжня помилка."
+      },
+      "signals": ["assert_allclose", "floating point error"]
+    },
+    {
+      "id": "benchmark-real-size",
+      "category": "ml",
+      "scope": "project",
+      "action": "Measured speed or memory on a small sample",
+      "symptom": "On the real data the code was many times slower or ran out of memory",
+      "cause": "Small inputs fit in the caches and hide steps that grow faster than the data",
+      "fix": "Benchmark on data of the real size, or the largest expected, before reporting a speedup",
+      "why": {
+        "en": "A speedup measured on a small sample disappears on the real data.",
+        "ru": "Ускорение, замеренное на маленьком образце, пропадает на настоящих данных.",
+        "uk": "Пришвидшення, заміряне на маленькому зразку, зникає на справжніх даних."
+      },
+      "signals": ["CUDA out of memory", "MemoryError"]
+    },
+    {
+      "id": "dry-run-exact-args",
+      "category": "python",
+      "scope": "project",
+      "action": "Checked a command with --dry-run, then ran it for real with other arguments",
+      "symptom": "The real run did something the dry run never showed",
+      "cause": "The arguments changed between the two runs",
+      "fix": "Run the real command with exactly the arguments of the dry run, only without --dry-run",
+      "why": {
+        "en": "The dry run looked safe, and the real run did something else.",
+        "ru": "Пробный прогон выглядел безопасно, а настоящий сделал другое.",
+        "uk": "Пробний прогін виглядав безпечно, а справжній зробив інше."
+      },
+      "signals": ["--dry-run"]
+    }
+  ]
+}

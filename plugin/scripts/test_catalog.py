@@ -1,0 +1,100 @@
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import catalog
+import lessons
+import memdb
+
+RULE = {'id': 'short-answers', 'category': 'all', 'scope': 'all', 'fix': 'Answer in short sentences.',
+        'why': {'en': 'Long answers.', 'ru': 'Длинные ответы.', 'uk': 'Довгі відповіді.'}, 'signals': ['too long to read']}
+LESSON = {'id': 'utf8-out', 'category': 'python', 'scope': 'project', 'action': 'Printed text', 'symptom': "'charmap' codec can't encode",
+          'cause': 'ANSI code page', 'fix': 'Set PYTHONUTF8=1', 'trigger': 'python -c print',
+          'why': {'en': 'It crashes.', 'ru': 'Падает.', 'uk': 'Падає.'}, 'signals': ["'charmap' codec can't encode"]}
+
+
+class CatalogFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def load(self, entries):
+        path = os.path.join(self.dir, 'lessons.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump({'lessons': entries}, f)
+        return catalog.load(path)
+
+    def refused(self, change, why):
+        e = copy.deepcopy(LESSON)
+        change(e)
+        with self.assertRaises(ValueError) as c:
+            self.load([e])
+        self.assertIn(why, str(c.exception))
+
+    def test_the_shipped_catalog_passes_its_check(self):
+        entries = catalog.load()
+        self.assertGreaterEqual(len(entries), 10)
+        self.assertEqual({e['scope'] for e in entries}, {'all', 'project'})
+
+    def test_a_good_rule_and_lesson_load(self):
+        self.assertEqual([e['id'] for e in self.load([RULE, LESSON])], ['short-answers', 'utf8-out'])
+
+    def test_each_mistake_is_refused_with_its_reason(self):
+        self.refused(lambda e: e.update(id='Bad Id'), 'bad id')
+        self.refused(lambda e: e.update(category='rust'), 'unknown category')
+        self.refused(lambda e: e.update(scope='team'), 'unknown scope')
+        self.refused(lambda e: e.pop('cause'), 'missing cause')
+        self.refused(lambda e: e.update(trigger='git'), 'trigger shorter than 8')
+        self.refused(lambda e: e['why'].pop('uk'), 'why needs one line')
+        self.refused(lambda e: e['why'].update(en='One — two'), 'no long dash')
+        self.refused(lambda e: e.update(signals=[]), '1 to 3 signals')
+        self.refused(lambda e: e.update(signals=['a', 'b', 'c', 'd']), '1 to 3 signals')
+        self.refused(lambda e: e.update(signals=['short']), "signal 'short'")
+        self.refused(lambda e: e.update(signals=['-- -- -- --']), 'with a word in it')
+        self.refused(lambda e: e.update(fix='Ставить UTF-8'), 'fix: not ASCII')
+        self.refused(lambda e: e.update(fix='x' * 301), 'one line of at most 300')
+        self.refused(lambda e: e.update(note='?'), 'unknown keys note')
+
+    def test_an_id_twice_and_a_rule_with_lesson_fields_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'id used twice'):
+            self.load([RULE, RULE])
+        with self.assertRaisesRegex(ValueError, 'missing fix'):
+            self.load([dict(RULE, fix='')])
+        with self.assertRaisesRegex(ValueError, 'a rule keeps only fix'):
+            self.load([dict(RULE, cause='x')])
+
+
+class CatalogPriceTest(unittest.TestCase):
+    def test_a_rule_costs_its_line_in_the_system_prompt(self):
+        # "- Answer in short sentences." is 28 characters: 28 / 3.5 = 8
+        self.assertEqual(catalog.tokens(RULE), 8)
+
+    def test_a_lesson_costs_its_line_in_the_hidden_context(self):
+        line = '- ' + ' | '.join(lessons.text_of(LESSON).split('\n'))
+        self.assertEqual(catalog.tokens(LESSON), max(1, int(len(line) / 3.5 + 0.5)))
+
+    def test_half_rounds_up_as_math_round_does(self):
+        self.assertEqual([catalog.tokens_of(1), catalog.tokens_of(5.25), catalog.tokens_of(8.75)], [1, 2, 3])  # 2.5 → 3: Python's round gives 2
+
+    def test_a_long_text_is_clipped_as_the_mod_clips_it(self):
+        self.assertEqual(catalog.tokens(dict(RULE, fix='x' * 300)), catalog.tokens_of(2 + 300))
+        self.assertEqual(catalog._clip('x' * 301, 300), 'x' * 299 + '…')
+
+    def test_the_lesson_text_is_the_one_lessons_save_keeps(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        db = os.path.join(tmp, 'i.db')
+        conn = memdb.connect(db)
+        self.addCleanup(conn.close)
+        saved = lessons.save(conn, 'proj', {k: LESSON.get(k) for k in lessons.FIELDS})
+        self.assertEqual(saved['text'], catalog.text_of(LESSON))
+        self.assertEqual(catalog.text_of(RULE), RULE['fix'])
+
+
+if __name__ == '__main__':
+    unittest.main()
