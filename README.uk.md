@@ -120,7 +120,7 @@ $CC = (Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\claude_*\claude-code\*\*\cla
 | `/al-bg [order <номери> \| remove <номер> \| resume]` | Черга фонових запусків: список, порядок, прибрати той, що чекає, продовжити зупинену |
 | `/al-encrypt [on \| join \| off \| status]` | Шифрування індексу й теки синхронізації (Windows) |
 | `/al-index-dir [тека]` | Переносить індекс на інший локальний диск (Windows). Без теки її обирають у вікні |
-| `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <адреса> \| openrouter on\|off \| minutes <N>]` | Дешеві агенти (Windows): без аргумента стан, `check` перевіряє цей комп'ютер |
+| `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <адреса> \| openrouter on\|off \| minutes <N> \| recheck <N>]` | Дешеві агенти (Windows): без аргумента стан, `check` перевіряє цей комп'ютер |
 | `/al-cleanup [on \| off]` | Видаляє з диска старий чат після передачі справ кнопкою «Новий працівник», коли все з нього вже в індексі. Типово вимкнено. Незворотно |
 
 ---

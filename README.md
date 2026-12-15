@@ -120,7 +120,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-bg [order <numbers> \| remove <number> \| resume]` | The queue of background runs: the list, its order, remove a waiting one, continue a stopped queue |
 | `/al-encrypt [on \| join \| off \| status]` | Encryption of the index and the sync folder (Windows) |
 | `/al-index-dir [folder]` | Moves the index to another local disk (Windows). Without a folder, a window asks for one |
-| `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <address> \| openrouter on\|off \| minutes <N>]` | Cheap agents (Windows): no argument shows the state, `check` tests this computer |
+| `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <address> \| openrouter on\|off \| minutes <N> \| recheck <N>]` | Cheap agents (Windows): no argument shows the state, `check` tests this computer |
 | `/al-cleanup [on \| off]` | Deletes the old chat from disk after a New worker handoff, once all of it is in the index. Off by default. Permanent |
 
 ---

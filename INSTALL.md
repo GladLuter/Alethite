@@ -384,7 +384,11 @@ The main chat can hand rough work to a cheap model: a local Ollama or a free Ope
 
 1. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`. For agent runs set the environment variable `OLLAMA_CONTEXT_LENGTH` to 32768 or more on the Ollama computer. The check measures models at that size, and a run cannot set it.
 2. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
-3. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (when Ollama is on) and looks for free OpenRouter models that can call tools (when OpenRouter is on). Then it offers to write the recommended ones.
+3. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (when Ollama is on) and tests the free OpenRouter models that can call tools (when OpenRouter is on). Then it offers to write the recommended ones.
+
+   The OpenRouter test runs every free model with tools on the same four small tasks with known answers: count files and folders, read an exact number from a file, find a string, and make a small edit. The tasks are built into `alethite-engine.exe`, so they are the same on every computer. The best model has the most right answers, then the shortest time. A model needs at least 2 right answers to be recommended, and the coder also needs the edit. A busy model (429) is skipped at once, without waiting. A model takes up to 13 requests. Before each model the check counts the budget: the daily limit (`agents.openrouter.daily` in `settings.json`, 50 by default, 1000 after the purchase) minus today's requests minus a reserve of 10. Models the budget did not reach are tested first next time. The date and the result are kept in `agents-check.json` next to `settings.json`.
+
+   The free models change. So once a calendar day, at the start of a chat, the mod reminds you to run `/al-agents check` again when the last check is `agents.recheckDays` days old (7 by default) or there was none, and Ollama or OpenRouter is on. `/al-agents recheck <N>` sets the days, `0` turns the reminder off.
 4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. The default is `off`, per project.
 
 | Command | What it does |
@@ -397,6 +401,7 @@ The main chat can hand rough work to a cheap model: a local Ollama or a free Ope
 | `/al-agents url <address>` | The Ollama address |
 | `/al-agents openrouter on\|off` | Turn OpenRouter on or off |
 | `/al-agents minutes <N>` | Time limit of one agent, 1 to 1440 minutes, 45 by default |
+| `/al-agents recheck <N>` | Remind to check again after N days, 0 to 365, 7 by default, `0` is no reminder |
 
 Above 55 minutes the main chat's cache may go cold while it waits. The mod shows a warning.
 
