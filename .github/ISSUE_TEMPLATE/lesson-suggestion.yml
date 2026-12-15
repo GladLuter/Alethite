@@ -1,0 +1,52 @@
+name: Lesson suggestion
+description: Suggest a lesson or a rule for the Alethite lessons catalog
+title: "[lesson] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. The owner reads every suggestion and moves the ones that fit into the catalog by hand. Nothing from this form reaches anyone's chats on its own.
+
+        Write the lesson in general words. Leave out your name, paths from your computer, project names, keys and the text of your chats.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - For all projects
+        - Python
+        - JavaScript
+        - Machine learning and numbers
+        - Windows
+        - Git and GitHub
+        - Documents
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Kind
+      options:
+        - Rule for all projects (in every chat)
+        - Lesson of a project (when it fits a message)
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: The lesson
+      description: For a rule, the rule in one sentence. For a lesson, what was done, what went wrong, why, and what to do instead. A piece of a command that should stop and remind, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What goes wrong without it
+      description: One line.
+    validations:
+      required: true
+  - type: input
+    id: saved
+    attributes:
+      label: What it saved you, if you know
+      placeholder: "two reruns a week"

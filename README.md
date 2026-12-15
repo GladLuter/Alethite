@@ -115,7 +115,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it on both computers. `conv` and `pos` come from the line of a `recall` hit |
 | `/al-sync [skip <computer> <N>]` | Syncs with the other computers now |
 | `/al-stats [days]` | Measures the cost and writes it to Obsidian |
-| `/al-lessons [forget <pos> \| order <n…>]` | Lists the lessons of this project and for all projects, deletes one or sets the order of the rules for all projects |
+| `/al-lessons [forget <pos> \| order <n…> \| catalog [category] \| add <n\|id>]` | Lists the lessons of this project and for all projects, deletes one or sets the order of the rules for all projects. Shows the ready lessons of the catalog and adds one |
 | `/al-job [on [minutes] \| off]` | The background job (Windows): on, off, its state |
 | `/al-bg [order <numbers> \| remove <number> \| resume]` | The queue of background runs: the list, its order, remove a waiting one, continue a stopped queue |
 | `/al-encrypt [on \| join \| off \| status]` | Encryption of the index and the sync folder (Windows) |
