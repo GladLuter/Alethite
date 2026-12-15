@@ -39,20 +39,17 @@ fn read_stdin() -> String {
     String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).into_owned()
 }
 
+/// Read the task, run it, print the result line.
+fn serve<T: serde::de::DeserializeOwned, R: serde::Serialize>(what: &str, f: fn(T) -> R) {
+    let task =
+        serde_json::from_str(&read_stdin()).unwrap_or_else(|e| fail(&format!("bad {what}: {e}")));
+    out(&serde_json::to_string(&f(task)).unwrap());
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some("check") => {
-            let s = read_stdin();
-            let task: proto::CheckTask =
-                serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad CheckTask: {e}")));
-            out(&serde_json::to_string(&check::run(task)).unwrap());
-        }
-        Some("run") => {
-            let s = read_stdin();
-            let task: proto::RunTask =
-                serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("bad RunTask: {e}")));
-            out(&serde_json::to_string(&run::run(task)).unwrap());
-        }
+        Some("check") => serve("CheckTask", check::run),
+        Some("run") => serve("RunTask", run::run),
         Some(c) => fail(&format!("unknown command: {c}")),
         None => fail("usage: alethite-engine check|run"),
     }

@@ -163,61 +163,51 @@ fn probe(
     usage: Option<&Usage>,
 ) -> Result<bool, String> {
     // Err only when the daily limit is spent: then no more probes make sense.
-    let daily = std::cell::RefCell::new(None);
-    let ask = |msgs: &[Value], tools: &Value| {
-        chat::complete_counted(base, key, model, msgs, tools, 900, d, usage, &mut 0).inspect_err(
-            |e| {
-                if e == chat::DAILY_LIMIT {
-                    *daily.borrow_mut() = Some(e.clone());
-                }
-            },
-        )
+    let ask = |msgs: &[Value], tools: &Value| match chat::complete_counted(
+        base, key, model, msgs, tools, 900, d, usage, &mut 0,
+    ) {
+        Err(e) if e == chat::DAILY_LIMIT => Err(e),
+        r => Ok(r.ok()),
     };
-    let ok = (|| {
-        let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
+    let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
-        let mut msgs =
-            vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
-        let Ok(first) = ask(&msgs, &tools) else {
-            return false;
-        };
-        let Some(call) = first["tool_calls"]
-            .as_array()
-            .and_then(|a| a.first())
-            .cloned()
-        else {
-            return false;
-        };
-        if call["function"]["name"] != "read_file" {
-            return false;
-        }
-        // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
-        let args: Value =
-            serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
-                .unwrap_or(Value::Null);
-        if args["path"].as_str() != Some("n.txt") {
-            return false;
-        }
-        msgs.push(first.clone());
-        msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
-        ask(&msgs, &tools).is_ok_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
-    })();
-    daily.into_inner().map_or(Ok(ok), Err)
+    let mut msgs =
+        vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
+    let Some(first) = ask(&msgs, &tools)? else {
+        return Ok(false);
+    };
+    let Some(call) = first["tool_calls"]
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    if call["function"]["name"] != "read_file" {
+        return Ok(false);
+    }
+    // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
+    let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
+        .unwrap_or(Value::Null);
+    if args["path"].as_str() != Some("n.txt") {
+        return Ok(false);
+    }
+    msgs.push(first.clone());
+    msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
+    Ok(ask(&msgs, &tools)?.is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817")))
 }
 
 fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     let today = || usage.as_ref().map_or(0, |u| u.today());
-    let fail = |e: String| json!({"ok": false, "error": e, "today": today(), "free": [], "probes": [], "recommend": {}});
     let base = chat::openrouter_base();
-    let free = match catalog(&base, d) {
-        Ok(f) => f,
-        Err(e) => return fail(e),
+    let (free, mut error) = match catalog(&base, d) {
+        Ok(f) => (f, None),
+        Err(e) => (vec![], Some(e)),
     };
     let mut probes = vec![];
     let mut recommend = json!({});
-    let mut error = None;
     // No key: keep the free list, skip the probes.
-    let key = if cfg.probe {
+    let key = if cfg.probe && error.is_none() {
         chat::openrouter_key().map_err(|e| error = Some(e)).ok()
     } else {
         None

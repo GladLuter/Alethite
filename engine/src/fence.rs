@@ -149,7 +149,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// The handle's final path must be inside the root and not secret.
 fn check_final(root: &Path, f: &std::fs::File) -> Result<(), String> {
-    final_path(f).map_or(Ok(()), |fin| inside_root(root, &fin))
+    inside_root(root, &final_path(f))
 }
 
 fn inside_root(root: &Path, fin: &Path) -> Result<(), String> {
@@ -215,8 +215,7 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
     Ok(inside.to_string_lossy().replace('\\', "/"))
 }
 
-#[cfg(windows)]
-fn final_path(f: &std::fs::File) -> Option<PathBuf> {
+fn final_path(f: &std::fs::File) -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
@@ -232,19 +231,14 @@ fn final_path(f: &std::fs::File) -> Option<PathBuf> {
             )
         } as usize;
         if n == 0 {
-            return Some(PathBuf::new()); // cannot tell: fail closed (never inside the root)
+            return PathBuf::new(); // cannot tell: fail closed (never inside the root)
         }
         if n > buf.len() {
             buf.resize(n, 0);
             continue;
         }
-        return Some(std::ffi::OsString::from_wide(&buf[..n]).into());
+        return std::ffi::OsString::from_wide(&buf[..n]).into();
     }
-}
-
-#[cfg(not(windows))]
-fn final_path(_: &std::fs::File) -> Option<PathBuf> {
-    None // shortcut: the engine ships for Windows only; add a /proc/self/fd readlink if it ever runs elsewhere
 }
 
 #[cfg(test)]

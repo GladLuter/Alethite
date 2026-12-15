@@ -112,7 +112,7 @@ pub struct CommandRun {
     pub exit_code: i32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RunResult {
     pub ok: bool,

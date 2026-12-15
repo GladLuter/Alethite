@@ -214,7 +214,6 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
 }
 
 /// Windows argv rules (CommandLineToArgvW); `None` when the line cannot be split.
-#[cfg(windows)]
 fn split_args(line: &str) -> Option<Vec<String>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
@@ -238,11 +237,6 @@ fn split_args(line: &str) -> Option<Vec<String>> {
         .collect();
     unsafe { LocalFree(p as _) };
     Some(v)
-}
-
-#[cfg(not(windows))]
-fn split_args(_: &str) -> Option<Vec<String>> {
-    None // shortcut: the engine ships for Windows only
 }
 
 /// Drain a pipe to its end so the child never blocks on a full pipe; keep only the first and the last 256 KB.
@@ -274,10 +268,8 @@ fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>
 
 /// One Job object per command: closing it (or `kill`) ends the command and everything it started.
 /// shortcut: a grandchild started before the assignment right after spawn escapes; fine for build tools.
-#[cfg(windows)]
 struct Job(windows_sys::Win32::Foundation::HANDLE);
 
-#[cfg(windows)]
 impl Job {
     fn new(child: &std::process::Child) -> Option<Job> {
         use std::os::windows::io::AsRawHandle;
@@ -305,21 +297,10 @@ impl Job {
     }
 }
 
-#[cfg(windows)]
 impl Drop for Job {
     fn drop(&mut self) {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
-}
-
-#[cfg(not(windows))]
-struct Job;
-#[cfg(not(windows))]
-impl Job {
-    fn new(_: &std::process::Child) -> Option<Job> {
-        None
-    }
-    fn kill(&self) {}
 }
 
 /// A child gets the environment minus anything that looks like a credential or the session's identity:

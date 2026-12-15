@@ -64,7 +64,6 @@ impl Usage {
     }
 
     /// Exclusive lock file next to the usage file (Windows frees it when the process dies); None after ~2 s.
-    #[cfg(windows)]
     fn lock(&self) -> Option<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         let mut p = self.0.clone().into_os_string();
@@ -87,11 +86,6 @@ impl Usage {
         }
     }
 
-    #[cfg(not(windows))]
-    fn lock(&self) -> Option<std::fs::File> {
-        None // the engine ships for Windows only
-    }
-
     /// +1 request today. Write errors are ignored: counting must never stop the work.
     pub fn bump(&self) {
         let _lock = self.lock();
@@ -111,15 +105,12 @@ impl Usage {
         let tmp = std::path::PathBuf::from(tmp);
         // On Windows rename fails while another process holds the file open: retry briefly.
         let put = |t: &std::path::Path| {
-            for i in 0..5 {
-                if std::fs::rename(t, &self.0).is_ok() {
-                    return true;
-                }
-                if i < 4 {
+            (0..5).any(|i| {
+                if i > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-            }
-            false
+                std::fs::rename(t, &self.0).is_ok()
+            })
         };
         if std::fs::write(&tmp, Value::Object(m).to_string()).is_err() || !put(&tmp) {
             let _ = std::fs::remove_file(&tmp);

@@ -19,16 +19,9 @@ fn system(role: &str, commands: &[String]) -> String {
 pub fn run(t: RunTask) -> RunResult {
     let start = Instant::now();
     let mut res = RunResult {
-        ok: false,
-        text: String::new(),
         backend: t.backend.kind.clone(),
         model: t.backend.model.clone(),
-        steps: 0,
-        requests: 0,
-        seconds: 0.0,
-        files_changed: vec![],
-        commands_run: vec![],
-        error: None,
+        ..Default::default()
     };
     match lp(&t, &mut res) {
         Ok(text) => (res.ok, res.text) = (true, text),
