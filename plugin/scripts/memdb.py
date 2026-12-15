@@ -440,7 +440,10 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
     return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i]), open=bool(rows[i][4])) for i in sorted(keep)]  # open, hash: for the mod to hide a held lesson
 
 
-def owner_count(conn, since, until=None, machine=None):
-    """Counts this computer's owner messages only, because the cost it is divided by comes from this computer's transcripts. origin is NULL for our own rows, or our name when a peer sent them back."""
+def owner_count(conn, since, until=None, machine=None, convs=None):
+    """Counts this computer's owner messages only, because the cost it is divided by comes from this computer's transcripts. origin is NULL for our own rows, or our name when a peer sent them back.
+    `convs`: only these chats, the ones whose cost is counted; the index keeps the messages of a chat deleted from the disk."""
     return conn.execute("SELECT count(*) FROM chunks JOIN keys k ON k.id = chunks.rowid WHERE chunks.kind = 'owner' AND chunks.ts >= ? "
-                        "AND (? IS NULL OR chunks.ts < ?) AND (k.origin IS NULL OR k.origin = ?)", (since, until, until, machine)).fetchone()[0]
+                        "AND (? IS NULL OR chunks.ts < ?) AND (k.origin IS NULL OR k.origin = ?) "
+                        "AND (? IS NULL OR chunks.conv IN (SELECT value FROM json_each(?)))",
+                        (since, until, until, machine, convs is not None or None, json.dumps(sorted(convs or ())))).fetchone()[0]

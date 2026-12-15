@@ -177,6 +177,17 @@ class StatsTest(unittest.TestCase):
         cats2 = {c['category'] for c in R2['categories']}
         assert 'baseline:att:async_hook_response' in cats2 and 'baseline:att:hook_success' not in cats2
 
+    def test_a_chat_gone_from_the_disk_leaves_neither_its_cost_nor_its_messages(self):
+        # roadmap 21: the index keeps a deleted chat's messages, the cost of its calls goes with the file; both must leave together
+        self.write('P/D.jsonl', [owner_line('удалённый', '2026-10-06T10:00:00.000Z'), call('d1', '2026-10-06T10:00:01.000Z', IN_1M)])
+        self.assertEqual(metrics(self.projects, self.conn, '2026-10-01')['owner_msgs'], 3)  # indexed while it was there
+        os.remove(os.path.join(self.projects, 'P', 'D.jsonl'))
+        m = metrics(self.projects, self.conn, '2026-10-01')
+        self.assertEqual(m['owner_msgs'], 2)
+        self.assertAlmostEqual(m['cost_main'], 4.5)
+        snap = {'rel': 'P/D.jsonl', 'mtime': 1791280000.0, 'ev': [], 'ch': {}, 'mem': []}  # the chain cleanup saved before removing it still counts
+        self.assertEqual(metrics(self.projects, self.conn, '2026-10-01', saved=[snap])['owner_msgs'], 3)
+
     def test_no_messages_no_division(self):
         m = metrics(self.projects, self.conn, '2030-01-01')
         self.assertIsNone(m['usd_per_owner_msg'])

@@ -1,12 +1,13 @@
 """The success metrics of the design (§9): cost and cache figures from the token audit, owner messages from the index; and what the
 memory takes of the context (stage 3: measure before compressing more)."""
 import math
+import os
 import time
 import cc_token_audit
 import memdb
 import savings
 from texts import t
-from transcripts import HANDOFF_BLOCK, MOD_TOOL_PREFIXES
+from transcripts import HANDOFF_BLOCK, MOD_TOOL_PREFIXES, lp
 
 MOD_TOOLS = tuple(p + n for p in MOD_TOOL_PREFIXES for n in ('recall', 'recall_more'))
 MOD_CATEGORIES = {cc_token_audit.tool_cat(n) for n in MOD_TOOLS}
@@ -30,7 +31,10 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     if meta['unpriced_model_calls']:
         errors.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
     cost = R['by_kind'].get('main', {}).get('cost_usd', 0)
-    n = memdb.owner_count(conn, since, until, machine)
+    # the chats the audit read: on the disk now, or saved by cleanup before their removal (a conv is its transcript's name)
+    convs = {f[:-len('.jsonl')] for _, _, fs in os.walk(lp(projects)) for f in fs if f.endswith('.jsonl')}
+    convs |= {s['rel'].rsplit('/', 1)[-1][:-len('.jsonl')] for s in kept}
+    n = memdb.owner_count(conn, since, until, machine, convs)
     main = R['stats']['main']  # {'chains': 0} when the period holds no main chat
     rw = R['cache_rewrites']
     # what the audit charges to the results of recall and recall_more: their tokens in the context of every later request
