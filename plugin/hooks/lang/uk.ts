@@ -153,8 +153,12 @@ export const uk: Partial<Texts> = {
   syncErrors: (n: number) => `синхронізація — ${n} помилок, див. /al-health`,
 
   // /al-stats: the reply, and the summary note written into the vault
-  cgStatsDescription: 'Замір витрат за N днів (типово 7): нотатка й зведення в Obsidian',
-  cgStatsHint: '[днів]',
+  cgStatsDescription: 'Замір витрат за N днів (типово 7): нотатка й зведення в Obsidian. share: ваші цифри до і після мода для форми звіту',
+  cgStatsHint: '[днів | share [днів] [РРРР-ММ-ДД]]',
+  shareUsage: 'Так: /al-stats share або /al-stats share <днів> <день встановлення РРРР-ММ-ДД>. Обидва можна не вказувати.',
+  shareReply: (block: string, installed: string, isFound: boolean) =>
+    `\`\`\`text\n${block}\n\`\`\`\n\nТут лише числа й дати. Вставте це у форму звіту: https://github.com/GladLuter/Alethite/issues/new?template=savings-report.yml\n\n` +
+    (isFound ? `День встановлення ${installed}: перший виклик мода у ваших чатах. Якщо він хибний, вкажіть свій: /al-stats share 7 РРРР-ММ-ДД.` : `День встановлення ${installed}, як ви вказали.`),
   cgStatsDays: 'al-stats: кількість днів — ціле число більше нуля, наприклад /al-stats 7.',
   noHost: "ім'я комп'ютера невідоме (змінна COMPUTERNAME порожня)",
   cgStatsErrors: (n: number) => `Увага: цифри можуть бути заниженими або неточними, помилок під час заміру: ${n} (подробиці в /al-health).`,

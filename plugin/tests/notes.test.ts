@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { flush, notePath, summaryNote, summaryPath } from '../hooks/notes'
+import { flush, notePath, shareArg, summaryNote, summaryPath } from '../hooks/notes'
 import { setLanguage } from '../hooks/text'
 
 test('flush stops at the first failure and keeps the rest', async () => {
@@ -54,4 +54,16 @@ test('summary: a missing figure is a dash, a file that is no note is left out', 
   const rows = s.split('\n').filter(l => /^\| 2026/.test(l))
   expect(rows).toHaveLength(1)
   expect(rows[0]!.split('|')[3]!.trim()).toBe('—')
+})
+
+test('al-stats share: days and an install day, either alone, 7 days by default; other words are no share command', () => {
+  expect([shareArg('share'), shareArg(' share 14 '), shareArg('share 2026-11-20'), shareArg('share 3 2026-11-20'), shareArg('share 2026-11-20 3')]).toEqual([
+    { days: 7, installed: null },
+    { days: 14, installed: null },
+    { days: 7, installed: '2026-11-20' },
+    { days: 3, installed: '2026-11-20' },
+    { days: 3, installed: '2026-11-20' },
+  ])
+  expect([shareArg('share 0'), shareArg('share x'), shareArg('share 3 4'), shareArg('share 3 2026-11-20 1')]).toEqual([null, null, null, null])
+  expect([shareArg(''), shareArg('7')]).toEqual([undefined, undefined])
 })

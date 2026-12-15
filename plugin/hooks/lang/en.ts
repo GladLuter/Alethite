@@ -153,8 +153,12 @@ export const en = {
   syncErrors: (n: number) => `sync — ${n} errors, see /al-health`,
 
   // /al-stats: the reply, and the summary note written into the vault
-  cgStatsDescription: 'Cost measurement for N days (7 by default): a note and the summary in Obsidian',
-  cgStatsHint: '[days]',
+  cgStatsDescription: 'Cost measurement for N days (7 by default): a note and the summary in Obsidian. share: your numbers before and after the mod for the report form',
+  cgStatsHint: '[days | share [days] [YYYY-MM-DD]]',
+  shareUsage: 'Use: /al-stats share, or /al-stats share <days> <install day YYYY-MM-DD>. Both are optional.',
+  shareReply: (block: string, installed: string, isFound: boolean) =>
+    `\`\`\`text\n${block}\n\`\`\`\n\nIt holds only numbers and dates. Paste it into the savings report form: https://github.com/GladLuter/Alethite/issues/new?template=savings-report.yml\n\n` +
+    (isFound ? `The install day ${installed} is the first call of the mod in your chats. If it is wrong, give yours: /al-stats share 7 YYYY-MM-DD.` : `The install day is ${installed}, as you gave it.`),
   cgStatsDays: 'al-stats: the number of days is a whole number above zero, for example /al-stats 7.',
   noHost: 'the computer name is unknown (COMPUTERNAME is empty)',
   cgStatsErrors: (n: number) => `Note: the figures may be low or off, errors while measuring: ${n} (details in /al-health).`,

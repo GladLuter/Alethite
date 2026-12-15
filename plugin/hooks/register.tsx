@@ -8,7 +8,7 @@ import type { AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
-import { flush, notePath, summaryNote, summaryPath } from './notes'
+import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
 import type { Note } from './notes'
 import { encryptArgs, encryptHealth, encryptReply, isTimeout } from './encrypt'
 import type { EncryptResult, EncryptStatus } from './encrypt'
@@ -782,6 +782,14 @@ const runStats = async ($: EngineInterface, python: string, days: number, compre
   return `${figures}\n\n${T.cgStatsSent(sent.sent)}`
 }
 
+// /al-stats share (roadmap 21): the block for the savings report form; nothing goes to Obsidian, the block is for one paste.
+const runShare = async ($: EngineInterface, python: string, days: number, installed: string | null) => {
+  const args = ['stats-share', '--today', calendarDay(await $.clock.now()), '--days', String(days), ...(installed ? ['--installed', installed] : [])]
+  const r = (await runCg($, python, args, 600_000)) as { block: string; installed: string; errors: IndexError[] }
+  await indexErrors($, 'al-stats', r.errors, true) // as /al-stats: an unreadable transcript lowers the figures, the block comes all the same
+  return T.shareReply(r.block, r.installed, !installed) + (r.errors.length ? `\n\n${T.cgStatsErrors(r.errors.length)}` : '')
+}
+
 // What the band's «База» and «сэкономлено» draw from: asked of cg.py when something changes, never while drawing. A field that did not come is null;
 // the first failure of a load goes to /al-health, no toast (a broken index would repeat it every 10 minutes).
 let isInfoNoted = false
@@ -1396,6 +1404,15 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'al-stats' }, async ($, e) => {
+    const share = shareArg(e.args)
+    if (share === null) return { text: T.shareUsage }
+    if (share) {
+      try {
+        return { text: await runShare($, python, share.days, share.installed) }
+      } catch (err) {
+        return await failedCmd($, 'al-stats', err)
+      }
+    }
     const days = Number(e.args.trim() || 7)
     if (!Number.isInteger(days) || days < 1) return { text: T.cgStatsDays }
     try {

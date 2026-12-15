@@ -44,3 +44,14 @@ export const summaryNote = (fronts: Record<string, unknown>[]) => {
   const line = (cells: string[]) => `| ${cells.join(' | ')} |`
   return [T.summaryTitle, '', T.summaryHint, '', line(T.summaryColumns), line(T.summaryColumns.map(() => '---')), ...rows.map(line)].join('\n') + '\n'
 }
+
+// `/al-stats share [days] [YYYY-MM-DD]` (either may come alone) → the window length and the owner's install day; null for wrong words; undefined
+// when it is not share.
+export const shareArg = (args: string) => {
+  const [verb, ...rest] = args.trim().split(/\s+/)
+  if (verb !== 'share') return undefined
+  const day = rest.find(w => /^\d{4}-\d{2}-\d{2}$/.test(w)) ?? null
+  const nums = rest.filter(w => w !== day)
+  const days = nums.length === 0 ? 7 : nums.length === 1 && /^\d+$/.test(nums[0]!) ? Number(nums[0]) : 0
+  return days >= 1 && rest.length <= 2 ? { days, installed: day } : null
+}
