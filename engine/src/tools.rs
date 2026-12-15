@@ -377,8 +377,9 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    drop(job); // also ends anything the command left running
-               // One shared 2 s budget for both pipes: a grandchild may keep one open.
+    // Dropping the job also ends anything the command left running.
+    drop(job);
+    // One shared 2 s budget for both pipes: a grandchild may keep one open.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
         let b = rx
