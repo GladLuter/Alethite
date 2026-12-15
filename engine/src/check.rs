@@ -6,7 +6,7 @@ use crate::usage::Usage;
 use serde_json::{json, Value};
 
 pub fn run(task: CheckTask) -> CheckReport {
-    // cg.py passes the budget it has left in ALETHITE_CHECK_SECONDS (never more than CHECK_SECONDS); the tests use a tiny one.
+    // cg.py passes the budget it has left in ALETHITE_CHECK_SECONDS (what is left of its 540 s minus 30 s); capped here; the tests use a tiny one.
     let secs = std::env::var("ALETHITE_CHECK_SECONDS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -15,12 +15,12 @@ pub fn run(task: CheckTask) -> CheckReport {
     let deadline = Deadline::new(secs); // started first: hardware detection spends from it too
     let hardware = crate::hw::detect();
     let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
-    // OpenRouter first, with a share of its own: its probes must not eat the Ollama measuring.
+    // OpenRouter first, with 5/16 of the time (150 s of 480): its probes must not eat the Ollama measuring.
     let openrouter = task.openrouter.map(|o| {
         check_openrouter(
             &o,
             task.usage_file.as_deref().map(Usage::new),
-            &Deadline::new(openrouter_seconds(secs)),
+            &Deadline::new(secs * 5 / 16),
         )
     });
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));

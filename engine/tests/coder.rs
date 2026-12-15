@@ -486,6 +486,27 @@ fn multi_line_edit_works_on_a_crlf_file() {
 }
 
 #[test]
+fn multi_line_edit_works_on_a_mixed_ending_file() {
+    let root = tmp("mixed");
+    std::fs::write(root.join("a.txt"), "a\nb\r\nc\n").unwrap();
+    let m = Mock::start();
+    script(
+        &m,
+        vec![call(
+            "edit_file",
+            json!({"path": "a.txt", "old": "a\nb", "new": "x\ny"}),
+        )],
+    );
+    run(&m, &root, &[], 30, 60);
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "x\r\ny\r\nc\n",
+        "{:?}",
+        tool_results(&m)
+    );
+}
+
+#[test]
 fn command_does_not_see_tokens_keys_or_the_session() {
     let root = tmp("env");
     let cmd = "python -c \"import os; print(sorted(os.environ))\"";

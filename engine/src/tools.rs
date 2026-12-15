@@ -47,9 +47,9 @@ pub fn defs(role: &str) -> Value {
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
-        def("list_files", "List project files matching a glob pattern such as **/*.rs. A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
+        def("list_files", "List project files matching a glob pattern such as **/*.rs (node_modules is not listed or searched; read_file still reads a file there). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
-        def("grep", "Search project files line by line with a regular expression. Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
+        def("grep", "Search project files line by line with a regular expression (node_modules is not searched). Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
     ];
     if role == "coder" {
@@ -191,7 +191,13 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
             s.to_string()
         }
     };
-    let (old, new) = (&fix(old), &fix(new));
+    // As given first: a mixed-ending file may hold `old` with plain \n.
+    let old = &if text.matches(old).count() == 1 {
+        old.to_string()
+    } else {
+        fix(old)
+    };
+    let new = &fix(new);
     let n = if old.is_empty() {
         0
     } else {
@@ -610,6 +616,20 @@ mod tests {
             let r = call(&ctx, n, &a);
             assert!(r.starts_with("[stopped: file limit reached"), "{n}: {r}");
         }
+    }
+    #[test]
+    fn cap_counts_only_matches_and_skips_node_modules() {
+        let d = tmp("capm");
+        std::fs::create_dir_all(d.0.join("node_modules")).unwrap();
+        std::fs::create_dir_all(d.0.join("src")).unwrap();
+        for i in 0..10 {
+            std::fs::write(d.0.join(format!("node_modules/n{i}.rs")), "").unwrap();
+            std::fs::write(d.0.join(format!("a-{i}.txt")), "").unwrap();
+        }
+        std::fs::write(d.0.join("src/x.rs"), "").unwrap();
+        let ctx = ctx(&d, 1000, 60, 5);
+        let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
+        assert_eq!(r, "src/x.rs");
     }
     #[test]
     fn grep_cuts_long_lines() {
