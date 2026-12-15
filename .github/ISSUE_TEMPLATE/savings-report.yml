@@ -7,35 +7,35 @@ body:
       value: |
         Thank you for sharing. The numbers on the project page come from one person's work. Yours make them worth more.
 
-        Run `/al-stats 7` (or another number of days) in Claude Code and copy the numbers from the table it prints. Only numbers, please. Leave out the title line (it has your computer's name), project names, paths and the text of your chats.
+        The quick way: run `/al-stats share` in Claude Code and paste the block it prints into the first field. It holds your numbers before and after Alethite, and nothing else. Then the number fields below can stay empty.
+
+        By hand: run `/al-stats 7` (or another number of days) and copy the numbers from the table it prints. Only numbers, please. Leave out the title line (it has your computer's name), project names, paths and the text of your chats.
+  - type: textarea
+    id: share
+    attributes:
+      label: The block from /al-stats share
+      description: Paste it as it is. It holds only numbers and dates.
+      render: text
   - type: input
     id: weeks
     attributes:
       label: How long have you used Alethite?
       placeholder: "3 weeks"
-    validations:
-      required: true
   - type: input
     id: days
     attributes:
       label: Days measured (the number you gave /al-stats)
       placeholder: "7"
-    validations:
-      required: true
   - type: input
     id: usd
     attributes:
       label: "$ per owner message (the \"now\" column)"
       placeholder: "$1.47"
-    validations:
-      required: true
   - type: input
     id: rewrite
     attributes:
       label: Share of cache rewrites in all costs
       placeholder: "3.7%"
-    validations:
-      required: true
   - type: input
     id: idle
     attributes:
@@ -72,7 +72,7 @@ body:
     id: before
     attributes:
       label: Your own "before", if you have it
-      description: The same numbers for your work before Alethite, and how you got them. Leave it empty if you don't have them. The "baseline" column of /al-stats is the author's numbers, not yours.
+      description: The same numbers for your work before Alethite, and how you got them. Leave it empty if you don't have them or pasted the block above. The "baseline" column of /al-stats is the author's numbers, not yours.
   - type: textarea
     id: notes
     attributes:
