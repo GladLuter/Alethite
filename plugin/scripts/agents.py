@@ -29,6 +29,10 @@ GRACE = 60  # seconds over maxMinutes before cg.py kills the engine itself (the 
 CHECK_SECONDS = 540  # one budget for the whole check (a download too): well inside the mod's 600 s cap, so python answers first and the engine reports before it is killed
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
+RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
+FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
+RESERVE = 10  # requests a check leaves for the day's real work
+CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
 ROLES, BACKENDS = ('scout', 'coder'), ('auto', 'ollama', 'openrouter')
 RANK = {'agents_no_model': 1, 'agents_no_key': 2, 'agents_not_allowed': 3}  # which refusal got furthest
@@ -47,10 +51,15 @@ def config(settings):
     ext = a.get('externalProjects')
     return {
         'ollama': {'on': ol.get('on') is True, 'url': _str(ol.get('url')) or 'http://localhost:11434', 'scout': _str(ol.get('scout')), 'coder': _str(ol.get('coder'))},
-        'openrouter': {'on': orr.get('on') is True, 'scout': _str(orr.get('scout')), 'coder': _str(orr.get('coder'))},
+        'openrouter': {'on': orr.get('on') is True, 'scout': _str(orr.get('scout')), 'coder': _str(orr.get('coder')), 'daily': _int(orr.get('daily'), 1, 100000, FREE_DAILY)},
         'externalProjects': [p for p in ext if isinstance(p, str)] if isinstance(ext, list) else [],
-        'maxMinutes': m if isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= 1440 else DEFAULT_MINUTES,
+        'maxMinutes': _int(m, 1, 1440, DEFAULT_MINUTES),
+        'recheckDays': _int(a.get('recheckDays'), 0, 365, RECHECK_DAYS),
     }
+
+
+def _int(v, low, high, default):
+    return v if isinstance(v, int) and not isinstance(v, bool) and low <= v <= high else default
 
 
 def odd_url(url):
@@ -204,6 +213,52 @@ def usage_today(home):
         return n if isinstance(n, int) and not isinstance(n, bool) else 0
     except (OSError, ValueError, KeyError, TypeError):
         return 0
+
+
+def last_check(home):
+    """What the last check left in CHECK_FILE ({date, recommend, openrouter: {tested, untested}}), or None when there is none or it is broken."""
+    try:
+        with open(os.path.join(home, CHECK_FILE), encoding='utf-8') as f:
+            d = json.load(f)
+        datetime.date.fromisoformat(d['date'])
+        return d
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_check(home, rep, today=None):
+    """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
+    orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
+    tested = [{k: t.get(k) for k in ('model', 'score', 'of', 'seconds')} for t in orr.get('tested') or [] if isinstance(t, dict)]
+    untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('not tested: the request budget')]
+    rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': recommendations(rep), 'openrouter': {'tested': tested, 'untested': untested}}
+    try:
+        crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec, ensure_ascii=False).encode('utf-8'))
+    except OSError:
+        pass
+
+
+def prefer(home):
+    """The models the next check tests first: the last picks (a recheck refreshes them), then those the request budget left untested last time,
+    so checks on a 50-a-day limit go through the whole free list over the days instead of testing the same first models again."""
+    d = last_check(home) or {}
+    picks = ((d.get('recommend') or {}).get('openrouter') or {}).values() if isinstance(d.get('recommend'), dict) else []
+    rest = (d.get('openrouter') or {}).get('untested') if isinstance(d.get('openrouter'), dict) else []
+    out = []
+    for m in [*picks, *(rest if isinstance(rest, list) else [])]:
+        if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
+            out.append(m)
+    return out
+
+
+def recheck(cfg, home, today=None):
+    """{days, last, due}: due when a cheap agent is on and the last check is at least recheckDays old, or there was none. days 0: never due."""
+    days, d = cfg['recheckDays'], last_check(home)
+    last = d['date'] if d else None
+    on = cfg['ollama']['on'] or cfg['openrouter']['on']
+    today = today or datetime.date.today()
+    due = bool(days and on and (last is None or (today - datetime.date.fromisoformat(last)).days >= days))
+    return {'days': days, 'last': last, 'due': due}
 
 
 # ---- running the engine
@@ -409,6 +464,7 @@ def _report_text(rep, off=False, or_off=False):
         lines.append(t('agents_report_or_off'))
     if orr is not None:
         lines.append(t('agents_report_or', n=len(orr.get('free') or []), today=orr.get('today', 0)))
+        lines.extend(_suite_text(orr))
         if orr.get('error'):
             lines.append(t('agents_report_or_error', e=orr['error']))
     rec = recommendations(rep)
@@ -416,6 +472,38 @@ def _report_text(rep, off=False, or_off=False):
         if rec[kind]['scout'] or rec[kind]['coder']:
             lines.append(t('agents_report_rec', kind=kind, scout=rec[kind]['scout'] or '-', coder=rec[kind]['coder'] or '-'))
     return '\n'.join(lines)
+
+
+SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget', 'agents_report_or_no_budget'),
+             ('not finished: the check time', 'agents_report_or_late'), ('not tested: the check time', 'agents_report_or_late'),
+             ('not finished: the daily limit', 'agents_report_or_daily'), ('not tested: the daily limit', 'agents_report_or_daily'))
+
+
+def _suite_text(orr):
+    """The lines of OpenRouter's task set: what it costs, each tested model best first, the skipped ones grouped by why. None from an older engine."""
+    if not isinstance(orr.get('tested'), list):
+        return []
+    lines = []
+    if orr.get('tested') or orr.get('skipped'):
+        lines.append(t('agents_report_or_suite', tasks=orr.get('tasks', 0), worst=orr.get('worst', 0), budget=orr.get('budget', 0)))
+    for m in orr['tested']:
+        if isinstance(m, dict):
+            lines.append(t('agents_report_or_tested', name=m.get('model'), score=m.get('score', 0), of=m.get('of', 0), s=round(float(m.get('seconds') or 0))))
+    groups, other = {}, []
+    for s in orr.get('skipped') or []:
+        if not isinstance(s, dict):
+            continue
+        why = str(s.get('reason', ''))
+        key = next((k for prefix, k in SKIP_KEYS if why.startswith(prefix)), None)
+        if key:
+            groups.setdefault(key, []).append(str(s.get('model')))
+        else:
+            other.append(t('agents_report_or_other', name=s.get('model'), e=why))
+    for _, key in SKIP_KEYS:
+        if key in groups:
+            names = groups.pop(key)
+            lines.append(t(key, n=len(names), names=', '.join(names)))
+    return lines + other
 
 
 def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
@@ -429,7 +517,9 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
             return {'ok': False, 'error': str(e)}
     job = {'usageFile': os.path.join(home, 'agents-usage.json')}
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
-        job['openrouter'] = {'probe': bool(key)}
+        # the task set's requests are counted before it starts: the daily free limit minus today's count minus what the day's work needs
+        budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
+        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         job['ollama'] = {'url': cfg['ollama']['url']}
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))
@@ -438,6 +528,7 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
         return rep
     rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])
     rep['recommend'] = recommendations(rep)
+    save_check(home, rep)  # the reminder counts from here, whatever the check found
     return rep
 
 

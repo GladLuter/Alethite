@@ -541,7 +541,8 @@ def _agents_status(a):
     return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
             'ollama': cfg['ollama'],
             'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home)},
-            'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes']}
+            'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes'],
+            'recheck': agents.recheck(cfg, home)}
 
 
 def _agents_check(a):
@@ -597,6 +598,10 @@ def _agents_set(a):
         change['maxMinutes'] = int(a.minutes)
         if change['maxMinutes'] > agents.COOL_MINUTES:  # the main chat's cache is cold after that wait
             out['warning'] = texts.t('agents_cool_warning')
+    if a.recheck is not None:
+        if not re.fullmatch(r'\d{1,3}', a.recheck) or not 0 <= int(a.recheck) <= 365:
+            raise ValueError(texts.t('agents_bad_recheck', value=a.recheck))
+        change['recheckDays'] = int(a.recheck)
     if a.url is not None:
         if not re.match(r'https?://[^\s/]', a.url) or agents.odd_url(a.url):
             raise ValueError(texts.t('agents_bad_url', value=a.url))
@@ -605,6 +610,8 @@ def _agents_set(a):
     def apply(cfg):
         if 'maxMinutes' in change:
             cfg['maxMinutes'] = change['maxMinutes']
+        if 'recheckDays' in change:
+            cfg['recheckDays'] = change['recheckDays']
         if 'url' in change:
             cfg['ollama']['url'] = change['url']
         for kind in ('ollama', 'openrouter'):
@@ -612,7 +619,7 @@ def _agents_set(a):
             if v:
                 cfg[kind]['on'] = v == 'on'
     cfg = _agents_edit(a, apply)
-    return {**out, 'maxMinutes': cfg['maxMinutes'], 'ollama': cfg['ollama'], 'openrouter': cfg['openrouter']}
+    return {**out, 'maxMinutes': cfg['maxMinutes'], 'recheckDays': cfg['recheckDays'], 'ollama': cfg['ollama'], 'openrouter': cfg['openrouter']}
 
 
 def _parser():
@@ -759,6 +766,7 @@ def _parser():
     s.add_argument('--openrouter', choices=('on', 'off'))
     s.add_argument('--url')
     s.add_argument('--minutes')  # checked by hand: argparse's own error would not name the range
+    s.add_argument('--recheck')  # days between checks the mod reminds of, 0 to 365 (0: no reminder); checked by hand as --minutes
     s = add('stats', _stats)
     s.add_argument('--since', type=_day, required=True)
     s.add_argument('--until', type=_day)

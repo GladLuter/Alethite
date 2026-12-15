@@ -8,7 +8,7 @@ use std::time::Duration;
 const DEFAULT_WAIT_SECS: u64 = 2;
 
 /// Tries per call when OpenRouter keeps answering 429 (each try spends free quota).
-const MAX_429_ATTEMPTS: u32 = 4;
+pub const MAX_429_ATTEMPTS: u32 = 4;
 
 enum Fail {
     /// 429: body text and Retry-After seconds.
@@ -79,7 +79,37 @@ pub fn complete_counted(
     usage: Option<&Usage>,
     requests: &mut u32,
 ) -> Result<Value, String> {
-    for attempt in 1..=MAX_429_ATTEMPTS {
+    complete_tries(
+        base,
+        key,
+        model,
+        messages,
+        tools,
+        cap_secs,
+        d,
+        usage,
+        requests,
+        MAX_429_ATTEMPTS,
+    )
+}
+
+/// `complete_counted` with its own number of tries; with one try a 429 is not waited out but returned as `BUSY`
+/// (the check skips a busy model instead of spending its time and the free quota on it).
+#[allow(clippy::too_many_arguments)]
+pub fn complete_tries(
+    base: &str,
+    key: Option<&str>,
+    model: &str,
+    messages: &[Value],
+    tools: &Value,
+    cap_secs: u64,
+    d: &Deadline,
+    usage: Option<&Usage>,
+    requests: &mut u32,
+    tries: u32,
+) -> Result<Value, String> {
+    let tries = tries.max(1);
+    for attempt in 1..=tries {
         let timeout = d.cap(cap_secs)?;
         *requests += 1;
         if let Some(u) = usage {
@@ -98,7 +128,10 @@ pub fn complete_counted(
                 if low.contains("per-day") || low.contains("daily") {
                     return Err(DAILY_LIMIT.into());
                 }
-                if attempt == MAX_429_ATTEMPTS {
+                if tries == 1 {
+                    return Err(BUSY.into());
+                }
+                if attempt == tries {
                     break;
                 }
                 // 2, 4, 8 s without Retry-After.
@@ -113,9 +146,12 @@ pub fn complete_counted(
         }
     }
     Err(format!(
-        "rate limit (429): the model stayed busy after {MAX_429_ATTEMPTS} tries"
+        "rate limit (429): the model stayed busy after {tries} tries"
     ))
 }
+
+/// A 429 that was not waited out (one try): the model is busy now.
+pub const BUSY: &str = "model busy (429)";
 
 /// Spent-daily-limit error text (also how `check` recognises it).
 pub const DAILY_LIMIT: &str = "OpenRouter daily limit of free requests is spent";

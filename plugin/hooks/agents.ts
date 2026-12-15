@@ -11,19 +11,20 @@ export type AgentsStatus = {
   external?: boolean
   roles?: { scout?: boolean; coder?: boolean }
   maxMinutes?: number
+  recheck?: { days?: number; last?: string | null; due?: boolean }
 }
 
 const VERBS = ['check', 'key', 'status'] as const
 const SWITCHES = ['external', 'ollama', 'openrouter'] as const
 
 // `/al-agents` words: nothing is the status; null is a mistake (the usage text).
-export const agentsArg = (args: string): { verb: 'status' | 'check' | 'key' | 'external' | 'ollama' | 'url' | 'openrouter' | 'minutes'; value?: string } | null => {
+export const agentsArg = (args: string): { verb: 'status' | 'check' | 'key' | 'external' | 'ollama' | 'url' | 'openrouter' | 'minutes' | 'recheck'; value?: string } | null => {
   const [verb, value, ...extra] = args.trim().split(/\s+/).filter(Boolean)
   if (verb === undefined) return { verb: 'status' }
   if ((VERBS as readonly string[]).includes(verb)) return value === undefined ? { verb: verb as 'check' | 'key' | 'status' } : null
   if (value === undefined || extra.length) return null
   if ((SWITCHES as readonly string[]).includes(verb)) return value === 'on' || value === 'off' ? { verb: verb as (typeof SWITCHES)[number], value } : null
-  return verb === 'url' || verb === 'minutes' ? { verb, value } : null
+  return verb === 'url' || verb === 'minutes' || verb === 'recheck' ? { verb, value } : null
 }
 
 // The band row of a running agent: the bar goes by the steps or by the time, whichever is ahead.
@@ -56,7 +57,13 @@ export const agentsStatusText = (s: AgentsStatus) =>
     T.agentsRoles(s.roles?.scout === true, s.roles?.coder === true),
     T.agentsExternal(s.external === true),
     T.agentsLimit(s.maxMinutes ?? 0),
+    T.agentsRecheck(s.recheck?.days ?? 0, s.recheck?.last ?? null, s.recheck?.due === true),
   ].join('\n')
+
+// The reminder to check the models again (python decides when it is due: recheckDays after the last check, while an agent is on), at most once a day:
+// `shownOn` is the day it was last shown, `today` the owner's calendar day.
+export const recheckNote = (s: AgentsStatus | undefined, shownOn: unknown, today: string) =>
+  s?.recheck?.due === true && shownOn !== today ? T.agentsRecheckDue(s.recheck.last ?? null, s.recheck.days ?? 0) : undefined
 
 // What a run changed or ran (the engine's filesChanged and commandsRun), also when it stopped half way: edits made before a limit are still on disk.
 const tailOf = (r: Record<string, unknown>) => {

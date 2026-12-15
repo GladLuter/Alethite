@@ -15,12 +15,18 @@ pub fn run(task: CheckTask) -> CheckReport {
     let deadline = Deadline::new(secs); // started first: hardware detection spends from it too
     let hardware = crate::hw::detect();
     let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
-    // OpenRouter first, with 5/16 of the time (150 s of 480): its probes must not eat the Ollama measuring.
+    // OpenRouter first, with 5/16 of the time (150 s of 480) when Ollama is checked too: its tasks must not eat the Ollama
+    // measuring. Without Ollama it has the whole budget (left after the hardware detection).
+    let share = if task.ollama.is_some() {
+        secs * 5 / 16
+    } else {
+        deadline.left().as_secs()
+    };
     let openrouter = task.openrouter.map(|o| {
         check_openrouter(
             &o,
             task.usage_file.as_deref().map(Usage::new),
-            &Deadline::new(secs * 5 / 16),
+            &Deadline::new(share),
         )
     });
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
@@ -122,13 +128,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    match probe(
-        &format!("{}/v1", base.trim_end_matches('/')),
-        None,
-        &m.name,
-        d,
-        None,
-    ) {
+    match probe(&format!("{}/v1", base.trim_end_matches('/')), &m.name, d) {
         Ok(true) => m.probe = true,
         Ok(false) => {
             m.reason = if d.expired() {
@@ -153,18 +153,12 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     false
 }
 
-/// Two chat requests with one tool: the model must call read_file, then answer 4817.
-/// `base` ends with /v1; `key` is set for OpenRouter (then every request is counted).
-fn probe(
-    base: &str,
-    key: Option<&str>,
-    model: &str,
-    d: &Deadline,
-    usage: Option<&Usage>,
-) -> Result<bool, String> {
+/// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` ends with /v1.
+/// Ollama only: OpenRouter models run the task set (`suite`) instead.
+fn probe(base: &str, model: &str, d: &Deadline) -> Result<bool, String> {
     // Err only when the daily limit is spent: then no more probes make sense.
     let ask = |msgs: &[Value], tools: &Value| match chat::complete_counted(
-        base, key, model, msgs, tools, 900, d, usage, &mut 0,
+        base, None, model, msgs, tools, 900, d, None, &mut 0,
     ) {
         Err(e) if e == chat::DAILY_LIMIT => Err(e),
         r => Ok(r.ok()),
@@ -204,38 +198,241 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
         Ok(f) => (f, None),
         Err(e) => (vec![], Some(e)),
     };
-    let mut probes = vec![];
-    let mut recommend = json!({});
-    // No key: keep the free list, skip the probes.
+    // No key: keep the free list, run no task.
     let key = if cfg.probe && error.is_none() {
         chat::openrouter_key().map_err(|e| error = Some(e)).ok()
     } else {
         None
     };
+    let budget = cfg
+        .budget
+        .unwrap_or_else(|| FREE_DAILY.saturating_sub(today() + DAILY_RESERVE));
+    let mut rep = json!({"ok": true, "free": [], "budget": budget, "tasks": crate::suite::TASKS.len(),
+        "worst": crate::suite::worst_requests(), "tested": [], "skipped": [], "recommend": {}});
     if let Some(key) = key {
-        for (id, _) in free.iter().take(3) {
-            let t = std::time::Instant::now();
-            let r = probe(&base, Some(&key), id, d, usage.as_ref());
-            let ok = *r.as_ref().unwrap_or(&false);
-            probes.push(json!({"model": id, "ok": ok, "seconds": t.elapsed().as_secs_f64()}));
-            if r.as_ref().is_err_and(|e| e == chat::DAILY_LIMIT) {
-                error = r.err();
-                break;
-            }
-            if ok && recommend["scout"].is_null() {
-                recommend = json!({"scout": id, "coder": id});
-            }
+        let (tested, skipped, daily) = test_models(
+            &base,
+            &key,
+            &order(&free, &cfg.prefer),
+            budget,
+            d,
+            usage.as_ref(),
+        );
+        if daily {
+            error = Some(chat::DAILY_LIMIT.into());
         }
+        rep["recommend"] = recommend(&tested);
+        rep["tested"] = Value::Array(tested.iter().map(Tested::json).collect());
+        rep["skipped"] = Value::Array(
+            skipped
+                .into_iter()
+                .map(|(m, r)| json!({"model": m, "reason": r}))
+                .collect(),
+        );
     }
-    let free: Vec<Value> = free
+    rep["free"] = free
         .into_iter()
         .map(|m| json!({"id": m.0, "context": m.1}))
         .collect();
-    let mut rep = json!({"ok": error.is_none(), "today": today(), "free": free, "probes": probes, "recommend": recommend});
+    rep["today"] = today().into();
     if let Some(e) = error {
+        rep["ok"] = false.into();
         rep["error"] = e.into();
     }
     rep
+}
+
+/// The models in the order they are tested: the preferred ones the catalog still has, then the rest as the catalog sorts them.
+fn order(free: &[(String, u64)], prefer: &[String]) -> Vec<String> {
+    let have = |id: &String| free.iter().any(|m| &m.0 == id);
+    let mut out: Vec<String> = vec![];
+    for id in prefer.iter().filter(|id| have(id)) {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out.extend(
+        free.iter()
+            .map(|m| m.0.clone())
+            .filter(|id| !prefer.contains(id)),
+    );
+    out
+}
+
+/// A model that ran the whole task set.
+struct Tested {
+    model: String,
+    correct: Vec<bool>,
+    seconds: f64,
+}
+
+impl Tested {
+    fn score(&self) -> usize {
+        self.correct.iter().filter(|c| **c).count()
+    }
+    fn passed(&self, id: &str) -> bool {
+        crate::suite::TASKS
+            .iter()
+            .zip(&self.correct)
+            .any(|(t, ok)| t.id == id && *ok)
+    }
+    fn json(&self) -> Value {
+        let tasks: Vec<Value> = crate::suite::TASKS
+            .iter()
+            .zip(&self.correct)
+            .map(|(t, ok)| json!({"id": t.id, "ok": ok}))
+            .collect();
+        json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds, "tasks": tasks})
+    }
+}
+
+/// Runs the task set on each model in turn while the request budget covers a whole set and time is left.
+/// A busy model (429) is skipped at once, a model the time ran out on is not ranked: only whole sets compare.
+/// Returns the tested models best first, the skipped ones with why, and whether the daily limit was hit.
+fn test_models(
+    base: &str,
+    key: &str,
+    models: &[String],
+    budget: u64,
+    d: &Deadline,
+    usage: Option<&Usage>,
+) -> (Vec<Tested>, Vec<(String, &'static str)>, bool) {
+    let (mut tested, mut skipped, mut spent, mut daily) = (vec![], vec![], 0u64, false);
+    for model in models {
+        let why = if daily {
+            Some("not tested: the daily limit is spent")
+        } else if d.expired() {
+            Some("not tested: the check time is spent")
+        } else if spent + crate::suite::worst_requests() > budget {
+            Some("not tested: the request budget is spent")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            skipped.push((model.clone(), why));
+            continue;
+        }
+        let (outcome, requests) = test_model(base, key, model, d, usage);
+        spent += u64::from(requests);
+        match outcome {
+            Outcome::Done(t) => tested.push(t),
+            Outcome::Busy => skipped.push((model.clone(), "busy (429)")),
+            Outcome::NoProject => skipped.push((
+                model.clone(),
+                "not tested: the task project could not be written",
+            )),
+            Outcome::Late => skipped.push((model.clone(), "not finished: the check time is spent")),
+            Outcome::Daily => {
+                daily = true;
+                skipped.push((model.clone(), "not finished: the daily limit is spent"));
+            }
+        }
+    }
+    tested.sort_by(|a, b| {
+        b.score()
+            .cmp(&a.score())
+            .then(a.seconds.total_cmp(&b.seconds))
+    });
+    (tested, skipped, daily)
+}
+
+enum Outcome {
+    Done(Tested),
+    /// The temp folder for the task project could not be written.
+    NoProject,
+    Busy,
+    Late,
+    Daily,
+}
+
+/// The whole task set on one model, in a fresh copy of the project; the second value is the requests it spent.
+fn test_model(
+    base: &str,
+    key: &str,
+    model: &str,
+    d: &Deadline,
+    usage: Option<&Usage>,
+) -> (Outcome, u32) {
+    let dir = std::env::temp_dir().join(format!(
+        "alethite-check-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = match crate::suite::write_project(&dir)
+        .map_err(|e| e.to_string())
+        .and_then(|_| crate::fence::canon_root(&dir.to_string_lossy()))
+    {
+        Ok(r) => r,
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return (Outcome::NoProject, 0);
+        }
+    };
+    let start = std::time::Instant::now();
+    let (mut correct, mut requests) = (vec![], 0u32);
+    let mut outcome = None;
+    for task in &crate::suite::TASKS {
+        let ctx = crate::tools::Ctx::new(
+            root.clone(),
+            20_000,
+            d.part(SUITE_TASK_SECONDS),
+            crate::tools::MAX_ENTRIES,
+            task.role == "coder",
+            vec![],
+        );
+        let talk = crate::run::Talk {
+            base,
+            key: Some(key),
+            model,
+            role: task.role,
+            commands: &[],
+            steps: task.steps,
+            cap_secs: SUITE_REQUEST_SECONDS,
+            tries: 1,
+            progress: false,
+            usage,
+        };
+        let mut res = RunResult::default();
+        let said = crate::run::talk(&talk, &ctx, task.prompt, &mut res);
+        requests += res.requests;
+        match said {
+            Ok(text) => correct.push((task.grade)(&text, &root)),
+            Err(crate::run::Stop::Other(e)) if e == chat::BUSY => outcome = Some(Outcome::Busy),
+            Err(crate::run::Stop::Other(e)) if e == chat::DAILY_LIMIT => {
+                outcome = Some(Outcome::Daily)
+            }
+            Err(_) if d.expired() => outcome = Some(Outcome::Late),
+            Err(_) => correct.push(false), // steps used up, the task's own time, a refused or broken request: a wrong answer
+        }
+        if outcome.is_some() {
+            break;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let outcome = outcome.unwrap_or(Outcome::Done(Tested {
+        model: model.to_string(),
+        correct,
+        seconds: start.elapsed().as_secs_f64(),
+    }));
+    (outcome, requests)
+}
+
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The best tested model for the scout, and for the coder the best one that also did the edit; each needs SUITE_MIN_CORRECT.
+fn recommend(tested: &[Tested]) -> Value {
+    let fit = |t: &&Tested| t.score() >= SUITE_MIN_CORRECT;
+    let scout = tested.iter().find(fit);
+    let coder = tested.iter().filter(fit).find(|t| t.passed("edit"));
+    let mut r = json!({});
+    if let Some(t) = scout {
+        r["scout"] = t.model.clone().into();
+    }
+    if let Some(t) = coder {
+        r["coder"] = t.model.clone().into();
+    }
+    r
 }
 
 /// Free models that support tools, biggest context first. The catalog needs no key.

@@ -9,6 +9,16 @@ pub const EARLY_STOP_FACTOR: f64 = 4.0;
 /// Deadline of the whole check. cg.py's own budget is 540 s, download included; the engine stays inside it.
 pub const CHECK_SECONDS: u64 = 480;
 
+/// Free OpenRouter requests a day without a purchase; the check's budget when cg.py sends none.
+pub const FREE_DAILY: u64 = 50;
+/// Requests a check leaves for the day's real work when it works out its own budget.
+pub const DAILY_RESERVE: u64 = 10;
+/// Cap of one model request in the task set, and of one task: a slow free model must not eat the time of the others.
+pub const SUITE_REQUEST_SECONDS: u64 = 60;
+pub const SUITE_TASK_SECONDS: u64 = 120;
+/// The fewest correct tasks for a recommendation: a model that misses most of them is no pick, however it ranks.
+pub const SUITE_MIN_CORRECT: usize = 2;
+
 /// Time left for the whole check; every request is capped by it.
 pub struct Deadline(std::time::Instant);
 
@@ -16,6 +26,11 @@ impl Deadline {
     /// A day at most: a larger value would overflow the clock.
     pub fn new(secs: u64) -> Deadline {
         Deadline(std::time::Instant::now() + std::time::Duration::from_secs(secs.min(86_400)))
+    }
+    /// A deadline `secs` from now, but never past this one (a part of the budget ends with the whole at the latest).
+    pub fn part(&self, secs: u64) -> Deadline {
+        let own = std::time::Instant::now() + std::time::Duration::from_secs(secs.min(86_400));
+        Deadline(own.min(self.0))
     }
     pub fn expired(&self) -> bool {
         self.left() < MIN_LEFT
@@ -50,6 +65,12 @@ pub fn pull_class(vram_mb: u64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_part_never_outlives_the_whole() {
+        let whole = Deadline::new(2);
+        assert!(whole.part(60).left() <= std::time::Duration::from_secs(2));
+        assert!(whole.part(0).expired() && !whole.expired());
+    }
     #[test]
     fn classes() {
         assert_eq!(pull_class(0), "none");

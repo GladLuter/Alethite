@@ -6,6 +6,7 @@ mod limits;
 mod ollama;
 mod proto;
 mod run;
+mod suite;
 #[cfg(test)]
 mod testutil;
 mod tools;

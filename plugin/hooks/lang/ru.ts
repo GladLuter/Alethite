@@ -352,8 +352,8 @@ export const ru: Partial<Texts> = {
   turnStarted: 'тем временем начался ход, новый работник не запущен',
   // дешёвые агенты (0.13): /al-agents, инструмент cheap_agent, строка полосы, правило
   cgAgentsDescription: 'Дешёвые агенты (Ollama, бесплатные модели OpenRouter): состояние, проверка компьютера, ключ, настройки',
-  cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <адрес> | minutes <N>]',
-  agentsUsage: 'Используйте: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45.',
+  cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <адрес> | minutes <N> | recheck <дни>]',
+  agentsUsage: 'Используйте: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45, /al-agents recheck 7.',
   cheapAgentDescription: 'Отдаёт небольшую работу дешёвому агенту на локальной модели Ollama или бесплатной модели OpenRouter: scout читает проект и ищет в нём (только чтение); coder ещё правит файлы и запускает только команды из `commands`. До 30 шагов, возвращает текст. Намного слабее Claude, может ошибиться в подсчёте или перепутать числа: только мелкая, легко проверяемая работа, результат проверяй сам (diff, тесты, подсчёт).',
   cheapRule:
     'Дешёвые агенты (Alethite). cheap_agent запускает бесплатную или локальную модель: для разведки (найти, прочитать, пересказать) и небольших правок с тестами, не для проектирования и сложной отладки. Давай узкое задание и, для coder, точные команды, которые он может запускать. Внешний бэкенд работает только в проекте, который разрешил владелец. Он намного слабее Claude: ошибается в подсчётах, путает числа и пропускает элементы (в живой проверке насчитал 9 записей вместо 13). Давай ему только мелкую работу, которую легко проверить, и проверяй каждое число и утверждение сам (git diff, тесты, быстрый подсчёт), прежде чем на них опираться. При отказе или сбое сделай работу субагентом alethite:*.',
@@ -377,4 +377,7 @@ export const ru: Partial<Texts> = {
   agentsKeyNotSaved: 'Ключ не введён, ничего не сохранено.',
   agentsSetDone: 'Сохранено.',
   agentsExternalSet: (on: boolean) => (on ? 'Внешний ИИ в этом проекте разрешён.' : 'Внешний ИИ в этом проекте не разрешён.'),
+  agentsRecheck: (days: number, last: string | null, due: boolean) => `Последняя проверка: ${last ?? 'не было'}; ${days ? `напоминание каждые ${days} дн.${due ? ', пора' : ''}` : 'без напоминания'}`,
+  agentsRecheckDue: (last: string | null, days: number) =>
+    last ? `модели дешёвых агентов проверялись ${last}, ${days} дн. назад или раньше. Набери /al-agents check, чтобы заново выбрать лучшую бесплатную модель.` : 'модели дешёвых агентов на этом компьютере ещё не проверялись. Набери /al-agents check, чтобы выбрать лучшую бесплатную модель.',
 }

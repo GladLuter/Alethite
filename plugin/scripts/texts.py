@@ -220,6 +220,14 @@ EN = {
     'agents_bad_role': 'The role must be scout or coder, got: {value}',
     'agents_bad_backend': 'The backend must be auto, ollama or openrouter, got: {value}',
     'agents_bad_url': 'The Ollama address must start with http:// or https://, got: {value}',
+    'agents_bad_recheck': 'The days between checks must be a whole number from 0 to 365 (0: no reminder), got: {value}',
+    'agents_report_or_suite': 'OpenRouter test: {tasks} tasks with known answers, up to {worst} requests per model; this check may spend {budget} requests.',
+    'agents_report_or_tested': '  {name}: {score} of {of} right, {s} s',
+    'agents_report_or_busy': 'Busy now (429), skipped without waiting: {names}',
+    'agents_report_or_no_budget': 'Not tested, the request budget of this check is spent: {n} models. The next check starts with them.',
+    'agents_report_or_late': 'Not tested to the end, the check time ran out: {names}',
+    'agents_report_or_daily': 'Not tested, the daily limit of free requests is spent: {n} models',
+    'agents_report_or_other': '{name}: {e}',
 }
 
 RU = {
@@ -432,6 +440,14 @@ RU = {
     'agents_bad_role': 'Роль должна быть scout или coder, получено: {value}',
     'agents_bad_backend': 'Бэкенд должен быть auto, ollama или openrouter, получено: {value}',
     'agents_bad_url': 'Адрес Ollama должен начинаться с http:// или https://, получено: {value}',
+    'agents_bad_recheck': 'Дни между проверками — целое число от 0 до 365 (0 — без напоминания), получено: {value}',
+    'agents_report_or_suite': 'Испытание OpenRouter: {tasks} задания с известными ответами, до {worst} запросов на модель; эта проверка может потратить {budget} запросов.',
+    'agents_report_or_tested': '  {name}: верно {score} из {of}, {s} с',
+    'agents_report_or_busy': 'Заняты сейчас (429), пропущены без ожидания: {names}',
+    'agents_report_or_no_budget': 'Не испытаны, бюджет запросов этой проверки исчерпан: моделей {n}. Следующая проверка начнёт с них.',
+    'agents_report_or_late': 'Не испытаны до конца, время проверки вышло: {names}',
+    'agents_report_or_daily': 'Не испытаны, дневной лимит бесплатных запросов исчерпан: моделей {n}',
+    'agents_report_or_other': '{name}: {e}',
 }
 
 UK = {
@@ -644,6 +660,14 @@ UK = {
     'agents_bad_role': 'Роль має бути scout або coder, отримано: {value}',
     'agents_bad_backend': 'Бекенд має бути auto, ollama або openrouter, отримано: {value}',
     'agents_bad_url': 'Адреса Ollama має починатися з http:// або https://, отримано: {value}',
+    'agents_bad_recheck': 'Дні між перевірками — ціле число від 0 до 365 (0 — без нагадування), отримано: {value}',
+    'agents_report_or_suite': 'Випробування OpenRouter: {tasks} завдання з відомими відповідями, до {worst} запитів на модель; ця перевірка може витратити {budget} запитів.',
+    'agents_report_or_tested': '  {name}: правильно {score} з {of}, {s} с',
+    'agents_report_or_busy': 'Зайняті зараз (429), пропущені без очікування: {names}',
+    'agents_report_or_no_budget': 'Не випробувані, бюджет запитів цієї перевірки вичерпано: моделей {n}. Наступна перевірка почне з них.',
+    'agents_report_or_late': 'Не випробувані до кінця, час перевірки вийшов: {names}',
+    'agents_report_or_daily': 'Не випробувані, денний ліміт безкоштовних запитів вичерпано: моделей {n}',
+    'agents_report_or_other': '{name}: {e}',
 }
 
 TABLES = {'en': EN, 'ru': RU, 'uk': UK}

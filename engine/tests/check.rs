@@ -434,7 +434,7 @@ fn slow_openrouter_cannot_starve_ollama() {
         (200, "{}".into())
     });
     let d = tmp("starve");
-    // OpenRouter may take at most 5/16 of the budget, so Ollama still has plenty
+    // OpenRouter may take at most 5/16 of the budget when Ollama is checked too, so Ollama still has plenty
     let task = json!({"ollama": {"url": m.url}, "openrouter": {"probe": true}, "usageFile": d.join("u.json")});
     let url = format!("{}/api/v1", or.url);
     let out = engine(
@@ -448,6 +448,13 @@ fn slow_openrouter_cannot_starve_ollama() {
         None,
     );
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(r["openrouter"]["probes"][0]["ok"], false, "{r}");
+    assert_eq!(r["openrouter"]["tested"], json!([]), "{r}");
+    assert!(
+        r["openrouter"]["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("time"),
+        "{r}"
+    );
     assert_eq!(model(&r, "big:8b")["scout"], true, "{r}");
 }

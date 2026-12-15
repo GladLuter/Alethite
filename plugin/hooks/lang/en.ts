@@ -354,8 +354,8 @@ export const en = {
   turnStarted: 'a turn started meanwhile, a New worker was not started',
   // cheap agents (0.13): /al-agents, the cheap_agent tool, the band row, the rule
   cgAgentsDescription: 'Cheap agents (Ollama, free OpenRouter models): status, computer check, key, settings',
-  cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <address> | minutes <N>]',
-  agentsUsage: 'Use: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45.',
+  cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <address> | minutes <N> | recheck <days>]',
+  agentsUsage: 'Use: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45, /al-agents recheck 7.',
   cheapAgentDescription: 'Hands a small job to a cheap agent that runs on a local Ollama model or a free OpenRouter model: scout reads and searches the project (read-only); coder also edits files and runs only the commands you list in `commands`. It works up to 30 steps and returns its text. It is much weaker than Claude and can miscount or mix up numbers: small, easily checked jobs only, and check the result yourself (diff, tests, counts).',
   cheapRule:
     'Cheap agents (Alethite). cheap_agent runs a free or local model: use it for scouting (find, read, summarise) and for small edits that have tests, not for design or hard debugging. Give it a narrow task and, for a coder, the exact commands it may run. An external backend works only in a project the owner allowed. It is much weaker than Claude: it miscounts, mixes up numbers and skips items (in a live test it counted 9 entries instead of 13). Give it only small jobs that are easy to check, and check every number and claim yourself (git diff, tests, a quick count) before relying on it. If it refuses or fails, do the job with an alethite:* subagent.',
@@ -379,6 +379,9 @@ export const en = {
   agentsKeyNotSaved: 'No key was entered, nothing saved.',
   agentsSetDone: 'Saved.',
   agentsExternalSet: (on: boolean): string => (on ? 'External AI is allowed in this project.' : 'External AI is not allowed in this project.'),
+  agentsRecheck: (days: number, last: string | null, due: boolean) => `Last check: ${last ?? 'never'}; ${days ? `reminder every ${days} days${due ? ', due now' : ''}` : 'no reminder'}`,
+  agentsRecheckDue: (last: string | null, days: number) =>
+    last ? `the cheap-agent models were last checked on ${last}, ${days} or more days ago. Type /al-agents check to pick the best free model again.` : 'the cheap-agent models were never checked on this computer. Type /al-agents check to pick the best free model.',
 }
 
 export type Texts = typeof en

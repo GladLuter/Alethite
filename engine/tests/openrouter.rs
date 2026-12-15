@@ -289,65 +289,343 @@ fn probe_without_key_keeps_the_free_list() {
     assert_eq!(m.count(CHAT), 0);
 }
 
+/// How a fake model answers one task of the check's set: `right` gives the known answer, `wrong` a near miss.
+#[derive(Clone, Copy, PartialEq)]
+enum Skill {
+    Right,
+    Wrong,
+    /// Reads right but never edits (answers "done" at once).
+    NoEdit,
+    /// Edits with the plain line as search text, which occurs twice: the edit is refused.
+    NaiveEdit,
+}
+
+/// The answer of a fake model to one request of the task set, by the task's prompt (the first user message).
+fn answer(skill: Skill, body: &Value) -> Value {
+    let msgs = body["messages"].as_array().unwrap();
+    let prompt = msgs[1]["content"].as_str().unwrap();
+    let after_tool = msgs.last().unwrap()["role"] == "tool";
+    if prompt.contains("FILES FOLDERS") {
+        return say(if skill == Skill::Wrong { "9 4" } else { "7 4" });
+    }
+    if prompt.contains("max_retries") {
+        return say(if skill == Skill::Wrong { "471" } else { "417" });
+    }
+    if prompt.contains("kumquat-gate") {
+        return say(if skill == Skill::Wrong {
+            "docs/notes.md:1"
+        } else {
+            "docs/archive/plan.md:17"
+        });
+    }
+    if after_tool || skill == Skill::NoEdit || skill == Skill::Wrong {
+        return say("done");
+    }
+    let old = if skill == Skill::NaiveEdit {
+        "version = 1.4.9"
+    } else {
+        "\nversion = 1.4.9"
+    };
+    call(
+        "edit_file",
+        json!({"path": "src/version.txt", "old": old, "new": old.replace("1.4.9", "1.5.0")}),
+    )
+}
+
+/// Free models with tools; each answers with its skill, `slow` ones after a pause.
+fn models(m: &Mock, list: &[(&'static str, Skill, u64)]) {
+    let data: Vec<Value> = list.iter().map(|x| model(x.0, "0", 100, true)).collect();
+    m.route("/api/v1/models", json!({ "data": data }));
+    let list = list.to_vec();
+    m.route_fn(CHAT, move |b| {
+        let (_, skill, pause) = *list.iter().find(|x| b["model"] == x.0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+        (200, answer(skill, b).to_string())
+    });
+}
+
+fn suite_task(d: &Tmp, m: &Mock, extra: Value) -> Value {
+    let mut t = probe_task(d, m);
+    for (k, v) in extra.as_object().unwrap() {
+        t["openrouter"][k] = v.clone();
+    }
+    t
+}
+
+fn tested_models(o: &Value) -> Vec<String> {
+    o["tested"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["model"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn skipped(o: &Value, id: &str) -> String {
+    o["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["model"] == id)
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .unwrap_or_default()
+}
+
+/// The models the chat requests went to, in order, without repeats.
+fn asked(m: &Mock) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    for r in m.requests().iter().filter(|r| r.path == CHAT) {
+        let id = r.body["model"].as_str().unwrap().to_string();
+        if v.last() != Some(&id) {
+            v.push(id);
+        }
+    }
+    v
+}
+
 #[test]
-fn probes_stop_at_the_daily_limit() {
+fn best_model_wins_by_correct_answers_then_by_speed() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/a", Skill::Wrong, 0),
+            ("free/b", Skill::Right, 150),
+            ("free/c", Skill::Right, 0),
+        ],
+    );
+    let d = tmp("best");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["ok"], true, "{o}");
+    assert_eq!(tested_models(o), ["free/c", "free/b", "free/a"], "{o}");
+    assert_eq!(
+        (
+            o["tested"][0]["score"].clone(),
+            o["tested"][0]["of"].clone()
+        ),
+        (json!(4), json!(4)),
+        "{o}"
+    );
+    assert_eq!(o["tested"][2]["score"], 0, "{o}");
+    assert_eq!(
+        o["recommend"],
+        json!({"scout": "free/c", "coder": "free/c"}),
+        "{o}"
+    );
+    assert_eq!(
+        (o["tasks"].clone(), o["worst"].clone(), o["budget"].clone()),
+        (json!(4), json!(13), json!(100))
+    );
+    // 1 + 1 + 1 + 2 requests for each right model, 1 each for the wrong one
+    assert_eq!(o["today"], 14, "{o}");
+}
+
+#[test]
+fn the_edit_runs_through_the_real_tools_and_its_trap_is_caught() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/naive", Skill::NaiveEdit, 0),
+            ("free/noedit", Skill::NoEdit, 0),
+        ],
+    );
+    let d = tmp("edit");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    for t in o["tested"].as_array().unwrap() {
+        assert_eq!(t["score"], 3, "{o}");
+        assert_eq!(t["tasks"][3], json!({"id": "edit", "ok": false}), "{o}");
+    }
+    // the naive edit was refused by the tool (its text occurs twice), and the model saw that
+    let refused =
+        m.requests().iter().filter(|r| r.path == CHAT).any(|r| {
+            r.body["messages"].as_array().unwrap().iter().any(|x| {
+                x["role"] == "tool" && x["content"].as_str().unwrap_or("").contains("once")
+            })
+        });
+    assert!(refused, "{o}");
+    assert!(o["recommend"]["scout"].is_string(), "{o}");
+    assert!(
+        o["recommend"].get("coder").is_none(),
+        "no model did the edit: {o}"
+    );
+}
+
+#[test]
+fn a_model_with_too_few_right_answers_is_no_pick() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Wrong, 0)]);
+    let d = tmp("few");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o), ["free/a"], "{o}");
+    assert_eq!(o["recommend"], json!({}), "{o}");
+}
+
+#[test]
+fn busy_model_is_skipped_at_once_without_waiting() {
+    let m = Mock::start();
+    m.route(
+        "/api/v1/models",
+        json!({"data": [model("free/busy", "0", 9, true), model("free/ok", "0", 1, true)]}),
+    );
+    m.route_fn(CHAT, |b| {
+        if b["model"] == "free/busy" {
+            return (
+                429,
+                r#"{"error":{"message":"temporarily rate-limited upstream"}}"#.into(),
+            );
+        }
+        (200, answer(Skill::Right, b).to_string())
+    });
+    m.retry_after(30);
+    let d = tmp("busy");
+    let t = std::time::Instant::now();
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(skipped(o, "free/busy"), "busy (429)", "{o}");
+    assert_eq!(
+        m.requests()
+            .iter()
+            .filter(|r| r.path == CHAT && r.body["model"] == "free/busy")
+            .count(),
+        1
+    );
+    assert_eq!(o["recommend"]["scout"], "free/ok", "{o}");
+}
+
+#[test]
+fn the_request_budget_is_counted_before_each_model() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/a", Skill::Right, 0),
+            ("free/b", Skill::Right, 0),
+            ("free/c", Skill::Right, 0),
+        ],
+    );
+    let d = tmp("budget");
+    // a right model spends 5 requests but needs room for 13: 0+13 and 5+13 fit in 20, 10+13 does not
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 20})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 2, "{o}");
+    assert_eq!(
+        skipped(o, "free/c"),
+        "not tested: the request budget is spent",
+        "{o}"
+    );
+    assert_eq!(o["today"], 10, "{o}");
+}
+
+#[test]
+fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    let d = tmp("nobudget");
+    let day = std::fs::read_to_string(d.join("usage.json")).ok();
+    assert!(day.is_none());
+    let (_, v) = spawn("check", probe_task(&d, &m));
+    assert_eq!(v["openrouter"]["budget"], 40, "{v}");
+    // a zero budget tests nothing and spends nothing
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 0})));
+    let o = &v["openrouter"];
+    assert_eq!(
+        skipped(o, "free/a"),
+        "not tested: the request budget is spent",
+        "{o}"
+    );
+    assert_eq!(o["today"], 5, "only the first check spent: {o}");
+}
+
+#[test]
+fn preferred_models_go_first() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/a", Skill::Right, 0),
+            ("free/b", Skill::Right, 0),
+            ("free/c", Skill::Right, 0),
+        ],
+    );
+    let d = tmp("prefer");
+    let (_, v) = spawn(
+        "check",
+        suite_task(
+            &d,
+            &m,
+            json!({"budget": 100, "prefer": ["free/c", "gone/model", "free/c"]}),
+        ),
+    );
+    assert_eq!(asked(&m), ["free/c", "free/a", "free/b"], "{v}");
+}
+
+#[test]
+fn the_daily_limit_stops_the_whole_check() {
     let m = Mock::start();
     three_free(&m);
     m.route_fn(CHAT, |_| {
         (429, r#"{"error":{"message":"free-models-per-day"}}"#.into())
     });
     let d = tmp("pdaily");
-    let (_, v) = spawn("check", probe_task(&d, &m));
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
     let o = &v["openrouter"];
     assert_eq!(m.count(CHAT), 1, "{o}");
     assert_eq!(o["ok"], false, "{o}");
     assert!(o["error"].as_str().unwrap().contains("daily"), "{o}");
     assert_eq!(o["free"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        skipped(o, "free/a"),
+        "not finished: the daily limit is spent",
+        "{o}"
+    );
+    assert_eq!(
+        skipped(o, "free/c"),
+        "not tested: the daily limit is spent",
+        "{o}"
+    );
 }
 
 #[test]
-fn probe_429_without_retry_after_is_bounded_and_moves_on() {
+fn the_task_project_is_removed_after_each_model() {
     let m = Mock::start();
-    m.route(
-        "/api/v1/models",
-        json!({"data": [model("free/a", "0", 3, true), model("free/b", "0", 2, true)]}),
+    models(
+        &m,
+        &[("free/a", Skill::Right, 0), ("free/b", Skill::Wrong, 0)],
     );
-    m.route_fn(CHAT, |_| (429, "{}".into()));
-    let d = tmp("pbound");
-    let t = std::time::Instant::now();
-    let (_, v) = spawn("check", probe_task(&d, &m));
-    let o = &v["openrouter"];
-    assert!(
-        t.elapsed() < std::time::Duration::from_secs(50),
-        "{:?}",
-        t.elapsed()
+    let d = tmp("clean");
+    let own = d.join("tmp");
+    std::fs::create_dir_all(&own).unwrap();
+    let (url, own_s) = (
+        format!("{}/api/v1", m.url),
+        own.to_string_lossy().into_owned(),
     );
-    assert_eq!(o["probes"].as_array().unwrap().len(), 2, "{o}");
-    assert_eq!(m.count(CHAT), 8, "4 tries per model: {o}");
-    assert_eq!(o["today"], 8, "{o}");
-}
-
-#[test]
-fn probe_429_with_retry_after_then_succeeds() {
-    let m = Mock::start();
-    m.route(
-        "/api/v1/models",
-        json!({"data": [model("free/a", "0", 3, true)]}),
+    let env = [
+        ("ALETHITE_OPENROUTER_URL", url.as_str()),
+        ("ALETHITE_OPENROUTER_KEY", KEY),
+        ("TMP", &own_s),
+        ("TEMP", &own_s),
+        ("TMPDIR", &own_s),
+    ];
+    let out = engine(
+        "check",
+        suite_task(&d, &m, json!({"budget": 100})).to_string(),
+        &env,
+        None,
     );
-    let tool = call("read_file", json!({"path": "n.txt"})).to_string();
-    let mut n = 0;
-    m.route_fn(CHAT, move |_| {
-        n += 1;
-        match n {
-            1 => (429, "{}".into()),
-            2 => (200, tool.clone()),
-            _ => (200, say("4817").to_string()),
-        }
-    });
-    m.retry_after(1);
-    let d = tmp("pra");
-    let (_, v) = spawn("check", probe_task(&d, &m));
-    let o = &v["openrouter"];
-    assert_eq!(o["probes"][0]["ok"], true, "{o}");
-    assert_eq!(m.count(CHAT), 3, "{o}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["openrouter"]["tested"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+    assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0);
 }

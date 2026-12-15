@@ -31,57 +31,68 @@ pub fn run(t: RunTask) -> RunResult {
     res
 }
 
-fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
-    let root = crate::fence::canon_root(&t.root)?;
-    let deadline = Deadline::new(t.limits.seconds);
-    let ctx = tools::Ctx::new(
-        root,
-        t.limits.result_chars,
-        deadline,
-        tools::MAX_ENTRIES,
-        t.role == "coder",
-        t.commands.clone(),
-    );
+/// Why a talk with the model ended without a final answer.
+pub enum Stop {
+    /// The deadline of the context passed.
+    Time,
+    /// Every step was used up.
+    Steps,
+    /// The model request failed (its text; `chat::BUSY` and `chat::DAILY_LIMIT` among them).
+    Other(String),
+}
+
+/// One talk with a model: who it is and how it is asked. `run` and the check's task set share it.
+pub struct Talk<'a> {
+    pub base: &'a str,
+    pub key: Option<&'a str>,
+    pub model: &'a str,
+    pub role: &'a str,
+    pub commands: &'a [String],
+    pub steps: u32,
+    /// Cap of one request in seconds (also capped by the deadline).
+    pub cap_secs: u64,
+    /// Tries per request when the model answers 429 (1: a 429 ends the talk with `chat::BUSY`).
+    pub tries: u32,
+    /// Print a progress line per step (the mod's band row); the check prints none.
+    pub progress: bool,
+    pub usage: Option<&'a crate::usage::Usage>,
+}
+
+/// Ask the model, run its tool calls in `ctx`, repeat until it answers in plain text. `res` gets the steps, the requests,
+/// the files changed and the commands run as they happen, so a stop still reports them.
+pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Result<String, Stop> {
     let deadline = &ctx.deadline;
-    let tool_defs = tools::defs(&t.role);
-    // Network goes only to the backend.
-    let (base, key) = match t.backend.kind.as_str() {
-        "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
-        "ollama" => (format!("{}/v1", t.backend.url.trim_end_matches('/')), None),
-        k => return Err(format!("unknown backend kind: {k}")),
-    };
-    let usage = key
-        .as_ref()
-        .and(t.usage_file.as_deref())
-        .map(crate::usage::Usage::new); // only OpenRouter requests are counted
+    let tool_defs = tools::defs(a.role);
     let mut msgs: Vec<Value> = vec![
-        json!({"role": "system", "content": system(&t.role, &t.commands)}),
-        json!({"role": "user", "content": t.task}),
+        json!({"role": "system", "content": system(a.role, a.commands)}),
+        json!({"role": "user", "content": task}),
     ];
-    let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
-    for step in 1..=t.limits.steps {
+    for step in 1..=a.steps {
         if deadline.expired() {
-            return Err(time_err());
+            return Err(Stop::Time);
         }
         res.steps = step;
-        crate::out(&json!({"progress": {"step": step, "of": t.limits.steps}}).to_string());
-        let m = chat::complete_counted(
-            &base,
-            key.as_deref(),
-            &t.backend.model,
+        if a.progress {
+            crate::out(&json!({"progress": {"step": step, "of": a.steps}}).to_string());
+        }
+        let m = chat::complete_tries(
+            a.base,
+            a.key,
+            a.model,
             &msgs,
             &tool_defs,
-            t.limits.seconds,
+            a.cap_secs,
             deadline,
-            usage.as_ref(),
+            a.usage,
             &mut res.requests,
+            a.tries,
         )
-        .map_err(|e| if deadline.expired() { time_err() } else { e })?;
+        .map_err(Stop::Other)?;
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
             return Ok(m["content"].as_str().unwrap_or("").to_string());
         }
-        if step == t.limits.steps {
+        if step == a.steps {
             break; // the model would never see these results: do not run them
         }
         msgs.push(m);
@@ -97,12 +108,54 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
                 let args: Value =
                     serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
                         .unwrap_or(Value::Null);
-                tools::call(&ctx, c["function"]["name"].as_str().unwrap_or(""), &args)
+                tools::call(ctx, c["function"]["name"].as_str().unwrap_or(""), &args)
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
         (res.files_changed, res.commands_run) =
             (ctx.changed.borrow().clone(), ctx.ran.borrow().clone());
     }
-    Err(format!("step limit of {} reached", t.limits.steps))
+    Err(Stop::Steps)
+}
+
+fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
+    let root = crate::fence::canon_root(&t.root)?;
+    let deadline = Deadline::new(t.limits.seconds);
+    let ctx = tools::Ctx::new(
+        root,
+        t.limits.result_chars,
+        deadline,
+        tools::MAX_ENTRIES,
+        t.role == "coder",
+        t.commands.clone(),
+    );
+    // Network goes only to the backend.
+    let (base, key) = match t.backend.kind.as_str() {
+        "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
+        "ollama" => (format!("{}/v1", t.backend.url.trim_end_matches('/')), None),
+        k => return Err(format!("unknown backend kind: {k}")),
+    };
+    let usage = key
+        .as_ref()
+        .and(t.usage_file.as_deref())
+        .map(crate::usage::Usage::new); // only OpenRouter requests are counted
+    let talk_with = Talk {
+        base: &base,
+        key: key.as_deref(),
+        model: &t.backend.model,
+        role: &t.role,
+        commands: &t.commands,
+        steps: t.limits.steps,
+        cap_secs: t.limits.seconds,
+        tries: chat::MAX_429_ATTEMPTS,
+        progress: true,
+        usage: usage.as_ref(),
+    };
+    let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
+    talk(&talk_with, &ctx, &t.task, res).map_err(|s| match s {
+        Stop::Time => time_err(),
+        Stop::Steps => format!("step limit of {} reached", t.limits.steps),
+        Stop::Other(_) if ctx.deadline.expired() => time_err(),
+        Stop::Other(e) => e,
+    })
 }

@@ -6,6 +6,11 @@ use serde_json::Value;
 // An older cg.py may still send a `models` list: unknown keys are ignored, so it is accepted and unused.
 pub struct OrCfg {
     pub probe: bool,
+    /// Model requests this check may spend (cg.py: the daily free limit minus today's count minus a reserve for work).
+    /// None (an older cg.py): the 50-a-day limit minus today's count minus the same reserve.
+    pub budget: Option<u64>,
+    /// Models to test first, when the catalog still has them (cg.py: the last check's picks), so a recheck refreshes them.
+    pub prefer: Vec<String>,
 }
 
 #[derive(Deserialize)]

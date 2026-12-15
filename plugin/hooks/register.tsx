@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation } from './agents'
+import { agentModel, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -152,6 +152,16 @@ const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000
 let agentsStart: Promise<unknown> | undefined // none until this load's session.start (or, after a /reload-plugins that fires none, the first compose) asks
 const agentsRuleOf = new Map<string, boolean>()
 let agentRunSeq = 0 // each cheap_agent call gets a number: the row is the latest one's, and a call touches the row only while it is its own
+
+// The reminder to run /al-agents check again (roadmap 17): a toast at session start, once a calendar day across chats. A toast and not a band row or a
+// chat rule: it is for the owner, not the model (a rule would cost tokens in every chat), and it is as rare as the other session-start notices.
+const remindRecheck = async ($: EngineInterface) => {
+  const today = calendarDay(await $.clock.now())
+  const note = recheckNote(agentsInfo, await $.store.get('agentsRecheckShown'), today)
+  if (note === undefined) return
+  await $.store.set('agentsRecheckShown', today)
+  toast($, note)
+}
 
 // Does this chat get the cheap-agents rule: decided once, at the chat's first compose, after waiting at most 2 s for the first agents-status; any failure is no rule.
 const agentsRuleOn = async ($: EngineInterface, python: string) => {
@@ -1046,6 +1056,7 @@ export const register: Register = (on, options) => {
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
+    void agentsStart.then(() => guarded($, 'agents', () => remindRecheck($))) // never awaited, like the load itself
     await guarded($, 'session.start', async () => {
       // a wait of a chat that is closed for good is never read again: drop what is over a day old
       for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {

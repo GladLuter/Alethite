@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { agentRefusalText, agentResultText, agentRow, agentsArg, drain, feed, hasRecommendation } from '../hooks/agents'
+import { agentRefusalText, agentResultText, agentRow, agentsArg, agentsStatusText, drain, feed, hasRecommendation, recheckNote } from '../hooks/agents'
 import { T } from '../hooks/text'
 
 test('agentsArg: every form, and anything else is null', () => {
@@ -13,7 +13,8 @@ test('agentsArg: every form, and anything else is null', () => {
   expect(agentsArg('openrouter on')).toEqual({ verb: 'openrouter', value: 'on' })
   expect(agentsArg('url http://h:1')).toEqual({ verb: 'url', value: 'http://h:1' })
   expect(agentsArg('minutes 90')).toEqual({ verb: 'minutes', value: '90' })
-  for (const bad of ['external', 'external maybe', 'ollama', 'ollama on off', 'url', 'minutes', 'minutes 1 2', 'key now', 'check x', 'nonsense', 'status x']) expect(agentsArg(bad)).toBeNull()
+  expect(agentsArg('recheck 14')).toEqual({ verb: 'recheck', value: '14' })
+  for (const bad of ['external', 'external maybe', 'ollama', 'ollama on off', 'url', 'minutes', 'minutes 1 2', 'recheck', 'recheck 1 2', 'key now', 'check x', 'nonsense', 'status x']) expect(agentsArg(bad)).toBeNull()
 })
 
 const startedAt = 1_000_000
@@ -91,4 +92,21 @@ test('drain: no signal reads the child to its end', async () => {
   const got: string[] = []
   await drain(child(), undefined, async c => void got.push(c.text))
   expect(got).toEqual(['a', 'b'])
+})
+
+test('recheckNote: only when python says it is due, and once a day', () => {
+  const due = { recheck: { days: 7, last: '2026-12-01', due: true } }
+  expect(recheckNote(due, undefined, '2026-12-15')).toBe(T.agentsRecheckDue('2026-12-01', 7))
+  expect(recheckNote(due, '2026-12-14', '2026-12-15')).toBe(T.agentsRecheckDue('2026-12-01', 7))
+  expect(recheckNote(due, '2026-12-15', '2026-12-15')).toBeUndefined() // already shown today
+  expect(recheckNote({ recheck: { days: 7, last: '2026-12-10', due: false } }, undefined, '2026-12-15')).toBeUndefined()
+  expect(recheckNote({}, undefined, '2026-12-15')).toBeUndefined() // an older cg.py without the field
+  expect(recheckNote(undefined, undefined, '2026-12-15')).toBeUndefined() // the status never loaded
+  expect(recheckNote({ recheck: { days: 7, last: null, due: true } }, undefined, '2026-12-15')).toBe(T.agentsRecheckDue(null, 7))
+})
+
+test('agentsStatusText: the last check and the reminder close the status', () => {
+  const text = agentsStatusText({ maxMinutes: 45, recheck: { days: 7, last: '2026-12-01', due: true } })
+  expect(text.split('\n').at(-1)).toBe(T.agentsRecheck(7, '2026-12-01', true))
+  expect(agentsStatusText({}).split('\n').at(-1)).toBe(T.agentsRecheck(0, null, false))
 })

@@ -44,7 +44,11 @@ elif mode == 'garbage':
 elif mode == 'check':
     print(json.dumps({'_task': task, 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY'), 'budget': os.environ.get('ALETHITE_CHECK_SECONDS'), 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
         **({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]}} if 'ollama' in task else {}),
-        **({'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}}} if 'openrouter' in task else {})}))
+        **({'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}, 'tasks': 4, 'worst': 13,
+            'budget': task['openrouter'].get('budget'), 'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}],
+            'skipped': [{'model': 'c/d:free', 'reason': 'busy (429)'}, {'model': 'e/f:free', 'reason': 'not tested: the request budget is spent'},
+                        {'model': 'g/h:free', 'reason': 'not tested: the request budget is spent'}, {'model': 'i/j:free', 'reason': 'something new'}]}}
+           if 'openrouter' in task else {})}))
 else:
     print(json.dumps({'ok': True, 'argv': sys.argv, 'stdin': raw.decode('utf-8'), 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY')}))
 '''
@@ -131,9 +135,30 @@ class PolicyTest(unittest.TestCase):
     def test_config_defaults_and_bad_values(self):
         c = agents.config({})
         self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://localhost:11434', []))
+        self.assertEqual((c['recheckDays'], c['openrouter']['daily']), (7, 50))
+        for bad in (-1, 366, '7', True, 2.5):
+            self.assertEqual(agents.config({'agents': {'recheckDays': bad}})['recheckDays'], 7)
+        for bad in (0, 100001, '1000', False):
+            self.assertEqual(agents.config({'agents': {'openrouter': {'daily': bad}}})['openrouter']['daily'], 50)
+        self.assertEqual(agents.config({'agents': {'recheckDays': 0, 'openrouter': {'daily': 1000}}})['recheckDays'], 0)
+        self.assertEqual(agents.config({'agents': {'openrouter': {'daily': 1000}}})['openrouter']['daily'], 1000)
         for bad in (0, 1441, 'abc', True, 1.5):
             self.assertEqual(agents.config({'agents': {'maxMinutes': bad}})['maxMinutes'], 45)
         self.assertEqual(agents.config({'agents': {'maxMinutes': 90}})['maxMinutes'], 90)
+
+    def test_recheck_is_due_after_its_days_while_an_agent_is_on(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        on = agents.config(settings_with(openrouter={'on': True}))
+        today = agents.datetime.date(2026, 12, 15)
+        self.assertEqual(agents.recheck(on, d.name, today), {'days': 7, 'last': None, 'due': True})  # never checked
+        self.assertFalse(agents.recheck(agents.config({}), d.name, today)['due'])  # nothing on: nothing to recheck
+        agents.save_check(d.name, {'hardware': {}}, agents.datetime.date(2026, 12, 9))
+        self.assertEqual(agents.recheck(on, d.name, today), {'days': 7, 'last': '2026-12-09', 'due': False})
+        agents.save_check(d.name, {'hardware': {}}, agents.datetime.date(2026, 12, 8))
+        self.assertTrue(agents.recheck(on, d.name, today)['due'])
+        off = agents.config(settings_with(openrouter={'on': True}, recheckDays=0))
+        self.assertFalse(agents.recheck(off, d.name, today)['due'])
 
     def test_pick(self):
         on = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'coder': ''}, openrouter={'on': True, 'scout': 'a:free', 'coder': 'a:free'}))
@@ -348,6 +373,53 @@ class RunTest(Base):
         agents.save_key(self.home, '')  # no key: the key is not passed and the probe is off
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['probe'], False)
 
+    def day_count(self, n):
+        day = agents.datetime.datetime.now(agents.datetime.timezone.utc).strftime('%Y-%m-%d')
+        with open(os.path.join(self.home, 'agents-usage.json'), 'w') as f:
+            json.dump({day: {'openrouter': n}}, f)
+
+    def test_the_request_budget_is_the_daily_limit_minus_today_and_a_reserve(self):
+        self.day_count(12)
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['budget'], 50 - 12 - 10)
+        self.settings(settings_with(openrouter={'on': True, 'daily': 1000}))
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['budget'], 1000 - 12 - 10)
+        self.day_count(45)  # past the reserve: nothing to spend, never a negative budget
+        self.settings(settings_with(openrouter={'on': True}))
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['budget'], 0)
+
+    def test_check_keeps_its_date_and_picks_and_the_next_one_starts_with_them(self):
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], [])
+        last = agents.last_check(self.home)
+        self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
+        self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
+        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4}], 'untested': ['e/f:free', 'g/h:free']})
+        # the last picks first (a recheck refreshes them), then what the budget left untested, no repeats
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'e/f:free', 'g/h:free'])
+
+    def test_a_broken_check_file_is_no_check(self):
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
+            f.write('{"date": "yesterday"}')
+        self.assertIsNone(agents.last_check(self.home))
+        self.assertEqual(agents.prefer(self.home), [])
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
+            json.dump({'date': '2026-12-01', 'recommend': {'openrouter': {'scout': 'bad name;rm'}}, 'openrouter': {'untested': 'x'}}, f)
+        self.assertEqual(agents.prefer(self.home), [])
+
+    def test_the_report_lists_the_tested_models_and_groups_the_skipped(self):
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)['report']
+        self.assertIn(texts.t('agents_report_or_suite', tasks=4, worst=13, budget=40), rep)
+        self.assertIn(texts.t('agents_report_or_tested', name='a/b:free', score=3, of=4, s=12), rep)
+        self.assertIn(texts.t('agents_report_or_busy', n=1, names='c/d:free'), rep)
+        self.assertIn(texts.t('agents_report_or_no_budget', n=2, names=''), rep)
+        self.assertIn(texts.t('agents_report_or_other', name='i/j:free', e='something new'), rep)
+
+    def test_an_older_engine_without_the_task_set_still_reports(self):
+        self.own_stub('import json, sys\nsys.stdin.read()\nprint(json.dumps({"hardware": {}, "openrouter": {"ok": True, "free": [], "probes": [], "recommend": {"scout": "x:free"}}}))\n')
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
+        self.assertEqual(rep['recommend']['openrouter']['scout'], 'x:free')
+        self.assertNotIn(texts.t('agents_report_or_suite', tasks=0, worst=0, budget=0)[:12], rep['report'])
+        self.assertEqual(agents.last_check(self.home)['openrouter'], {'tested': [], 'untested': []})
+
     def test_check_sends_the_ollama_key_only_when_it_is_on(self):
         self.settings(settings_with(ollama={'on': False}))
         rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
@@ -445,6 +517,27 @@ class CommandsTest(Base):
         self.assertEqual((out[-1]['maxMinutes'], 'warning' in out[-1]), (90, True))
         self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning'))
         self.assertEqual(self.read_settings()['agents']['maxMinutes'], 90)
+
+    def test_recheck_days_are_set_and_checked(self):
+        self.settings({'other': 1})
+        before = self.read_settings()
+        for bad in ('-1', '366', 'week', '1.5'):
+            code, out = self.cg('agents-set', '--recheck', bad)
+            self.assertEqual(code, 1)
+            self.assertIn(texts.t('agents_bad_recheck', value=bad), out[-1]['error'])
+        self.assertEqual(self.read_settings(), before)
+        code, out = self.cg('agents-set', '--recheck', '0')
+        self.assertEqual((code, out[-1]['recheckDays']), (0, 0))
+        self.assertEqual(self.read_settings()['agents']['recheckDays'], 0)
+        self.assertEqual(self.read_settings()['other'], 1)
+
+    def test_status_says_whether_a_recheck_is_due(self):
+        self.settings(settings_with(ollama={'on': True}))
+        code, out = self.cg('agents-status', '--cwd', self.cwd)
+        self.assertEqual(out[-1]['recheck'], {'days': 7, 'last': None, 'due': True})
+        agents.save_check(self.home, {'hardware': {}})
+        code, out = self.cg('agents-status', '--cwd', self.cwd)
+        self.assertEqual(out[-1]['recheck']['due'], False)
 
     def test_set_switches_and_url(self):
         self.cg('agents-set', '--ollama', 'on', '--url', 'http://10.0.0.5:11434')
