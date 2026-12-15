@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -124,6 +125,62 @@ class CatalogPageTest(unittest.TestCase):
         self.assertEqual([catalog._plural(n, ('токен', 'токена', 'токенов'), 'ru') for n in (1, 3, 11, 21, 42, 112)],
                          ['токен', 'токена', 'токенов', 'токен', 'токена', 'токенов'])
         self.assertEqual([catalog._plural(n, ('token', 'tokens', 'tokens'), 'en') for n in (1, 21)], ['token', 'tokens'])
+
+
+class CatalogMatchTest(unittest.TestCase):
+    """The design's test: a temporary index with a planted error that holds the phrase gives 1 conversation, 1 project; without it, none."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.db = os.path.join(tmp, 'index.db')
+        self.conn = memdb.connect(self.db)
+        self.addCleanup(self.conn.close)
+
+    def record(self, conv, kind, text, project='proj-a', parent=''):
+        self.conn.execute('INSERT OR IGNORE INTO convs VALUES(?, ?, ?, ?)', (conv, parent, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'))
+        if not parent:
+            self.conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
+        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, 1, '2026-12-01T00:00:00Z', kind))
+        self.conn.commit()
+
+    def counts(self, entries=(LESSON, RULE)):
+        return catalog.match(self.conn, list(entries))
+
+    def test_a_planted_error_counts_once_and_nothing_else_counts(self):
+        self.assertEqual(self.counts()['utf8-out'], {'convs': 0, 'projects': 0})
+        self.record('c1', 'error', "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2192' in position 5")
+        self.assertEqual(self.counts(), {'utf8-out': {'convs': 1, 'projects': 1}, 'short-answers': {'convs': 0, 'projects': 0}})
+
+    def test_conversations_and_projects_are_counted_apart_and_a_subagent_is_its_main_chat(self):
+        self.record('c1', 'error', "'charmap' codec can't encode")
+        self.record('c1', 'owner', "again 'charmap' codec can't encode")
+        self.record('c2', 'error', "'charmap' codec can't encode", project='proj-b')
+        self.record('c3', 'sub', "'charmap' codec can't encode", parent='c2')
+        self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 2, 'projects': 2})
+
+    def test_a_saved_lesson_and_the_mods_own_tool_calls_do_not_count(self):
+        self.record('lessons-1', 'lesson', "Symptom: 'charmap' codec can't encode")
+        self.record('c1', 'tool', "mcp__alethite__recall {\"query\": \"'charmap' codec can't encode\"}")
+        self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 0, 'projects': 0})
+
+    def test_a_word_of_the_phrase_alone_is_no_match(self):
+        self.record('c1', 'owner', 'the charmap of this font')
+        self.assertEqual(self.counts([LESSON])['utf8-out']['convs'], 0)
+
+    def test_cli_counts_with_an_index_and_lists_without_one(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        run = lambda db: json.loads(subprocess.run([sys.executable, cg, '--db', db, '--lang', 'en', 'catalog-match'], capture_output=True, env=env).stdout.decode('utf-8'))
+        self.record('c1', 'error', "UnicodeEncodeError: 'charmap' codec can't encode")
+        out = run(self.db)
+        one = next(e for e in out['entries'] if e['id'] == 'python-utf8-stdout')
+        self.assertEqual((out['error'], one['convs'], one['projects'], one['scope']), (None, 1, 1, 'project'))
+        self.assertTrue(one['text'].startswith('Action: '))
+        self.assertEqual(len(out['entries']), len(catalog.load()))
+        none = run(os.path.join(os.path.dirname(self.db), 'missing.db'))
+        self.assertEqual((none['entries'][0]['convs'], none['error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.db), 'missing.db')))  # no empty index made on the way
 
 
 if __name__ == '__main__':

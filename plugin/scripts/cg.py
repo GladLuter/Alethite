@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -459,6 +459,21 @@ def _lessons_match(a):
     return {'lessons': found, 'vector': state}
 
 
+def _catalog_match(a):
+    import catalog
+    entries = catalog.load()
+    counts, error = None, None
+    try:
+        conn = memdb.connect(a.db) if os.path.isfile(a.db) else None  # no index (or its place unknown): the list without counts, never a new empty index
+        counts = catalog.match(conn, entries) if conn else None
+        error = None if conn else texts.t('catalog_no_index')
+    except Exception as e:
+        error = str(e) or type(e).__name__
+    return {'entries': [{'id': e['id'], 'category': e['category'], 'scope': e['scope'], 'why': e['why'], 'text': catalog.text_of(e), 'fix': e.get('fix'),
+                         'trigger': e.get('trigger'), **((counts or {}).get(e['id']) or {'convs': None, 'projects': None})} for e in entries],
+            'error': error}
+
+
 def _day(s):  # argparse reports a ValueError from a type function as a bad argument
     return datetime.date.fromisoformat(s).isoformat()
 
@@ -717,6 +732,7 @@ def _parser():
     s.add_argument('--min-score', type=float, default=0.45)
     s.add_argument('--limit', type=int, default=2)
     s.add_argument('--timeout', type=float, default=5)  # the owner waits for this one: a cold Ollama is skipped, not waited for
+    add('catalog-match', _catalog_match)
     s = add('maintain', maintain)
     s.add_argument('--settings')  # the mod's settings file; the index's own by default (the home one for an index in its folder)
     s.add_argument('--embed-seconds', type=float, default=300)

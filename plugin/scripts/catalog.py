@@ -1,6 +1,6 @@
 """The catalog of recommended lessons (roadmap 20): plugin/catalog/lessons.json, checked, the price of each record as the chat counts it,
-and the pages CATALOG.md built from it. Nothing here goes to the model: a lesson reaches a chat only through /al-lessons add, which the
-owner types (or says Yes to).
+the pages CATALOG.md built from it, and how often its signals show up in this computer's index. Nothing here goes to the model: a lesson
+reaches a chat only through /al-lessons add, which the owner types (or says Yes to).
 `python catalog.py page` writes CATALOG.md, CATALOG.ru.md and CATALOG.uk.md into the repository root."""
 import json
 import math
@@ -9,6 +9,7 @@ import re
 import sys
 
 import lessons
+from transcripts import MOD_TOOL_PREFIXES
 
 PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'lessons.json')
 CATEGORIES = ('all', 'python', 'js', 'ml', 'windows', 'git', 'docs')
@@ -109,6 +110,29 @@ def load(path=PATH):
 
 def find(entries, rid):
     return next((e for e in entries if e['id'] == rid), None)
+
+
+# a mod tool call is no memory (memdb._SEARCH leaves them out); a lesson is left out too, or an added lesson would count itself
+_MATCH = ("SELECT count(DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv)), count(DISTINCT p.project) FROM "
+          "(SELECT DISTINCT conv FROM chunks WHERE chunks MATCH :q AND kind != 'lesson' AND NOT (kind = 'tool' AND ("
+          + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + "))) m "
+          "LEFT JOIN convs c ON c.conv = m.conv "
+          "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)")
+
+
+def match_query(signals):
+    """One FTS5 query: each signal as a phrase (the index's tokenizer splits it), any of them."""
+    return ' OR '.join('"%s"' % s.replace('"', '""') for s in signals)
+
+
+def match(conn, entries):
+    """{id: {'convs', 'projects'}}: the conversations (a subagent counts as its main chat) and the projects whose records hold one of the
+    record's signals. Mechanical: words of the index, no model, no network, nothing written."""
+    out = {}
+    for e in entries:
+        convs, projects = conn.execute(_MATCH, {'q': match_query(e['signals'])}).fetchone()
+        out[e['id']] = {'convs': convs, 'projects': projects}
+    return out
 
 
 # ---- the pages
