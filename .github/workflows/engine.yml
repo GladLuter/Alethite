@@ -33,4 +33,5 @@ jobs:
       - name: prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" target/release/alethite-engine.exe target/release/alethite-engine.exe.sha256 --prerelease --title "$env:GITHUB_REF_NAME" --notes "Engine for cheap agents. Check: gh attestation verify alethite-engine.exe -R $env:GITHUB_REPOSITORY"
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" target/release/alethite-engine.exe target/release/alethite-engine.exe.sha256 --prerelease --title "$env:GITHUB_REF_NAME" --notes "Engine for cheap agents. Check: gh attestation verify alethite-engine.exe -R $env:GITHUB_REPOSITORY"
