@@ -23,8 +23,7 @@ export const agentsArg = (args: string): { verb: 'status' | 'check' | 'key' | 'e
   if ((VERBS as readonly string[]).includes(verb)) return value === undefined ? { verb: verb as 'check' | 'key' | 'status' } : null
   if (value === undefined || extra.length) return null
   if ((SWITCHES as readonly string[]).includes(verb)) return value === 'on' || value === 'off' ? { verb: verb as (typeof SWITCHES)[number], value } : null
-  if (verb === 'url') return { verb, value }
-  return verb === 'minutes' ? { verb, value } : null
+  return verb === 'url' || verb === 'minutes' ? { verb, value } : null
 }
 
 // The band row of a running agent: the bar goes by the steps or by the time, whichever is ahead.

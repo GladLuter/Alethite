@@ -40,7 +40,7 @@ const isBusy = atom({ plugin: 'alethite', key: 'isBusy' } as const, false)
 const info = atom({ plugin: 'alethite', key: 'info' } as const, null)
 const isDetails = atom({ plugin: 'alethite', key: 'isDetails' } as const, false)
 const delayedAt = atom({ plugin: 'alethite', key: 'delayedAt' } as const, null)
-// what the band shows of this chat's background runs: a BgView (v1: a 0.11 record, its row as it was)
+// what the band shows of this chat's background runs: a BgView
 const bgView = atom({ plugin: 'alethite', key: 'bgView' } as const, null)
 // the cheap agent that works now (null: none): the band draws a row for it
 const agentRun = atom({ plugin: 'alethite', key: 'agentRun' } as const, null)
@@ -159,7 +159,7 @@ const agentsRuleOn = async ($: EngineInterface, python: string) => {
     const id = await $.session.id()
     const kept = agentsRuleOf.get(id)
     if (kept !== undefined) return kept
-    agentsStart ??= guarded($, 'agents', () => agentsLoad($, python, 8_000)) // never pinned before a call has been made
+    agentsStart ??= agentsLoad($, python, 8_000).catch(() => undefined) // silent like session.start: the feature may be off
     const isDone = await Promise.race([agentsStart.then(() => true), $.clock.sleep(2_000).then(() => false)])
     const isOn = isDone && (agentsInfo?.roles?.scout === true || agentsInfo?.roles?.coder === true)
     agentsRuleOf.set(id, isOn)
@@ -1555,7 +1555,7 @@ export const register: Register = (on, options) => {
       const root = await $.session.root()
       if (a.verb === 'status') return { text: agentsStatusText(await agentsLoad($, python)) }
       if (a.verb === 'check') {
-        const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000) // python's own budget (570 s) ends first
+        const rep = await runCg($, python, ['agents-check', '--cwd', root], 600_000) // python's own budget (agents.CHECK_SECONDS, 540 s) ends first
         const text = String(rep.report ?? '')
         if (!hasRecommendation(rep)) return { text }
         // read whatever ok says: a failed OpenRouter probe still names free models

@@ -4552,7 +4552,7 @@ test('/al-agents key: agents-key runs, the key is in no argument and no answer',
 })
 
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {
-  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran(JSON.stringify({ coolWarning: true, warning: 'WARM', maxMinutes: 90 })) : a[0] === 'agents-external' ? ran('{"external":true}') : undefined) })
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran(JSON.stringify({ warning: 'WARM', maxMinutes: 90 })) : a[0] === 'agents-external' ? ran('{"external":true}') : undefined) })
   const run = (args: string) => ($ as any).command.run({ command: 'al-agents', args })
   expect((await run('minutes 90')).text).toContain('WARM')
   await run('ollama off')
@@ -4581,14 +4581,13 @@ test('cheap_agent: spawns agents-run with the task in input and no timeout; the 
   gate.open()
   expect(await call).toEqual({ result: expect.stringContaining('found it') })
   expect(seen.req.argv.slice(2)).toEqual(['--lang', 'en', 'agents-run', '--cwd', 'C:/w'])
-  expect(seen.req.argv).toContain('agents-run')
   expect(JSON.parse(seen.req.input)).toEqual({ role: 'scout', task: 'find the config', commands: ['npm test'], backend: 'ollama' })
   expect(seen.req.timeoutMs).toBeUndefined()
   expect((await texts(ui)).some((t: string) => t.includes('2/30'))).toBe(false)
   void m
 })
 
-test('cheap_agent: ok false is a refusal with the reason; a stream with no result is one too; the row goes either way', async ($, on) => {
+test('cheap_agent: ok false is a refusal with the reason, no toast, nothing for /al-health', async ($, on) => {
   spawning(on, ['{"ok":false,"error":"no model for this role"}\n'])
   const m = await agentRig($, on)
   expect(await agentCall($)).toEqual({ deny: 'no model for this role' })
@@ -4696,6 +4695,22 @@ test('the rule: a compose before any session start asks for the roles itself and
   expect(await ids()).toContain('alethite:cheap-agents') // no session.start yet
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
   expect(await ids()).toContain('alethite:cheap-agents')
+})
+
+// Minor 1: the compose that starts the load itself (after /reload-plugins) is as silent as session.start: a feature that is off shows no error
+test('the rule: a failing agents-status at the first compose leaves no status error and no last error', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  const statuses: (string | undefined)[] = []
+  const store = new Map<string, unknown>()
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('session.root', () => ({ value: 'C:/w' }))
+  wire(on, statuses, () => ({ value: usage }), (_, e: any) => (e.argv.includes('agents-status') ? failed('boom') : indexed()), store)
+  const ids = (await ($ as any).prompt.compose(facts)).sections.map((x: any) => x.id)
+  expect(ids).not.toContain('alethite:cheap-agents')
+  expect(statuses.some(t => t?.startsWith(T.statusError('')))).toBe(false)
+  expect(store.get('lastError')).toBeUndefined()
 })
 
 test('the rule: no section when no role is set', async ($, on) => {
