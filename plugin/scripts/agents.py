@@ -424,15 +424,12 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:  # the only place the engine is downloaded
         try:
-            fetch_engine(plugin_dir, home, urlopen, start + CHECK_SECONDS)
+            cmd = [fetch_engine(plugin_dir, home, urlopen, start + CHECK_SECONDS - 60)]  # 60 s: room for one stalled read
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
-        cmd = _spawn_cmd(plugin_dir, home)
-    if not cmd:
-        return {'ok': False, 'error': t('agents_no_engine')}
     job = {'usageFile': os.path.join(home, 'agents-usage.json')}
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
-        job['openrouter'] = {'probe': bool(key), 'models': []}
+        job['openrouter'] = {'probe': bool(key)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         job['ollama'] = {'url': cfg['ollama']['url']}
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))

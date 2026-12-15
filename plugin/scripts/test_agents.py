@@ -215,6 +215,7 @@ class RunTest(Base):
             f.write('import os, time\nopen(%r, "w").write(str(os.getpid()))\ntime.sleep(120)\n' % pidfile)
         parent = subprocess.Popen([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import agents; agents._exec([sys.executable, %r], {}, None, 120, None)' % (os.path.dirname(os.path.abspath(__file__)), sleeper)])
         self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)  # runs first: a failed read of the pid file must not wait 120 s
         deadline = time.time() + 20
         while time.time() < deadline and not (os.path.isfile(pidfile) and os.path.getsize(pidfile)):
             time.sleep(0.1)
@@ -606,11 +607,22 @@ class CheckFetchTest(FetchTest):
         data = b'MZ' + b'y' * 100
         plug = self.plugin(data)
         op, calls = self.counting(data)
-        with mock.patch.object(agents, '_spawn_cmd', side_effect=[None, [sys.executable, self.stub]]):  # none before the download, the stand-in after
+        real = agents._exec
+        with mock.patch.object(agents, '_spawn_cmd', return_value=None), mock.patch.object(agents, '_exec', lambda cmd, *a, **k: real([sys.executable, self.stub] + cmd[1:], *a, **k)):  # the stand-in runs in place of the downloaded file
             rep = agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, plug, urlopen=op)
         self.assertEqual(len(calls), 1)
         self.assertIn('hardware', rep)
         self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
+
+    def test_the_download_deadline_leaves_room_for_one_stalled_read(self):
+        seen = []
+        def fetch(plugin_dir, home, urlopen, deadline):
+            seen.append(deadline)
+            raise ValueError('stop')
+        t0 = time.monotonic()
+        with mock.patch.object(agents, '_spawn_cmd', return_value=None), mock.patch.object(agents, 'fetch_engine', fetch):
+            agents.check(self.tmp, {'ollama': {'on': False}, 'openrouter': {'on': False}}, self.home, self.tmp)
+        self.assertLessEqual(seen[0] - t0, agents.CHECK_SECONDS - 60 + 1)  # one urlopen read may stall for 60 s
 
     def test_check_with_an_engine_does_not_download(self):
         data = b'abc'
@@ -629,7 +641,7 @@ class CheckFetchTest(FetchTest):
         self.assertIn('checksum', rep['error'])
         self.assertEqual(self.leftovers(), [])
 
-    def test_check_with_no_source_in_engine_json_says_no_engine(self):
+    def test_check_with_no_source_in_engine_json_says_there_is_no_source(self):
         plug = os.path.join(self.tmp, 'plugin')
         os.makedirs(plug)
         with open(os.path.join(plug, 'engine.json'), 'w') as f:
