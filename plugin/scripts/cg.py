@@ -474,6 +474,22 @@ def _catalog_match(a):
             'error': error}
 
 
+def _catalog_add(a):
+    """/al-lessons add: a catalog record saved as lesson-save saves one; the mod passes only the id, the text comes from the catalog file."""
+    import catalog
+    e = catalog.find(catalog.load(), a.id)
+    if e is None:
+        raise ValueError(texts.t('catalog_unknown', id=a.id))
+    if e['scope'] == 'all':  # lessons.save asks every lesson for the three fields; the chat reads only fix
+        fields = {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': e['why']['en'], 'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']}
+    else:
+        fields = {k: e.get(k) for k in lessons.FIELDS}
+    conn = memdb.connect(a.db)
+    out = lessons.save(conn, lessons.GLOBAL if e['scope'] == 'all' else project_key(a.cwd), fields)
+    out['vector'] = lessons.embed_one(conn, out['id'], a.model) if out['new'] else 'ok'
+    return {**out, 'scope': e['scope'], 'fix': e.get('fix')}
+
+
 def _day(s):  # argparse reports a ValueError from a type function as a bad argument
     return datetime.date.fromisoformat(s).isoformat()
 
@@ -733,6 +749,10 @@ def _parser():
     s.add_argument('--limit', type=int, default=2)
     s.add_argument('--timeout', type=float, default=5)  # the owner waits for this one: a cold Ollama is skipped, not waited for
     add('catalog-match', _catalog_match)
+    s = add('catalog-add', _catalog_add)
+    s.add_argument('--id', required=True)
+    s.add_argument('--cwd', default=os.getcwd())
+    s.add_argument('--model', default=vectors.MODEL)
     s = add('maintain', maintain)
     s.add_argument('--settings')  # the mod's settings file; the index's own by default (the home one for an index in its folder)
     s.add_argument('--embed-seconds', type=float, default=300)

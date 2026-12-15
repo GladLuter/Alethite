@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import catalog
 import lessons
 import memdb
+from transcripts import project_key
 
 RULE = {'id': 'short-answers', 'category': 'all', 'scope': 'all', 'fix': 'Answer in short sentences.',
         'why': {'en': 'Long answers.', 'ru': 'Длинные ответы.', 'uk': 'Довгі відповіді.'}, 'signals': ['too long to read']}
@@ -181,6 +182,45 @@ class CatalogMatchTest(unittest.TestCase):
         none = run(os.path.join(os.path.dirname(self.db), 'missing.db'))
         self.assertEqual((none['entries'][0]['convs'], none['error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.db), 'missing.db')))  # no empty index made on the way
+
+
+class CatalogAddTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.db = os.path.join(tmp, 'index.db')
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        self.add = lambda rid, lang='en': json.loads(subprocess.run([sys.executable, cg, '--db', self.db, '--lang', lang, 'catalog-add', '--id', rid, '--cwd', 'C:\\a',
+                                                                    '--model', 'nosuch'], capture_output=True, env=env).stdout.decode('utf-8'))
+
+    def listed(self):
+        conn = memdb.connect(self.db)
+        self.addCleanup(conn.close)
+        return lessons.listing(conn, None)
+
+    def test_a_rule_goes_to_all_projects_with_its_fix_and_once(self):
+        e = catalog.find(catalog.load(), 'verify-before-report')
+        out = self.add('verify-before-report')
+        self.assertEqual((out['new'], out['scope'], out['fix'], out['conv']), (True, 'all', e['fix'], lessons.conv_of(lessons.GLOBAL)))
+        self.assertFalse(self.add('verify-before-report')['new'])
+        [rule] = self.listed()
+        self.assertEqual((rule['global'], rule['fix']), (True, e['fix']))
+
+    def test_a_project_lesson_goes_to_the_project_of_the_chat_as_the_catalog_says_it(self):
+        e = catalog.find(catalog.load(), 'gh-release-after-ci')
+        out = self.add('gh-release-after-ci')
+        self.assertEqual((out['scope'], out['text'], out['conv']), ('project', catalog.text_of(e), lessons.conv_of(project_key('C:\\a'))))
+        self.assertEqual(self.listed()[0]['trigger'], 'gh release create')
+
+    def test_a_forgotten_record_is_not_saved_again_and_an_unknown_id_says_where_to_look(self):
+        out = self.add('docs-out-of-repo')
+        conn = memdb.connect(self.db)
+        memdb.forget(conn, out['conv'], out['pos'])
+        conn.close()
+        self.assertIn('forget', self.add('docs-out-of-repo')['error'])
+        self.assertIn("'nosuch-lesson': /al-lessons catalog", self.add('nosuch-lesson')['error'])
+        self.assertIn('/al-lessons catalog', self.add('nosuch-lesson', 'uk')['error'])
 
 
 if __name__ == '__main__':
