@@ -508,6 +508,27 @@ def _stats(a):
             'errors': errors}
 
 
+def _stats_share(a):
+    """/al-stats share: the same figures as /al-stats for `days` before the install day and the last `days` days, as one block for the form."""
+    import cleanup, share, stats, sync
+    errors = []
+    conn = memdb.connect(a.db)
+    try:
+        gone = cleanup.gone(conn)
+    except Exception:  # as in _stats
+        gone = None
+    saved = cleanup.saved_chains(conn)
+    installed = a.installed or share.install_day(a.projects, saved)
+    if installed is None:
+        raise ValueError(texts.t('share_no_install'))
+    before_w, after_w = share.windows(installed, a.today, a.days)
+    if after_w is None:
+        raise ValueError(texts.t('share_too_soon', day=installed))
+    cache = os.path.join(os.path.dirname(crypto.settings_path(a.db)), 'savings-cache.json')
+    m = [stats.metrics(a.projects, conn, w[0].isoformat(), w[1].isoformat(), errors, a.machine or sync.machine_name(), saved, gone, cache)
+         for w in (before_w, after_w)]
+    return {'block': share.block(share.version(), before_w, after_w, *m), 'installed': installed, 'errors': errors}
+
 def _bg_start(a):
     import bg
     return bg.start(os.path.dirname(a.db), a.session, a.name, a.command, a.cwd, a.status_file, a.if_cold, a.report, a.expected_minutes, a.chain)
@@ -813,6 +834,11 @@ def _parser():
     s.add_argument('--rule-chars', type=int, required=True)
     s.add_argument('--memory-tokens', type=int, default=0)  # MEMORY.md in the context now, as the engine counts it
     s.add_argument('--compression', choices=LEVELS, default='off')
+    s = add('stats-share', _stats_share)
+    s.add_argument('--today', type=_day, required=True)
+    s.add_argument('--days', type=int, default=7)
+    s.add_argument('--installed', type=_day)  # the owner's own install day, over the one found in the transcripts
+    s.add_argument('--machine')
     return p
 
 
