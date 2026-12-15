@@ -1,9 +1,12 @@
-"""The catalog of recommended lessons (roadmap 20): plugin/catalog/lessons.json, checked, and the price of each record as the chat counts it.
-Nothing here goes to the model: a lesson reaches a chat only through /al-lessons add, which the owner types (or says Yes to)."""
+"""The catalog of recommended lessons (roadmap 20): plugin/catalog/lessons.json, checked, the price of each record as the chat counts it,
+and the pages CATALOG.md built from it. Nothing here goes to the model: a lesson reaches a chat only through /al-lessons add, which the
+owner types (or says Yes to).
+`python catalog.py page` writes CATALOG.md, CATALOG.ru.md and CATALOG.uk.md into the repository root."""
 import json
 import math
 import os
 import re
+import sys
 
 import lessons
 
@@ -106,3 +109,102 @@ def load(path=PATH):
 
 def find(entries, rid):
     return next((e for e in entries if e['id'] == rid), None)
+
+
+# ---- the pages
+
+PAGE = {
+    'en': {
+        'switch': '**English** · [Русский](CATALOG.ru.md) · [Українська](CATALOG.uk.md)',
+        'title': '# Alethite lessons catalog',
+        'intro': ['Ready lessons for Claude Code with Alethite. A lesson comes back to the agent only where it fits, so a mistake from one chat does not repeat in the next. Pick the ones you miss.',
+                  'In Claude Code, `/al-lessons catalog` shows this list with how often each problem came up in your own chats (counted on your computer, nothing is sent). `/al-lessons add <name>` adds a lesson and tells its price.',
+                  'Have a lesson that saved you time? Send it with the [lesson form](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
+        'categories': {'all': 'For all projects', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Machine learning and numbers', 'windows': 'Windows', 'git': 'Git and GitHub', 'docs': 'Documents'},
+        'rule': 'rule for all projects', 'lesson': 'project lesson',
+        'rule_cost': '≈{n} {tokens} in every chat', 'lesson_cost': '≈{n} {tokens} when it fits', 'tokens': ('token', 'tokens', 'tokens'),
+        'without': 'Without it', 'text': 'Text', 'trigger': 'Stops a command that holds', 'add': 'Add',
+        'agent': 'Or ask your agent', 'agent_rule': 'Save a rule for all projects: {text}', 'agent_lesson': 'Save a lesson for this project: {text}',
+        'tool_rule': '(lesson_save, scope all)', 'tool_lesson': '(lesson_save)', 'quotes': ('"', '"'),
+    },
+    'ru': {
+        'switch': '[English](CATALOG.md) · **Русский** · [Українська](CATALOG.uk.md)',
+        'title': '# Каталог уроков Alethite',
+        'intro': ['Готовые уроки для Claude Code с Alethite. Урок возвращается к агенту только там, где он к месту, и ошибка из одного чата не повторяется в следующем. Возьмите те, которых вам не хватает.',
+                  'В Claude Code `/al-lessons catalog` показывает этот список и сколько раз каждая проблема была в ваших чатах (считается на вашем компьютере, ничего не отправляется). `/al-lessons add <имя>` добавляет урок и называет его цену.',
+                  'Есть урок, который сэкономил вам время? Пришлите его через [форму урока](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
+        'categories': {'all': 'Для всех проектов', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Машинное обучение и числа', 'windows': 'Windows', 'git': 'Git и GitHub', 'docs': 'Документы'},
+        'rule': 'правило для всех проектов', 'lesson': 'урок проекта',
+        'rule_cost': '≈{n} {tokens} в каждом чате', 'lesson_cost': '≈{n} {tokens}, когда к месту', 'tokens': ('токен', 'токена', 'токенов'),
+        'without': 'Без него', 'text': 'Текст', 'trigger': 'Останавливает команду, в которой есть', 'add': 'Добавить',
+        'agent': 'Или попросите агента', 'agent_rule': 'Сохрани правило для всех проектов: {text}', 'agent_lesson': 'Сохрани урок для этого проекта: {text}',
+        'tool_rule': '(lesson_save, scope all)', 'tool_lesson': '(lesson_save)', 'quotes': ('«', '»'),
+    },
+    'uk': {
+        'switch': '[English](CATALOG.md) · [Русский](CATALOG.ru.md) · **Українська**',
+        'title': '# Каталог уроків Alethite',
+        'intro': ['Готові уроки для Claude Code з Alethite. Урок повертається до агента лише там, де він доречний, і помилка з одного чату не повторюється в наступному. Візьміть ті, яких вам бракує.',
+                  'У Claude Code `/al-lessons catalog` показує цей список і скільки разів кожна проблема траплялася у ваших чатах (рахується на вашому комп\'ютері, нічого не надсилається). `/al-lessons add <ім\'я>` додає урок і називає його ціну.',
+                  'Маєте урок, який заощадив вам час? Надішліть його через [форму уроку](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
+        'categories': {'all': 'Для всіх проєктів', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Машинне навчання і числа', 'windows': 'Windows', 'git': 'Git і GitHub', 'docs': 'Документи'},
+        'rule': 'правило для всіх проєктів', 'lesson': 'урок проєкту',
+        'rule_cost': '≈{n} {tokens} у кожному чаті', 'lesson_cost': '≈{n} {tokens}, коли доречний', 'tokens': ('токен', 'токени', 'токенів'),
+        'without': 'Без нього', 'text': 'Текст', 'trigger': 'Зупиняє команду, у якій є', 'add': 'Додати',
+        'agent': 'Або попросіть агента', 'agent_rule': 'Збережи правило для всіх проєктів: {text}', 'agent_lesson': 'Збережи урок для цього проєкту: {text}',
+        'tool_rule': '(lesson_save, scope all)', 'tool_lesson': '(lesson_save)', 'quotes': ('«', '»'),
+    },
+}
+
+
+def _plural(n, forms, lang):
+    """forms: (one, few, many) as Russian and Ukrainian count; English has one only for 1."""
+    if lang == 'en':
+        return forms[0 if n == 1 else 2]
+    if n % 10 == 1 and n % 100 != 11:
+        return forms[0]
+    return forms[1] if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else forms[2]
+
+
+FILES = {'en': 'CATALOG.md', 'ru': 'CATALOG.ru.md', 'uk': 'CATALOG.uk.md'}
+
+
+def _card(e, lang):
+    p = PAGE[lang]
+    rule = e['scope'] == 'all'
+    text = _plain(text_of(e))
+    lines = ['### %s · %s · %s' % (e['id'], p['rule' if rule else 'lesson'], p['rule_cost' if rule else 'lesson_cost'].format(n=tokens(e), tokens=_plural(tokens(e), p['tokens'], lang))), '',
+             '- **%s:** %s' % (p['without'], e['why'][lang]),
+             '- **%s:** `%s`' % (p['text'], text.replace('`', "'"))]
+    if e.get('trigger'):
+        lines.append('- **%s:** `%s`' % (p['trigger'], e['trigger']))
+    lines += ['- **%s:** `/al-lessons add %s`' % (p['add'], e['id']),
+              '- **%s:** %s%s%s %s' % (p['agent'], p['quotes'][0], p['agent_rule' if rule else 'agent_lesson'].format(text=text), p['quotes'][1], p['tool_rule' if rule else 'tool_lesson'])]
+    return lines
+
+
+def page(entries, lang):
+    """The page in `lang`, categories in their order, records in file order within each."""
+    p = PAGE[lang]
+    out = [p['switch'], '', p['title'], '']
+    for para in p['intro']:
+        out += [para, '']
+    for cat in CATEGORIES:
+        group = [e for e in entries if e['category'] == cat]
+        if not group:
+            continue
+        out += ['## ' + p['categories'][cat], '']
+        for e in group:
+            out += _card(e, lang) + ['']
+    return '\n'.join(out).rstrip('\n') + '\n'
+
+
+def write_pages(root, entries):
+    for lang, name in FILES.items():
+        with open(os.path.join(root, name), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(page(entries, lang))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['page']:
+        sys.exit('use: python catalog.py page')
+    write_pages(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), load())

@@ -96,5 +96,35 @@ class CatalogPriceTest(unittest.TestCase):
         self.assertEqual(catalog.text_of(RULE), RULE['fix'])
 
 
+class CatalogPageTest(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def test_the_committed_pages_are_the_ones_the_catalog_builds(self):  # run `python catalog.py page` after changing lessons.json
+        entries = catalog.load()
+        for lang, name in catalog.FILES.items():
+            with open(os.path.join(self.ROOT, name), encoding='utf-8') as f:
+                self.assertEqual(f.read(), catalog.page(entries, lang), name)
+
+    def test_a_card_has_the_price_the_text_and_both_ways_to_add(self):
+        page = catalog.page([RULE, LESSON], 'en')
+        self.assertTrue(page.startswith('**English** · [Русский](CATALOG.ru.md) · [Українська](CATALOG.uk.md)\n'))
+        self.assertIn('### short-answers · rule for all projects · ≈8 tokens in every chat', page)
+        self.assertIn('- **Text:** `Answer in short sentences.`', page)
+        self.assertIn('- **Add:** `/al-lessons add utf8-out`', page)
+        self.assertIn('- **Stops a command that holds:** `python -c print`', page)
+        self.assertIn('- **Or ask your agent:** "Save a lesson for this project: Action: Printed text | Symptom:', page)
+        self.assertLess(page.index('## For all projects'), page.index('## Python'))
+        self.assertNotIn('## Git', page)  # a category with no record has no heading
+
+    def test_every_language_has_every_label_and_counts_tokens_in_its_own_words(self):
+        for lang in catalog.LANGS:
+            self.assertEqual(set(catalog.PAGE[lang]), set(catalog.PAGE['en']), lang)
+            self.assertEqual(set(catalog.PAGE[lang]['categories']), set(catalog.CATEGORIES), lang)
+        self.assertIn('≈8 токенов в каждом чате', catalog.page([RULE], 'ru'))
+        self.assertEqual([catalog._plural(n, ('токен', 'токена', 'токенов'), 'ru') for n in (1, 3, 11, 21, 42, 112)],
+                         ['токен', 'токена', 'токенов', 'токен', 'токена', 'токенов'])
+        self.assertEqual([catalog._plural(n, ('token', 'tokens', 'tokens'), 'en') for n in (1, 21)], ['token', 'tokens'])
+
+
 if __name__ == '__main__':
     unittest.main()

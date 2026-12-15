@@ -95,6 +95,10 @@ export const tokensOf = (chars: number) => Math.max(1, Math.round(chars / 3.5)) 
 export const ruleTokens = (fix: string) => tokensOf(`- ${ruleLine(fix)}`.length)
 export const sectionTokens = (fixes: readonly string[]) => (fixes.length ? tokensOf(rulesSection(fixes)!.length) : 0)
 
+// A catalog record's price as a chat pays it (plugin/catalog/lessons.json; catalog.py prints the same on CATALOG.md): a rule in every request,
+// a project lesson as the line lessonContext sends when it fits. `text` is the lesson text cg.py gives (lessons.text_of).
+export const catalogTokens = (e: { scope: 'all' | 'project'; fix?: string | null; text: string }) => (e.scope === 'all' ? ruleTokens(e.fix ?? e.text) : tokensOf(`- ${clip(plain(e.text))}`.length))
+
 // What a rule costs in every request: alone, and the whole section with it.
 export const ruleCost = (fixes: readonly string[], raw: string) => {
   const fix = raw.trim() // lesson_save passes the model's text as it came
