@@ -14,6 +14,21 @@ pub fn call(name: &str, args: Value) -> Value {
         {"id": "c1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
 }
 
+/// A RunTask as the mod sends it (usageFile "x", result cap 20000).
+pub fn task(
+    role: &str,
+    kind: &str,
+    url: &str,
+    root: &Path,
+    commands: &[&str],
+    steps: u64,
+    seconds: u64,
+) -> Value {
+    json!({"role": role, "task": "work", "commands": commands, "root": root,
+        "backend": {"kind": kind, "url": url, "model": "m"},
+        "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"})
+}
+
 /// A plain-text chat answer.
 pub fn say(t: &str) -> Value {
     json!({"choices": [{"message": {"role": "assistant", "content": t}}]})

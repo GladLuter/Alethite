@@ -25,6 +25,12 @@ fn spawn_key(cmd: &str, task: Value, key: bool) -> (String, Value) {
     (s, last)
 }
 
+/// The request count of the one day in a usage file's text.
+fn day_count(usage: &str) -> Value {
+    let u: Value = serde_json::from_str(usage).unwrap();
+    u.as_object().unwrap().values().next().unwrap()["openrouter"].clone()
+}
+
 fn run(m: &Mock, d: &Tmp, seconds: u64) -> (String, Value, String) {
     let usage = d.join("usage.json");
     let task = json!({"role": "scout", "task": "look", "commands": [], "root": **d,
@@ -86,11 +92,7 @@ fn rate_limit_waits_then_stops() {
     let n = m.count(CHAT);
     assert!(n >= 2, "{n}");
     assert_eq!(v["requests"], json!(n));
-    let u: Value = serde_json::from_str(&usage).unwrap();
-    assert_eq!(
-        u.as_object().unwrap().values().next().unwrap()["openrouter"],
-        json!(n)
-    );
+    assert_eq!(day_count(&usage), json!(n));
 
     // a spent daily limit is final at once
     let m = Mock::start();
@@ -122,20 +124,16 @@ fn daily_counter_counts_failures() {
     });
     let d = tmp("daily");
     let _ = run(&m, &d, 30);
-    let u: Value =
-        serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
     assert_eq!(
-        u.as_object().unwrap().values().next().unwrap()["openrouter"],
+        day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
         json!(2)
     );
     // a second run adds to the same day: 1 more request
     let m2 = Mock::start();
     m2.route(CHAT, say("x"));
     let _ = run(&m2, &d, 30);
-    let u: Value =
-        serde_json::from_str(&std::fs::read_to_string(d.join("usage.json")).unwrap()).unwrap();
     assert_eq!(
-        u.as_object().unwrap().values().next().unwrap()["openrouter"],
+        day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
         json!(3)
     );
 }

@@ -1,12 +1,12 @@
 mod common;
-use common::{call, engine, junction, say, tmp, tool_results, Mock};
+use common::{call, engine, junction, say, task, tmp, tool_results, Mock};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::Path;
 
 const CHAT: &str = "/v1/chat/completions";
 
 /// Run read_file on each path; every answer must be a refusal that leaks nothing.
-fn refused(root: &PathBuf, paths: &[&str]) {
+fn refused(root: &Path, paths: &[&str]) {
     let m = Mock::start();
     let mut v: Vec<Value> = paths
         .iter()
@@ -26,14 +26,12 @@ fn refused(root: &PathBuf, paths: &[&str]) {
 }
 
 /// stdout lines as JSON
-fn run(m: &Mock, root: &PathBuf, steps: u64, seconds: u64) -> Vec<Value> {
+fn run(m: &Mock, root: &Path, steps: u64, seconds: u64) -> Vec<Value> {
     run_kind(m, root, steps, seconds, "ollama")
 }
 
-fn run_kind(m: &Mock, root: &PathBuf, steps: u64, seconds: u64, kind: &str) -> Vec<Value> {
-    let task = json!({"role": "scout", "task": "look", "commands": [], "root": root,
-        "backend": {"kind": kind, "url": m.url, "model": "m"},
-        "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
+fn run_kind(m: &Mock, root: &Path, steps: u64, seconds: u64, kind: &str) -> Vec<Value> {
+    let task = task("scout", kind, &m.url, root, &[], steps, seconds);
     let out = engine("run", task.to_string(), &[], None);
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -407,9 +405,7 @@ fn closed_stdout_stops_the_engine_at_once() {
     let root = tmp("pipe");
     let m = Mock::start();
     m.route(CHAT, call("list_files", json!({"pattern": "*"})));
-    let task = json!({"role": "scout", "task": "look", "commands": [], "root": *root,
-        "backend": {"kind": "ollama", "url": m.url, "model": "m"},
-        "limits": {"steps": 30, "seconds": 60, "resultChars": 20000}, "usageFile": "x"});
+    let task = task("scout", "ollama", &m.url, &root, &[], 30, 60);
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_alethite-engine"))
         .arg("run")
         .stdin(std::process::Stdio::piped())

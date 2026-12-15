@@ -1,5 +1,5 @@
 mod common;
-use common::{engine, tmp, Mock};
+use common::{call, engine, say, tmp, Mock};
 use serde_json::{json, Value};
 
 fn run_check(url: &str) -> (i32, Value) {
@@ -67,9 +67,8 @@ fn ollama(models: &[M], probe_calls_tool: bool) -> Mock {
         .map(|x| json!({"name": x.0, "size": 5000, "size_vram": 5000}))
         .collect();
     m.route("/api/ps", json!({"models": ps}));
-    let tool = json!({"choices": [{"message": {"role": "assistant", "content": "",
-        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"n.txt\"}"}}]}}]});
-    let text = json!({"choices": [{"message": {"role": "assistant", "content": "4817"}}]});
+    let tool = call("read_file", json!({"path": "n.txt"}));
+    let text = say("4817");
     m.seq(
         "/v1/chat/completions",
         vec![if probe_calls_tool { tool } else { text.clone() }, text],
@@ -297,14 +296,9 @@ fn probe_with_wrong_path_fails() {
         &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
         true,
     );
-    let tool = json!({"choices": [{"message": {"role": "assistant", "content": "",
-        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"other.txt\"}"}}]}}]});
     m.seq(
         "/v1/chat/completions",
-        vec![
-            tool,
-            json!({"choices": [{"message": {"role": "assistant", "content": "4817"}}]}),
-        ],
+        vec![call("read_file", json!({"path": "other.txt"})), say("4817")],
     );
     let (_, r) = run_check(&m.url);
     assert_eq!(model(&r, "big:8b")["probe"], false);

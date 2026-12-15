@@ -1,28 +1,26 @@
 mod common;
-use common::{call, engine, junction, say, tmp, tool_results, Mock};
+use common::{call, engine, junction, say, task, tmp, tool_results, Mock};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const CHAT: &str = "/v1/chat/completions";
 const PRINT1: &str = "python -c \"print(1)\"";
 
 /// Runs the engine as coder; returns the final result line.
-fn run(m: &Mock, root: &PathBuf, commands: &[&str], steps: u64, seconds: u64) -> Value {
+fn run(m: &Mock, root: &Path, commands: &[&str], steps: u64, seconds: u64) -> Value {
     run_with(m, root, commands, steps, seconds, &[], None)
 }
 
 fn run_with(
     m: &Mock,
-    root: &PathBuf,
+    root: &Path,
     commands: &[&str],
     steps: u64,
     seconds: u64,
     env: &[(&str, &str)],
     cwd: Option<&PathBuf>,
 ) -> Value {
-    let task = json!({"role": "coder", "task": "work", "commands": commands, "root": root,
-        "backend": {"kind": "ollama", "url": m.url, "model": "m"},
-        "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"});
+    let task = task("coder", "ollama", &m.url, root, commands, steps, seconds);
     let out = engine("run", task.to_string(), env, cwd.map(|p| p.as_path()));
     let last = String::from_utf8_lossy(&out.stdout)
         .lines()
