@@ -49,10 +49,10 @@ The same count showed where the money goes now. From October 19 to November 15 s
 
 All the numbers above come from one person's work. If you use Alethite, your numbers make the picture fairer.
 
-1. Run `/al-stats 7` in Claude Code (or another number of days). The table shows up in the chat. You don't need Obsidian for it.
-2. Open the [savings report form](https://github.com/GladLuter/Alethite/issues/new?template=savings-report.yml) and copy the numbers from the table.
+1. Run `/al-stats share` in Claude Code. It counts your own numbers for 7 days before Alethite and for the last 7 days, and prints them as one block. You don't need Obsidian for it.
+2. Open the [savings report form](https://github.com/GladLuter/Alethite/issues/new?template=savings-report.yml) and paste the block into its first field.
 
-Only numbers, please. Leave out the title line (it has your computer's name), project names, paths and the text of your chats. The "baseline" column of `/al-stats` shows the author's numbers. The command does not count your own "before" yet. That comes in the next version.
+The block holds only numbers and dates. The install day is the first call of Alethite in your chats. If it is wrong, give yours: `/al-stats share 7 2026-11-20`. Claude Code deletes chats older than 30 days, so your "before" may be empty. Send the block anyway: the "after" still counts.
 
 <details><summary>Example report (my eight weeks)</summary>
 
@@ -114,7 +114,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-index [rebuild]` | Updates the index. `rebuild` re-reads everything and adds what is missing |
 | `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it on both computers. `conv` and `pos` come from the line of a `recall` hit |
 | `/al-sync [skip <computer> <N>]` | Syncs with the other computers now |
-| `/al-stats [days]` | Measures the cost and writes it to Obsidian |
+| `/al-stats [days \| share]` | Measures the cost and writes it to Obsidian. `share` prints your numbers before and after Alethite for the report form |
 | `/al-lessons [forget <pos> \| order <n…> \| catalog [category] \| add <n\|id>]` | Lists the lessons of this project and for all projects, deletes one or sets the order of the rules for all projects. Shows the ready lessons of the catalog and adds one |
 | `/al-job [on [minutes] \| off]` | The background job (Windows): on, off, its state |
 | `/al-bg [order <numbers> \| remove <number> \| resume]` | The queue of background runs: the list, its order, remove a waiting one, continue a stopped queue |
