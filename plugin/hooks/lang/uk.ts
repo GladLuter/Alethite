@@ -220,14 +220,34 @@ export const uk: Partial<Texts> = {
     `Alethite один раз зупинив це повідомлення: агент закінчив ${minutes} хв тому, його кеш охолов, і продовження перепише весь його контекст (${tokens} токенів, приблизно ${usd}). Новий легкий агент alethite:* на наступний крок обійдеться дешевше. Якщо цей агент справді потрібен, надішли те саме повідомлення ще раз — воно пройде.`,
   bgDenied: 'Alethite: легкі агенти запускають команди на передньому плані. Запусти ще раз без run_in_background, з тайм-аутом до 600000 мс, і прочитай результат.',
   noLessons: 'У цьому проєкті уроків поки немає.',
-  cgLessonsDescription: "Уроки цього проєкту й уроки для всіх проєктів (forget <pos>: видалити урок тут і на інших комп'ютерах; order <номери>: порядок правил)",
-  cgLessonsHint: '[forget <pos> | order <n…>]',
+  cgLessonsDescription: "Уроки цього проєкту й уроки для всіх проєктів (forget <pos>: видалити урок тут і на інших комп'ютерах; order <номери>: порядок правил; catalog: готові уроки; add <номер>: додати один із них)",
+  cgLessonsHint: '[forget <pos> | order <n…> | catalog [категорія] | add <n|id>]',
   cgForgetUsage: 'Так: /al-index forget <conv> <pos>, де conv і pos зі знахідки recall.',
   cgForgetAsk: (text: string, copies: number) => `${text}\n\nІнших копій тут: ${copies}. Скасувати не можна. Забути на обох комп'ютерах?`,
   cgForgetYes: 'Так, забути',
   cgForgotten: (n: number) => n ? `Забуто записів: ${n}.` : 'Нічого не забуто.',
   cgForgetNone: 'Такого запису немає.',
-  cgLessonsUsage: 'Так: /al-lessons або /al-lessons forget <pos> з pos зі списку. Або /al-lessons order <номери>.',
+  cgLessonsUsage: 'Так: /al-lessons або /al-lessons forget <pos> з pos зі списку. Або /al-lessons order <номери>. Або /al-lessons catalog [категорія], потім /al-lessons add <номер або id>.',
+  catalogHead: 'Готові уроки з каталогу Alethite. Нічого не зберігається, доки ви не додасте урок.',
+  catalogCategories: { all: 'Для всіх проєктів', python: 'Python', js: 'JavaScript', ml: 'Машинне навчання і числа', windows: 'Windows', git: 'Git і GitHub', docs: 'Документи' } as Record<string, string>,
+  catalogRule: (tokens: number) => `правило для всіх проєктів, ≈ ${tokens} токенів у кожному запиті`,
+  catalogLesson: (tokens: number) => `урок проєкту, ≈ ${tokens} токенів, коли пасує до повідомлення`,
+  catalogSeen: (convs: number, projects: number) => `у ваших чатах: ${convs}, проєктів: ${projects}`,
+  catalogUnseen: 'у ваших чатах не траплялося',
+  catalogWithout: 'Без нього:',
+  catalogEmpty: 'У цій категорії готових уроків поки немає.',
+  catalogNoCounts: (msg: string) => `Ваші чати не пораховано: ${msg}.`,
+  catalogFoot: 'Додати: /al-lessons add <номер або id>. Повні тексти на сторінці CATALOG.uk.md мода.',
+  catalogBadCategory: (names: string) => `Такої категорії немає. Категорії: ${names}.`,
+  catalogShowAgain: 'Спершу покажіть список у цьому чаті через /al-lessons catalog, потім додавайте за номером. За id можна завжди.',
+  catalogAdded: (id: string, isRule: boolean, tokens: number, pos: number, g: { isOn: boolean; stale: boolean }) =>
+    (isRule
+      ? `Правило ${id} додано для всіх проєктів на всіх ваших комп'ютерах, ≈ ${tokens} токенів у кожному запиті. Діє з наступного чату або після /compact.`
+      : `Урок ${id} додано в цей проєкт, ≈ ${tokens} токенів, коли пасує до повідомлення.`) +
+    ` Прибрати: /al-lessons forget ${pos}.` +
+    (g.isOn ? '' : ' Уроки вимкнено (налаштування «Lessons»), тому він поки не повертається.') +
+    (g.stale ? ' Список правил не вдалося перечитати, /al-lessons перечитає його.' : ''),
+  catalogKnown: (id: string, pos: number) => `${id} уже додано (pos=${pos}).`,
   rulesOrdered: 'Новий порядок правил збережено. Діятиме з наступного чату або після /compact.',
   rulesOrderBad: (n: number) => `Порядок не змінено: потрібні всі номери від 1 до ${n}, кожен один раз.`,
   rulesOrderNone: 'Немає правил для всіх проєктів, які можна впорядкувати.',

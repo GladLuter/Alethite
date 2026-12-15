@@ -176,11 +176,11 @@ class CatalogMatchTest(unittest.TestCase):
         self.record('c1', 'error', "UnicodeEncodeError: 'charmap' codec can't encode")
         out = run(self.db)
         one = next(e for e in out['entries'] if e['id'] == 'python-utf8-stdout')
-        self.assertEqual((out['error'], one['convs'], one['projects'], one['scope']), (None, 1, 1, 'project'))
+        self.assertEqual((out['counts_error'], one['convs'], one['projects'], one['scope']), (None, 1, 1, 'project'))
         self.assertTrue(one['text'].startswith('Action: '))
         self.assertEqual(len(out['entries']), len(catalog.load()))
         none = run(os.path.join(os.path.dirname(self.db), 'missing.db'))
-        self.assertEqual((none['entries'][0]['convs'], none['error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
+        self.assertEqual((none['entries'][0]['convs'], none['counts_error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.db), 'missing.db')))  # no empty index made on the way
 
 

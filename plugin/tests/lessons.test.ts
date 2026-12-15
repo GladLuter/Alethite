@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { END, forgetArg, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -126,4 +126,30 @@ test('lessonsView: rules by their lines, shown lessons by the lines lessonContex
   expect(v).toEqual({ isOn: true, rules: 2, rulesTokens: tokensOf(pinned.length), project: 3, shown: 2, shownTokens: tokensOf('- Action: a2'.length) + tokensOf('- Action: a3'.length), stopped: 1 })
   expect(lessonsView(false, null, [], new Set(), 0)).toEqual({ isOn: false, rules: 0, rulesTokens: 0, project: 0, shown: 0, shownTokens: 0, stopped: 0 })
   expect(lessonsView(true, '', project, new Set(), 0).rules).toBe(0)
+})
+
+const entry = (id: string, category: string, convs: number | null, scope: 'all' | 'project' = 'project') => ({ id, category, scope, why: { en: `${id} goes wrong`, uk: `${id} ламається` }, text: `Action: ${id}`, fix: scope === 'all' ? `Do ${id}.` : null, trigger: null, convs, projects: convs === null ? null : 1 })
+
+test('catalog arguments: catalog with one category at most, add with one number or id; other words are not a catalog command', () => {
+  expect([catalogArg('catalog'), catalogArg(' catalog Git '), catalogArg('catalog git ml')]).toEqual([{ verb: 'catalog', category: null }, { verb: 'catalog', category: 'git' }, null])
+  expect([catalogArg('add 3'), catalogArg('add docs-out-of-repo'), catalogArg('add'), catalogArg('add 1 2')]).toEqual([{ verb: 'add', ref: 3 }, { verb: 'add', ref: 'docs-out-of-repo' }, null, null])
+  expect([catalogArg(''), catalogArg('order 1 2'), catalogArg('forget 5')]).toEqual([undefined, undefined, undefined])
+})
+
+test('catalog list: categories in the page order, the most seen first inside one, file order on a tie; an unknown category is undefined', () => {
+  const all = [entry('g1', 'git', 0), entry('p1', 'python', 1), entry('g2', 'git', 4), entry('g3', 'git', 0), entry('r1', 'all', null, 'all')]
+  expect(catalogList(all, null)!.map(e => e.id)).toEqual(['r1', 'p1', 'g2', 'g1', 'g3'])
+  expect(catalogList(all, 'git')!.map(e => e.id)).toEqual(['g2', 'g1', 'g3'])
+  expect(catalogList(all, 'js')).toEqual([])
+  expect(catalogList(all, 'rust')).toBeUndefined()
+})
+
+test('catalog text: a number for add, the price as a chat pays it, the counts only when the index was read, why in the language or English', () => {
+  const [rule, lesson] = [entry('r1', 'all', null, 'all'), entry('g1', 'git', 0)]
+  const text = formatCatalog([rule, lesson], 'uk', 'no index')
+  expect(text).toContain(`1. r1 · ${T.catalogRule(catalogTokens(rule))}\n   ${T.catalogWithout} r1 ламається`)
+  expect(text).toContain(`2. g1 · ${T.catalogLesson(catalogTokens(lesson))} · ${T.catalogUnseen}`)
+  expect(text).toContain(T.catalogNoCounts('no index'))
+  expect(formatCatalog([{ ...lesson, convs: 7, projects: 3 }], 'ru', null)).toContain(`${T.catalogSeen(7, 3)}\n   ${T.catalogWithout} g1 goes wrong`)
+  expect(formatCatalog([], 'en', null)).toContain(T.catalogEmpty)
 })

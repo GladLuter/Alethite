@@ -219,14 +219,34 @@ export const en = {
     `Alethite stopped this message once: the agent finished ${minutes} min ago and its cache has gone cold, so continuing it rewrites its whole context (${tokens} tokens, about ${usd}). A new lean alethite:* agent for the next step is cheaper. If this agent is really needed, send the same message again and it goes through.`,
   bgDenied: 'Alethite: lean agents run commands in the foreground. Run it again without run_in_background, with a timeout up to 600000 ms, and read the result.',
   noLessons: 'No lessons in this project yet.',
-  cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers; order <numbers>: the order of the rules)',
-  cgLessonsHint: '[forget <pos> | order <n…>]',
+  cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers; order <numbers>: the order of the rules; catalog: ready lessons; add <number>: add one of them)',
+  cgLessonsHint: '[forget <pos> | order <n…> | catalog [category] | add <n|id>]',
   cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
   cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget on both computers?`,
   cgForgetYes: 'Yes, forget it',
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
   cgForgetNone: 'No such record.',
-  cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list. Or /al-lessons order <numbers>.',
+  cgLessonsUsage: 'Use: /al-lessons, or /al-lessons forget <pos> with the pos from the list. Or /al-lessons order <numbers>. Or /al-lessons catalog [category], then /al-lessons add <number or id>.',
+  catalogHead: 'Ready lessons from the Alethite catalog. Nothing is saved until you add one.',
+  catalogCategories: { all: 'For all projects', python: 'Python', js: 'JavaScript', ml: 'Machine learning and numbers', windows: 'Windows', git: 'Git and GitHub', docs: 'Documents' } as Record<string, string>,
+  catalogRule: (tokens: number) => `rule for all projects, ≈ ${tokens} tokens in every request`,
+  catalogLesson: (tokens: number) => `lesson of the project, ≈ ${tokens} tokens when it fits a message`,
+  catalogSeen: (convs: number, projects: number) => `in your chats: ${convs}, projects: ${projects}`,
+  catalogUnseen: 'not in your chats',
+  catalogWithout: 'Without it:',
+  catalogEmpty: 'This category has no ready lessons yet.',
+  catalogNoCounts: (msg: string) => `Your chats were not counted: ${msg}.`,
+  catalogFoot: 'Add one: /al-lessons add <number or id>. The page CATALOG.md of the mod has the full texts.',
+  catalogBadCategory: (names: string) => `No such category. The categories: ${names}.`,
+  catalogShowAgain: 'Show the list in this chat first with /al-lessons catalog, then add by its number. An id works always.',
+  catalogAdded: (id: string, isRule: boolean, tokens: number, pos: number, g: { isOn: boolean; stale: boolean }) =>
+    (isRule
+      ? `Rule ${id} added for all projects on all your computers, ≈ ${tokens} tokens in every request. It takes effect from the next chat or after /compact.`
+      : `Lesson ${id} added to this project, ≈ ${tokens} tokens when it fits a message.`) +
+    ` To remove it: /al-lessons forget ${pos}.` +
+    (g.isOn ? '' : ' Lessons are off (setting "Lessons"), so it is not brought back yet.') +
+    (g.stale ? ' The list of rules could not be re-read, /al-lessons re-reads it.' : ''),
+  catalogKnown: (id: string, pos: number) => `${id} is added already (pos=${pos}).`,
   rulesOrdered: 'The order of the rules was saved. It takes effect from the next chat or after /compact.',
   rulesOrderBad: (n: number) => `The order was not changed: give every number from 1 to ${n}, each once.`,
   rulesOrderNone: 'There are no rules for all projects to put in order.',

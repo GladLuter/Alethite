@@ -471,7 +471,7 @@ def _catalog_match(a):
         error = str(e) or type(e).__name__
     return {'entries': [{'id': e['id'], 'category': e['category'], 'scope': e['scope'], 'why': e['why'], 'text': catalog.text_of(e), 'fix': e.get('fix'),
                          'trigger': e.get('trigger'), **((counts or {}).get(e['id']) or {'convs': None, 'projects': None})} for e in entries],
-            'error': error}
+            'counts_error': error}  # not 'error': the mod reads that key as a failed call
 
 
 def _catalog_add(a):

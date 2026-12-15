@@ -20,8 +20,8 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { END, forgetArg, forgetPreview, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
-import type { Found, Lesson } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob } from './bg'
@@ -989,6 +989,7 @@ export const register: Register = (on, options) => {
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
   // Also kept in the store as `rulesShown:<id>`, so /reload-plugins does not rebuild it from the current list.
   const rulesShown = new Map<string, string | null>()
+  const catalogShown = new Map<string, CatalogEntry[]>() // by chat: what /al-lessons catalog numbered last, for `add <n>`; gone after /reload-plugins
   let isFirstRead = false // the first read of the lesson list came in
   const takeFirst = (l: Lesson[]) => ((lessonList = l), (isFirstRead = true), l)
   const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
@@ -1654,7 +1655,59 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
+  const catalogOf = async ($: EngineInterface) => {
+    const r = await runCg($, python, ['catalog-match'])
+    return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null }
+  }
+
+  const showCatalog = async ($: EngineInterface, category: string | null) => {
+    const { entries, countsError } = await catalogOf($)
+    const list = catalogList(entries, category)
+    if (!list) return T.catalogBadCategory(CATALOG_CATEGORIES.join(', '))
+    catalogShown.set(await $.session.id(), list)
+    return formatCatalog(list, language(), countsError)
+  }
+
+  // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
+  const addFromCatalog = async ($: EngineInterface, origin: unknown, ref: number | string) => {
+    let entry: CatalogEntry | undefined
+    if (typeof ref === 'number') {
+      entry = catalogShown.get(await $.session.id())?.[ref - 1]
+      if (!entry) return T.catalogShowAgain
+    } else entry = (await catalogOf($)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
+    const isRule = entry?.scope === 'all'
+    if (isRule && (origin as { kind?: string } | undefined)?.kind !== 'composer') {
+      const yes = await $.ui.ask(T.ruleAsk(ruleLine(entry!.fix!), ruleCost(await rulesOf($, lessonList), entry!.fix!)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
+      if (yes !== T.ruleAskYes) return T.ruleDeclined
+    }
+    const id = entry?.id ?? String(ref)
+    const r = await runCg($, python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', embedModel])
+    let stale = false // as in lesson_save: the list could not be re-read, the new rule is missing from it
+    try {
+      lessonList = await lessonsOf($, python)
+    } catch {
+      stale = true
+    }
+    if (!r.new) return T.catalogKnown(id, r.pos as number)
+    if (r.scope === 'all') {
+      if (!stale) await noteRules($, lessonList)
+      await rulesChanged($)
+    }
+    const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
+    return T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' })
+  }
+
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
+    const cat = catalogArg(e.args)
+    if (cat === null) return { text: T.cgLessonsUsage }
+    if (cat) {
+      try {
+        return { text: cat.verb === 'catalog' ? await showCatalog($, cat.category) : await addFromCatalog($, e.origin, cat.ref) }
+      } catch (err) {
+        return await failedCmd($, 'al-lessons', err)
+      }
+    }
     const nums = orderArg(e.args)
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
