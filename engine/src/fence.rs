@@ -14,15 +14,26 @@ pub fn is_secret_name(name: &str) -> bool {
     is_secret_common(&n) || is_secret_store(&n)
 }
 
-/// Secret by the name of a folder: as `is_secret_name`, but only a folder named as a store as a whole (`secrets`, `.secrets`,
-/// `credentials`, `secrets_old`, `k8s-credentials`, `secrets.old`) is one. A .NET project folder named for what it handles (`SecretsManager`,
-/// `Secrets.Api`) holds code and stays visible.
+/// Secret by the name of a folder: the shared names of `is_secret_common`, or `secret` or `credential` anywhere once the
+/// separators are taken out (`secrets`, `secrets.d`, `mysecrets`, `secret-manager`, `SecretsManager`). A folder of code
+/// named so is hidden too: a store hides under too many names to tell them apart, and the owner reads it himself.
 pub fn is_secret_dir(name: &str) -> bool {
     let n = win_name(name);
-    let bare = n.strip_prefix('.').unwrap_or(&n);
-    is_secret_common(&n)
-        || (words(bare).any(is_store_word)
-            && (!bare.contains('.') || words(bare).all(|w| is_store_word(w) || COPY.contains(&w))))
+    is_secret_common(&n) || names_a_store(&n)
+}
+
+/// `secret` or `credential` in `n` (`win_name` form) once `.`, `-`, `_` and spaces are taken out: `MY_SECRETS.D`,
+/// `Secret.cs`, `client-secret.json`.
+fn names_a_store(n: &str) -> bool {
+    let c = compact(n);
+    c.contains("SECRET") || c.contains("CREDENTIAL")
+}
+
+/// `n` without `.`, `-`, `_` and spaces.
+fn compact(n: &str) -> String {
+    n.chars()
+        .filter(|c| !matches!(c, '.' | '-' | '_' | ' '))
+        .collect()
 }
 
 /// What hides a file and a folder alike; `n` in `win_name` form.
@@ -56,7 +67,7 @@ fn is_secret_common(n: &str) -> bool {
         ]
         .contains(&n)
         || [
-            ".PEM", ".KEY", ".PFX", ".P12", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN", ".PPK",
+            ".PEM", ".KEY", ".PFX", ".P12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN", ".PPK",
             ".TFVARS", ".TFSTATE",
         ]
         .iter()
@@ -64,9 +75,8 @@ fn is_secret_common(n: &str) -> bool {
         || n.ends_with(".TFSTATE.BACKUP")
 }
 
-/// Extensions of source code and project files: a file named for what it handles (`SecretsManager.cs`, `AppSettings.razor`,
-/// `SecretsManager.csproj`, `CredentialsProvider.ts`) is code, not a store of secrets. Any other extension (data,
-/// configuration, a backup, a note) is a store.
+/// Extensions of source code and project files: a file named for settings or keys it handles (`AppSettings.razor`,
+/// `ApiKeyService.ts`) is code, not a store. Any other extension (data, configuration, a backup, a note) may be one.
 const CODE: &[&str] = &[
     ".CS", ".VB", ".FS", ".FSX", ".RS", ".TS", ".TSX", ".MTS", ".CTS", ".JS", ".JSX", ".MJS",
     ".CJS", ".PY", ".GO", ".JAVA", ".KT", ".KTS", ".SCALA", ".GROOVY", ".SWIFT", ".M", ".MM", ".C",
@@ -76,77 +86,55 @@ const CODE: &[&str] = &[
     ".VBS",
 ];
 
-/// The words of a name in `win_name` form, split at `.`, `-` and `_`: `PROD.SECRETS.JSON` is `PROD`, `SECRETS`, `JSON`.
-fn words(n: &str) -> impl Iterator<Item = &str> {
-    n.split(['.', '-', '_'])
-}
+/// Words after a dot that mark a template (`secrets.example.yaml`, `appsettings.sample.json`), which holds no secret.
+const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 
-fn is_store_word(w: &str) -> bool {
-    ["SECRET", "SECRETS", "CREDENTIAL", "CREDENTIALS"].contains(&w)
-}
-
-/// Words that name a copy of a store for a place or a time (`secrets_dev.py`, `credentials-prod.js`).
-const COPY: &[&str] = &[
-    "DEV",
-    "DEVELOPMENT",
-    "PROD",
-    "PRODUCTION",
-    "PREPROD",
-    "LOCAL",
-    "TEST",
-    "TESTING",
-    "STAGE",
-    "STAGING",
-    "QA",
-    "UAT",
-    "CI",
-    "BACKUP",
-    "BAK",
-    "OLD",
-];
-
-/// Named as a store of secrets, `n` in `win_name` form. With a code extension (`CODE`) only a name of the store word and
-/// copy words (`secrets.py`, `Credentials.ps1`, `secrets_dev.py`) is one; `secrets_manager.py` and `SecretsManager.cs` are
-/// code. With none: the store word as a word (`secrets_old`, `credentials-aws`); `SecretsManager` is more likely a folder of
-/// code. With any other: the store word anywhere as a word (`secret.yaml`, `prod.secrets.json`, `gcp-credentials-prod.json`),
-/// a part before the first dot that starts or ends with it (`mysecrets.yml`), known key files (`serviceAccountKey.json`,
-/// `*-firebase-adminsdk-*.json`, `local.settings.json`, `token.json`, `client_secret_*.json`) and `appsettings*`
-/// (`appsettings.json.bak`). A template (`secrets.example.yaml`) holds none.
+/// Named as a store of secrets, `n` in `win_name` form. A template (`TEMPLATE` after a dot) is none. Otherwise any name
+/// that holds `secret` or `credential` once the separators are taken out, code too (`secrets.py`, `Secret.cs`,
+/// `test_secrets.py`, `CredentialsProvider.ts`). A file of source code (`CODE`) is none otherwise (`AppSettings.cs`,
+/// `ApiKeyService.ts`). Any other: a dotenv file under another name (`prod.env`), `apikey` or `vault_pass` anywhere
+/// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `key` or `token` as the word before the extension
+/// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
+/// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
+/// `appsettings*` (`appsettings.json.bak`).
 fn is_secret_store(n: &str) -> bool {
-    if let Some(stem) = n
-        .rfind('.')
-        .filter(|&i| CODE.contains(&&n[i..]))
-        .map(|i| &n[..i])
-    {
-        return words(stem).any(is_store_word)
-            && words(stem).all(|w| is_store_word(w) || COPY.contains(&w));
-    }
-    if words(n).any(|w| ["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"].contains(&w)) {
+    if n.split('.').skip(1).any(|w| TEMPLATE.contains(&w)) {
         return false;
     }
-    if words(n).any(is_store_word) {
+    if names_a_store(n) {
         return true;
     }
+    if n.rfind('.').is_some_and(|i| CODE.contains(&&n[i..])) {
+        return false;
+    }
+    // `word` as the last word of the part just before the extension part `ext`: `SA-KEY.JSON`, `TOKEN.JSON.BAK`
+    let parts: Vec<&str> = n.split('.').collect();
+    let before = |word: &[&str], ext: &[&str]| {
+        parts.windows(2).any(|p| {
+            ext.contains(&p[1])
+                && p[0]
+                    .rsplit(['-', '_'])
+                    .next()
+                    .is_some_and(|w| word.contains(&w))
+        })
+    };
+    let c = compact(n);
     let stem = n.split('.').next().unwrap_or("");
-    n.contains('.')
-        && (["CREDENTIALS", "SECRETS"]
+    n.split('.').skip(1).any(|w| w == "ENV")
+        || c.contains("APIKEY")
+        || c.contains("VAULTPASS")
+        || before(&["KEY", "KEYS"], &["JSON"])
+        || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
+        || [".DOCKERCFG", "AUTH.JSON", "LOCAL.SETTINGS.JSON"]
             .iter()
-            .any(|w| stem.starts_with(w) || stem.ends_with(w))
-            || [
-                "APPSETTINGS",
-                "CLIENT_SECRET",
-                "CLIENT-SECRET",
-                "SERVICE-ACCOUNT",
-                "SERVICE_ACCOUNT",
-            ]
+            .any(|w| n.starts_with(w))
+        || ["SERVICEACCOUNT", "FIREBASE-ADMINSDK"]
             .iter()
-            .any(|w| stem.starts_with(w))
-            || ["SERVICEACCOUNT", "FIREBASE-ADMINSDK"]
+            .any(|w| n.contains(w))
+        || (n.contains('.')
+            && ["APPSETTINGS", "SERVICE-ACCOUNT", "SERVICE_ACCOUNT"]
                 .iter()
-                .any(|w| n.contains(w))
-            || ["LOCAL.SETTINGS.JSON", "TOKEN.JSON"]
-                .iter()
-                .any(|w| n.starts_with(w)))
+                .any(|w| stem.starts_with(w)))
 }
 
 /// Files that steer Claude Code, another coding agent, an editor, CI or a build tool: writing one would run code or plant
@@ -270,8 +258,8 @@ pub fn is_runnable_name(name: &str) -> bool {
 }
 
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
-// `.env.d/` and `credentials/` are hidden too. The last one may be a file and is held to the file rule, stricter in the safe
-// direction; the ones before it are folders (`SecretsManager/SecretsManager.cs` is code).
+// `.env.d/` and `credentials/` are hidden too. The last one may be a file and is held to the file rule (a template
+// is visible); the ones before it are folders, held to the folder rule.
 fn secret_in(p: &Path) -> bool {
     let normal: Vec<String> = p
         .components()
@@ -579,7 +567,49 @@ mod tests {
             "SECRETS.md",      // a note of that name may well list them
             "credentials.md",
             ".secrets",
-            "Secrets.Api", // as a file: a folder of that name is `is_secret_dir`
+            "Secrets.Api",
+            // the safe side: `secret` or `credential` anywhere hides a file, code and tests too
+            "SecretsManager.cs",
+            "secrets_manager.py",
+            "CredentialsProvider.cs",
+            "CredentialsProvider.ts",
+            "UserCredentials.java",
+            "SecretsManager.csproj",
+            "Secrets.Api.csproj",
+            "CredentialsView.xaml",
+            "Get-Credentials.psm1",
+            "rotate-secrets.sh",
+            "secrets_schema.sql",
+            "SecretsManager",
+            "Secret.cs",
+            "Credential.cs",
+            "Secret.java",
+            "credential.go",
+            "secret.rs",
+            "credential.json",
+            "credential-helper.md",
+            "test_secrets.py",
+            "secrets_test.go",
+            ".secrets.baseline",
+            "mysecrets.yml",
+            // key files under their usual names
+            "prod.env",
+            "config.env",
+            "app.env",
+            "prod.env.bak",
+            "key.json",
+            "sa-key.json",
+            "gcloud-key.json",
+            "api_keys.json",
+            "apikey.txt",
+            "AuthKey_ABCD1234.p8",
+            ".dockercfg",
+            "auth.json",
+            "tokens.json",
+            "oauth-token.json",
+            "token.json.bak",
+            ".vault_pass",
+            "vault-password.txt",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -593,26 +623,25 @@ mod tests {
             "settings.json",
             "AppSettings.cs",
             "AppSettingsService.cs",
-            "CredentialsProvider.cs",
-            "CredentialsProvider.ts",
-            "SecretsManager.cs",
-            "secrets_manager.py",
-            "UserCredentials.java",
             "appsettings.vb",
-            // project files and scripts of .NET named for what they handle, templates, and a folder of code
-            "SecretsManager.csproj",
-            "Secrets.Api.csproj",
+            // code named for settings or keys, templates, and names close to a key file
             "AppSettings.razor",
             "AppSettings.cshtml",
-            "CredentialsView.xaml",
-            "Get-Credentials.psm1",
-            "rotate-secrets.sh",
-            "secrets_schema.sql",
+            "ApiKeyService.ts",
+            "TokenStore.cs",
+            "env.ts",
+            "vite-env.d.ts",
+            "environment.prod.ts",
             "secrets.example.yaml",
             "secrets.template.json",
             "appsettings.sample.json",
-            "SecretsManager",
+            "config.env.example",
             "AppSettings",
+            "package.json",
+            "tokenizer.json",
+            "monkey.json",
+            "keyboard.json",
+            "keys.ts",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
@@ -630,29 +659,50 @@ mod tests {
             ".git",
             ".env.d",
             "UserSecrets",
-        ] {
-            assert!(is_secret_dir(n), "{n}");
-        }
-        for n in [
+            // a store folder under any name, and on the safe side a folder of code named for secrets
+            "secrets.d",
+            "credentials.d",
+            "secrets.enc",
+            "secrets.encrypted",
+            "secrets.new",
+            "secrets.orig",
+            "secrets.tmp",
+            "credentials.save",
+            "secrets.v2",
+            "secrets.2024",
+            "mysecrets",
+            "secretstore",
+            "prodsecrets",
+            "appsecrets",
+            "credentialstore",
+            "secrets.example",
+            "my secrets",
             "SecretsManager",
             "Secrets.Api",
             "CredentialsProvider",
-            "AppSettings",
-            "secrets.d",
-            "src",
+            "secret-manager",
+            "aws-secrets-manager",
+            "credential-provider",
+            "secret_sharing",
+            "secret-scanner",
         ] {
+            assert!(is_secret_dir(n), "{n}");
+        }
+        for n in ["AppSettings", "src", "keys", "tokens", "docker", "env"] {
             assert!(!is_secret_dir(n), "{n}");
         }
     }
     #[test]
-    fn a_folder_of_code_named_for_secrets_does_not_hide_its_files() {
+    fn a_folder_named_for_secrets_hides_its_files() {
         let root = Path::new("C:/p/root");
-        assert!(inside_root(
-            root,
-            Path::new("C:/p/root/SecretsManager/SecretsManager.cs")
-        )
-        .is_ok());
-        assert!(inside_root(root, Path::new("C:/p/root/Secrets.Api/Program.cs")).is_ok());
+        assert!(inside_root(root, Path::new("C:/p/root/src/Program.cs")).is_ok());
+        assert!(inside_root(root, Path::new("C:/p/root/AppSettings/Program.cs")).is_ok());
+        assert!(inside_root(root, Path::new("C:/p/root/secrets.example.yaml")).is_ok());
+        assert!(inside_root(root, Path::new("C:/p/root/SecretsManager/Program.cs")).is_err());
+        assert!(inside_root(root, Path::new("C:/p/root/Secrets.Api/Program.cs")).is_err());
+        assert!(inside_root(root, Path::new("C:/p/root/secrets.d/x.yaml")).is_err());
+        assert!(inside_root(root, Path::new("C:/p/root/mysecrets/a.txt")).is_err());
+        assert!(inside_root(root, Path::new("C:/p/root/pkg/secret/secret.go")).is_err());
         assert!(inside_root(root, Path::new("C:/p/root/SecretsManager/secrets.json")).is_err());
         assert!(inside_root(root, Path::new("C:/p/root/secrets/Program.cs")).is_err());
         assert!(inside_root(root, Path::new("C:/p/root/secrets_old/a.txt")).is_err());

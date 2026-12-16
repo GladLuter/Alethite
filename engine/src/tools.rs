@@ -857,7 +857,7 @@ fn walk(
             return;
         }
         let Ok(t) = e.file_type() else { continue };
-        // a folder named for what its code handles (`SecretsManager`) is walked; one named as a store is not
+        // a folder is held to the folder rule (no template), a file to the file rule
         if if t.is_dir() {
             fence::is_secret_dir(name)
         } else {
@@ -1090,19 +1090,24 @@ mod tests {
         assert_eq!(r, "src/x.rs");
     }
     #[test]
-    fn a_folder_of_code_named_for_secrets_is_walked_and_a_store_is_not() {
+    fn a_folder_named_for_secrets_is_not_walked() {
         let d = tmp("secdirs");
         for f in [
+            "src",
+            "AppSettings",
             "SecretsManager",
             "Secrets.Api",
             "secrets",
+            "secrets.d",
+            "mysecrets",
             "credentials-aws",
         ] {
             std::fs::create_dir_all(d.0.join(f)).unwrap();
             std::fs::write(d.0.join(f).join("Program.cs"), "").unwrap();
         }
-        std::fs::write(d.0.join("SecretsManager/SecretsManager.csproj"), "").unwrap();
-        std::fs::write(d.0.join("SecretsManager/secrets.json"), "").unwrap();
+        std::fs::write(d.0.join("src/Secret.cs"), "").unwrap();
+        std::fs::write(d.0.join("src/prod.env"), "").unwrap();
+        std::fs::write(d.0.join("secrets.example.yaml"), "").unwrap();
         let ctx = ctx(&d, 1000, 60, 100);
         let mut r: Vec<String> = call(&ctx, "list_files", &json!({"pattern": "*"}))
             .lines()
@@ -1112,9 +1117,9 @@ mod tests {
         assert_eq!(
             r,
             [
-                "Secrets.Api/Program.cs",
-                "SecretsManager/Program.cs",
-                "SecretsManager/SecretsManager.csproj"
+                "AppSettings/Program.cs",
+                "secrets.example.yaml",
+                "src/Program.cs"
             ]
         );
     }
