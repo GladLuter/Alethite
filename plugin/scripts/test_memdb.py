@@ -712,9 +712,10 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(gone)])
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': gone}])
 
-    def test_a_rebuild_forgets_any_other_row_of_ours_in_the_chat_that_the_filter_now_changes(self):
+    def test_a_rebuild_masks_anew_any_other_row_of_ours_in_the_chat_that_the_filter_now_changes(self):
         # rows of the chat no line of the transcript makes any more (an older copy of the chat restored): one that holds what the filter
-        # now hides goes, as ours or as one read in an open share; one that holds nothing of it stays, and so does another computer's
+        # now hides loses its old key, as ours or as one read in an open share, and stays masked at its place; one that holds nothing of it
+        # stays as it is, and so does another computer's
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
         self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ')])
         self.update()
@@ -725,17 +726,68 @@ class MemdbTest(unittest.TestCase):
             self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', ?, ?, 'claude')", (100 + i, text, 5000 + i, TS))
             self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'claude', ?, 0, ?, 1, 1, ?)",
                               (100 + i, memdb.text_hash(text), origin, opened))
+        self.conn.execute("INSERT INTO vecs VALUES(100, 0, 'S', X'01')")
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
-            self.assertEqual(self.update(rebuild=True)['rows'], 0)
-        self.assertEqual(sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE conv = 'S'")),
-                         sorted(['ключ zq-0123456789 с i3', 'начало', 'ответ', 'просто конец разговора', made]))
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)
+        self.assertEqual(self.conn.execute("SELECT c.rowid, c.text, c.pos, k.origin, k.open, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
+                                           "WHERE c.conv = 'S' AND c.rowid >= 100 ORDER BY c.rowid").fetchall(),
+                         [(100, 'ключ [скрыто] наш', 5000, None, 0, 0), (101, 'ключ [скрыто] из шары', 5001, None, 1, 0),
+                          (102, 'ключ zq-0123456789 с i3', 5002, 'HOMEPC', 0, 1), (103, 'просто конец разговора', 5003, None, 0, 1),
+                          (104, made, 5004, None, 0, 1)])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM vecs').fetchone()[0], 0)  # of the text with the secret
         key = lambda t: ['S', 'claude', memdb.text_hash(t), 0]
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
                          [{'type': 'forget', 'key': key('ключ zq-0123456789 наш')}, {'type': 'forget_open', 'key': key('ключ zq-0123456789 из шары')}])
         self.assertEqual(memdb.history_texts(self.conn), {('claude', memdb.text_hash('ключ zq-0123456789 из шары'))})
         self.assertEqual(self.update(rebuild=True)['rows'], 0)  # without a fix of the filter, a rebuild takes nothing
-        self.assertEqual(self.rows_of('S'), 5)
+        self.assertEqual(self.rows_of('S'), 7)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 2)
+
+    def test_a_row_of_ours_that_one_pass_of_the_filter_made_stays_masked_as_the_filter_makes_it_now(self):
+        # a version whose filter made one pass kept `pass: all` for the next; the line is in no transcript any more (the file got shorter)
+        self.write('P/S.jsonl', [owner_line('начало')])
+        self.update()
+        once = 'token=[скрыто] pass: all green'
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(100, ?, 'S', 5000, ?, 'owner')", (once, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n) VALUES(100, 'S', 'owner', ?, 0)", (memdb.text_hash(once),))
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(self.conn.execute('SELECT text, pos FROM chunks WHERE rowid = 100').fetchone(), ('token=[скрыто] pass: [скрыто] green', 5000))
+        self.assertEqual(self.update(rebuild=True)['rows'], 0)
+
+    def test_a_rebuild_masks_anew_the_rows_of_ours_of_a_chat_whose_transcript_is_gone(self):
+        # Claude Code deletes old chats, /al-cleanup after a handoff: the index keeps them, and a fixed filter must still reach their rows
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        leak = 'ключ zq-0123456789 старый'
+        gone = self.write('P/G.jsonl', [owner_line(leak), claude_line('ответ'), owner_line('ключ zq-0123456789 забытый'),
+                                        owner_line('ключ zq-0123456789 дважды'), owner_line('ключ [скрыто] дважды')])
+        self.write('P/R.jsonl', [owner_line(leak), claude_line('дальше')])  # a resumed session copies the history into a new transcript
+        self.update()
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO forgotten VALUES('X', 'owner', ?, 0)", (memdb.text_hash('ключ [скрыто] забытый'),))
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(100, ?, 'G', 9000, ?, 'owner')", (leak + ' с i3', TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed) VALUES(100, 'G', 'owner', ?, 0, 'HOMEPC', 1, 1)",
+                          (memdb.text_hash(leak + ' с i3'),))
+        lesson = 'Action: ключ zq-0123456789\nSymptom: s\nCause: c'
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(101, ?, 'lessons-x', 1, ?, 'lesson')", (lesson, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n) VALUES(101, 'lessons-x', 'lesson', ?, 0)", (memdb.text_hash(lesson),))
+        pos = [r['pos'] for r in memdb.read_records(gone)[0]]
+        os.remove(gone)
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            s = self.update(rebuild=True)
+        self.assertEqual((s['files'], s['rows']), (1, 2))  # R's copy is replaced in place, G's leak masked anew
+        rows = self.conn.execute("SELECT c.text, c.pos, c.kind, k.n, k.origin, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
+                                 "WHERE c.conv = 'G' ORDER BY c.pos, c.rowid").fetchall()
+        self.assertEqual(rows, [('ключ [скрыто] старый', pos[0], 'owner', 0, None, 0), ('ответ', pos[1], 'claude', 0, None, 1),
+                                ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),  # the chat holds it already: no second copy
+                                (leak + ' с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record, never taken
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'R' ORDER BY pos").fetchall(), [('ключ [скрыто] старый',), ('дальше',)])
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'lessons-x'").fetchall(), [(lesson,)])
+        key = lambda c, t: [c, 'owner', memdb.text_hash(t), 0]
+        self.assertEqual([json.loads(l)['key'] for (l,) in self.conn.execute('SELECT line FROM outbox')],
+                         [key('R', leak), key('G', leak), key('G', 'ключ zq-0123456789 забытый'), key('G', 'ключ zq-0123456789 дважды')])
+        self.assertEqual(memdb.meta(self.conn, 'restart_share'), '1')  # they were out in our batches
+        self.assertEqual(search(self.conn, 'старый')[0]['conv'], 'G')  # the chat stays in memory
+        self.assertEqual(self.update(rebuild=True)['rows'], 0)
 
     def test_a_rebuild_never_takes_another_computers_record_of_a_line_of_a_chat_we_share(self):
         # one projects folder on two computers: the other one's record of the line, under the key of its text, came in masked by our

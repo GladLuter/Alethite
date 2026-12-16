@@ -293,8 +293,8 @@ def _records(conn, conv, recs, whole, replace):
     transcript gives. `replace`: the same file read again (rebuild): every other row of this conv is looked at, whatever becomes of the
     records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
     secret filter or the parser, `_olds`) are forgotten here and on the other computers (`_drop`), a new record taking the first one's id:
-    its text is replaced in place and its vectors go. So is any other row of ours that the filter now changes: it holds what the filter
-    hides. Nothing is ever deleted otherwise."""
+    its text is replaced in place and its vectors go. Any other row of ours that the filter now changes is masked anew once every file is
+    read (`_remask`). Nothing is ever deleted otherwise."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -336,8 +336,6 @@ def _records(conn, conv, recs, whole, replace):
             added += 1
         if i == last:
             report = rid
-    for _, old, ours in olds.get(None, ()):
-        _drop(conn, conv, old, ours)
     if report is not None:
         set_report(conn, conv, report)
     return added
@@ -368,16 +366,17 @@ def _ours(conn, rid, r, kind, text, mine):
 
 def _olds(conn, have, plan, mine):
     """The rows of a conv that a rebuild's read (`plan`) did not make (orphans) and that are an old line of the transcript processed anew,
-    by record of the read: {index in `plan`, or None for none: [(id, key, ours), ...]}, oldest first; a new record takes the first one's
-    id. `ours`: the old key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter
-    or parser makes of our line, planted in an open share, must not keep the old line from going. Never a row of a text the read makes: a
-    copy of a record under another occurrence holds nothing more, and its forget would take the text of the record too (a forget goes by
-    the text). Nor one that holds such a text under another key: another computer's record of a line of a chat we share (one projects
-    folder), masked by our filter when it came in (sync._import); its forget would take that computer's own record.
+    by record of the read: {index in `plan`: [(id, key, ours), ...]}, oldest first; a new record takes the first one's id. `ours`: the old
+    key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
+    our line, planted in an open share, must not keep the old line from going. Never a row of a text the read makes: a copy of a record
+    under another occurrence holds nothing more, and its forget would take the text of the record too (a forget goes by the text). Nor one
+    that holds such a text under another key: another computer's record of a line of a chat we share (one projects folder), masked by our
+    filter when it came in (sync._import); its forget would take that computer's own record.
     - Every orphan of this computer (origin NULL or `mine`) of the class, at any place, whose text the filter now makes into the text of the
       record is that line before a fix of the filter, and ours: whoever can write an open share could have put a copy of our old row there
       under another occurrence, or our own line at another place, and ours would keep the very secret the filter now hides. One of
-      another computer is its record, and stays (below).
+      another computer is its record, and stays: it was masked when it came in (sync._import), never goes out from here, may hold what
+      our transcript lacks, and a forget of it would take that computer's own record.
     - Else, for a record whose key is not here (a fix of the parser: the text tells nothing), the oldest orphan of its (pos, class) never
       read from an open share (keys.open 0: our transcript, or a sealed generation, where only the key holders write), one of this computer
       (origin NULL or `mine`) before another's; it is ours too. Else the oldest, whose key goes only as one read in our own open history:
@@ -386,15 +385,10 @@ def _olds(conn, have, plan, mine):
       text a trusted forget took (the owner, a sealed computer, a rebuild): what stands at its place may be what replaced it. One forgotten
       only as read in our own open history (meta.history_forgets) is no such forget: anyone who can write an open share could have put it
       there. Nor for another occurrence of a text the filter tied old rows to: the first one took them all, and this is no fix of the parser.
-    - Any other orphan of this computer (origin NULL or `mine`) whose text the filter now changes holds what the filter hides, and goes too
-      (under None): as ours when never read from an open share, else as one read there. No line of the transcript makes it any more (an
-      older copy of the chat restored, an old parse, our line moved by whoever can write an open share before this version read it), and
-      kept it would keep the secret in the index and the share. One of another computer stays: it was masked when it came in
-      (sync._import), never goes out from here, may hold what our transcript lacks, and a forget of it would take that computer's own
-      record."""
+    Any other orphan of ours whose text the filter now changes is masked anew after the reads (`_remask`)."""
     made = {key for *_, key in plan}
     texts = {key[:2] for key in made}
-    rows, by_text, by_place = [], {}, {}
+    by_text, by_place = {}, {}
     for key, (rid, pos) in sorted(have.items(), key=lambda kv: kv[1][0]):
         if key in made or key[:2] in texts:
             continue
@@ -402,11 +396,9 @@ def _olds(conn, have, plan, mine):
                                            (rid,)).fetchone()
         if (key[0], text_hash(old)) in texts:  # another computer's record of a line we make too, masked when it came in
             continue
-        new = redact(old)
-        row = (rid, key, not opened, origin is None or origin == mine, new != old)
-        rows.append(row)
+        row = (rid, key, not opened, origin is None or origin == mine)
         if row[3]:
-            by_text.setdefault((key[0], new), []).append(row)
+            by_text.setdefault((key[0], redact(old)), []).append(row)
         by_place.setdefault((pos, key[0]), []).append(row)
     picks, taken, tied, heard = {}, set(), set(), history_texts(conn)
     for i, (r, kind, text, key) in enumerate(plan):
@@ -420,12 +412,9 @@ def _olds(conn, have, plan, mine):
         if i in picks or key in have or key[:2] in tied or not place or key[:2] not in heard and conn.execute(
                 'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
             continue
-        rid, old, ours, *_ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
+        rid, old, ours, _ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
         picks[i] = [(rid, old, ours)]
         taken.add(rid)
-    rest = [(rid, old, ours) for rid, old, ours, own, masked in rows if own and masked and rid not in taken]
-    if rest:
-        picks[None] = rest
     return picks
 
 
@@ -438,6 +427,51 @@ def _drop(conn, conv, old, ours):
             add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
         conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
     forget_key(conn, conv, *old, push=ours)
+
+
+def _remask(conn):
+    """A rebuild, once every file is read: a row of ours (origin NULL or meta.machine) whose text the filter now changes holds what the
+    filter hides, and no line of a transcript made it in this rebuild (what the filter makes it leaves as it is). It is a line of a chat
+    whose transcript is gone (Claude Code deletes old chats, /al-cleanup after a handoff), one that an older or shorter copy of the
+    transcript lacks or that a first read of a file did not tie to its record, an old parse, or our line moved by whoever can write an open
+    share. Its old key goes as `_drop` takes it (as ours when never read from an open share, else as one read there), and the masked text
+    stays at its place as a record of ours with a new key, as held as the row was (keys.open), unless it is forgotten or the chat holds it
+    already: the chat stays in memory, the secret goes. Not a lesson: its save filters it, and the answer to a held one is kept by its hash.
+    Another computer's row is never taken: a forget of it would take that computer's own record. The scan runs before the write lock is
+    taken. The number of records added."""
+    mine = meta(conn, 'machine')
+    todo = []
+    rows = conn.execute("SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text FROM keys k JOIN chunks c ON c.rowid = k.id "
+                        "WHERE k.cls != 'lesson' AND (k.origin IS NULL OR k.origin = ?) ORDER BY k.id", (mine,)).fetchall()
+    for rid, conv, cls, h, n, text in rows:
+        new = redact(text)
+        if new != text:
+            todo.append((rid, conv, (cls, h, n), text, new))
+    if not todo:
+        return 0
+    added = 0
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        for rid, conv, key, text, new in todo:
+            row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
+                               'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
+                               (rid, conv, *key, text, mine)).fetchone()
+            if not row:  # changed since the scan
+                continue
+            pos, ts, kind, opened = row
+            _drop(conn, conv, key, not opened)
+            h = text_hash(new)
+            if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ? UNION ALL SELECT 1 FROM keys WHERE conv = ? AND cls = ? AND hash = ?',
+                            (key[0], h, conv, key[0], h)).fetchone():
+                continue
+            conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, new, conv, pos, ts, kind))
+            conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, 0, ?)', (rid, conv, key[0], h, opened))
+            added += 1
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return added
 
 
 def set_report(conn, conv, rid):
@@ -513,6 +547,8 @@ def update(conn, projects, rebuild=False, home=None):
                     continue
                 if added is not None:
                     files, rows = files + 1, rows + added
+    if rebuild:  # what the filter now hides in a row no line made in this rebuild, a chat whose transcript is gone among them
+        rows += _remask(conn)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('last_update', ?)", (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),))
     return {'files': files, 'rows': rows, 'convs': conn.execute('SELECT count(*) FROM convs').fetchone()[0],
             'seconds': time.perf_counter() - t0, 'errors': errors}

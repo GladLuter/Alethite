@@ -1404,6 +1404,49 @@ class SyncTest(unittest.TestCase):
         self.assertIn(line, self.a.texts())
         self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)
 
+    def gone_rebuild(self, delete, sealed=False, resumed=False):
+        """The laptop's chat is in its index, the share and the i3; its transcript is then deleted (`delete`: Claude Code deletes old chats,
+        /al-cleanup after a handoff; `resumed`: after a resumed session copied its history into a new one), then a fixed filter, a rebuild
+        and two syncs on each computer. Whether the old text is still in the laptop's index, in its current generation in the share (None:
+        sealed) and in the i3's index."""
+        old = 'кэш протух на ноутбуке'
+        kw = SEALED if sealed else {}
+        self.exchange(**kw)
+        if resumed:
+            self.b.say('SB2', old, 'ответ про кэш', 'дальше')
+            self.b.index()
+            for _ in range(2):
+                self.b.sync(**kw)
+        if delete:
+            os.remove(os.path.join(self.b.projects, 'C--work-proj', 'SB.jsonl'))
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            self.b.index(rebuild=True)
+            for _ in range(2):
+                self.assertEqual([e for e in self.b.sync(**kw)['errors'] if e['where'] != 'pull'], [])
+        gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
+        share = None if gen.cipher else any(old in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
+                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**kw)['errors'], [])
+        masked = [c for (c,) in self.b.conn.execute("SELECT conv FROM chunks WHERE text = '[скрыто] протух на ноутбуке' ORDER BY conv")]
+        self.assertEqual(masked, ['SB', 'SB2'] if resumed else ['SB'])  # the chat stays in memory
+        self.assertIn('[скрыто] протух на ноутбуке', self.a.texts())
+        return old in self.b.texts(), share, old in self.a.texts()
+
+    def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_chat_on_the_disk(self):
+        self.assertEqual(self.gone_rebuild(False), (False, False, False))
+
+    def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_chat_whose_transcript_is_gone(self):
+        self.assertEqual(self.gone_rebuild(True), (False, False, False))
+
+    @needs_sqlcipher
+    def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_chat_whose_transcript_is_gone_with_encryption_on(self):
+        self.assertEqual(self.gone_rebuild(True, sealed=True), (False, None, False))
+
+    def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_resumed_chat_whose_first_transcript_is_gone(self):
+        self.assertEqual(self.gone_rebuild(True, resumed=True), (False, False, False))
+
     PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
 
     def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):
