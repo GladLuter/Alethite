@@ -983,6 +983,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
+type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAllows
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1485,17 +1486,19 @@ export const register: Register = (on, options) => {
 
   // tool.call runs ahead of the permission check, so what the model asks to run, save or send later as the owner's message needs the owner's
   // yes here. `grant` names what a "for this chat" answer covers (grant.ts; kept under `allowRun:<chat>`, dropped with the chat's turn record);
-  // null offers no such answer. A closed dialog, a refused one or a failure says no.
-  const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: string) => {
+  // null offers no such answer. Only a yes does it: 'no' is the owner's No, 'none' a dialog closed, refused or never shown (with -p, headless, or
+  // a host without AskUserQuestion nothing can be asked, so nothing of this runs there), and the model is told which.
+  const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: string): Promise<Said> => {
     const key = `allowRun:${await $.session.id()}`
     const kept = grant === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
     const list = Array.isArray(kept) ? (kept as string[]) : []
-    if (grant !== null && list.includes(grantKey(grant))) return true
+    if (grant !== null && list.includes(grantKey(grant))) return 'yes'
     const forChat = grant === null ? undefined : chatLabel(grant)
     const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
     if (grant !== null && answer === forChat) await $.store.set(key, [...list, grantKey(grant)]).catch(() => {})
-    return answer === T.runAskYes || (forChat !== undefined && answer === forChat)
+    return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
   }
+  const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>
     served($, 'lesson_save', async () => {
@@ -1506,7 +1509,10 @@ export const register: Register = (on, options) => {
         const cost = ruleCost(await rulesOf($, lessonList), input.fix)
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
-      } else if (input.scope !== 'all' && !(await ownerAllows($, { kind: 'lesson' }, T.lessonAsk(fenced(lessonPreview(input)))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
+      } else if (input.scope !== 'all') {
+        const said = await ownerAllows($, { kind: 'lesson' }, T.lessonAsk(fenced(lessonPreview(input))))
+        if (said !== 'yes') return said === 'no' ? T.lessonDeclined : T.lessonUnanswered
+      } // a rule with no fix: cg.py refuses it unasked
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
@@ -1545,7 +1551,8 @@ export const register: Register = (on, options) => {
     }
     const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
-    if (!(await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => false))) return { deny: T.runDeclined }
+    const said = await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => 'none' as const)
+    if (said !== 'yes') return refusalOf(said)
     return served($, 'background_run', async () => {
       let oldQueue: BgQueue | undefined
       if (isChain(old)) oldQueue = await readQueue($, old.chain).catch(() => undefined)
@@ -1599,7 +1606,8 @@ export const register: Register = (on, options) => {
       // the note goes later as the owner's own message: the owner reads all of it now, each time
       const long = overLong([['note', note, NOTE_MAX]])
       if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-      if (!(await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now))))) return { deny: T.runDeclined }
+      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now)))
+      if (said !== 'yes') return refusalOf(said)
       await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
       await update($, delayedAt, () => at!)
       return { result: T.laterSet(when(new Date(at).toISOString(), now)) }
@@ -1669,7 +1677,8 @@ export const register: Register = (on, options) => {
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
     const q = agentQuestion(role, backend, task, commands as string[])
     if ('deny' in q) return q
-    if (!(await ownerAllows($, { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => false))) return { deny: T.runDeclined }
+    const said = await ownerAllows($, { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
+    if (said !== 'yes') return refusalOf(said)
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const signal = next.signal as AbortSignal | undefined
     const out = await served($, 'cheap_agent', async () => {

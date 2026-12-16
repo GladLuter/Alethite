@@ -413,7 +413,8 @@ export const en = {
   runAskChatCommand: 'Yes, and do not ask again in this chat for this exact command in this folder',
   runAskChatAgent: 'Yes, and do not ask again in this chat for this role, service and commands',
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
-  runDeclined: 'Alethite: the owner said no (or closed the question); nothing was done.',
+  runDeclined: 'Alethite: the owner said no; nothing was done.',
+  runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
   bgAsk: (name: string, command: string, cwd: string, more: string) => `The model wants to start a background run "${name}":\n\n${command}\n\nin ${cwd}${more}\n\nIt runs on this computer with your rights. Start it?`,
   bgAskStatus: (file: string) => `\n\nStatus file: ${file}. Alethite reads it: its last line shows above the box, and its last 5 lines go into the chat as quoted data when the run ends.`,
   bgAskNewWorker: '\n\nIf the cache has gone cold when it ends: Alethite clears this chat and starts a New worker with the result as your message, without asking again.',
@@ -428,6 +429,7 @@ export const en = {
   askTooLong: (field: string, n: number, max: number) => `Alethite: ${field} is ${n} characters, more than the ${max} the owner's question shows in full; nothing was done. Make it shorter (put the details in a file).`,
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
   lessonDeclined: 'The lesson was not saved: the owner said no.',
+  lessonUnanswered: 'The lesson was not saved: the owner gave no answer (the question was closed, or it cannot be shown with -p, in headless mode or where AskUserQuestion is missing).',
   lessonField: (k: string) => ({ action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>)[k] ?? k,
   laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
 }

@@ -1350,7 +1350,7 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   const save = () => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })
   expect(await save()).toEqual({ result: T.lessonDeclined })
   answer = undefined
-  expect(await save()).toEqual({ result: T.lessonDeclined })
+  expect(await save()).toEqual({ result: T.lessonUnanswered }) // closed, or headless: not the owner's No
   expect(ofCg(m, 'lesson-save')).toHaveLength(0)
   answer = T.runAskChatLesson
   await save()
@@ -3689,7 +3689,7 @@ test('worker_later: No or a closed question sets nothing, and every wait is aske
   const { m } = await delayed($, on, '')
   expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runDeclined })
   answer = undefined
-  expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runDeclined })
+  expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runUnanswered })
   expect(m.store.has('delayed:id')).toBe(false)
   answer = T.runAskYes
   await later($, { at: IN2H, note: 'n' })
@@ -3832,7 +3832,7 @@ test('background_run: the owner sees the command first; No or a closed question 
   const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
   expect(await bgCall($)).toEqual({ deny: T.runDeclined })
   answer = undefined
-  expect(await bgCall($)).toEqual({ deny: T.runDeclined })
+  expect(await bgCall($)).toEqual({ deny: T.runUnanswered })
   expect(bgVerbs(m)).toEqual([])
   expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w', undefined, 'show') as { ask: string }).ask)
   answer = T.runAskChatCommand
@@ -4632,16 +4632,18 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   const seen = spawning(on, [OKRUN])
   await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
   expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
+  answer = undefined
+  expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runUnanswered })
   expect(seen.req).toBeUndefined()
   expect(asked[0]).toBe((agentQuestion('coder', 'auto', 'find the config', ['npm test']) as { ask: string }).ask)
   answer = T.runAskChatAgent
   await agentCall($)
   await agentCall($)
   await agentCall($, { role: 'coder' })
-  expect(asked).toHaveLength(3) // scout once, then coder again: "this chat" was given for the scout
+  expect(asked).toHaveLength(4) // No, the closed one, scout once, then coder again: "this chat" was given for the scout
   await agentCall($, { role: 'coder', commands: ['npm test'] }) // coder with no commands was allowed for this chat, not with these
   await agentCall($, { role: 'coder', commands: [] })
-  expect(asked).toHaveLength(4)
+  expect(asked).toHaveLength(5)
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
