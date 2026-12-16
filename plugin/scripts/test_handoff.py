@@ -150,6 +150,32 @@ class HandoffTest(unittest.TestCase):
         finally:
             handoff._git_exe.cache_clear()
 
+    def test_git_on_windows_is_git_exe_of_an_absolute_path_folder_never_the_current_one(self):
+        cwd, bin_ = os.path.join(self.tmp, 'project'), os.path.join(self.tmp, 'bin')
+        for d, names in ((cwd, ('git.exe', 'git.bat', 'git.cmd', 'git.com')), (bin_, ('git.cmd', 'git.bat', 'git.com'))):
+            os.makedirs(d)
+            for n in names:
+                with open(os.path.join(d, n), 'w') as f:
+                    f.write('planted')
+                os.chmod(os.path.join(d, n), 0o755)
+        here = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, here)
+        self.addCleanup(handoff._git_exe.cache_clear)
+        for path, want in (('.' + os.pathsep + 'project' + os.pathsep + bin_, None),  # relative folders and anything but git.exe are left
+                           ('', None)):
+            handoff._git_exe.cache_clear()
+            with mock.patch.object(handoff.sys, 'platform', 'win32'), mock.patch.dict(os.environ, {'PATH': path}):
+                self.assertEqual(handoff._git_exe(), want, path)
+        with open(os.path.join(bin_, 'git.exe'), 'w') as f:
+            f.write('real')
+        os.chmod(os.path.join(bin_, 'git.exe'), 0o755)
+        handoff._git_exe.cache_clear()
+        with mock.patch.object(handoff.sys, 'platform', 'win32'), mock.patch.dict(os.environ, {'PATH': os.pathsep.join(['.', cwd + '-x', '"%s"' % bin_])}):
+            exe = handoff._git_exe()
+        self.assertEqual(exe, os.path.join(bin_, 'git.exe'))
+        self.assertTrue(os.path.isabs(exe))
+
     def test_git_timeout_is_one_short_line(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])

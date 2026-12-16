@@ -2,8 +2,8 @@
 import functools
 import glob
 import os
-import shutil
 import subprocess
+import sys
 
 from compress import compress
 from texts import t
@@ -26,9 +26,16 @@ _SAFE = ('-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '-c', 'log.sh
 
 @functools.lru_cache(maxsize=1)
 def _git_exe():
-    """git from PATH's absolute folders only: Windows would otherwise try the current folder first, which is the project's."""
-    path = os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and os.path.isabs(d))
-    return shutil.which('git', path=path)
+    """git.exe (git off Windows) from PATH's absolute folders only, by its full path. Not shutil.which: on Windows it looks in the current
+    folder, the project's, before any `path` it is given, and takes a git.bat, git.cmd or git.com there as well."""
+    name = 'git.exe' if sys.platform == 'win32' else 'git'
+    for d in os.environ.get('PATH', '').split(os.pathsep):
+        d = d.strip('"') if sys.platform == 'win32' else d  # Windows allows a quoted folder in PATH
+        if d and os.path.isabs(d):
+            exe = os.path.join(d, name)
+            if os.path.isfile(exe) and os.access(exe, os.X_OK):
+                return exe
+    return None
 
 
 def _git(root, *args):
