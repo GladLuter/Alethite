@@ -176,7 +176,7 @@ Turn it on on each computer: in a chat, `/al-job on` (or `/al-job on 15` for eve
 
 ### Lessons
 
-Lessons work by themselves. Claude saves an understood error with `lesson_save`. `/al-lessons` lists the project's lessons and the lessons for all projects (marked), `/al-lessons forget <pos>` deletes one, `/al-lessons order <n…>` sets the order of the rules for all projects. A new rule or a new order applies from the next chat or after `/compact`. `/al-lessons catalog [category]` shows ready lessons from the [catalog](CATALOG.md) with how often each problem came up in your chats, and `/al-lessons add <number or id>` adds one.
+Lessons work by themselves. Claude saves an understood error with `lesson_save`. A lesson of the project is saved after your "Yes" (or "Yes, and do not ask again in this chat"); a rule for all projects is asked about each time. `/al-lessons` lists the project's lessons and the lessons for all projects (marked), `/al-lessons forget <pos>` deletes one, `/al-lessons order <n…>` sets the order of the rules for all projects. A new rule or a new order applies from the next chat or after `/compact`. `/al-lessons catalog [category]` shows ready lessons from the [catalog](CATALOG.md) with how often each problem came up in your chats, and `/al-lessons add <number or id>` adds one.
 - A lesson comes beside a message close in meaning and stops once a command that holds its trigger.
 - To keep a rule for all projects, ask Claude to save it for all projects. Those rules come in every chat, so they cost tokens everywhere. `/al-health` shows how many there are and what they cost.
 - If lessons come where they do not belong, raise `lessonsMinScore` in `settings.json` to `0.55`. If they never come, lower it to `0.4`. To turn them off: `"lessons": false`.
@@ -343,7 +343,7 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 
 ### Background runs
 
-- For a run longer than 10 minutes the agent calls `background_run`. Before the call it asks what to do if the cache is cold when the run ends: only show the result, or start a New worker in this chat.
+- For a run longer than 10 minutes the agent calls `background_run`. Before the call it asks what to do if the cache is cold when the run ends: only show the result, or start a New worker in this chat. Then the mod asks you, with the command and its folder: "Yes", "Yes, and do not ask again in this chat", or "No".
 - The mod starts the command detached through a `cg.py` wrapper, with no console window. Output goes to `log.txt` in the run folder `<chat>-<time>-<random>`, and the exit code to `exit.json`. The run folders are next to the index, by default `%USERPROFILE%\.claude\alethite\bg\`.
 - While the run goes, a row above the band shows its name, how long it has run, the last line of the status file the agent named, and your cold-cache choice. Waiting costs no tokens. Every 30 seconds the mod only reads files. Every 10 minutes it checks that the wrapper is alive (a lock file). A run that has vanished (reboot, killed process) is shown as lost.
 - `[×]` stops the watching. It does not stop the process.
@@ -417,7 +417,7 @@ Agents cannot see files and folders with secret-looking names at any depth: `.gi
 
 What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
 
-Separately, the main chat has `worker_later`. It schedules a delayed "New worker" in the same chat, for example after the limit resets. The band shows it with a Cancel button. It fires only while the app and this chat are open.
+Separately, the main chat has `worker_later`. It schedules a delayed "New worker" in the same chat, for example after the limit resets. The band shows it with a Cancel button. It fires only while the app and this chat are open. Each time the mod asks you first and shows the note that will go out as your message.
 
 ### What the mod runs, reads and sends
 
