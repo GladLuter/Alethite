@@ -6,7 +6,6 @@ import datetime
 import hashlib
 import json
 import re
-import time
 
 import memdb
 import vectors

@@ -228,6 +228,8 @@ def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, 
             raise LookupError(t('no_model_vectors', model=model, have=have or t('nothing')))
         # one call for every wording: a hung Ollama must leave room for the words inside the mod's 120 s, once and not per wording
         qvecs = [pack(v) for v in embed_fn([QUERY_PREFIX + q for q in queries], model, timeout=45)]
+        if len(qvecs) != len(queries):  # zip would quietly drop the wordings without a vector
+            raise RuntimeError(t('wrong_count', got=len(qvecs), want=len(queries)))
         lists = [_ranked(conn, q, project, limit, v, h) for q, v, h in zip(queries, qvecs, search_many(conn, qvecs, project, 50))]
     except Exception as e:
         state = str(e) or type(e).__name__

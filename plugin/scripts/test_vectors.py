@@ -444,6 +444,13 @@ class VectorsTest(unittest.TestCase):
         self.assertEqual(calls[-1], 4)  # the query and three other wordings at most
         self.assertLessEqual(len(many[0]), 8)
 
+        def short(texts, model, timeout):  # a model that answers fewer vectors than it was asked for
+            return fake(texts)[:1]
+
+        hits, state = hybrid_search(self.conn, 'повторный запуск', also=['429'], embed_fn=short)
+        self.assertEqual(hits[0]['kind'], 'error')  # both wordings searched by words, none dropped
+        self.assertIn('1', state)
+
     def test_vector_leg_down_falls_back_to_words_with_reason(self):
         embed_pending(self.conn, embed_fn=fake)
         words = search(self.conn, 'кэш')
