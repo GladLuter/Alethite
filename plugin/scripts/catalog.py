@@ -111,7 +111,7 @@ def find(entries, rid):
 
 
 # a mod tool call is no memory (memdb._SEARCH leaves them out); a lesson is left out too, or an added lesson would count itself
-_MATCH = ("SELECT count(DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv)), count(DISTINCT p.project) FROM "
+_MATCH = ("SELECT DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv), p.project FROM "
           "(SELECT DISTINCT conv FROM chunks WHERE chunks MATCH :q AND kind != 'lesson' AND NOT (kind = 'tool' AND ("
           + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + "))) m "
           "LEFT JOIN convs c ON c.conv = m.conv "
@@ -123,14 +123,76 @@ def match_query(signals):
     return ' OR '.join('"%s"' % s.replace('"', '""') for s in signals)
 
 
-def match(conn, entries):
-    """{id: {'convs', 'projects'}}: the conversations (a subagent counts as its main chat) and the projects whose records hold one of the
-    record's signals. Mechanical: words of the index, no model, no network, nothing written."""
+def matched(conn, entries):
+    """{id: set of conversations}: the main chats (a subagent counts as its main chat) whose records hold one of the record's signals.
+    Mechanical: words of the index, no model, no network, nothing written."""
+    return {e['id']: {row[0] for row in conn.execute(_MATCH, {'q': match_query(e['signals'])})} for e in entries}
+
+
+def _projects(conn, convs):
+    """How many projects the conversations of the set belong to."""
+    convs, found = list(convs), set()
+    for i in range(0, len(convs), 500):
+        part = convs[i:i + 500]
+        found.update(r[0] for r in conn.execute('SELECT DISTINCT project FROM conv_projects WHERE conv IN (%s)' % ','.join('?' * len(part)), part))
+    return len(found)
+
+
+def match(conn, entries, sets=None):
+    """{id: {'convs', 'projects'}}: how many conversations and projects hold one of the record's signals. `sets`: what matched() gave."""
+    sets = matched(conn, entries) if sets is None else sets
+    return {e['id']: {'convs': len(sets[e['id']]), 'projects': _projects(conn, sets[e['id']])} for e in entries}
+
+
+# ---- the fuzzy count (roadmap 23): records whose meaning is close to the record's, beside the exact words
+
+FUZZY_MIN = 0.55  # cosine of embeddinggemma at 256 numbers; a guess until it is measured on a real index
+FUZZY_KINDS = ('error', 'owner')  # what went wrong and what the owner said about it; Claude's own words would count its own guesses
+FUZZY_BLOCK = 50000  # vectors read at a time: a large index must not sit in memory at once
+_FUZZY_ROWS = ("SELECT v.vec, COALESCE(NULLIF(c.parent, ''), v.conv) FROM vecs v JOIN chunks ch ON ch.rowid = v.chunk "
+               "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n" % (FUZZY_KINDS,))
+
+
+def queries_of(e):
+    """The texts a record is looked for by: what goes wrong (a rule has only its fix), then why it matters in each language."""
+    return [e.get('symptom') or e['fix']] + [e['why'][l] for l in LANGS]
+
+
+def fuzzy(conn, entries, model, exact, embed_fn=None, timeout=10):
+    """({id: {'convs', 'projects'}}, None) or (None, why): the conversations with an error or an owner message close in meaning to one of
+    the record's texts, less those the exact count already has (`exact`: what matched() gave). One call to Ollama for every record.
+    Whatever goes wrong (no numpy, Ollama down, vectors of another model) leaves the exact count alone and says why."""
+    import memdb
+    import vectors
+    from texts import t
+    try:
+        np = vectors._np()
+        have = memdb.meta(conn, 'embed_model')
+        if have != model:
+            raise LookupError(t('no_model_vectors', model=model, have=have or t('nothing')))
+        texts = [vectors.QUERY_PREFIX + q for e in entries for q in queries_of(e)]
+        got = (embed_fn or vectors.ollama_embed)(texts, model, timeout=timeout)
+        if len(got) != len(texts):
+            raise RuntimeError(t('wrong_count', got=len(got), want=len(texts)))
+        qs = np.frombuffer(b''.join(vectors.pack(v) for v in got), dtype='float32').reshape(len(texts), vectors.DIMS)
+        n = len(queries_of(entries[0])) if entries else 0
+        found = [set() for _ in entries]
+        cur = conn.execute(_FUZZY_ROWS, {'n': 4 * vectors.DIMS})
+        while True:
+            rows = cur.fetchmany(FUZZY_BLOCK)
+            if not rows:
+                break
+            m = np.frombuffer(b''.join(r[0] for r in rows), dtype='float32').reshape(len(rows), vectors.DIMS)
+            best = (m @ qs.T).reshape(len(rows), len(entries), n).max(axis=2)  # a record's score: its closest text
+            for i, j in zip(*np.nonzero(best >= FUZZY_MIN)):
+                found[j].add(rows[i][1])
+    except Exception as e:
+        return None, str(e) or type(e).__name__
     out = {}
-    for e in entries:
-        convs, projects = conn.execute(_MATCH, {'q': match_query(e['signals'])}).fetchone()
-        out[e['id']] = {'convs': convs, 'projects': projects}
-    return out
+    for e, convs in zip(entries, found):
+        convs -= exact.get(e['id'], set())
+        out[e['id']] = {'convs': len(convs), 'projects': _projects(conn, convs)}
+    return out, None
 
 
 # ---- the pages

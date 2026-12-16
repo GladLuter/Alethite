@@ -12,6 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import catalog
 import lessons
 import memdb
+import vectors
+from test_vectors import fake
 from transcripts import project_key
 
 RULE = {'id': 'short-answers', 'category': 'all', 'scope': 'all', 'fix': 'Answer in short sentences.',
@@ -151,8 +153,8 @@ class CatalogPageTest(unittest.TestCase):
         self.assertEqual([catalog._plural(n, ('token', 'tokens', 'tokens'), 'en') for n in (1, 21)], ['token', 'tokens'])
 
 
-class CatalogMatchTest(unittest.TestCase):
-    """The design's test: a temporary index with a planted error that holds the phrase gives 1 conversation, 1 project; without it, none."""
+class IndexCase(unittest.TestCase):
+    """A temporary index and a way to plant records in it."""
 
     def setUp(self):
         tmp = tempfile.mkdtemp()
@@ -170,6 +172,11 @@ class CatalogMatchTest(unittest.TestCase):
 
     def counts(self, entries=(LESSON, RULE)):
         return catalog.match(self.conn, list(entries))
+
+
+
+class CatalogMatchTest(IndexCase):
+    """The design's test: a temporary index with a planted error that holds the phrase gives 1 conversation, 1 project; without it, none."""
 
     def test_a_planted_error_counts_once_and_nothing_else_counts(self):
         self.assertEqual(self.counts()['utf8-out'], {'convs': 0, 'projects': 0})
@@ -205,6 +212,53 @@ class CatalogMatchTest(unittest.TestCase):
         none = run(os.path.join(os.path.dirname(self.db), 'missing.db'))
         self.assertEqual((none['entries'][0]['convs'], none['counts_error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.db), 'missing.db')))  # no empty index made on the way
+
+
+class CatalogFuzzyTest(IndexCase):
+    """Roadmap 23: records close in meaning count apart from the exact words, from the vectors the index already has."""
+
+    @staticmethod
+    def emb(texts, model=vectors.MODEL, timeout=None):  # the bag of words of test_vectors, without the prefixes that would blur it
+        return fake([t.replace(vectors.DOC_PREFIX, '').replace(vectors.QUERY_PREFIX, '') for t in texts])
+
+    def fuzzy(self, entries=(LESSON,), model=vectors.MODEL, embed_fn=None):
+        vectors.embed_pending(self.conn, embed_fn=self.emb)
+        entries = list(entries)
+        exact = catalog.matched(self.conn, entries)
+        return catalog.fuzzy(self.conn, entries, model, exact, embed_fn=embed_fn or self.emb)
+
+    def test_a_close_error_counts_and_a_far_one_does_not(self):
+        self.record('c1', 'error', 'the charmap codec cannot encode')
+        self.record('c2', 'error', 'disk is full', project='proj-b')
+        self.assertEqual(self.fuzzy(), ({'utf8-out': {'convs': 1, 'projects': 1}}, None))
+        self.assertEqual(self.counts([LESSON])['utf8-out']['convs'], 0)
+
+    def test_a_conversation_of_the_exact_count_is_not_counted_again(self):
+        self.record('c1', 'error', "'charmap' codec can't encode")
+        self.record('c2', 'error', 'the charmap codec cannot encode', project='proj-b')
+        self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 1, 'projects': 1})
+        self.assertEqual(self.fuzzy()[0]['utf8-out'], {'convs': 1, 'projects': 1})
+
+    def test_claudes_words_do_not_count_and_a_subagent_is_its_main_chat(self):
+        self.record('c1', 'claude', 'the charmap codec cannot encode')
+        self.record('c2', 'error', 'disk is full')
+        self.record('c3', 'error', 'the charmap codec cannot encode', parent='c2')
+        self.assertEqual(self.fuzzy()[0]['utf8-out'], {'convs': 1, 'projects': 1})
+
+    def test_the_why_in_another_language_finds_the_owners_words(self):
+        self.record('c1', 'owner', 'оно опять падает')
+        self.assertEqual(self.fuzzy()[0]['utf8-out']['convs'], 1)
+
+    def test_vectors_of_another_model_or_ollama_down_give_a_reason_and_keep_the_exact_count(self):
+        self.record('c1', 'error', "'charmap' codec can't encode")
+        counts, why = self.fuzzy(model='other-model')
+        self.assertIsNone(counts)
+        self.assertIn('other-model', why)
+
+        def down(texts, model=None, timeout=None):
+            raise vectors.OllamaDown('Ollama is not running')
+        self.assertEqual(self.fuzzy(embed_fn=down), (None, 'Ollama is not running'))
+        self.assertEqual(self.counts([LESSON])['utf8-out']['convs'], 1)
 
 
 class CatalogAddTest(unittest.TestCase):
