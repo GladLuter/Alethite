@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -215,4 +215,49 @@ test('the 1500 are counted on the text as stored, before line breaks become " | 
   expect(shownPreview('a\n \n\t\n\u00a0\nb')).toBe('a | b') // a line of spaces or tabs is empty too
   expect(shownPreview('x | y\n\nz')).toBe('x | y | z') // a | of the text stays
   expect(shownPreview('x | | y\n| a | | b |\n  \n| x |')).toBe('x | | y | | a | | b | | | x |') // so do empty table cells
+})
+
+const group = (n: number, catalog: string | null = null) => ({
+  key: `k${n}`,
+  sample: `UnicodeEncodeError: 'charmap' codec can't encode character <s> in position <n> #${n}`,
+  convs: 3 + n,
+  projects: 1,
+  last: '2026-12-11',
+  command: n === 1 ? 'Bash: python <path> --report' : null,
+  catalog,
+  examples: ['Traceback … C:\\w\\report.py line 12', 'Traceback … second'],
+})
+
+test('suggest arguments: the list, across projects, a pick and a turn-down by number; other words are not a suggest command', () => {
+  expect([suggestArg('suggest'), suggestArg(' suggest all '), suggestArg('suggest 2'), suggestArg('suggest no 3')]).toEqual([
+    { verb: 'suggest', all: false },
+    { verb: 'suggest', all: true },
+    { verb: 'pick', n: 2 },
+    { verb: 'no', n: 3 },
+  ])
+  expect([suggestArg('suggest 0'), suggestArg('suggest no'), suggestArg('suggest x'), suggestArg('suggest 1 2')]).toEqual([null, null, null, null])
+  expect([suggestArg(''), suggestArg('catalog'), suggestArg('add 1')]).toEqual([undefined, undefined, undefined])
+})
+
+test('suggest text: numbered groups with counts, the command and what to type; a catalog record instead of a new lesson; none says where else to look', () => {
+  const text = formatSuggest([group(1), group(2, 'python-utf8-stdout')], false)
+  expect(text.startsWith(T.suggestHead)).toBe(true)
+  expect(text).toContain(`1. ${group(1).sample}\n   ${T.suggestSeen(4, 1, '2026-12-11')} · ${T.suggestCommand('Bash: python <path> --report')}\n   ${T.suggestWrite(1)}`)
+  expect(text).toContain(`2. ${group(2).sample}\n   ${T.suggestSeen(5, 1, '2026-12-11')}\n   ${T.suggestInCatalog('python-utf8-stdout')}`)
+  expect(text.endsWith(T.suggestFoot)).toBe(true)
+  expect([formatSuggest([], false), formatSuggest([], true)]).toEqual([T.suggestNone, T.suggestNoneAll])
+  expect(formatSuggest([group(1)], true).startsWith(T.suggestHeadAll)).toBe(true)
+})
+
+test('suggest message: the group, the command and the examples of this project; across projects never a raw error', () => {
+  const mine = suggestPrompt(group(1), false)
+  expect(mine.startsWith('[al-suggest] This error came up in 4 chats of this project, last on 2026-12-11:')).toBe(true)
+  expect(mine).toContain('Command before it most often: Bash: python <path> --report')
+  expect(mine).toContain('  - Traceback … C:\\w\\report.py line 12')
+  expect(mine).toContain('lesson_save')
+  expect(mine.length).toBeLessThan(1500)
+  const all = suggestPrompt(group(1), true)
+  expect(all).toContain('in 4 chats of 1 projects')
+  expect(all).not.toContain('report.py')
+  expect(all).not.toContain('Examples')
 })

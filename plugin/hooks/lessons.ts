@@ -232,3 +232,43 @@ export const formatCatalog = (list: readonly CatalogEntry[], lang: string, count
   if (countsError) out.push('', T.catalogNoCounts(countsError))
   return [...out, '', T.catalogFoot].join('\n')
 }
+
+// One group of `cg.py lessons-suggest` (suggest.py): a tool error seen in several chats that no lesson covers yet. `sample` and `command`
+// have paths, numbers and hashes taken out; `examples` are raw errors of this project only, none for `suggest all`.
+export type SuggestGroup = { key: string; sample: string; convs: number; projects: number; last: string; command: string | null; catalog: string | null; examples: string[] }
+
+// `/al-lessons suggest [all]`, `suggest <n>` (write a lesson for group n), `suggest no <n>` (never offer it again); null for one of them with
+// wrong arguments; undefined for anything else.
+export const suggestArg = (args: string): { verb: 'suggest'; all: boolean } | { verb: 'pick' | 'no'; n: number } | null | undefined => {
+  const [verb, ...rest] = args.trim().split(/\s+/)
+  if (verb !== 'suggest') return undefined
+  const num = (s: string | undefined) => (s !== undefined && /^\d+$/.test(s) && Number(s) >= 1 ? Number(s) : undefined)
+  if (rest.length === 0) return { verb, all: false }
+  if (rest.length === 1 && rest[0] === 'all') return { verb, all: true }
+  if (rest.length === 1 && num(rest[0]) !== undefined) return { verb: 'pick', n: num(rest[0])! }
+  if (rest.length === 2 && rest[0] === 'no' && num(rest[1]) !== undefined) return { verb: 'no', n: num(rest[1])! }
+  return null
+}
+
+// The list as the owner reads it: one numbered group each, how often and where, the command before it, and what to do with it.
+export const formatSuggest = (groups: readonly SuggestGroup[], all: boolean) => {
+  if (!groups.length) return all ? T.suggestNoneAll : T.suggestNone
+  const out = [all ? T.suggestHeadAll : T.suggestHead]
+  groups.forEach((g, i) => {
+    out.push('', `${i + 1}. ${oneLine(g.sample)}`, `   ${T.suggestSeen(g.convs, g.projects, g.last)}${g.command ? ` · ${T.suggestCommand(oneLine(g.command))}` : ''}`)
+    out.push(`   ${g.catalog ? T.suggestInCatalog(g.catalog) : T.suggestWrite(i + 1)}`)
+  })
+  return [...out, '', T.suggestFoot].join('\n')
+}
+
+export const SUGGEST_MARK = '[al-suggest]'
+// What the agent of the chat is sent as the owner's message for a picked group: English, as the lessons it writes are. Across projects only
+// the cleaned form goes, never another project's raw errors.
+export const suggestPrompt = (g: SuggestGroup, all: boolean) =>
+  [
+    `${SUGGEST_MARK} This error came up in ${g.convs} chats ${all ? `of ${g.projects} projects` : 'of this project'}, last on ${g.last}:`,
+    `  ${oneLine(g.sample)}`,
+    ...(g.command ? [`Command before it most often: ${oneLine(g.command)}`] : []),
+    ...(!all && g.examples.length ? ['Examples as the index keeps them:', ...g.examples.map(x => `  - ${oneLine(x)}`)] : []),
+    `Find the cause (recall can open those chats${all ? ' with scope all' : ''}), then save one lesson with lesson_save. Use scope all only if it is not about one project. If there is nothing to learn, say so in one line.`,
+  ].join('\n')

@@ -20,8 +20,8 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START } from './lessons'
-import type { CatalogEntry, Found, Lesson } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt } from './lessons'
+import type { CatalogEntry, Found, Lesson, SuggestGroup } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
@@ -1172,6 +1172,7 @@ export const register: Register = (on, options) => {
   // Also kept in the store as `rulesShown:<id>`, so /reload-plugins does not rebuild it from the current list.
   const rulesShown = new Map<string, string | null>()
   const catalogShown = new Map<string, CatalogEntry[]>() // by chat: what /al-lessons catalog numbered last, for `add <n>`; gone after /reload-plugins
+  const suggestShown = new Map<string, { groups: SuggestGroup[]; all: boolean }>() // by chat: what /al-lessons suggest numbered last; gone after /reload-plugins
   let isFirstRead = false // the first read of the lesson list came in
   const takeFirst = (l: Lesson[]) => ((lessonList = l), (isFirstRead = true), l)
   const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
@@ -1957,8 +1958,43 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // /al-lessons suggest: the groups of repeated errors with no lesson (cg.py lessons-suggest); a pick goes to the agent of this chat as the
+  // owner's message, at once only when the owner typed the command, else after a Yes (another plugin or the SDK must not start the agent).
+  const suggestCmd = async ($: EngineInterface, origin: unknown, s: NonNullable<ReturnType<typeof suggestArg>>) => {
+    const id = await $.session.id()
+    if (s.verb === 'suggest') {
+      const r = await runCg($, python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
+      const groups = r.groups as SuggestGroup[]
+      suggestShown.set(id, { groups, all: s.all })
+      return formatSuggest(groups, s.all)
+    }
+    const shown = suggestShown.get(id)
+    const g = shown?.groups[s.n - 1]
+    if (!shown || !g) return T.suggestShowAgain
+    if (s.verb === 'no') {
+      await runCg($, python, ['lessons-suggest-no', '--key', g.key])
+      return T.suggestDismissed
+    }
+    const text = suggestPrompt(g, shown.all)
+    if ((origin as { kind?: string } | undefined)?.kind !== 'composer') {
+      const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
+      if (yes !== T.suggestAskYes) return T.suggestDeclined
+    }
+    const r = await $.prompt.submit({ text, asUser: true })
+    return r.drop === undefined ? T.suggestSent : T.suggestNotSent(r.drop)
+  }
+
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
     const cat = catalogArg(e.args)
+    const sug = suggestArg(e.args)
+    if (sug === null) return { text: T.cgLessonsUsage }
+    if (sug) {
+      try {
+        return { text: await suggestCmd($, e.origin, sug) }
+      } catch (err) {
+        return await failedCmd($, 'al-lessons', err)
+      }
+    }
     if (cat === null) return { text: T.cgLessonsUsage }
     if (cat) {
       try {
