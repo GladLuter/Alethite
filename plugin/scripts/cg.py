@@ -275,7 +275,9 @@ def _job(a):
         return job.install(folder, job.MINUTES if a.minutes is None else a.minutes)
     if a.action == 'remove':
         return job.remove()
-    return {'supported': job.is_supported(), 'minutes': job.installed(), 'last': json.loads(memdb.meta(memdb.connect(a.db), 'job_last') or 'null')}
+    with contextlib.closing(memdb.connect(a.db)) as conn:
+        last = memdb.meta(conn, 'job_last')
+    return {'supported': job.is_supported(), 'minutes': job.installed(), 'last': json.loads(last or 'null')}
 
 
 def _last_turn(a):
@@ -285,18 +287,23 @@ def _last_turn(a):
 
 def _savings(a):
     import cleanup, savings
-    gone = None
+    convs = gone = conn = None  # no index to open (or its place unknown): the project's figure is left out
     try:
-        conn = memdb.connect(a.db) if os.path.isfile(a.db) else None  # no index to open (or its place unknown): the project's figure is left out
-        convs = [r[0] for r in conn.execute(
-            "SELECT DISTINCT p.conv FROM conv_projects p JOIN convs c ON c.conv = p.conv WHERE COALESCE(c.parent, '') = '' AND p.project IN (SELECT value FROM json_each(?))",
-            (json.dumps(project_keys(a.cwd, _aliases(a))),))]
-    except Exception:
-        convs = None
-    try:
-        gone = cleanup.gone(conn)
-    except Exception:  # no removed chats known: the chats on the disk still count
-        pass
+        try:
+            conn = memdb.connect(a.db) if os.path.isfile(a.db) else None
+            if conn:
+                convs = [r[0] for r in conn.execute(
+                    "SELECT DISTINCT p.conv FROM conv_projects p JOIN convs c ON c.conv = p.conv WHERE COALESCE(c.parent, '') = '' AND p.project IN (SELECT value FROM json_each(?))",
+                    (json.dumps(project_keys(a.cwd, _aliases(a))),))]
+        except Exception:
+            convs = None
+        try:
+            gone = cleanup.gone(conn) if conn else None
+        except Exception:  # no removed chats known: the chats on the disk still count
+            pass
+    finally:
+        if conn:
+            conn.close()
     return savings.savings(a.projects, _session(a.session), convs, os.path.join(os.path.dirname(crypto.settings_path(a.db)), 'savings-cache.json'), gone)
 
 
@@ -323,7 +330,8 @@ def _cleanup(a):
     if a.action != 'status':
         crypto.set_fields(crypto.settings_path(a.db), {'deleteOldChats': True if a.action == 'on' else None})
     try:
-        preview = cleanup.preview(memdb.connect(a.db), a.projects, os.path.join(os.path.dirname(a.db), 'handoffs'))
+        with contextlib.closing(memdb.connect(a.db)) as conn:
+            preview = cleanup.preview(conn, a.projects, os.path.join(os.path.dirname(a.db), 'handoffs'))
     except Exception:  # the setting is written: the answer says so and leaves the number out
         preview = None
     return {'on': _cleanup_on(a), 'preview': preview}

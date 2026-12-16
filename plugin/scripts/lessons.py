@@ -125,8 +125,8 @@ def match(conn, text, project, model, min_score, limit=2, embed_fn=vectors.ollam
         np = vectors._np()
         if memdb.meta(conn, 'embed_model') != model:
             return [], t('no_model_vectors', model=model, have=memdb.meta(conn, 'embed_model') or t('nothing'))
-        rows = conn.execute('SELECT chunk, vec FROM vecs WHERE length(vec) = ? AND chunk IN (%s)' % ','.join('?' * len(known)),
-                            [4 * vectors.DIMS, *known]).fetchall()
+        rows = [r for part in memdb.parts(known) for r in conn.execute(
+            'SELECT chunk, vec FROM vecs WHERE length(vec) = ? AND chunk IN (%s)' % ','.join('?' * len(part)), [4 * vectors.DIMS, *part])]
         if not rows:
             return [], 'ok'
         q = np.frombuffer(vectors.pack(embed_fn([vectors.QUERY_PREFIX + text[:2000]], model, timeout=timeout)[0]), dtype='float32')

@@ -57,6 +57,12 @@ ORDER BY bm25(chunks) * CASE WHEN kind IN ('sub', 'tool') THEN 0.5 ELSE 1.0 END 
 """
 
 
+def parts(items, n=500):
+    """`items` as lists of at most `n`: one query takes no more parameters than an old SQLite allows (999)."""
+    items = list(items)
+    return [items[i:i + n] for i in range(0, len(items), n)]
+
+
 def meta(conn, key):
     return (conn.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone() or (None,))[0]
 

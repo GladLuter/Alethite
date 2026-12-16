@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import lessons
 import memdb
@@ -119,6 +120,14 @@ class LessonsTest(unittest.TestCase):
         self.assertEqual((state, [l['id'] for l in found]), ('ok', [fit['id']]))
         self.assertGreaterEqual(found[0]['score'], 0.25)
         self.assertEqual(lessons.match(self.conn, 'покрась кнопку в синий', [A], MODEL, 0.25, embed_fn=fake)[0], [])
+
+    def test_a_message_is_matched_against_more_lessons_than_one_query_takes_parameters(self):  # an old SQLite takes 999
+        fit = lessons.save(self.conn, A, RATE)
+        embed_pending(self.conn, embed_fn=fake)
+        with mock.patch.object(memdb, 'parts', lambda items, n=500: [[i] for i in items]):  # one lesson a query: the parts must add up
+            found, state = lessons.match(self.conn, 'опять HTTP 429 лимит запросов в час на сборке', [A], MODEL, 0.25, embed_fn=fake)
+        self.assertEqual((state, [l['id'] for l in found]), ('ok', [fit['id']]))
+        self.assertEqual(memdb.parts(range(1001)), [list(range(500)), list(range(500, 1000)), [1000]])
 
     def test_a_project_with_aliases_sees_the_lessons_of_all_its_keys(self):  # the folder moved: the lessons stay under the old key
         old = project_key('C:\\old\\proj', 'C:\\Users\\x')
