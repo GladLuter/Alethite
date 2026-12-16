@@ -293,7 +293,8 @@ def _records(conn, conv, recs, whole, replace):
     transcript gives. `replace`: the same file read again (rebuild): every other row of this conv is looked at, whatever becomes of the
     records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
     secret filter or the parser, `_olds`) are forgotten here and on the other computers (`_drop`), a new record taking the first one's id:
-    its text is replaced in place and its vectors go. Nothing is ever deleted otherwise."""
+    its text is replaced in place and its vectors go. So is any other row of ours that the filter now changes: it holds what the filter
+    hides. Nothing is ever deleted otherwise."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -335,6 +336,8 @@ def _records(conn, conv, recs, whole, replace):
             added += 1
         if i == last:
             report = rid
+    for _, old, ours in olds.get(None, ()):
+        _drop(conn, conv, old, ours)
     if report is not None:
         set_report(conn, conv, report)
     return added
@@ -365,8 +368,8 @@ def _ours(conn, rid, r, kind, text, mine):
 
 def _olds(conn, have, plan, mine):
     """The rows of a conv that a rebuild's read (`plan`) did not make (orphans) and that are an old line of the transcript processed anew,
-    by record of the read: {index in `plan`: [(id, key, ours), ...]}, oldest first; a new record takes the first one's id. `ours`: the old
-    key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
+    by record of the read: {index in `plan`, or None for none: [(id, key, ours), ...]}, oldest first; a new record takes the first one's
+    id. `ours`: the old key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
     our line, planted in an open share, must not keep the old line from going. Never a row of a text the read makes: a copy of a record
     under another occurrence holds nothing more, and its forget would take the text of the record too (a forget goes by the text).
     - Every orphan of the class, at any place, whose text the filter now makes into the text of the record is that line before a fix of the
@@ -379,17 +382,25 @@ def _olds(conn, have, plan, mine):
       a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript. Not for a record whose
       text a trusted forget took (the owner, a sealed computer, a rebuild): what stands at its place may be what replaced it. One forgotten
       only as read in our own open history (meta.history_forgets) is no such forget: anyone who can write an open share could have put it
-      there."""
+      there.
+    - Any other orphan of this computer (origin NULL or `mine`) whose text the filter now changes holds what the filter hides, and goes too
+      (under None): as ours when never read from an open share, else as one read there. No line of the transcript makes it any more (an
+      older copy of the chat restored, an old parse, our line moved by whoever can write an open share before this version read it), and
+      kept it would keep the secret in the index and the share. One of another computer stays: it was masked when it came in
+      (sync._import), never goes out from here, may hold what our transcript lacks, and a forget of it would take that computer's own
+      record."""
     made = {key for *_, key in plan}
     texts = {key[:2] for key in made}
-    by_text, by_place = {}, {}
+    rows, by_text, by_place = [], {}, {}
     for key, (rid, pos) in sorted(have.items(), key=lambda kv: kv[1][0]):
         if key in made or key[:2] in texts:
             continue
         old, opened, origin = conn.execute('SELECT c.text, k.open, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.rowid = ?',
                                            (rid,)).fetchone()
-        row = (rid, key, not opened, origin is None or origin == mine)
-        by_text.setdefault((key[0], redact(old)), []).append(row)
+        new = redact(old)
+        row = (rid, key, not opened, origin is None or origin == mine, new != old)
+        rows.append(row)
+        by_text.setdefault((key[0], new), []).append(row)
         by_place.setdefault((pos, key[0]), []).append(row)
     picks, taken, heard = {}, set(), history_texts(conn)
     for i, (r, kind, text, key) in enumerate(plan):
@@ -402,9 +413,12 @@ def _olds(conn, have, plan, mine):
         if i in picks or key in have or not place or key[:2] not in heard and conn.execute(
                 'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
             continue
-        rid, old, ours, _ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
+        rid, old, ours, *_ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
         picks[i] = [(rid, old, ours)]
         taken.add(rid)
+    rest = [(rid, old, ours) for rid, old, ours, own, masked in rows if own and masked and rid not in taken]
+    if rest:
+        picks[None] = rest
     return picks
 
 

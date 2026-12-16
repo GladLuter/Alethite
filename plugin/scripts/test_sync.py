@@ -1338,6 +1338,45 @@ class SyncTest(unittest.TestCase):
     def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_read_before_the_transcripts_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.planted_forget_rebuild(False, sync_first=True), (False, False, False))
 
+    def restored_rebuild(self, sealed):
+        """The laptop's chat ends with a line the fixed filter masks; it is reinstalled with an older copy of its transcripts, which lacks that
+        line, reads its history, then a fixed filter, a rebuild and two syncs (`sealed`: with encryption on). Whether the old text is still
+        in the laptop's index, in its current generation in the share (None: sealed) and in the i3's index."""
+        late = 'кэш протух снова на ноутбуке'
+        older = os.path.join(self.root, 'older')
+        shutil.copytree(self.b.projects, older)  # the chat before its last line
+        self.b.say('SB', 'кэш протух на ноутбуке', 'ответ про кэш', late)
+        self.exchange()
+        self.assertIn(late, self.a.texts())
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(older, nb.projects)
+        for step in (nb.index, nb.sync):
+            self.assertEqual(step()['errors'], [])
+        self.assertIn(late, nb.texts())  # what the chat said after the copy comes back from the share
+        kw = SEALED if sealed else {}
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            nb.index(rebuild=True)
+            for _ in range(2):
+                self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
+        gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
+        share = None if gen.cipher else any(late in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
+                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**kw)['errors'], [])
+        self.assertIn('[скрыто] протух на ноутбуке', nb.texts())
+        return late in nb.texts(), share, late in self.a.texts()
+
+    def test_a_line_of_ours_no_transcript_makes_any_more_leaves_no_secret_after_a_rebuild(self):
+        self.assertEqual(self.restored_rebuild(False), (False, False, False))
+
+    @needs_sqlcipher
+    def test_a_line_of_ours_no_transcript_makes_any_more_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
+        self.assertEqual(self.restored_rebuild(True), (False, None, False))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded

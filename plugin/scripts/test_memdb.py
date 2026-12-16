@@ -694,6 +694,29 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(gone)])
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': gone}])
 
+    def test_a_rebuild_forgets_any_other_row_of_ours_in_the_chat_that_the_filter_now_changes(self):
+        # rows of the chat no line of the transcript makes any more (an older copy of the chat restored): one that holds what the filter
+        # now hides goes, as ours or as one read in an open share; one that holds nothing of it stays, and so does another computer's
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ')])
+        self.update()
+        rows = {'ключ zq-0123456789 наш': (None, 0), 'ключ zq-0123456789 из шары': ('THIS-PC', 1), 'ключ zq-0123456789 с i3': ('HOMEPC', 0),
+                'просто конец разговора': (None, 0)}
+        for i, (text, (origin, opened)) in enumerate(rows.items()):
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', ?, ?, 'claude')", (100 + i, text, 5000 + i, TS))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'claude', ?, 0, ?, 1, 1, ?)",
+                              (100 + i, memdb.text_hash(text), origin, opened))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 0)
+        self.assertEqual(sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE conv = 'S'")),
+                         ['ключ zq-0123456789 с i3', 'начало', 'ответ', 'просто конец разговора'])
+        key = lambda t: ['S', 'claude', memdb.text_hash(t), 0]
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
+                         [{'type': 'forget', 'key': key('ключ zq-0123456789 наш')}, {'type': 'forget_open', 'key': key('ключ zq-0123456789 из шары')}])
+        self.assertEqual(memdb.history_texts(self.conn), {('claude', memdb.text_hash('ключ zq-0123456789 из шары'))})
+        self.assertEqual(self.update(rebuild=True)['rows'], 0)  # without a fix of the filter, a rebuild takes nothing
+        self.assertEqual(self.rows_of('S'), 4)
+
     def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
         # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours
         # only where the transcript has it; a row read from an open share or back from our folder becomes ours, one of a sealed
