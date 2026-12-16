@@ -153,7 +153,7 @@ def search_many(conn, qvecs, project, limit=50):
         col = matrix @ np.frombuffer(q, dtype='float32')
         # best first in C, then the first piece of each record until `limit` records: no Python loop over every vector
         best, seen = [], set()
-        for i in np.argsort(-col, kind='stable').tolist():
+        for i in np.argsort(-col, kind='stable').tolist() if limit > 0 else ():  # a limit of 0 is nothing, not everything
             if chunks[i] not in seen:
                 seen.add(chunks[i])
                 best.append((chunks[i], float(col[i])))

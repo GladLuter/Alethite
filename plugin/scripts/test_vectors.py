@@ -345,6 +345,8 @@ class VectorsTest(unittest.TestCase):
         self.assertAlmostEqual(hits[0][1], 0.707, places=2)
         self.assertEqual({conv_of(h[0]) for h in search_many(self.conn, [qvec], None)[0]}, {'S1', 'S2', 'agent-a1'})
         self.assertEqual(len(search_many(self.conn, [qvec], None, limit=2)[0]), 2)
+        self.assertEqual(search_many(self.conn, [qvec, qvec], None, limit=0), [[], []])  # nothing, as a slice [:0] was
+        self.assertEqual(search_many(self.conn, [qvec], None, limit=-1), [[]])
         self.assertEqual(search_many(self.conn, [qvec], [project_key('C:\\нет')])[0], [])
         self.assertEqual(len(search_many(self.conn, [qvec], [project_key('C:\\нет'), project_key('C:\\a')])[0]), 5)  # one key that matches is enough
 
