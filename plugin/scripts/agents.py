@@ -4,6 +4,7 @@ import base64
 import collections
 import datetime
 import functools
+import glob
 import hashlib
 import ipaddress
 import json
@@ -199,6 +200,29 @@ def engine_path(plugin_dir, home):
     return None
 
 
+def _put(tmp, dest):
+    """os.replace, and where Windows refuses it because the old exe still runs (a changed one that the check fetches again) the old one
+    is renamed aside first, which Windows allows for a running exe, and removed once it can be: by this fetch or a later one."""
+    for old in glob.glob(glob.escape(dest) + '.old-*'):
+        try:
+            os.remove(old)
+        except OSError:  # still running
+            pass
+    try:
+        os.replace(tmp, dest)
+        return
+    except PermissionError:
+        if not os.path.exists(dest):
+            raise
+    aside = '%s.old-%d' % (dest, time.monotonic_ns())
+    os.replace(dest, aside)
+    os.replace(tmp, dest)
+    try:
+        os.remove(aside)
+    except OSError:
+        pass
+
+
 def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None):
     """Downloads engine.json's url into home/bin/<sha256>/, up to 50 MB (and before the monotonic `deadline`), checks the sum, renames atomically.
     Any failure: no partial file, ValueError."""
@@ -227,7 +251,7 @@ def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None
                 f.write(chunk)
         if h.hexdigest() != sha:
             raise ValueError(t('agents_fetch_sum'))
-        os.replace(tmp, dest)
+        _put(tmp, dest)
         return dest
     except Exception as e:
         if tmp:

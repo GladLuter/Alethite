@@ -689,6 +689,34 @@ class FetchTest(Base):
         agents.fetch_engine(plug, self.home, self.opener(data))  # a new fetch puts the right file back
         self.assertEqual(agents.engine_path(plug, self.home), path)
 
+    def test_a_changed_engine_that_still_runs_is_put_aside_and_the_fetch_replaces_it(self):  # Windows renames a running exe, never replaces it
+        data = b'MZ' + b'z' * 1000
+        plug = self.plugin(data)
+        path = agents.fetch_engine(plug, self.home, self.opener(data))
+        with open(path, 'ab') as f:
+            f.write(b'planted')
+        real, running = os.replace, [path]
+
+        def replace(src, dst):
+            if dst in running and os.path.exists(dst):
+                raise PermissionError(13, 'Access is denied', dst)
+            return real(src, dst)
+
+        removed = os.remove
+
+        def remove(p):
+            if '.old-' in p and running:
+                raise PermissionError(13, 'in use', p)
+            return removed(p)
+
+        with mock.patch.object(agents.os, 'replace', replace), mock.patch.object(agents.os, 'remove', remove):
+            self.assertEqual(agents.fetch_engine(plug, self.home, self.opener(data)), path)
+        self.assertEqual(agents.engine_path(plug, self.home), path)
+        self.assertEqual(len([f for f in self.leftovers() if '.old-' in f]), 1)  # the old one still runs
+        running.clear()
+        agents.fetch_engine(plug, self.home, self.opener(data))  # the next fetch takes it away
+        self.assertEqual(self.leftovers(), [os.path.basename(path)])
+
     def test_wrong_sum_and_drop_leave_nothing(self):
         data = b'abc'
         with self.assertRaises(ValueError):
