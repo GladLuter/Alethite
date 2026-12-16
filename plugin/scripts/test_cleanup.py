@@ -207,6 +207,7 @@ class CleanupTest(unittest.TestCase):
         os.makedirs(self.handoffs)
         with open(os.path.join(self.handoffs, A + '.md'), 'w') as f:
             f.write('quotes')
+        self.assertTrue(cleanup.mark_sent(self.handoffs, A))  # the mod's /clear and first message went through
         memdb.update(self.conn, self.projects)
 
     def run_cleanup(self, synced=True):
@@ -220,6 +221,7 @@ class CleanupTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path(A)))
         self.assertFalse(os.path.exists(os.path.join(self.projects, 'P', A)))
         self.assertFalse(os.path.exists(os.path.join(self.handoffs, A + '.md')))
+        self.assertFalse(os.path.exists(os.path.join(self.handoffs, A + cleanup.SENT)))
         self.assertTrue(os.path.exists(self.path(B)))
         self.assertEqual(self.conn.execute('SELECT conv FROM removed').fetchall(), [(A,)])
 
@@ -263,11 +265,43 @@ class CleanupTest(unittest.TestCase):
 
     def test_a_pasted_handoff_block_without_the_mods_handoff_text_removes_nothing(self):
         self.ready()
-        os.remove(os.path.join(self.handoffs, A + '.md'))  # B starts with a handoff block, but A never handed off through the mod
+        for end in ('.md', cleanup.SENT):  # B starts with a handoff block, but A never handed off through the mod
+            os.remove(os.path.join(self.handoffs, A + end))
         out = self.run_cleanup()
         self.assertEqual((out['removed'], out['waiting']), (0, 0))
         self.assertTrue(os.path.exists(self.path(A)))
         self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
+
+    def test_a_handoff_text_without_its_mark_removes_nothing(self):
+        """The text is written before /clear: a handoff that failed afterwards, or one made before the mark existed, leaves only the .md."""
+        self.ready()
+        os.remove(os.path.join(self.handoffs, A + cleanup.SENT))
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['waiting']), (0, 0))
+        self.assertTrue(os.path.exists(self.path(A)))
+        self.assertTrue(os.path.exists(os.path.join(self.handoffs, A + '.md')))
+        self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
+
+    def test_the_mark_is_written_only_beside_the_mods_handoff_text(self):
+        os.makedirs(self.handoffs)
+        self.assertFalse(cleanup.mark_sent(self.handoffs, A))
+        self.assertEqual(os.listdir(self.handoffs), [])
+        open(os.path.join(self.handoffs, A + '.md'), 'w').close()
+        self.assertTrue(cleanup.mark_sent(self.handoffs, A))
+        self.assertEqual(sorted(os.listdir(self.handoffs)), [A + '.md', A + cleanup.SENT])
+
+    def test_handoff_sent_marks_the_chat_beside_the_index_and_refuses_an_odd_id(self):
+        os.makedirs(self.handoffs)
+        open(os.path.join(self.handoffs, A + '.md'), 'w').close()
+        run = lambda sid: cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'handoff-sent', '--session', sid])
+        a = run(A)
+        self.assertEqual(a.fn(a), {'sent': True})
+        self.assertTrue(os.path.isfile(os.path.join(self.handoffs, A + cleanup.SENT)))
+        a = run(B)
+        self.assertEqual(a.fn(a), {'sent': False})  # no handoff text of B: nothing marked
+        a = run('..\\x')
+        with self.assertRaises(ValueError):
+            a.fn(a)
 
     def test_locked_file_reported_and_retried(self):
         self.ready()
@@ -281,6 +315,7 @@ class CleanupTest(unittest.TestCase):
         self.ready()
         self.write('P/%s.jsonl' % C, [call('c1', T, cc=50000, inp=2)])  # chat A was handed off from it: a second candidate, after A
         open(os.path.join(self.handoffs, C + '.md'), 'w').close()
+        cleanup.mark_sent(self.handoffs, C)
         memdb.update(self.conn, self.projects)
         real = cleanup.snapshot
 
@@ -382,6 +417,7 @@ class CleanupTest(unittest.TestCase):
         self.write('P/%s.jsonl' % B, [user(block(A), HOUR2), call('b1', HOUR2, cc=60586, inp=2)])
         os.makedirs(self.handoffs)
         open(os.path.join(self.handoffs, A + '.md'), 'w').close()
+        cleanup.mark_sent(self.handoffs, A)
         memdb.update(self.conn, self.projects)
         self.assertEqual(self.run_cleanup()['removed'], 1)
         memdb.update(self.conn, self.projects, rebuild=True)

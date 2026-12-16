@@ -76,16 +76,29 @@ def _old(path):
         return None
 
 
+SENT = '.sent'  # beside the handoff text <conv>.md: the handoff went through, the chat may be removed
+
+
+def mark_sent(handoffs_dir, conv):
+    """Mark `conv` as handed off, when the mod wrote its handoff text there: True when marked."""
+    if not os.path.isfile(os.path.join(handoffs_dir, conv + '.md')):  # no handoff of the mod: nothing to mark
+        return False
+    with open(os.path.join(handoffs_dir, conv + SENT), 'w', encoding='utf-8') as f:
+        f.write(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'))
+    return True
+
+
 def candidates(conn, projects, handoffs_dir=None):
     """Main transcripts on disk that a handoff names as its old chat: the transcripts that are on the disk now and the removed rows
     (a removed chat names its old one too). The current chat is none of them: nothing hands off from it yet.
-    With `handoffs_dir`, only a chat whose handoff text the mod wrote there counts: a handoff block pasted by hand names a chat
-    that never handed off, and that chat must not be removed."""
+    With `handoffs_dir`, only a chat the mod marked there as handed off (`<conv>.sent`, written once /clear and the first message went
+    through) counts: a handoff block pasted by hand, or the saved text of a handoff that failed, names a chat that never handed off, and
+    that chat must not be removed. A chat with only the older `<conv>.md` (handed off before the mark existed) stays too."""
     paths = savings._paths(projects)
     olds = {o for p in paths.values() if (o := _old(p))}
     olds |= {r['old'] for (s,) in conn.execute('SELECT read_new FROM removed') if (r := _load(s or 'null'))}
     if handoffs_dir is not None:
-        olds = {o for o in olds if os.path.isfile(os.path.join(handoffs_dir, o + '.md'))}
+        olds = {o for o in olds if os.path.isfile(os.path.join(handoffs_dir, o + SENT))}
     return [paths[c] for c in sorted(olds) if c in paths]
 
 
@@ -127,7 +140,7 @@ def _ready(conn, path, now):
 
 def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     """Remove the handed-off chats that are indexed, `synced` (the caller says whether the share holds all of ours) and cold: the numbers
-    first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text. What cannot be removed is in 'errors' and tried again."""
+    first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text and mark. What cannot be removed is in 'errors' and tried again."""
     out = {'removed': 0, 'mb': 0.0, 'waiting': 0, 'errors': []}
     t = now()
     for path in candidates(conn, projects, handoffs_dir):
@@ -144,13 +157,13 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
         except Exception as e:  # one chat must not stop the pass: an odd transcript or a busy index keeps it for the next one
             out['errors'].append({'path': path, 'error': '%s: %s' % (type(e).__name__, e)})
     for conv, _ in _gone_rows(conn, projects) if handoffs_dir else []:  # also the retry of a handoff text that could not be removed with its chat
-        md = os.path.join(handoffs_dir, conv + '.md')
-        try:
-            os.remove(md)
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            out['errors'].append({'path': md, 'error': '%s: %s' % (type(e).__name__, e)})
+        for md in (os.path.join(handoffs_dir, conv + end) for end in ('.md', SENT)):
+            try:
+                os.remove(md)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                out['errors'].append({'path': md, 'error': '%s: %s' % (type(e).__name__, e)})
     return out
 
 

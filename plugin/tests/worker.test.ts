@@ -4,7 +4,7 @@ import type { LaunchIO } from '../hooks/worker'
 import { T } from '../hooks/text'
 
 // A LaunchIO that only writes down what was called; `o` makes one step fail or refuse.
-const fake = (o: { draft?: string; handoffError?: string; clearError?: string; submitError?: string; fillError?: string; drop?: string; modelFails?: boolean } = {}) => {
+const fake = (o: { draft?: string; handoffError?: string; clearError?: string; submitError?: string; fillError?: string; drop?: string; modelFails?: boolean; markError?: string } = {}) => {
   const calls: string[] = []
   const toasts: string[] = []
   const sent: string[] = []
@@ -32,6 +32,10 @@ const fake = (o: { draft?: string; handoffError?: string; clearError?: string; s
       filled.push(text)
     },
     emptyBox: async () => void calls.push('emptyBox'),
+    handedOff: async () => {
+      calls.push('handedOff')
+      if (o.markError) throw new Error(o.markError)
+    },
     toast: text => void (calls.push('toast'), toasts.push(text)),
     currentModel: async () => 'haiku',
     switchModel: async m => (calls.push(`model ${m}`), !o.modelFails),
@@ -70,7 +74,7 @@ test('submit dropped: box untouched, reason and path shown', async () => {
 test('ok: order and message shape', async () => {
   const { io, calls, sent } = fake({ draft: 'продолжаем' })
   expect(await launch(io, 'send')).toBe('sent')
-  expect(calls).toEqual(['draft', 'handoff', 'clear', 'submit', 'emptyBox'])
+  expect(calls).toEqual(['draft', 'handoff', 'clear', 'submit', 'emptyBox', 'handedOff'])
   expect(sent[0]!.startsWith('[al-handoff]')).toBe(true)
   expect(sent[0]!.endsWith('\n\nпродолжаем')).toBe(true)
 })
@@ -95,7 +99,7 @@ test('submit throws and the box refuses the text: both reasons and the saved pat
 test('fill mode: handoff and draft are left in the box for the owner to send, nothing submitted', async () => {
   const { io, calls, filled } = fake({ draft: 'продолжаем' })
   expect(await launch(io, 'fill')).toBe('ready')
-  expect(calls).toEqual(['draft', 'handoff', 'clear', 'fill'])
+  expect(calls).toEqual(['draft', 'handoff', 'clear', 'fill', 'handedOff'])
   expect(filled).toEqual(['[al-handoff]\nтело\n[/al-handoff]\n\nпродолжаем'])
 })
 
@@ -128,7 +132,7 @@ test('the chosen model is already current: no /model, the launch goes on; anothe
   const same = fake()
   same.io.currentModel = async () => 'claude-sonnet-5-5'
   expect(await launch(same.io, 'send', 'sonnet')).toBe('sent')
-  expect(same.calls).toEqual(['draft', 'handoff', 'clear', 'submit', 'emptyBox'])
+  expect(same.calls).toEqual(['draft', 'handoff', 'clear', 'submit', 'emptyBox', 'handedOff'])
   const other = fake()
   other.io.currentModel = async () => 'claude-sonnet-5-5'
   expect(await launch(other.io, 'send', 'opus')).toBe('sent')
@@ -147,7 +151,7 @@ test('a /model that throws keeps its reason in the toast', async () => {
 test('message: an empty draft is no refusal, the draft is never read, the text is handoff + message', async () => {
   const { io, calls, sent } = fake({ draft: '  ' })
   expect(await launch(io, 'send', undefined, 'процесс закончился')).toBe('sent')
-  expect(calls).toEqual(['handoff', 'clear', 'submit'])
+  expect(calls).toEqual(['handoff', 'clear', 'submit', 'handedOff'])
   expect(sent[0]!.endsWith('\n\nпроцесс закончился')).toBe(true)
   expect(sent[0]!.startsWith('[al-handoff]')).toBe(true)
 })
@@ -171,4 +175,26 @@ test('message: a dropped submit keeps the box as it is', async () => {
   expect(await launch(io, 'send', undefined, 'm')).toBe('dropped')
   expect(calls).not.toContain('fill')
   expect(toasts[0]).toContain('C:/h/old.md')
+})
+
+test('the old chat is marked handed off only after a send or a fill that went through, never after a failure or a drop', async () => {
+  for (const o of [{ handoffError: 'x' }, { clearError: 'busy' }, { submitError: 'offline' }, { drop: 'policy' }, { modelFails: true }]) {
+    const { io, calls } = fake(o)
+    expect(['failed', 'dropped']).toContain(await launch(io, 'send', o.modelFails ? 'sonnet' : undefined))
+    expect(calls).not.toContain('handedOff')
+  }
+  const box = fake({ fillError: 'dialog is open' })
+  expect(await launch(box.io, 'fill')).toBe('failed')
+  expect(box.calls).not.toContain('handedOff')
+  const message = fake()
+  expect(await launch(message.io, 'fill', undefined, 'm')).toBe('failed') // the box is never filled with a message: nothing went out
+  expect(message.calls).not.toContain('handedOff')
+})
+
+test('a mark that fails keeps the outcome: the message went out, the old chat only stays on disk', async () => {
+  const { io, calls, toasts } = fake({ markError: 'disk full' })
+  expect(await launch(io, 'send')).toBe('sent')
+  expect(calls.slice(-2)).toEqual(['emptyBox', 'handedOff'])
+  expect(toasts).toEqual([])
+  expect(await launch(fake({ markError: 'disk full' }).io, 'fill')).toBe('ready')
 })

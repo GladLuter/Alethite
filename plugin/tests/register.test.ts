@@ -3960,13 +3960,32 @@ for (const key of ['send', 'pick']) {
     await ui.press({ key })
     expect(ofCg(m, 'maintain-detached')).toHaveLength(1)
   })
+  // /al-cleanup goes by this mark, written only once /clear and the send (or the fill) went through, for the chat that was left
+  test(`New worker, ${key}: the old chat is marked handed off by its own id, before maintain-detached`, async ($, on) => {
+    const { m, ui, state } = await finRig($, on, { at: COLD })
+    state.nextId = 'new'
+    await ui.press({ key: 'launch' })
+    await ui.press({ key })
+    expect(ofCg(m, 'handoff-sent').map(r => r.argv)).toEqual([['handoff-sent', '--session', 'id']])
+    const verbs = m.runs.map(r => verb(r.argv)[0])
+    expect(verbs.indexOf('handoff-sent')).toBeLessThan(verbs.indexOf('maintain-detached'))
+  })
 }
+
+test('New worker whose /clear fails: the old chat is not marked handed off', async ($, on) => {
+  const { m, ui, state } = await finRig($, on, { at: COLD })
+  state.clearFail = true
+  await ui.press({ key: 'launch' })
+  await ui.press({ key: 'send' })
+  expect(ofCg(m, 'handoff-sent')).toEqual([])
+})
 
 test('New worker with an empty draft: no cleanup', async ($, on) => {
   const { m, ui } = await finRig($, on, { draft: '' })
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'send' })
   expect(ofCg(m, 'maintain-detached')).toEqual([])
+  expect(ofCg(m, 'handoff-sent')).toEqual([])
 })
 
 test('New worker whose handoff fails: no cleanup', async ($, on) => {
@@ -3974,6 +3993,7 @@ test('New worker whose handoff fails: no cleanup', async ($, on) => {
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'send' })
   expect(ofCg(m, 'maintain-detached')).toEqual([])
+  expect(ofCg(m, 'handoff-sent')).toEqual([])
 })
 
 test('a failing maintain-detached: a note for /al-health, no toast, the launch is as before', async ($, on) => {

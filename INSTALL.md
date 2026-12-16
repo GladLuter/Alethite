@@ -339,6 +339,7 @@ What else to know:
 Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/al-cleanup` shows the state and how many chats (and MB) are waiting.
 
 - When on, the background job deletes from disk the transcript of an old chat after a New worker handoff, once everything from it is in the index (and in the shared folder, if sync is on) and the chat has not been touched for 60 minutes. Its statistics stay in the index. The current chat is never deleted. The cleanup also starts right after a New worker. The chat you just left stays, because it was touched less than 60 minutes ago.
+- Only a handoff that went through counts: the mod marks the old chat once /clear and the first message (or the text left in the box) went through. A chat whose handoff failed stays, and so does a chat handed off by an older version of the plugin.
 - Deletion is permanent. An old chat reopened with `claude --resume` and left idle for an hour is deleted too. Its text stays in the long memory.
 - `/al-health` shows the state and how many chats were deleted.
 

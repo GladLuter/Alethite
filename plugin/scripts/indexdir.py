@@ -357,9 +357,9 @@ def _copy(path, copy, key):
 
 
 def _handoffs_in(folder):
-    """The handoff files of an index folder, `handoffs\\*.md` and nothing deeper: a move copies and deletes these and walks no tree, so a
-    folder that lies inside `handoffs` (or the new index there) is never reached."""
-    return [p for p in glob.glob(os.path.join(glob.escape(folder), 'handoffs', '*.md')) if os.path.isfile(p)]
+    """The handoff files of an index folder, `handoffs\\*.md` and their marks `*.sent`, nothing deeper: a move copies and deletes these and
+    walks no tree, so a folder that lies inside `handoffs` (or the new index there) is never reached."""
+    return [p for end in ('*.md', '*.sent') for p in glob.glob(os.path.join(glob.escape(folder), 'handoffs', end)) if os.path.isfile(p)]
 
 
 def _efs_first(path):

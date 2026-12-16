@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -355,6 +355,12 @@ def _handoff(a):
     with open(path, 'w', encoding='utf-8', newline='\n') as f:  # written before the answer: the owner's insurance if clear/submit fails
         f.write(text)
     return {'text': text, 'path': path}
+
+
+def _handoff_sent(a):
+    """The mod's /clear and first message went through: the old chat is handed off and /al-cleanup may remove it."""
+    import cleanup
+    return {'sent': cleanup.mark_sent(os.path.join(os.path.dirname(a.db), 'handoffs'), _session(a.session))}
 
 
 def _sync(a):
@@ -731,6 +737,7 @@ def _parser():
     s.add_argument('--memory-dir')
     s.add_argument('--compress', choices=LEVELS, default='off')
     s.add_argument('--note')  # a background run goes on in this chat: its own section at the end
+    add('handoff-sent', _handoff_sent).add_argument('--session', required=True)
     s = add('savings', _savings)
     s.add_argument('--session', required=True)
     s.add_argument('--cwd', required=True)

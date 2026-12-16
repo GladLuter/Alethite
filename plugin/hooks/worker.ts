@@ -10,6 +10,7 @@ export type LaunchIO = {
   clear: () => Promise<unknown>
   submit: (text: string) => Promise<{ drop?: string }>
   fill: (text: string) => Promise<void>
+  handedOff: () => Promise<void> // the old chat handed off for good: /al-cleanup may remove it once cold
   emptyBox: (draft: string) => Promise<void>
   toast: (text: string) => void
   currentModel: () => Promise<string>
@@ -66,7 +67,14 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
       return false
     }
   }
-  if (mode === 'fill') return (await back(T.notSent)) ? 'ready' : 'failed' // register.tsx tells the owner what to do next
+  // Only now is the old chat handed off: a handoff that failed before leaves it on disk, even if its saved text is pasted later. A mark that
+  // fails only keeps the old chat (the caller notes why).
+  const handedOff = () => io.handedOff().catch(() => {})
+  if (mode === 'fill') {
+    if (!(await back(T.notSent))) return 'failed'
+    await handedOff() // /clear went through and the text waits in the box: the old chat is left
+    return 'ready' // register.tsx tells the owner what to do next
+  }
   let sent
   try {
     sent = await io.submit(text)
@@ -80,6 +88,10 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
     return 'dropped'
   }
 
-  if (message === undefined) await io.emptyBox(draft)
+  try {
+    if (message === undefined) await io.emptyBox(draft)
+  } finally {
+    await handedOff() // after the box: Python's start must not keep the sent draft in it
+  }
   return 'sent'
 }

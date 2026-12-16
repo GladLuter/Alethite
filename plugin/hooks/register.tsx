@@ -899,6 +899,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
   let outcome: Awaited<ReturnType<typeof launch>> | undefined
   let isCleared = false
   let from: string | undefined // the old chat's id when it holds a run record: it follows the owner below
+  let handed = '' // the old chat's id, once its handoff text is written
   let toldIds: number[] = [] // a chain: the results this launch carries (the finish text's and the handoff note's)
   try {
     await disarm($)
@@ -907,6 +908,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
       draft: async () => (await $.prompt.read()).text,
       handoff: async () => {
         const [id, now, dir] = await Promise.all([$.session.id(), $.clock.now(), memoryDir($)])
+        handed = id
         const rec = (await $.store.get(`bg:${id}`)) as BgChain | undefined
         let note: string[] = []
         if (rec) from = id
@@ -925,6 +927,11 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
       },
       clear: () => (isWorking ? Promise.reject(new Error(T.turnStarted)) : ((isCleared = true), $.command.run({ command: 'clear' }))), // the handoff took seconds: a turn may have started
       submit: text => $.prompt.submit({ text, asUser: true }),
+      // the mark /al-cleanup goes by (handoffs/<id>.sent): written only now, so a handoff that failed never removes the old chat
+      handedOff: () => runCg($, python, ['handoff-sent', '--session', handed]).then(
+        () => {},
+        err => noteError($, 'cleanup', err),
+      ),
       fill: async text => {
         const r = await $.prompt.fill({ text })
         if (!r.isFilled) throw new Error(T.fillRefused[r.refusal ?? 'other'])

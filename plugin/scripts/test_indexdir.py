@@ -484,11 +484,11 @@ class MergeTest(unittest.TestCase):
         old, new = (os.path.join(p, 'handoffs') for p in (self.home, self.far))
         os.makedirs(old)
         os.makedirs(new)
-        for folder, name, text in ((old, 'S1.md', 'new'), (old, 'S2.md', 'taken'), (new, 'S2.md', 'kept'), (new, 'S3.md', 'there')):
+        for folder, name, text in ((old, 'S1.md', 'new'), (old, 'S1.sent', 'at'), (old, 'S2.md', 'taken'), (new, 'S2.md', 'kept'), (new, 'S3.md', 'there')):
             with open(os.path.join(folder, name), 'w') as f:
                 f.write(text)
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
-        self.assertEqual(sorted(os.listdir(new)), ['S1.md', 'S2.md', 'S3.md'])
+        self.assertEqual(sorted(os.listdir(new)), ['S1.md', 'S1.sent', 'S2.md', 'S3.md'])  # the mark that a handoff went through comes along
         for name, text in (('S1.md', 'new'), ('S2.md', 'kept')):  # what D: has is not written over
             with open(os.path.join(new, name)) as f:
                 self.assertEqual(f.read(), text)
@@ -772,6 +772,17 @@ def counts(path, key=None):
     """The rows of the tables that matter, from a fresh open."""
     with contextlib.closing(indexdir._connect(path, key)) as conn:
         return encrypt._counts(conn)
+
+
+class HandoffsInTest(unittest.TestCase):
+    def test_the_handoff_texts_and_their_marks_of_the_folder_and_nothing_deeper(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        h = os.path.join(d.name, 'handoffs')
+        os.makedirs(os.path.join(h, 'deeper.md'))
+        for name in ('S1.md', 'S1.sent', 'S2.md', 'notes.txt', os.path.join('deeper.md', 'S3.md')):
+            open(os.path.join(h, name), 'w').close()
+        self.assertEqual(sorted(os.path.basename(p) for p in indexdir._handoffs_in(d.name)), ['S1.md', 'S1.sent', 'S2.md'])
 
 
 class CopyFileTest(unittest.TestCase):
