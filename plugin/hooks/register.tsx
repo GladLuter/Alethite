@@ -1368,10 +1368,21 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it. From anyone else (another
+  // plugin, the SDK, the model through a tool) the owner reads the whole command first and says yes, as for a rule from the catalog.
+  const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
+    if ((e.origin as { kind?: string } | undefined)?.kind === 'composer') return true
+    const line = `/${e.command} ${e.args.trim()}`.trim()
+    if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
+    const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
+    return yes === T.cmdAskYes
+  }
+
   on('command.run', { command: 'al-index' }, async ($, e) => {
     try {
       const [word, ...rest] = e.args.trim().split(/\s+/)
       if (word === 'forget') return { text: await forgetFrom($, python, rest) }
+      if (e.args.trim() === 'rebuild' && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
       const i = await runCg($, python, ['index', ...(e.args.trim() === 'rebuild' ? ['--rebuild'] : [])], 600_000)
       await indexErrors($, 'al-index', i.errors as IndexError[], true)
       void refreshInfo($, python)
@@ -1430,6 +1441,8 @@ export const register: Register = (on, options) => {
   // Without a path a window asks for the folder (and a Yes/No box about the old copy), so the owner's time counts: the same 10 minutes as encrypt.
   // A refusal (not a local disk, no space, a merge not done yet, busy) is what the owner must act on, so it is in the reply, not in a toast alone.
   on('command.run', { command: 'al-index-dir' }, async ($, e) => {
+    // with a path the index moves at once; without one cg.py's window asks the owner for the folder
+    if (indexDirArgs(e.args).length > 1 && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
     try {
       if (indexDirArgs(e.args).length === 1) toast($, T.indexDirWindow) // only the run without a path opens the window
       const r = (await runCg($, python, indexDirArgs(e.args), 600_000)) as unknown as IndexDirResult
@@ -1445,6 +1458,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-cleanup' }, async ($, e) => {
     const args = cleanupArgs(e.args)
     if (!args) return { text: T.cgCleanupUsage }
+    if (args[1] === 'on' && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // removes old chats from then on
     try {
       return { text: cleanupReply((await runCg($, python, args, 60_000)) as unknown as CleanupResult) }
     } catch (err) {
@@ -1671,6 +1685,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-bg' }, async ($, e) => {
     const a = bgArg(e.args)
     if (a === null) return { text: T.cgBgUsage }
+    if ((a.action === 'remove' || a.action === 'resume') && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
     try {
       return { text: await bgQueueDo($, python, a) }
     } catch (err) {
@@ -1681,6 +1696,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-agents' }, async ($, e) => {
     const a = agentsArg(e.args)
     if (a === null) return { text: T.agentsUsage }
+    // every verb but these writes a setting: where the agents' tasks and code go (url, external, openrouter), and how long they run
+    if (a.verb !== 'status' && a.verb !== 'check' && a.verb !== 'key' && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
     try {
       const root = await $.session.root()
       if (a.verb === 'status') return { text: agentsStatusText(await agentsLoad($, python)) }
@@ -1768,6 +1785,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-job' }, async ($, e) => {
     const args = jobArgs(e.args)
     if (args === null) return { text: T.cgJobUsage }
+    if (args[1] === 'install' && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // a task of the computer's scheduler
     try {
       const r = await runCg($, python, args, 60_000)
       if (args[1] === 'install') return { text: T.cgJobOn(r.minutes as number) }

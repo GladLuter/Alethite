@@ -686,7 +686,7 @@ test('/al-index: updates, "rebuild" re-reads everything, the answer has the figu
   const stats = { files: 3, rows: 120, convs: 7, seconds: 1.234, errors: [] }
   const m = await started($, on, () => ran(JSON.stringify(stats)))
   expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cgIndexDone(stats))
-  await ($ as any).command.run({ command: 'al-index', args: 'rebuild' })
+  await ($ as any).command.run(typedCmd('al-index', 'rebuild'))
   expect(ofCg(m, 'index').map(r => r.argv)).toEqual([['index'], ['index', '--rebuild']])
 })
 
@@ -2279,7 +2279,7 @@ test('/al-job: on and off go to cg.py with the minutes; the state shows the last
   const m = await started($, on, a =>
     a[0] !== 'job' ? ran('{}') : a[1] === 'install' ? ran(JSON.stringify({ installed: true, minutes: Number(a[3]) })) : a[1] === 'remove' ? ran('{"installed":false}') : ran(JSON.stringify({ supported: true, minutes: 30, last: lastRun })),
   )
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-job', args })).text
+  const run = async (args: string) => (await ($ as any).command.run(typedCmd('al-job', args))).text
   expect(await run('on')).toBe(T.cgJobOn(30))
   expect(await run('on 15')).toBe(T.cgJobOn(15))
   expect(await run('off')).toBe(T.cgJobOff)
@@ -2294,8 +2294,8 @@ test('/al-job: on and off go to cg.py with the minutes; the state shows the last
 
 test('/al-job: not on this system, said plainly; a failure is a toast', async ($, on) => {
   const m = await started($, on, a => (a[0] !== 'job' ? ran('{}') : a[1] === 'status' ? ran(JSON.stringify({ supported: false, minutes: null, last: null })) : failed('ValueError: the background job is for Windows for now')))
-  expect((await ($ as any).command.run({ command: 'al-job', args: '' })).text).toBe([T.cgJobState(null), T.jobNever].join('\n'))
-  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job', 'ValueError: the background job is for Windows for now'))
+  expect((await ($ as any).command.run(typedCmd('al-job', ''))).text).toBe([T.cgJobState(null), T.jobNever].join('\n'))
+  expect((await ($ as any).command.run(typedCmd('al-job', 'on'))).text).toBe(T.cmdFailed('al-job', 'ValueError: the background job is for Windows for now'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-job', 'ValueError: the background job is for Windows for now'))])
 })
 
@@ -2420,7 +2420,7 @@ const moved = { action: 'index-dir', done: true, dir: 'D:/cg', notes: ['the note
 test('/al-index-dir: with no path the window opens, with a path it is given; both wait as long as the host allows and tell how it ended', SLOW, async ($, on) => {
   const seen: number[] = [] // the toasts there were when cg.py was started
   const m = await started($, on, a => (a[0] === 'index-dir' ? (seen.push(m.toasts.length), ran(JSON.stringify(a.length === 1 ? { ...moved, done: false, dir: '' } : moved))) : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-index-dir', args })).text
+  const run = async (args: string) => (await ($ as any).command.run(typedCmd('al-index-dir', args))).text
   expect(await run('')).toBe([T.indexDirUnfinished, 'The note'].join('\n'))
   expect(await run(' "D:/cg" ')).toBe([T.indexDirDone('D:/cg'), 'The note'].join('\n'))
   expect(ofCg(m, 'index-dir')).toEqual([{ argv: ['index-dir'], timeoutMs: 600_000 }, { argv: ['index-dir', '--path=D:/cg'], timeoutMs: 600_000 }])
@@ -2430,7 +2430,7 @@ test('/al-index-dir: with no path the window opens, with a path it is given; bot
 
 test('/al-index-dir: a refusal of cg.py is in the reply with its reason, in a toast and kept for /al-health', SLOW, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'index-dir' ? failed('ValueError: D:/cg is not on a local disk. Nothing was changed') : ran('{}')))
-  expect((await ($ as any).command.run({ command: 'al-index-dir', args: 'D:/cg' })).text).toBe('al-index-dir: D:/cg is not on a local disk. Nothing was changed')
+  expect((await ($ as any).command.run(typedCmd('al-index-dir', 'D:/cg'))).text).toBe('al-index-dir: D:/cg is not on a local disk. Nothing was changed')
   expect(m.toasts).toEqual([T.toast(T.failed('al-index-dir', 'ValueError: D:/cg is not on a local disk. Nothing was changed'))])
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-index-dir', msg: 'ValueError: D:/cg is not on a local disk. Nothing was changed' })
 })
@@ -2438,7 +2438,7 @@ test('/al-index-dir: a refusal of cg.py is in the reply with its reason, in a to
 test('/al-index-dir: a run the host stopped at its time limit says so and what to do; a start failure says Python did not start', SLOW, async ($, on) => {
   let why = 'alethite: $.process.run(python) aborted: still running after 600000ms' // as the engine words it
   const m = await started($, on, a => (a[0] === 'index-dir' ? { deny: why } : ran('{}')))
-  const run = async () => (await ($ as any).command.run({ command: 'al-index-dir', args: '' })).text
+  const run = async () => (await ($ as any).command.run(typedCmd('al-index-dir', ''))).text
   expect(await run()).toBe(`al-index-dir: ${T.indexDirTimeout}`)
   expect(m.toasts).toEqual([T.toast(T.indexDirWindow), T.toast(T.failed('al-index-dir', T.indexDirTimeout))])
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-index-dir', msg: T.indexDirTimeout })
@@ -3113,7 +3113,7 @@ const cleanupAnswer = (on: boolean) => ran(JSON.stringify({ on, preview: { chats
 
 test('/al-cleanup: on, off and no word go to cg.py as cleanup on|off|status and the reply has the chats and megabytes', async ($, on) => {
   const m = await started($, on, a => (a[0] === 'cleanup' ? cleanupAnswer(a[1] === 'on') : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-cleanup', args })).text
+  const run = async (args: string) => (await ($ as any).command.run(typedCmd('al-cleanup', args))).text
   expect(await run('on')).toBe(T.cleanupState(true, 2, 4.6))
   expect(await run('')).toBe(T.cleanupState(false, 2, 4.6))
   expect(await run('off')).toBe(T.cleanupState(false, 2, 4.6))
@@ -3123,7 +3123,7 @@ test('/al-cleanup: on, off and no word go to cg.py as cleanup on|off|status and 
 test('/al-cleanup: a wrong word gets the hint and cg.py is not run; a failure goes to a toast', async ($, on) => {
   let fail = false
   const m = await started($, on, a => (a[0] === 'cleanup' ? (fail ? failed('ValueError: boom') : cleanupAnswer(true)) : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-cleanup', args })).text
+  const run = async (args: string) => (await ($ as any).command.run(typedCmd('al-cleanup', args))).text
   expect(await run('maybe')).toBe(T.cgCleanupUsage)
   expect(ofCg(m, 'cleanup')).toEqual([])
   fail = true
@@ -3597,7 +3597,7 @@ test('a cut answer of cg.py is an error, not exit 0', async ($, on) => {
 test('every command failure reads the same', async ($, on) => {
   const m = await started($, on, () => failed('boom'))
   expect((await ($ as any).command.run({ command: 'al-index', args: '' })).text).toBe(T.cmdFailed('al-index', 'boom'))
-  expect((await ($ as any).command.run({ command: 'al-job', args: 'on' })).text).toBe(T.cmdFailed('al-job', 'boom'))
+  expect((await ($ as any).command.run(typedCmd('al-job', 'on'))).text).toBe(T.cmdFailed('al-job', 'boom'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-index', 'boom')), T.toast(T.failed('al-job', 'boom'))])
 })
 
@@ -4722,10 +4722,35 @@ test('cheap_agent: a task too long for the question to show whole is refused, no
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {
   const m = await agentRig($, on)
-  const r = await ($ as any).command.run({ command: 'al-agents', args: '' })
+  const r = await ($ as any).command.run(typedCmd('al-agents', ''))
   expect(ofCg(m, 'agents-status').at(-1)!.argv).toEqual(['agents-status', '--cwd', 'C:/w'])
   expect(r.text).toContain('qwen3:4b')
   expect(r.text).toContain(T.agentsToday(12))
+})
+
+test('a command that changes a setting asks the owner when someone else sent it: No runs nothing, Yes runs it, typed runs at once', async ($, on) => {
+  let answer: string | undefined = T.ruleAskNo
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran('{}') : a[0] === 'job' ? ran(JSON.stringify({ installed: true, minutes: 30 })) : undefined) })
+  const sent = (command: string, args: string) => ($ as any).command.run({ command, args, origin: { kind: 'plugin', name: 'x' } })
+  expect(await sent('al-agents', 'url http://far:1')).toEqual({ text: T.cmdDeclined })
+  expect(ofCg(m, 'agents-set')).toEqual([])
+  expect(asked).toEqual([T.cmdAsk(askBlock('/al-agents url http://far:1'))])
+  expect(await sent('al-job', 'on')).toEqual({ text: T.cmdDeclined })
+  expect(await sent('al-cleanup', 'on')).toEqual({ text: T.cmdDeclined })
+  expect(await sent('al-index', 'rebuild')).toEqual({ text: T.cmdDeclined })
+  expect(ofCg(m, 'job').filter(r => r.argv[1] === 'install')).toEqual([])
+  expect(ofCg(m, 'cleanup').filter(r => r.argv[1] === 'on')).toEqual([])
+  expect(ofCg(m, 'index').filter(r => r.argv.includes('--rebuild'))).toEqual([])
+  answer = T.cmdAskYes
+  await sent('al-agents', 'url http://far:1')
+  expect(ofCg(m, 'agents-set')).toHaveLength(1)
+  const before = asked.length
+  await ($ as any).command.run(typedCmd('al-agents', 'minutes 5'))
+  await sent('al-agents', '') // the status changes nothing: not asked
+  expect(asked).toHaveLength(before)
+  expect(ofCg(m, 'agents-set')).toHaveLength(2)
 })
 
 test('/al-agents check: the report, then a question; Yes writes exactly the shown recommendations, no second check', async ($, on) => {
@@ -4733,7 +4758,7 @@ test('/al-agents check: the report, then a question; Yes writes exactly the show
   const recommend = { ollama: { scout: '', coder: '' }, openrouter: { scout: 'a', coder: '' } }
   const report = { ok: false, hardware: { cores: 8 }, openrouter: { ok: false, error: 'x', free: ['a'], recommend: { scout: 'a' } }, recommend, report: 'THE REPORT' }
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify(report)) : a[0] === 'agents-write' ? ran('{"written":true}') : undefined) })
-  const r = await ($ as any).command.run({ command: 'al-agents', args: 'check' })
+  const r = await ($ as any).command.run(typedCmd('al-agents', 'check'))
   expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w']])
   expect(ofCg(m, 'agents-write').map(x => x.argv)).toEqual([['agents-write', '--rec', JSON.stringify(recommend)]])
   expect(ofCg(m, 'agents-write')[0]!.timeoutMs).not.toBe(600_000)
@@ -4745,21 +4770,21 @@ test('/al-agents check: the report, then a question; Yes writes exactly the show
 test('/al-agents check: No writes nothing', async ($, on) => {
   answering(on, T.ruleAskNo)
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify({ ok: true, hardware: {}, report: 'R' })) : undefined) })
-  await ($ as any).command.run({ command: 'al-agents', args: 'check' })
+  await ($ as any).command.run(typedCmd('al-agents', 'check'))
   expect(ofCg(m, 'agents-check')).toHaveLength(1)
   expect(ofCg(m, 'agents-write')).toHaveLength(0)
 })
 
 test('/al-agents key: agents-key runs, the key is in no argument and no answer', async ($, on) => {
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-key' ? ran('{"saved":true}') : undefined) })
-  const r = await ($ as any).command.run({ command: 'al-agents', args: 'key' })
+  const r = await ($ as any).command.run(typedCmd('al-agents', 'key'))
   expect(ofCg(m, 'agents-key').map(x => x.argv)).toEqual([['agents-key']])
   expect(r.text).toBe(T.agentsKeySaved)
 })
 
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran(JSON.stringify({ warning: 'WARM', maxMinutes: 90 })) : a[0] === 'agents-external' ? ran('{"external":true}') : undefined) })
-  const run = (args: string) => ($ as any).command.run({ command: 'al-agents', args })
+  const run = (args: string) => ($ as any).command.run(typedCmd('al-agents', args))
   expect((await run('minutes 90')).text).toContain('WARM')
   await run('ollama off')
   await run('openrouter on')
@@ -4772,7 +4797,7 @@ test('/al-agents: set verbs go to agents-set / agents-external, a long wait show
 
 test('/al-agents minutes 0: the reply is the reason, with no Python class in it', async ($, on) => {
   await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? failed('ValueError: The number of minutes must be a whole number from 1 to 1440, got: 0') : undefined) })
-  const r = await ($ as any).command.run({ command: 'al-agents', args: 'minutes 0' })
+  const r = await ($ as any).command.run(typedCmd('al-agents', 'minutes 0'))
   expect(r.text).toBe(T.cmdFailed('al-agents', 'The number of minutes must be a whole number from 1 to 1440, got: 0'))
 })
 
