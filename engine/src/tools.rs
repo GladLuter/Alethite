@@ -109,8 +109,9 @@ fn read_file(
 ) -> Result<String, String> {
     let f = fence::open(&ctx.root, path)?;
     let (skip, take) = (
-        offset.unwrap_or(1).max(1) as usize - 1,
-        limit.unwrap_or(2000) as usize,
+        // the model's numbers: a value past usize (a 32-bit build) means "the end", never a wrapped small one
+        usize::try_from(offset.unwrap_or(1).max(1)).map_or(usize::MAX, |o| o - 1),
+        usize::try_from(limit.unwrap_or(2000)).unwrap_or(usize::MAX),
     );
     // Streams: stops at the line limit, the result size or the deadline; never loads the whole file.
     // A line longer than 64 KB counts as several lines (shortcut: fine for text, binaries are junk anyway).
@@ -226,7 +227,7 @@ fn split_args(line: &str) -> Option<Vec<String>> {
     if p.is_null() {
         return None;
     }
-    let v = (0..n as usize)
+    let v = (0..usize::try_from(n).unwrap_or(0))
         .map(|i| unsafe {
             let a = *p.add(i);
             let len = (0..).take_while(|&k| *a.add(k) != 0).count();
