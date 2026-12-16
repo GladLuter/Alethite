@@ -26,7 +26,7 @@ pub fn run(task: CheckTask) -> CheckReport {
         check_openrouter(
             &o,
             task.usage_file.as_deref().map(Usage::new),
-            &Deadline::new(share),
+            &deadline.part(share), // never past the whole check
         )
     });
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
