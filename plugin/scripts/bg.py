@@ -256,6 +256,15 @@ def _finish(chain, id, code, error):
         _write(chain, q)
 
 
+def _env():
+    """The wrapper's environment for a command, with cmd.exe told not to look for a bare program name in the run's folder before PATH:
+    a coder agent may write `git.cmd` or `npm.cmd` into a project folder, and an approved `git pull` there must not run it. Any spelling of
+    the name already set goes, since a block with the name twice is ambiguous."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
+    env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return env
+
+
 def wrap(chain):
     fd = os.open(os.path.join(chain, LOCK), os.O_RDWR | os.O_CREAT)
     try:
@@ -268,7 +277,7 @@ def wrap(chain):
             try:
                 # shortcut: cmd's own echo of non-ASCII into log.txt goes through the OEM code page; the mod shows only the log's path
                 with open(j['log'], 'wb') as log:  # the raw bytes of the command
-                    code = subprocess.run(j['command'], shell=True, cwd=j['cwd'], stdin=subprocess.DEVNULL, stdout=log,
+                    code = subprocess.run(j['command'], shell=True, cwd=j['cwd'], env=_env(), stdin=subprocess.DEVNULL, stdout=log,
                                           stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW).returncode
             except Exception as e:
                 error = '%s: %s' % (type(e).__name__, e)

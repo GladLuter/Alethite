@@ -81,6 +81,20 @@ class BgTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(r['chain'], 'queue.json.cg-tmp')))
         self.assertFalse(bg.alive(r['chain']))
 
+    def test_a_bare_name_is_not_looked_for_in_the_run_folder(self):  # a script planted there must not stand in for a program on PATH
+        with open(os.path.join(self.tmp, 'planted.cmd'), 'w') as f:
+            f.write('@echo PLANTED\n')
+        r = self.start('planted')
+        self.assertNotEqual(self.finished(r['chain'])['jobs'][0]['code'], 0)
+        with open(r['log'], 'rb') as f:
+            self.assertNotIn(b'PLANTED', f.read())
+        self.assertEqual(self.finished(self.start('.\\planted')['chain'])['jobs'][0]['code'], 0)  # named with its folder it runs
+
+    def test_env_sets_the_switch_once(self):
+        with mock.patch.dict(os.environ, {'NODEFAULTCURRENTDIRECTORYINEXEPATH': '0'}):
+            env = bg._env()
+        self.assertEqual([(k, v) for k, v in env.items() if k.upper() == 'NODEFAULTCURRENTDIRECTORYINEXEPATH'], [('NoDefaultCurrentDirectoryInExePath', '1')])
+
     def test_zero_exit(self):
         self.assertEqual(self.finished(self.start('echo ok')['chain'])['jobs'][0]['code'], 0)
 
