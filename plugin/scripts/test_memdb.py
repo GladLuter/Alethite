@@ -718,8 +718,9 @@ class MemdbTest(unittest.TestCase):
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
         self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ')])
         self.update()
+        made = memdb.redact('token=abc pass: all green')  # what the filter made: one pass of it would leave `pass: all` for the next
         rows = {'ключ zq-0123456789 наш': (None, 0), 'ключ zq-0123456789 из шары': ('THIS-PC', 1), 'ключ zq-0123456789 с i3': ('HOMEPC', 0),
-                'просто конец разговора': (None, 0)}
+                'просто конец разговора': (None, 0), made: (None, 0)}
         for i, (text, (origin, opened)) in enumerate(rows.items()):
             self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', ?, ?, 'claude')", (100 + i, text, 5000 + i, TS))
             self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'claude', ?, 0, ?, 1, 1, ?)",
@@ -727,13 +728,14 @@ class MemdbTest(unittest.TestCase):
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
             self.assertEqual(self.update(rebuild=True)['rows'], 0)
         self.assertEqual(sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE conv = 'S'")),
-                         ['ключ zq-0123456789 с i3', 'начало', 'ответ', 'просто конец разговора'])
+                         sorted(['ключ zq-0123456789 с i3', 'начало', 'ответ', 'просто конец разговора', made]))
         key = lambda t: ['S', 'claude', memdb.text_hash(t), 0]
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
                          [{'type': 'forget', 'key': key('ключ zq-0123456789 наш')}, {'type': 'forget_open', 'key': key('ключ zq-0123456789 из шары')}])
         self.assertEqual(memdb.history_texts(self.conn), {('claude', memdb.text_hash('ключ zq-0123456789 из шары'))})
         self.assertEqual(self.update(rebuild=True)['rows'], 0)  # without a fix of the filter, a rebuild takes nothing
-        self.assertEqual(self.rows_of('S'), 4)
+        self.assertEqual(self.rows_of('S'), 5)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 2)
 
     def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
         # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours

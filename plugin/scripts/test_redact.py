@@ -1,6 +1,8 @@
+import random
 import time
 import unittest
 import crypto
+import redact as redact_module
 from redact import redact
 
 H = '[скрыто]'
@@ -184,6 +186,26 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact('encryption key: ' + form), 'encryption key: ' + H)  # the key-value rule must not cut it first
         self.assertNotIn('CG1-', redact('код: ' + code))
         self.assertEqual(redact('CG1-ABCD-EFGH is only a prefix'), 'CG1-ABCD-EFGH is only a prefix')
+
+    def test_what_the_filter_makes_it_leaves_as_it_is(self):
+        # a rebuild forgets a row of ours that the filter changes as one that holds a secret: a row the filter made must not be one
+        for raw, once in [('token=abc pass: all green', 'token=' + H + ' pass: ' + H + ' green'),  # after a value `pass` follows no word
+                          ('DB_PASSWORD=hunter pass: ok', 'DB_PASSWORD=' + H + ' pass: ' + H),
+                          ('password: qwerty pass: all', 'password: ' + H + ' pass: ' + H),
+                          ('Authorization: Bearer api_key=abcd', 'Authorization: Bearer ' + H),
+                          ('token=a pass: b pass: c pass: d', 'token=' + H + ' pass: ' + H + ' pass: ' + H + ' pass: ' + H)]:
+            self.assertEqual(redact(raw), once, raw)
+            self.assertEqual(redact(once), once, raw)
+        chain = 'token=a' + ' pass: b' * (redact_module.ROUNDS + 5)  # past the cap: masked as far as it got, and never less
+        self.assertTrue(redact(chain).startswith('token=' + H + ' pass: ' + H))
+        frags = ['password=', 'pass: ', 'pass ', 'token=', 'secret: ', 'api_key=', '--token ', '-Password ', 'Bearer ', 'Authorization: ',
+                 'Basic ', 'mysql -p', 'curl -u a:', 'sshpass -p ', 'https://u:', '@host', '?sig=', 'abc', 'hunter22', 'all green', 'ok', '12',
+                 'q' * 20, 'sk-' + 'a' * 24, H, ' ', ' ', '\n', '"', "'", ',', ';', ':', '=', '\\']
+        rnd = random.Random(10)  # the same strings on every run
+        for _ in range(20000):
+            raw = ''.join(rnd.choice(frags) for _ in range(rnd.randint(2, 8)))
+            once = redact(raw)
+            self.assertEqual(redact(once), once, raw)
 
 if __name__ == '__main__':
     unittest.main()

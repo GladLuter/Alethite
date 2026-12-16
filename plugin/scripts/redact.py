@@ -60,7 +60,23 @@ _RULES = [(re.compile(p), r) for p, r in [
 ]]
 
 
-def redact(text):
+# a pass can make a name of what it leaves: `token=abc pass: all` becomes `token=[скрыто] pass: all`, where `pass` no longer follows a
+# word, and a rebuild takes a row of ours that the filter changes for one that holds a secret. So the passes repeat until nothing
+# changes; one `pass:` after another needs one pass each, and a text past the cap is masked as far as it got
+ROUNDS = 64
+
+
+def _once(text):
     for rx, repl in _RULES:
         text = rx.sub(repl, text)
+    return text
+
+
+def redact(text):
+    """The text with what the rules find masked: a fixed point, so what it gives is never changed by another call (below the cap)."""
+    for _ in range(ROUNDS):
+        new = _once(text)
+        if new == text:
+            break
+        text = new
     return text

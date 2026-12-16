@@ -1377,6 +1377,36 @@ class SyncTest(unittest.TestCase):
     def test_a_line_of_ours_no_transcript_makes_any_more_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
         self.assertEqual(self.restored_rebuild(True), (False, None, False))
 
+    PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
+
+    def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):
+        self.b.say('SB', 'кэш протух на ноутбуке', 'ответ про кэш', self.PASSED)
+        self.exchange()
+        kept = memdb.redact(self.PASSED)
+        self.b.say('SB', 'кэш протух на ноутбуке', 'ответ про кэш')  # the transcript rewritten shorter
+        self.b.index()
+        self.b.index(rebuild=True)  # nothing was fixed
+        self.assertIn(kept, self.b.texts())
+        self.assertEqual((self.b.q('SELECT count(*) FROM outbox'), memdb.meta(self.b.conn, 'restart_share')), (0, None))
+
+    def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_that_an_older_copy_of_the_chat_lacks(self):
+        older = os.path.join(self.root, 'older')
+        shutil.copytree(self.b.projects, older)
+        self.b.say('SB', 'кэш протух на ноутбуке', 'ответ про кэш', self.PASSED)
+        self.exchange()
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(older, nb.projects)
+        for step in (nb.index, nb.sync):
+            self.assertEqual(step()['errors'], [])
+        kept = memdb.redact(self.PASSED)
+        self.assertIn(kept, nb.texts())  # from our history in the share
+        nb.index(rebuild=True)
+        self.assertIn(kept, nb.texts())
+        self.assertEqual((nb.q('SELECT count(*) FROM outbox'), memdb.meta(nb.conn, 'history_forgets')), (0, None))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded
