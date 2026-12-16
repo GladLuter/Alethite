@@ -26,6 +26,38 @@ pub fn is_secret_name(name: &str) -> bool {
             .any(|s| n.ends_with(s))
 }
 
+/// Files that steer Claude Code, an editor or CI: writing one would run code or plant instructions in a later,
+/// stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks, workflows, git hooks
+/// managers). The agent may read them; it may not write them. Checked on every path component, case-insensitive.
+pub fn is_control_name(name: &str) -> bool {
+    let n = name.trim_end_matches(['.', ' ']).to_lowercase();
+    [
+        ".claude",
+        ".mcp.json",
+        "claude.md",
+        "claude.local.md",
+        "agents.md",
+        ".vscode",
+        ".idea",
+        ".vs",
+        ".github",
+        ".gitlab-ci.yml",
+        ".husky",
+        ".devcontainer",
+        ".gitattributes",
+        ".gitmodules",
+        ".lefthook.yml",
+        "lefthook.yml",
+        ".pre-commit-config.yaml",
+    ]
+    .contains(&n.as_str())
+}
+
+fn control_in(p: &Path) -> bool {
+    p.components()
+        .any(|c| matches!(c, Component::Normal(s) if is_control_name(&s.to_string_lossy())))
+}
+
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
 // `.env.d/` and `credentials/` are hidden too. Stricter than needed, in the safe direction.
 fn secret_in(p: &Path) -> bool {
@@ -194,6 +226,9 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
     if inside.as_os_str().is_empty() {
         return Err(no("the target is the project folder itself")); // a temp file would land above the root
     }
+    if control_in(inside) {
+        return Err(no("a file that controls Claude Code, an editor or CI; the owner edits it"));
+    }
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
     let f = std::fs::OpenOptions::new()
@@ -269,6 +304,41 @@ mod tests {
             assert!(is_secret_name(n), "{n}");
         }
         assert!(!is_secret_name("main.rs") && !is_secret_name("keyboard.rs"));
+    }
+    #[test]
+    fn control_files_are_not_written() {
+        for p in [
+            ".claude/settings.json",
+            ".Claude/settings.local.json",
+            ".mcp.json",
+            "CLAUDE.md",
+            "sub/claude.local.md",
+            "AGENTS.md",
+            ".vscode/tasks.json",
+            ".github/workflows/ci.yml",
+            ".husky/pre-commit",
+            ".gitattributes",
+            "pkg/.idea/workspace.xml",
+            ".mcp.json. ",
+        ] {
+            assert!(control_in(Path::new(p)), "{p}");
+        }
+        for p in ["src/claude.rs", "docs/agents.md.txt", "github/x.yml", "a/.vscode-like/x"] {
+            assert!(!control_in(Path::new(p)), "{p}");
+        }
+    }
+    #[test]
+    fn write_refuses_control_files_but_read_allows_them() {
+        let d = crate::testutil::tmp("fence-control");
+        std::fs::create_dir_all(d.0.join(".claude")).unwrap();
+        std::fs::write(d.0.join("CLAUDE.md"), "x").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        assert!(open(&root, "CLAUDE.md").is_ok());
+        assert!(write_atomic(&root, ".claude/settings.json", b"{}").is_err());
+        assert!(write_atomic(&root, "CLAUDE.md", b"y").is_err());
+        assert!(!d.0.join(".claude/settings.json").exists());
+        assert_eq!(std::fs::read_to_string(d.0.join("CLAUDE.md")).unwrap(), "x");
+        assert!(write_atomic(&root, "a.txt", b"z").is_ok());
     }
     #[test]
     fn unc_and_device_refused_before_any_file_call() {
