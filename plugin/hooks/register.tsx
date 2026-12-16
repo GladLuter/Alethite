@@ -1545,7 +1545,7 @@ export const register: Register = (on, options) => {
     }, T.lessonSaveFailed),
   )
 
-  on('tool.call', { tool: 'mcp__alethite__background_run' }, async ($, e) => {
+  on('tool.call', { tool: 'mcp__alethite__background_run' }, async ($, e, next) => {
     const input = e as unknown as { agentId?: string; name?: unknown; command?: unknown; cwd?: unknown; status_file?: unknown; if_cold?: unknown; report?: unknown; expected_minutes?: unknown }
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const id = await $.session.id()
@@ -1564,6 +1564,7 @@ export const register: Register = (on, options) => {
     if ('deny' in q) return q
     const said = await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
+    if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     return served($, 'background_run', async () => {
       // read after the owner's answer, which may take minutes: a chain told and removed meanwhile must not be told again from a stale record
       const old = (await $.store.get(`bg:${id}`)) as BgChain | undefined
@@ -1696,8 +1697,9 @@ export const register: Register = (on, options) => {
     if ('deny' in q) return q
     const said = await ownerAllows($, { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
-    let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const signal = next.signal as AbortSignal | undefined
+    if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
+    let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const out = await served($, 'cheap_agent', async () => {
       const root = await $.session.root()
       const info = agentsInfo ?? (await agentsLoad($, python).catch(() => undefined))

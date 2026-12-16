@@ -415,6 +415,7 @@ export const en = {
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no; nothing was done.',
   runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
+  runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was started.',
   bgAsk: (name: string, command: string, cwd: string, more: string) => `The model wants to start a background run "${name}":\n\n${command}\n\nin ${cwd}${more}\n\nIt runs on this computer with your rights. Start it?`,
   bgAskStatus: (file: string) => `\n\nStatus file: ${file}. Alethite reads it: its last line shows above the box, and its last 5 lines go into the chat as quoted data when the run ends.`,
   bgAskNewWorker: '\n\nIf the cache has gone cold when it ends: Alethite clears this chat and starts a New worker with the result as your message, without asking again.',

@@ -92,6 +92,21 @@ test('drain: an abort ends the loop over a child that never ends, and closes it'
   expect(n).toBeLessThan(10)
 })
 
+test('drain: a signal that fired before it starts closes the child at once, nothing is read', async () => {
+  let started = false
+  async function* child() {
+    started = true
+    await new Promise(r => (globalThis as any).setTimeout(r, 20))
+    yield { stream: 'stdout' as const, text: 'x\n' }
+  }
+  const stop = new AbortController()
+  stop.abort()
+  let n = 0
+  await drain(child(), stop.signal, async () => void n++)
+  expect(n).toBe(0)
+  expect(started).toBe(false)
+})
+
 test('drain: no signal reads the child to its end', async () => {
   async function* child() {
     yield { stream: 'stdout' as const, text: 'a' }

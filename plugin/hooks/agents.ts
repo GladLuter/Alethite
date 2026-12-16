@@ -104,6 +104,7 @@ export const hasRecommendation = (rep: Record<string, any>) => Object.values((re
 export const drain = async (child: AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, unknown>, signal: AbortSignal | undefined, onPiece: (piece: { stream: 'stdout' | 'stderr'; text: string }) => Promise<void>) => {
   const stop = () => void child.return(undefined).catch(() => {})
   signal?.addEventListener('abort', stop, { once: true })
+  if (signal?.aborted) stop() // a listener added to a signal that fired already never runs
   try {
     for await (const piece of child) {
       if (signal?.aborted) break
