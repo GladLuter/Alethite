@@ -170,7 +170,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(a.role, a.commands);
     let mut msgs: Vec<Value> = vec![
-        json!({"role": "system", "content": system(a.role, a.commands)}),
+        json!({"role": "system", "content": system(a.role, &tools::unique(a.commands))}),
         json!({"role": "user", "content": task}),
     ];
     for step in 1..=a.steps {

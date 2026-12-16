@@ -50,8 +50,21 @@ fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
         "parameters": {"type": "object", "properties": props, "required": req}}})
 }
 
+/// The commands once each, in their first order: JSON Schema wants the items of an `enum` unique, and a provider that
+/// checks the schema strictly refuses the whole request over a repeat.
+pub fn unique(commands: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in commands {
+        if !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
+}
+
 /// The tools of a role; `commands` are the coder's allowed commands, an enum of run_command (none: no run_command).
 pub fn defs(role: &str, commands: &[String]) -> Value {
+    let commands = unique(commands);
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
@@ -982,6 +995,14 @@ mod tests {
         // no command allowed: no run_command to call
         assert!(!defs("coder", &[]).to_string().contains("run_command"));
         assert!(!defs("scout", &cmds).to_string().contains("run_command"));
+        // a command named twice is one item
+        let twice = [cmds.clone(), cmds.clone()].concat();
+        let d = defs("coder", &twice);
+        assert_eq!(
+            d.as_array().unwrap().last().unwrap()["function"]["parameters"]["properties"]
+                ["command"]["enum"],
+            json!(cmds)
+        );
     }
     #[test]
     fn line_ends_follow_the_matched_part() {
