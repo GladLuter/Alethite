@@ -358,9 +358,10 @@ def _sync(a):
     if a.skip_batch:
         machine, n = a.skip_batch
         sync.skip_batch(conn, machine, int(n) if n.isdigit() else -1)
-    cipher = _cipher(_settings(crypto.settings_path(a.db))[0], a.share_cipher)
+    s = _settings(crypto.settings_path(a.db))[0]
+    cipher = _cipher(s, a.share_cipher)
     return sync.sync(conn, a.sync_dir, a.machine, a.model, max(1, a.max_seconds - (time.monotonic() - t0)), _memory_dir(a.memory_dir), a.project_cwd,
-                     key=_key(a), cipher=cipher)
+                     key=_key(a), cipher=cipher, ask_facts=s.get('askSyncedFacts') is True)
 
 
 _WAITS = {'maintain': 120, 'embed': 10, 'sync': 60}  # how long encrypt and index-dir wait for each lock of the background job

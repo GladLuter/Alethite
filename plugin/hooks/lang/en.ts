@@ -204,7 +204,7 @@ export const en = {
   heldYes: 'Yes, accept all listed',
   heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
     `- ${{ rule: 'rule for all projects', lesson: 'lesson of the project', fact: 'memory fact' }[kind]} from ${from ?? 'the sync folder of this computer'}: ${text}${tokens ? ` (≈ ${tokens} tokens)` : ''}`,
-  heldAsk: (lines: string, total: number | null) => `These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
+  heldAsk: (lines: string, total: number | null, isOpen = true) => `${isOpen ? 'These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.' : 'These memory facts came from another computer through the encrypted sync folder, and you asked to be asked about them (askSyncedFacts). They are held back: the model does not see them.'}\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g

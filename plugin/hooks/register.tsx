@@ -458,7 +458,7 @@ const catchUp = async ($: EngineInterface, python: string, model: string, syncDi
 }
 
 // Memory facts of other computers' open share folders wait in the share for the owner's Yes (cg.py `lessons` lists them, `facts-decide` answers).
-type HeldFact = { id: string; project: string; peer: string; name: string; line: string }
+type HeldFact = { id: string; project: string; peer: string; name: string; line: string; sealed?: boolean } // sealed: from an encrypted computer, held by askSyncedFacts
 let heldFacts: { python: string; items: HeldFact[] } = { python: '', items: [] }
 const factsAsked = new Set<string>() // as rulesAsked
 // The lessons of this chat's project (stage 4).
@@ -541,7 +541,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
-    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
+    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.length > 0 || facts.some(f => f.sealed !== true)), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
     if (answer !== T.heldYes && answer !== T.ruleAskNo) return
     const yes = answer === T.heldYes
     for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)

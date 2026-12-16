@@ -643,19 +643,20 @@ def _fact_id(project, peer, name, h):
     return hashlib.sha1('\0'.join((project, peer, name, h)).encode('utf-8')).hexdigest()
 
 
-def _accepted(conn, project, peer, name, h, data):
-    """Whether the owner said yes to this version of a fact from an open generation; one not asked about yet is noted as held."""
+def _accepted(conn, project, peer, name, h, data, sealed=False):
+    """Whether the owner said yes to this version of a fact (from an open generation, or any with askSyncedFacts); one not asked about yet is noted as held."""
     k = 'fact:' + _fact_id(project, peer, name, h)
     row = conn.execute('SELECT value FROM meta WHERE key = ?', (k,)).fetchone()
     if not row:
-        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300]}
+        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300], 'sealed': sealed}
         conn.execute('INSERT INTO meta VALUES(?, ?)', (k, json.dumps(o, ensure_ascii=False)))
     return bool(row) and json.loads(row[0])['state'] == 'yes'
 
 
 def held_facts(conn):
-    """The facts from open generations that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line'}]."""
-    return [{'id': k, **{f: o[f] for f in ('project', 'peer', 'name', 'line')}} for k, v in conn.execute(
+    """The facts that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line', 'sealed'}]; `sealed`: from an encrypted
+    generation (held only with askSyncedFacts), so the dialog does not call the folder unencrypted."""
+    return [{'id': k, **{f: o[f] for f in ('project', 'peer', 'name', 'line')}, 'sealed': o.get('sealed') is True} for k, v in conn.execute(
         "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'") for o in (json.loads(v),)]
 
 
@@ -667,12 +668,13 @@ def decide_facts(conn, ids, yes):
                          [('yes' if yes else 'no', 'fact:' + i) for i in ids])
 
 
-def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None):
+def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None, ask_all=False):
     """Facts made on this computer go into its folder; facts of the other computers come into `memory_dir` when it lacks them. A file here
     is never overwritten unless it is a copy taken in earlier and left as it was; a fact the owner deleted after it came does not come back.
     `key` is the project's; `gens` holds the current generation of this computer and of each of `peers`, `secret` the encryption key or None.
     A computer whose generation we may not read (`_refusal`) is passed over, its batch pull told why; a memory file that cannot be read is an
-    entry in `errors`, and none of its facts come in (ours is then not written over)."""
+    entry in `errors`, and none of its facts come in (ours is then not written over). `ask_all` (settings.askSyncedFacts): a fact from an
+    encrypted generation waits for the owner's yes too, so a second computer that someone took over cannot write the first one's memory."""
     if not os.path.isdir(memory_dir):
         raise FileNotFoundError(t('memory_dir_missing', dir=memory_dir))
     errors = [] if errors is None else errors
@@ -722,8 +724,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 if any(r[0] == peer and r[1] == name and r[2] == h for r in taken.values()):
                     continue  # this version came in already, wherever it went since
 
-                def held():  # from an open generation: waits in the share for the owner's yes; asked only for what would be written
-                    return not gens[peer].cipher and not _accepted(conn, key, peer, name, h, data)
+                def held():  # from an open generation (any, with ask_all): waits in the share for the owner's yes; asked only for what would be written
+                    return (ask_all or not gens[peer].cipher) and not _accepted(conn, key, peer, name, h, data, bool(gens[peer].cipher))
 
                 def place(local):
                     path, rec = os.path.join(memory_dir, local), taken.get(local)
@@ -772,7 +774,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
 # ---- one sync
 
 def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=None, project_cwd=None, home=None, digest=ollama_digest,
-         now=time.monotonic, key=None, cipher='sqlcipher'):
+         now=time.monotonic, key=None, cipher='sqlcipher', ask_facts=False):
     """Push our batches, take in those of the other computers, then the memory facts of the current project. Nothing here stops the local
     index: an unavailable folder or a broken batch is an entry in 'errors', and the next sync goes on from where this one stopped. With a
     `key` the batches are sealed by `cipher`, and a generation of another cipher or key, or an open one, is not read (`_refusal`)."""
@@ -837,7 +839,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                 with contextlib.suppress(OSError):  # a share that hiccups: the pull told, and that computer's facts wait for the next sync
                     gens[p] = generation(os.path.join(sync_dir, p))
             report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(project_cwd or os.getcwd(), home), gens, key,
-                                           report['errors'])
+                                           report['errors'], ask_facts)
     except Exception as e:
         report['errors'].append({'where': 'sync', 'error': str(e) if isinstance(e, (OSError, ValueError)) and str(e) else '%s: %s' % (type(e).__name__, e)})
     report['peers'] = {m: last for m, last in conn.execute('SELECT machine, last_batch FROM peers WHERE machine != ? ORDER BY machine', (machine,))}

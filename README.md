@@ -147,6 +147,7 @@ The file `%USERPROFILE%\.claude\alethite\settings.json` is one per computer. The
 | `shareCipher` | How the sync folder is encrypted (`/al-encrypt on` writes it). `"cryptography"` is the AES-GCM built into Windows | `"sqlcipher"` (also `"cryptography"`) |
 | `indexDir` | The index folder (written by `/al-index-dir`, do not edit by hand) | no key |
 | `projectAliases` | Old folders whose memory a project folder also sees: `{"C:\\work\\new": ["C:\\work\\old"]}` | no key |
+| `askSyncedFacts` | `true`: memory facts from an encrypted computer also wait for your yes in the same window, as from an unencrypted folder | no key (`false`) |
 
 The file may hold only the keys you change:
 
@@ -166,7 +167,7 @@ The file may hold only the keys you change:
 
 Until you run `/al-encrypt on`, nothing changes for you. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
 
-Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final.
+Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too.
 
 The index and the sync folder each have their own cipher:
 

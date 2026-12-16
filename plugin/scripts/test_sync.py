@@ -1974,6 +1974,37 @@ class HeldTest(OwnFolderForgeTest):
                          [self.b.q("SELECT hash FROM keys WHERE cls = 'lesson' AND origin IS NOT NULL")])
 
 
+class AskSyncedFactsTest(unittest.TestCase):
+    """settings.askSyncedFacts: a fact from an encrypted generation waits for the owner's yes too (the cipher itself is mocked here)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.share = os.path.join(d.name, 'share')
+        os.makedirs(self.share)
+        self.b = Computer(d.name, self.share, 'NOTEBOOK')
+        self.addCleanup(self.b.close)
+        sealed = cgsync.Gen(1, os.path.join(self.share, 'X'), 'cryptography', 'fp')
+        self.gens = {'NOTEBOOK': sealed, 'HOMEPC': sealed}
+
+    def run_memory(self, ask_all):
+        theirs = lambda gen, who, key, secret: {'f.md': b'body'} if who == 'HOMEPC' else {}
+        with mock.patch.object(cgsync, '_read_facts', theirs), mock.patch.object(cgsync, '_refusal', lambda *a: None), \
+                mock.patch.object(cgsync, '_write_facts', lambda *a: None):
+            return cgsync.sync_memory(self.b.conn, self.share, 'NOTEBOOK', ['HOMEPC'], self.b.memory, 'p', self.gens, b'k' * 32, [], ask_all)
+
+    def test_by_default_a_sealed_fact_comes_in(self):
+        self.assertEqual(self.run_memory(False)['pulled'], 1)
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+
+    def test_with_the_setting_a_sealed_fact_waits_for_yes(self):
+        self.assertEqual((self.run_memory(True)['pulled'], os.listdir(self.b.memory)), (0, []))
+        facts = cgsync.held_facts(self.b.conn)
+        self.assertEqual([(f['peer'], f['name'], f['sealed']) for f in facts], [('HOMEPC', 'f.md', True)])  # the dialog does not call it unencrypted
+        cgsync.decide_facts(self.b.conn, [facts[0]['id']], True)
+        self.assertEqual(self.run_memory(True)['pulled'], 1)
+
+
 class ShareSizeTest(unittest.TestCase):
     """Nothing read from the share is read whole whatever its size."""
 
