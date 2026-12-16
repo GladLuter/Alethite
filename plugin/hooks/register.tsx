@@ -1495,9 +1495,20 @@ export const register: Register = (on, options) => {
     if (grant !== null && list.includes(grantKey(grant))) return 'yes'
     const forChat = grant === null ? undefined : chatLabel(grant)
     const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
-    if (grant !== null && answer === forChat) await $.store.set(key, [...list, grantKey(grant)]).catch(() => {})
+    if (grant !== null && answer === forChat) await grantNow($, key, grantKey(grant)).catch(() => {})
     return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
   }
+  // The list is read again as it is written, one write at a time: another question answered "this chat" while this one was open must keep its
+  // grant. The questions themselves are not queued, so one the engine never closes (an interrupted turn) does not hold every later one.
+  let grantChain: Promise<unknown> = Promise.resolve()
+  const grantNow = ($: EngineInterface, key: string, grant: string) =>
+    (grantChain = grantChain
+      .catch(() => {})
+      .then(async () => {
+        const kept = (await $.store.get(key)) as unknown
+        const list = Array.isArray(kept) ? (kept as string[]) : []
+        if (!list.includes(grant)) await $.store.set(key, [...list, grant])
+      }))
   const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>

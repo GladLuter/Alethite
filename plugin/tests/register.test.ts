@@ -3860,6 +3860,18 @@ test('background_run: starts through cg.py, keeps the record, tells the model th
   expect(await bgTexts(ui)).toHaveLength(1) // the row is there at once
 })
 
+test('background_run: two questions open at once, both answered "this chat": both grants are kept', async ($, on) => {
+  const waiting: (() => void)[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => waiting.push(() => r({ result: { answers: { [e.questions[0].question]: T.runAskChatCommand } } }))))
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  const calls = [bgCall($), bgCall($, { command: 'python eval.py' })]
+  await settle()
+  expect(waiting).toHaveLength(2)
+  for (const answer of waiting) answer()
+  await Promise.all(calls)
+  expect(new Set(m.store.get('allowRun:id') as string[])).toEqual(new Set(['python train.py', 'python eval.py'].map(command => grantKey({ kind: 'bg', command, cwd: 'C:/w' }))))
+})
+
 test('background_run: a status file outside cwd is refused before the owner is asked, nothing is started', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { status_file: 'C:/Users/me/.ssh/id_rsa' })).toEqual({ deny: T.bgStatusOutside('C:/w') })
