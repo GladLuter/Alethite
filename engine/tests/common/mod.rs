@@ -14,6 +14,17 @@ pub fn call(name: &str, args: Value) -> Value {
         {"id": "c1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
 }
 
+/// Ollama's own /api/chat answer with one tool call: arguments as an object and no call id, as Ollama sends them.
+pub fn ollama_call(name: &str, args: Value) -> Value {
+    json!({"model": "m", "done": true, "message": {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": name, "arguments": args}}]}})
+}
+
+/// Ollama's own /api/chat plain-text answer.
+pub fn ollama_say(t: &str) -> Value {
+    json!({"model": "m", "done": true, "message": {"role": "assistant", "content": t}})
+}
+
 /// A RunTask as the mod sends it (usageFile "x", result cap 20000).
 pub fn task(
     role: &str,

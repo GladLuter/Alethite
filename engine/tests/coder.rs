@@ -1,9 +1,12 @@
 mod common;
-use common::{call, engine, junction, say, task, tmp, tool_results, Mock};
+// The runs here go to Ollama, which is asked on its own /api/chat.
+use common::{
+    engine, junction, ollama_call as call, ollama_say as say, task, tmp, tool_results, Mock,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const CHAT: &str = "/v1/chat/completions";
+const CHAT: &str = "/api/chat";
 const PRINT1: &str = "python -c \"print(1)\"";
 
 /// Runs the engine as coder; returns the final result line.

@@ -128,7 +128,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    match probe(&format!("{}/v1", base.trim_end_matches('/')), &m.name, d) {
+    match probe(base, &m.name, d) {
         Ok(true) => m.probe = true,
         Ok(false) => {
             m.reason = if d.expired() {
@@ -153,13 +153,12 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     false
 }
 
-/// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` ends with /v1.
+/// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` is Ollama's URL.
 /// Ollama only: OpenRouter models run the task set (`suite`) instead.
 fn probe(base: &str, model: &str, d: &Deadline) -> Result<bool, String> {
     // Err only when the daily limit is spent: then no more probes make sense.
     let ask = |msgs: &[Value], tools: &Value| match chat::complete_tries(
-        base,
-        None,
+        chat::Api::Ollama { url: base },
         model,
         msgs,
         tools,
@@ -391,8 +390,10 @@ fn test_model(
             vec![],
         );
         let talk = crate::run::Talk {
-            base,
-            key: Some(key),
+            api: chat::Api::OpenAi {
+                base,
+                key: Some(key),
+            },
             model,
             role: task.role,
             commands: &[],

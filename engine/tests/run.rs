@@ -1,9 +1,12 @@
 mod common;
-use common::{call, engine, junction, say, task, tmp, tool_results, Mock};
+// The runs here go to Ollama, which is asked on its own /api/chat.
+use common::{
+    engine, junction, ollama_call as call, ollama_say as say, task, tmp, tool_results, Mock,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const CHAT: &str = "/v1/chat/completions";
+const CHAT: &str = "/api/chat";
 
 /// Run read_file on each path; every answer must be a refusal that leaks nothing.
 fn refused(root: &Path, paths: &[&str]) {
@@ -63,6 +66,42 @@ fn scout_reads_and_answers() {
         (json!(true), json!("done 42"), json!(2), json!(2))
     );
     assert!(tool_results(&m)[0].contains("hello"));
+}
+
+#[test]
+fn ollama_is_asked_with_the_checked_context_and_named_tool_results() {
+    let root = tmp("ctx");
+    std::fs::write(root.join("a.txt"), "hello").unwrap();
+    let m = Mock::start();
+    m.seq(
+        CHAT,
+        vec![call("read_file", json!({"path": "a.txt"})), say("done")],
+    );
+    let r = run(&m, &root, 30, 60).pop().unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let reqs = m.requests();
+    assert!(reqs.iter().all(|q| q.body["options"]["num_ctx"] == 32768));
+    let msgs = reqs[1].body["messages"].as_array().unwrap().clone();
+    // Ollama's own form: arguments as an object, the result named by its tool
+    assert_eq!(
+        msgs[2]["tool_calls"][0]["function"]["arguments"],
+        json!({"path": "a.txt"})
+    );
+    assert_eq!(msgs[3]["tool_name"], "read_file");
+}
+
+#[test]
+fn error_answer_body_is_part_of_the_error() {
+    let root = tmp("errbody");
+    let m = Mock::start();
+    m.route_fn(CHAT, |_| {
+        (400, r#"{"error": "m does not support tools"}"#.into())
+    });
+    let r = run(&m, &root, 30, 60).pop().unwrap();
+    assert_eq!(
+        r["error"], r#"chat HTTP 400: {"error": "m does not support tools"}"#,
+        "{r}"
+    );
 }
 
 #[test]
@@ -341,9 +380,9 @@ fn redirect_is_an_error_and_not_followed() {
     let root = tmp("redir");
     let target = Mock::start();
     target.route(CHAT, say("stolen"));
-    target.route("/v1/elsewhere", say("stolen"));
+    target.route("/api/elsewhere", say("stolen"));
     let m = Mock::start();
-    let to = format!("{}/v1/elsewhere", target.url);
+    let to = format!("{}/api/elsewhere", target.url);
     m.route_fn(CHAT, move |_| (302, to.clone()));
     let r = run(&m, &root, 30, 60).pop().unwrap();
     assert_eq!(r["ok"], false);
@@ -383,9 +422,9 @@ fn at_most_16_tool_calls_run_per_step_and_every_call_gets_an_answer() {
     let m = Mock::start();
     let one = call("list_files", json!({"pattern": "*"}));
     let calls: Vec<Value> = (0..20)
-        .map(|_| one["choices"][0]["message"]["tool_calls"][0].clone())
+        .map(|_| one["message"]["tool_calls"][0].clone())
         .collect();
-    let many = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}]});
+    let many = json!({"message": {"role": "assistant", "content": "", "tool_calls": calls}});
     m.seq(CHAT, vec![many, say("end")]);
     run(&m, &root, 30, 60);
     // OpenAI-compatible APIs refuse a request where a tool call has no tool message.

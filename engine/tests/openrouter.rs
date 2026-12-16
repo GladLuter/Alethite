@@ -60,6 +60,28 @@ fn key_goes_in_header_only() {
 }
 
 #[test]
+fn error_answer_body_is_shown_without_the_key() {
+    let m = Mock::start();
+    m.route_fn(CHAT, |_| {
+        (
+            400,
+            format!(
+                r#"{{"error": {{"message": "context too long for test-key", "pad": "{}"}}}}"#,
+                "y".repeat(1000)
+            ),
+        )
+    });
+    let d = tmp("body");
+    let (stdout, v, _) = run(&m, &d, 30);
+    let e = v["error"].as_str().unwrap();
+    assert!(
+        e.starts_with("chat HTTP 400: ") && e.contains("context too long for ***"),
+        "{e}"
+    );
+    assert!(e.chars().count() < 400 && !stdout.contains(KEY), "{e}");
+}
+
+#[test]
 fn rate_limit_waits_then_stops() {
     let m = Mock::start();
     let mut n = 0;

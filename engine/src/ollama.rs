@@ -21,7 +21,9 @@ pub(crate) fn call(
         )),
         Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?)
             .map_err(|e| format!("{path}: {e}")),
-        Err(ureq::Error::Status(c, _)) => Err(format!("{path}: HTTP {c}")),
+        Err(ureq::Error::Status(c, r)) => {
+            Err(format!("{path}: HTTP {c}{}", crate::chat::error_body(r)))
+        }
         Err(e) => Err(format!("{path}: {e}")),
     }
 }

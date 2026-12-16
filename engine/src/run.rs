@@ -1,5 +1,10 @@
 //! The agent loop: ask the model, run its tool calls, repeat until it answers.
-use crate::{chat, limits::Deadline, proto::*, tools};
+use crate::{
+    chat,
+    limits::{Deadline, HISTORY_CHARS},
+    proto::*,
+    tools,
+};
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -46,8 +51,7 @@ pub enum Stop {
 
 /// One talk with a model: who it is and how it is asked. `run` and the check's task set share it.
 pub struct Talk<'a> {
-    pub base: &'a str,
-    pub key: Option<&'a str>,
+    pub api: chat::Api<'a>,
     pub model: &'a str,
     pub role: &'a str,
     pub commands: &'a [String],
@@ -63,6 +67,35 @@ pub struct Talk<'a> {
 
 /// Ask the model, run its tool calls in `ctx`, repeat until it answers in plain text. `res` gets the steps, the requests,
 /// the files changed and the commands run as they happen, so a stop still reports them.
+/// Shortens the oldest tool results, never those of the last step, until the conversation fits `budget` bytes: a
+/// local model would silently lose the start of it (the task), OpenRouter would refuse the request. A shortened result
+/// keeps its first 300 characters and says how to see the rest again.
+fn trim_history(msgs: &mut [Value], budget: usize) {
+    let size = |m: &Value| m.to_string().len();
+    let mut total: usize = msgs.iter().map(size).sum();
+    let last = msgs
+        .iter()
+        .rposition(|m| m["role"] == "assistant")
+        .unwrap_or(0);
+    for m in &mut msgs[..last] {
+        if total <= budget {
+            return;
+        }
+        let Some(c) = m["content"].as_str().filter(|_| m["role"] == "tool") else {
+            continue;
+        };
+        let n = c.chars().count();
+        if n <= 600 {
+            continue;
+        }
+        let head: String = c.chars().take(300).collect();
+        let short = format!("{head}\n[older result cut from {n} characters to keep the conversation within the model's context; call the tool again if you need the rest]");
+        let before = size(m);
+        m["content"] = json!(short);
+        total = total + size(m) - before;
+    }
+}
+
 pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Result<String, Stop> {
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(a.role, a.commands);
@@ -78,9 +111,9 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         if a.progress {
             crate::out(&json!({"progress": {"step": step, "of": a.steps}}).to_string());
         }
+        trim_history(&mut msgs, HISTORY_CHARS);
         let m = chat::complete_tries(
-            a.base,
-            a.key,
+            a.api,
             a.model,
             &msgs,
             &tool_defs,
@@ -135,16 +168,22 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     // Network goes only to the backend.
     let (base, key) = match t.backend.kind.as_str() {
         "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
-        "ollama" => (format!("{}/v1", t.backend.url.trim_end_matches('/')), None),
+        "ollama" => (t.backend.url.clone(), None),
         k => return Err(format!("unknown backend kind: {k}")),
+    };
+    let api = match key {
+        Some(_) => chat::Api::OpenAi {
+            base: &base,
+            key: key.as_deref(),
+        },
+        None => chat::Api::Ollama { url: &base },
     };
     let usage = key
         .as_ref()
         .and(t.usage_file.as_deref())
         .map(crate::usage::Usage::new); // only OpenRouter requests are counted
     let talk_with = Talk {
-        base: &base,
-        key: key.as_deref(),
+        api,
         model: &t.backend.model,
         role: &t.role,
         commands: &t.commands,
@@ -165,6 +204,40 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    #[test]
+    fn old_tool_results_are_cut_first_and_the_last_step_never() {
+        let big = "x".repeat(10_000);
+        let mut msgs = vec![
+            json!({"role": "system", "content": "s"}),
+            json!({"role": "user", "content": "task"}),
+            json!({"role": "assistant", "content": "", "tool_calls": []}),
+            json!({"role": "tool", "tool_call_id": "a", "content": big}),
+            json!({"role": "tool", "tool_call_id": "b", "content": big}),
+            json!({"role": "assistant", "content": "", "tool_calls": []}),
+            json!({"role": "tool", "tool_call_id": "c", "content": big}),
+        ];
+        let all = msgs.clone();
+        super::trim_history(&mut msgs, 100_000);
+        assert_eq!(msgs, all, "within the budget nothing changes");
+        super::trim_history(&mut msgs, 25_000);
+        let cut = |m: &serde_json::Value| {
+            m["content"]
+                .as_str()
+                .unwrap()
+                .contains("older result cut from 10000")
+        };
+        assert!(
+            cut(&msgs[3]) && !cut(&msgs[4]),
+            "the oldest goes first, and only as far as needed"
+        );
+        super::trim_history(&mut msgs, 1_000);
+        assert!(
+            cut(&msgs[4]) && msgs[6]["content"] == big.as_str(),
+            "the last step stays whole"
+        );
+        assert_eq!(msgs[1]["content"], "task");
+    }
     #[test]
     fn commands_are_listed_as_written() {
         let s = super::system(

@@ -1,5 +1,6 @@
 mod common;
-use common::{call, engine, say, tmp, Mock};
+// The probe goes to Ollama's own /api/chat.
+use common::{engine, ollama_call as call, ollama_say as say, tmp, Mock};
 use serde_json::{json, Value};
 
 fn run_check(url: &str) -> (i32, Value) {
@@ -70,7 +71,7 @@ fn ollama(models: &[M], probe_calls_tool: bool) -> Mock {
     let tool = call("read_file", json!({"path": "n.txt"}));
     let text = say("4817");
     m.seq(
-        "/v1/chat/completions",
+        "/api/chat",
         vec![if probe_calls_tool { tool } else { text.clone() }, text],
     );
     m
@@ -297,7 +298,7 @@ fn probe_with_wrong_path_fails() {
         true,
     );
     m.seq(
-        "/v1/chat/completions",
+        "/api/chat",
         vec![call("read_file", json!({"path": "other.txt"})), say("4817")],
     );
     let (_, r) = run_check(&m.url);
@@ -341,7 +342,7 @@ fn budget_spent_inside_probe_is_reported_as_such() {
         true,
     );
     let nap = budget(1) + 1;
-    m.route_fn("/v1/chat/completions", move |_| {
+    m.route_fn("/api/chat", move |_| {
         std::thread::sleep(std::time::Duration::from_secs(nap));
         (200, "{}".into())
     });
