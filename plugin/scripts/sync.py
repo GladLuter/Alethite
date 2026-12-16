@@ -906,8 +906,11 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                     conn.execute("UPDATE keys SET open = 1 WHERE cls = 'lesson' AND origin IS NOT NULL")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('open_backfill', '1')")
         if memdb.meta(conn, 'record_backfill') != '1':
-            # once too: the other records imported before the hold came with open 0 as well, and a rebuild takes an old row with open 0 for
-            # ours (memdb._olds); an index that started a sealed generation of its own synced with a key, and its rows are as it took them
+            # once too, at the first sync of this version (a new index finds nothing to mark): a rebuild takes an old row with open 0 for
+            # ours (memdb._olds), and the other records imported before the hold came with open 0 as well. Those cannot be told from the
+            # rest, so with no key and no sealed generation of our own every record taken from a folder (origin set; lessons above) counts
+            # as read from an open share: one read from a sealed generation while this index had a key (before an `encrypt off`) only
+            # becomes less trusted. With a key, or once this index started a sealed generation of its own, its rows are as it took them
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 if not key and memdb.meta(conn, 'own_sealed') != '1':
