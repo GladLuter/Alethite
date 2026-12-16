@@ -409,7 +409,7 @@ Above 55 minutes the main chat's cache may go cold while it waits. The mod shows
 The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`.
 
 - `scout` reads, lists and searches, inside the project only.
-- `coder` edits files and runs only the commands the main chat named verbatim. It has no shell. A named command such as `npm test` runs project code the coder may have changed (tests, build scripts), with network access. So name only commands you would run on that code yourself. Variables with TOKEN, KEY, SECRET, PASSWORD or EMAIL in the name, and those starting with ANTHROPIC_ or CLAUDE, are removed from its environment.
+- `coder` edits files and runs only the commands the main chat named verbatim. It has no shell. A named command such as `npm test` runs project code the coder may have changed (tests, build scripts), with network access. So name only commands you would run on that code yourself. The bans on secret and control files below hold for the agent's file tools only: the code a command runs can read and write any file you can. After each command the engine compares the control and secret files with how they were before it, and the agent's result names any that changed. Look at them before you start a new session in that project. Variables with TOKEN, KEY, SECRET, PASSWORD or EMAIL in the name, and those starting with ANTHROPIC_ or CLAUDE, are removed from its environment.
 
 An agent takes at most 30 steps. One tool result is cut at 20 000 characters. While it works, the band shows a row with an orange bar. It is worth checking the result: look at the diff and run the tests.
 
