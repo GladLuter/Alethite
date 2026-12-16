@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson }
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -643,6 +643,7 @@ const pruneTurns = async ($: EngineInterface) => {
   for (const [k] of ats.sort((a, b) => a[1] - b[1]).slice(0, keys.length - KEEP_TURNS)) {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
+    await $.store.delete(`allowRun:${k.slice('turn:'.length)}`) // what the owner allowed for that chat
     const own = `lessonCounts:${k.slice('turn:'.length)}`
     const mine = (await $.store.get(own)) as Counts | undefined
     if (mine === undefined) continue
@@ -1460,6 +1461,20 @@ export const register: Register = (on, options) => {
     }),
   )
 
+  // tool.call runs ahead of the permission check, so what the model asks to run, save or send later as the owner's message needs the owner's
+  // yes here. `kind` names what a "for this chat" answer covers (kept under `allowRun:<chat>`, dropped with the chat's turn record); a
+  // closed dialog, a refused one or a failure says no.
+  const ownerAllows = async ($: EngineInterface, kind: 'bg' | 'scout' | 'coder' | 'lesson' | null, question: string) => {
+    const key = `allowRun:${await $.session.id()}`
+    const kept = kind === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
+    const list = Array.isArray(kept) ? (kept as string[]) : []
+    if (kind !== null && list.includes(kind)) return true
+    const options = kind === null ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, T.runAskChat, T.ruleAskNo]
+    const answer = await $.ui.ask(question, options).catch(() => undefined)
+    if (answer === T.runAskChat && kind !== null) await $.store.set(key, [...list, kind]).catch(() => {})
+    return answer === T.runAskYes || answer === T.runAskChat
+  }
+
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>
     served($, 'lesson_save', async () => {
       const input = e as unknown as Record<string, unknown>
@@ -1469,7 +1484,7 @@ export const register: Register = (on, options) => {
         const cost = ruleCost(await rulesOf($, lessonList), input.fix)
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
-      }
+      } else if (!(await ownerAllows($, 'lesson', T.lessonAsk(lessonPreview(input))))) return T.lessonDeclined
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
@@ -1499,8 +1514,15 @@ export const register: Register = (on, options) => {
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
+    let cwd: string
+    try {
+      cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : await $.session.cwd()
+    } catch (err) {
+      await fail($, 'background_run', err)
+      return { deny: message(err) }
+    }
+    if (!(await ownerAllows($, 'bg', T.bgAsk(name, command, cwd)).catch(() => false))) return { deny: T.runDeclined }
     return served($, 'background_run', async () => {
-      const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : await $.session.cwd()
       let oldQueue: BgQueue | undefined
       if (isChain(old)) oldQueue = await readQueue($, old.chain).catch(() => undefined)
       // a closed chain is over: the new run starts a chain of its own; any other (even one that cannot be read) is joined, Python decides
@@ -1550,6 +1572,8 @@ export const register: Register = (on, options) => {
         at = typeof asked === 'string' ? Date.parse(asked) : NaN
         if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
       }
+      // the note goes later as the owner's own message: the owner reads it now, each time
+      if (!(await ownerAllows($, null, T.laterAsk(note, when(new Date(at).toISOString(), now))))) return { deny: T.runDeclined }
       await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
       await update($, delayedAt, () => at!)
       return { result: T.laterSet(when(new Date(at).toISOString(), now)) }
@@ -1617,6 +1641,7 @@ export const register: Register = (on, options) => {
     if (input.agentId !== undefined) return { deny: T.agentsSubagent }
     const { role, task, commands = [], backend = 'auto' } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
+    if (!(await ownerAllows($, role, T.agentAsk(role, backend, task, commands as string[])).catch(() => false))) return { deny: T.runDeclined }
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const signal = next.signal as AbortSignal | undefined
     const out = await served($, 'cheap_agent', async () => {

@@ -406,6 +406,19 @@ export const en = {
   agentsRecheck: (days: number, last: string | null, due: boolean) => `Last check: ${last ?? 'never'}; ${days ? `reminder every ${days} days${due ? ', due now' : ''}` : 'no reminder'}`,
   agentsRecheckDue: (last: string | null, days: number) =>
     last ? `the cheap-agent models were last checked on ${last}, ${days} or more days ago. Type /al-agents check to pick the best free model again.` : 'the cheap-agent models were never checked on this computer. Type /al-agents check to pick the best free model.',
+  // the owner's yes before the model runs, saves or schedules something (tool.call runs ahead of the permission check)
+  runAskYes: 'Yes',
+  runAskChat: 'Yes, and do not ask again in this chat',
+  runDeclined: 'Alethite: the owner said no (or closed the question); nothing was done.',
+  bgAsk: (name: string, command: string, cwd: string) => `The model wants to start a background run "${name}":\n\n${command}\n\nin ${cwd}\n\nIt runs on this computer with your rights. Start it?`,
+  agentAsk: (role: string, backend: string, task: string, commands: string[]) =>
+    `The model wants a cheap ${role === 'coder' ? 'coder (it can change project files)' : 'scout (it reads project files)'} on ${backend}:\n\n${task.length > 600 ? `${task.slice(0, 599)}…` : task}` +
+    (commands.length ? `\n\nCommands it may run:\n${commands.join('\n')}${role === 'coder' ? '\n\nA coder that may write files and run these commands can run any code it writes.' : ''}` : '') +
+    '\n\nWhat it reads may go to the model\'s service. Start it?',
+  lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
+  lessonDeclined: 'The lesson was not saved: the owner said no.',
+  lessonField: (k: string) => ({ action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>)[k] ?? k,
+  laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
 }
 
 export type Texts = typeof en

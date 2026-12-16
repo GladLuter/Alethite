@@ -1319,11 +1319,31 @@ const typed = ($: any, text: string, extra: object = {}) => $.prompt.submit({ te
 const gateText = () => ['[al-lessons]', T.lessonGate('Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos', false), '[/al-lessons]'].join('\n')
 
 test('lesson_save: the fields go to cg.py one item each, the owner gets a toast, the model the lesson', async ($, on) => {
+  const asked = answering(on, T.runAskYes)
   const { m } = await lessonRig($, on)
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: '-x', symptom: 'HTTP 429', cause: 'limit', fix: '', trigger: 7 })
   expect(ofCg(m, 'lesson-save')[0]!.argv).toEqual(['lesson-save', '--cwd', 'C:/w', '--model', 'embeddinggemma', '--action=-x', '--symptom=HTTP 429', '--cause=limit'])
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z') })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z'))]) // the whole lesson on one line, Fix included
+  expect(asked).toEqual([T.lessonAsk(`${T.lessonField('action')}: -x\n${T.lessonField('symptom')}: HTTP 429\n${T.lessonField('cause')}: limit`)])
+})
+
+test('lesson_save: a project lesson waits for the owner; No or a closed question saves nothing, "this chat" stops the asking', async ($, on) => {
+  let answer: string | undefined = T.ruleAskNo
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const { m } = await lessonRig($, on)
+  const save = () => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })
+  expect(await save()).toEqual({ result: T.lessonDeclined })
+  answer = undefined
+  expect(await save()).toEqual({ result: T.lessonDeclined })
+  expect(ofCg(m, 'lesson-save')).toHaveLength(0)
+  answer = T.runAskChat
+  await save()
+  await save()
+  expect(ofCg(m, 'lesson-save')).toHaveLength(2)
+  expect(asked).toHaveLength(3) // the second save in this chat asks nothing
+  expect(m.store.get('allowRun:id')).toEqual(['lesson'])
 })
 
 test('lessons: one that fits goes beside the owner\'s message once a chat, in the hidden context; nothing else is asked or added', async ($, on) => {
@@ -2304,6 +2324,7 @@ test('lessons: a chat open for long learns of a lesson saved elsewhere, every 10
 })
 
 test('lesson_save: a refusal is told as a refused save, not as a failed search', async ($, on) => {
+  answering(on, T.runAskYes)
   const m = await started($, on, a => (a[0] === 'lesson-save' ? failed('ValueError: the lesson needs: cause') : ran('{}')))
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 's' })
   expect(r).toEqual({ deny: T.lessonSaveFailed('ValueError: the lesson needs: cause') })
@@ -3332,9 +3353,10 @@ test('a rule for all projects is saved only on Yes', async ($, on) => {
   answer = T.ruleAskYes
   await save({ scope: 'all' })
   expect(ofCg(m, 'lesson-save')).toHaveLength(1)
+  answer = T.runAskYes
   await save({ scope: 'project' })
   expect(ofCg(m, 'lesson-save')).toHaveLength(2)
-  expect(asked).toHaveLength(3) // a project lesson asks nothing
+  expect(asked).toHaveLength(4) // a project lesson is asked about with its own question
 })
 
 test('the rule dialogs price the rule over the rules in force here, the asked one not among them', async ($, on) => {
@@ -3637,14 +3659,33 @@ const IN2H = new Date(NOW + 7_200_000).toISOString()
 const OWNERS = () => new Map<string, unknown>([['delayed:id', { at: SOON }]])
 
 test('worker_later sets an agent wait', async ($, on) => {
+  const asked = answering(on, T.runAskYes)
   const { m, ui } = await delayed($, on, '')
   const r = await later($, { at: IN2H, model: 'sonnet', note: 'plan X step 3' })
   expect(r.deny).toBeUndefined()
   expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, model: 'sonnet', text: 'plan X step 3', by: 'agent' })
   expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
+  expect(asked).toEqual([T.laterAsk('plan X step 3', when(IN2H, NOW))]) // the owner reads the note before it is set
+})
+
+test('worker_later: No or a closed question sets nothing, and every wait is asked about', async ($, on) => {
+  let answer: string | undefined = T.ruleAskNo
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const { m } = await delayed($, on, '')
+  expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runDeclined })
+  answer = undefined
+  expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runDeclined })
+  expect(m.store.has('delayed:id')).toBe(false)
+  answer = T.runAskYes
+  await later($, { at: IN2H, note: 'n' })
+  await later($, { at: IN2H, note: 'n2' })
+  expect(asked).toHaveLength(4) // no "this chat" for a wait: each note is read
+  expect(m.store.get('delayed:id')).toMatchObject({ text: 'n2', by: 'agent' })
 })
 
 test('worker_later after_reset', async ($, on) => {
+  answering(on, T.runAskYes)
   const { m } = await delayed($, on, '')
   await later($, { at: 'after_reset', note: 'n' })
   expect(m.store.get('delayed:id')).toEqual({ at: AT, text: 'n', by: 'agent' })
@@ -3670,6 +3711,7 @@ test("worker_later never touches the owner's wait", async ($, on) => {
 })
 
 test('worker_later cancel removes its own wait', async ($, on) => {
+  answering(on, T.runAskYes)
   const { m, ui } = await delayed($, on, '')
   await later($, { at: IN2H, note: 'n' })
   expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
@@ -3747,6 +3789,7 @@ const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files
     return path in fs.files ? { value: fs.files[path] } : { deny: 'ENOENT' }
   })
   const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? ran(JSON.stringify({ alive: fs.alive })) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
+  if (!store.has('allowRun:id')) store.set('allowRun:id', ['bg']) // the owner allowed runs in this chat; the asking itself is tested on its own
   const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
   return { m, fs, ui: await $.ui.mount(UI) }
 }
@@ -3756,6 +3799,23 @@ test('background_run: a subagent is refused, nothing is started', async ($, on) 
   const { m } = await runRig($, on)
   expect(await bgCall($, { agentId: AG })).toEqual({ deny: T.bgSubagent })
   expect(bgVerbs(m)).toEqual([])
+})
+
+test('background_run: the owner sees the command first; No or a closed question starts nothing, "this chat" stops the asking', async ($, on) => {
+  let answer: string | undefined = T.ruleAskNo
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  expect(await bgCall($)).toEqual({ deny: T.runDeclined })
+  answer = undefined
+  expect(await bgCall($)).toEqual({ deny: T.runDeclined })
+  expect(bgVerbs(m)).toEqual([])
+  expect(asked[0]).toBe(T.bgAsk('train', 'python train.py', 'C:/w'))
+  answer = T.runAskChat
+  await bgCall($)
+  await bgCall($)
+  expect(ofCg(m, 'bg-start')).toHaveLength(2)
+  expect(asked).toHaveLength(3)
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
@@ -4492,7 +4552,9 @@ test('Details: the Lessons tile does not count a held project lesson (open share
 const AGENTS = { engine: { path: 'C:/e/alethite-engine.exe', source: 'bin', version: '0.1.0' }, ollama: { on: true, url: 'http://localhost:11434', scout: 'qwen3:4b', coder: '' }, openrouter: { on: true, hasKey: true, scout: '', coder: '', today: 12 }, external: false, roles: { scout: true, coder: false }, maxMinutes: 45 }
 const agentRig = async ($: any, on: any, over: { status?: object; answer?: (a: string[]) => unknown; store?: Map<string, unknown> } = {}) => {
   const status = over.status ?? AGENTS
-  const m = await started($, on, a => over.answer?.(a) ?? (a[0] === 'agents-status' ? ran(JSON.stringify(status)) : a[0] === 'embed' ? embedded() : indexed()), [], () => ({ value: usage }), {}, noTurn, over.store)
+  const store = over.store ?? new Map<string, unknown>()
+  if (!store.has('allowRun:id')) store.set('allowRun:id', ['scout', 'coder']) // the owner allowed both roles in this chat; the asking is tested on its own
+  const m = await started($, on, a => over.answer?.(a) ?? (a[0] === 'agents-status' ? ran(JSON.stringify(status)) : a[0] === 'embed' ? embedded() : indexed()), [], () => ({ value: usage }), {}, noTurn, store)
   return m
 }
 // stands for $.process.spawn (the test engine has none): a generator that yields `pieces` (a function may wait between them) and returns how the child ended
@@ -4512,6 +4574,22 @@ const spawning = (on: any, pieces: (string | Promise<void>)[], seen: { req?: any
   return seen
 }
 const agentCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'scout', task: 'find the config', ...over })
+
+test('cheap_agent: each role is asked about with its task and commands; No starts nothing, "this chat" covers that role only', async ($, on) => {
+  let answer: string | undefined = T.ruleAskNo
+  const asked: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const seen = spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
+  expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
+  expect(seen.req).toBeUndefined()
+  expect(asked[0]).toBe(T.agentAsk('coder', 'auto', 'find the config', ['npm test']))
+  answer = T.runAskChat
+  await agentCall($)
+  await agentCall($)
+  await agentCall($, { role: 'coder' })
+  expect(asked).toHaveLength(3) // scout once, then coder again: "this chat" was given for the scout
+})
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {

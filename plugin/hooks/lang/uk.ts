@@ -407,4 +407,16 @@ export const uk: Partial<Texts> = {
   agentsRecheck: (days: number, last: string | null, due: boolean) => `Остання перевірка: ${last ?? 'не було'}; ${days ? `нагадування кожні ${days} дн.${due ? ', час' : ''}` : 'без нагадування'}`,
   agentsRecheckDue: (last: string | null, days: number) =>
     last ? `моделі дешевих агентів перевірялися ${last}, ${days} дн. тому або раніше. Набери /al-agents check, щоб знову вибрати найкращу безкоштовну модель.` : 'моделі дешевих агентів на цьому комп’ютері ще не перевірялися. Набери /al-agents check, щоб вибрати найкращу безкоштовну модель.',
+  runAskYes: 'Так',
+  runAskChat: 'Так, і більше не питати в цьому чаті',
+  runDeclined: 'Alethite: власник відповів «ні» (або закрив питання); нічого не зроблено.',
+  bgAsk: (name: string, command: string, cwd: string) => `Модель хоче запустити фоновий прогін «${name}»:\n\n${command}\n\nу ${cwd}\n\nВін виконається на цьому комп’ютері з вашими правами. Запустити?`,
+  agentAsk: (role: string, backend: string, task: string, commands: string[]) =>
+    `Модель хоче дешевого ${role === 'coder' ? 'кодера (він може змінювати файли проєкту)' : 'розвідника (він читає файли проєкту)'} на ${backend}:\n\n${task.length > 600 ? `${task.slice(0, 599)}…` : task}` +
+    (commands.length ? `\n\nКоманди, які він може запускати:\n${commands.join('\n')}${role === 'coder' ? '\n\nКодер, який пише файли й запускає ці команди, може виконати будь-який написаний ним код.' : ''}` : '') +
+    '\n\nТе, що він прочитає, може піти в сервіс моделі. Запустити?',
+  lessonAsk: (text: string) => `Модель хоче зберегти урок для цього проєкту (він повернеться в наступних чатах і піде синхронізацією на інші ваші комп’ютери):\n\n${text}\n\nЗберегти?`,
+  lessonDeclined: 'Урок не збережено: власник відповів «ні».',
+  lessonField: (k: string) => ({ action: 'Дія', symptom: 'Симптом', cause: 'Причина', fix: 'Рішення', trigger: 'Тригер' } as Record<string, string>)[k] ?? k,
+  laterAsk: (note: string, at: string) => `Модель хоче нового працівника ${at}, який почне з цього повідомлення від вашого імені:\n\n${note}\n\nПризначити?`,
 }

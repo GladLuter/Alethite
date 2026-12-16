@@ -31,6 +31,13 @@ export const lessonSaveArgs = (input: Record<string, unknown>, cwd: string, mode
   ...(input.scope === 'all' ? ['--scope=all'] : []),
 ]
 
+// What the owner reads before a project lesson is saved: each given field on its line, in the owner's language, clipped like a rule.
+export const lessonPreview = (input: Record<string, unknown>) =>
+  FIELDS.flatMap(k => {
+    const v = input[k]
+    return typeof v === 'string' && v.trim() ? [`${T.lessonField(k)}: ${clip(plain(v), RULE_CHARS)}`] : []
+  }).join('\n')
+
 // The owner waits for this one: 3 s for Ollama inside cg.py, a cold model is skipped rather than waited for.
 export const lessonsMatchArgs = (text: string, cwd: string, model: string, minScore: number, limit: number) => [
   'lessons-match',
