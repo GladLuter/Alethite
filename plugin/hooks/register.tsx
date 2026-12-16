@@ -334,7 +334,9 @@ const bgCheck = async ($: EngineInterface, python: string) => {
 
 // A watched run that ended: only the open chat's record is acted on, one finish at a time (a wake-up that hangs must not go out twice).
 // Wake the agent on a warm cache, else the owner's choice; a spent limit waits for the reset (`delayed:<id>` with the text).
-// shortcut: no timeout on a finish, a submit that never answers blocks later finishes until the engine restarts; add one when that is seen
+// A finish has no timeout on purpose: a submit that answers late would then go out twice. One that has not answered in WAKE_SLOW is told once
+// (toast and /al-health line), since later finishes of that chat wait behind it until the engine restarts.
+const WAKE_SLOW = 10 * 60_000
 let isFinishing = false
 const bgFailed = new Set<string>() // runs whose finish failed: one toast and one /al-health line per run, not per tick
 
@@ -356,12 +358,16 @@ const tailOf = async ($: EngineInterface, file?: string | null) => {
 // The wake-up of the agent with a finish text: `told` marks it passed on once the engine took it, else the failure is said (and the next tick tries again).
 const wake = async ($: EngineInterface, text: string, told: () => Promise<unknown>, name: string, tag: string) => {
   let why: string
+  let answered = false
+  void $.clock.after(WAKE_SLOW, () => void (answered || bgFailure($, name, tag, T.bgWakeSlow)))
   try {
     const r = await $.prompt.submit({ text, asUser: true })
     if (r.drop === undefined) await told()
     why = r.drop ?? ''
   } catch (err) {
     why = message(err)
+  } finally {
+    answered = true
   }
   if (why) await bgFailure($, name, tag, why)
 }
@@ -634,9 +640,16 @@ const sumCounts = async ($: EngineInterface) => {
 }
 
 // The turn size is kept for the last 200 chats; the oldest by `at` go first, their counters are folded into the total.
-// shortcut: two chats pruning at the same moment may fold one chat twice or lose a fold; /al-health figures only, move the fold into the background job if it matters
+// One prune at a time in this process, so two chat starts here never fold one chat twice.
+// shortcut: two windows (two processes) pruning at the same moment still may; /al-health figures only, move the fold into the background job if it matters
 const KEEP_TURNS = 200
-const pruneTurns = async ($: EngineInterface) => {
+let pruneChain: Promise<void> = Promise.resolve()
+const pruneTurns = ($: EngineInterface) => {
+  const run = pruneChain.then(() => pruneTurnsNow($))
+  pruneChain = run.catch(() => {}) // a failure is the caller's to report, the next prune still runs
+  return run
+}
+const pruneTurnsNow = async ($: EngineInterface) => {
   const keys = (await $.store.keys()).filter(k => k.startsWith('turn:'))
   if (keys.length <= KEEP_TURNS) return
   const ats = await Promise.all(keys.map(async k => [k, ((await $.store.get(k)) as { at: number | null } | undefined)?.at ?? 0] as const))

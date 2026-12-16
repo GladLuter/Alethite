@@ -4062,6 +4062,16 @@ test('a chain After-reset wait that fires: one /clear, the result once in the me
   expect([...store.keys()].filter(k => k.startsWith('bg:'))).toEqual([])
 })
 
+test('a chain wake that never answers: one toast after ten minutes, nothing marked told, no second submit', SLOW, async ($, on) => {
+  const { m, log, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })], { gate: new Promise(() => {}) })
+  await m.clock.advance(30_000)
+  await until(() => told(log).length === 1)
+  await m.clock.advance(10 * 60_000)
+  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('j1', T.bgWakeSlow)))).toHaveLength(1)
+  expect(told(log)).toHaveLength(1)
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([])
+})
+
 test('a chain wake that the engine drops: one toast over three ticks, nothing marked told; told once after the drop clears', SLOW, async ($, on) => {
   const { m, log, state, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })])
   state.drop = 'no'
