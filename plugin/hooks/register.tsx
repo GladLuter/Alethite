@@ -22,7 +22,7 @@ import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
 import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, ShareResult } from './lessons'
 import type { CatalogEntry, Found, Lesson, SuggestGroup, WhyHit } from './lessons'
-import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
+import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
@@ -1144,7 +1144,7 @@ type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAl
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
   let syncDir: string, shareCipher: string, indexCipher: string, minTokens: number, idleMinutes: number, python: string, embedModel: string, compression: Compression
-  let isLessonsOn: boolean, lessonsMinScore: number
+  let isLessonsOn: boolean, lessonsMinScore: number, isIndexEachTurn: boolean
   const apply = (o: Record<string, unknown>) => {
     setLanguage(o.language as string)
     syncDir = (o.syncDir as string).trim().replace(/^"(.*)"$/, '$1') // Explorer's "Copy as path" puts quotes around it
@@ -1158,6 +1158,7 @@ export const register: Register = (on, options) => {
     compression = compressionLevel(o.compression) // what the model reads of the memory: off, lite, full, ultra (stage 3)
     isLessonsOn = o.lessons !== false
     lessonsMinScore = typeof o.lessonsMinScore === 'number' ? o.lessonsMinScore : 0.45
+    isIndexEachTurn = o.indexEachTurn !== false // roadmap 25: the current chat goes into the index after each reply
   }
   apply(options)
   let homeDir: string | undefined
@@ -1192,6 +1193,31 @@ export const register: Register = (on, options) => {
   const reviewSaid = new Set<string>() // chats told since their count was last under the limit; in memory only, a reload may say it once more
   let isPonytailOff = false // the last hint said ponytail is not installed: stop asking
   let isLessonsNoted = false // a lesson search that fails on every message is kept for /al-health once, not on each
+  // Roadmap 25: the chats whose index run after a turn is still going (one at a time per chat: a skipped turn loses nothing, the offset waits),
+  // and what the owner already heard of it in this load of the mod (each turn would say it again otherwise).
+  const turnIndexing = new Set<string>()
+  let isTurnIndexNoted = false
+  let isTurnIndexErrorsShown = false
+  const indexTurn = async ($: EngineInterface) => {
+    const id = await $.session.id()
+    if (turnIndexing.has(id)) return
+    turnIndexing.add(id)
+    try {
+      const errors = turnIndexErrors(await runCg($, python, turnIndexArgs(id), 60_000)) // {busy: true} is no error: the next turn catches up
+      if (errors.length && !isTurnIndexErrorsShown) {
+        isTurnIndexErrorsShown = true
+        await indexErrors($, 'index', errors, false)
+      }
+    } catch (err) {
+      // silent but kept for /al-health, once: a missing Python is said by the band's own refresh, and a background run must not toast each turn
+      if (!isTurnIndexNoted) {
+        isTurnIndexNoted = true
+        await noteError($, 'index', err)
+      }
+    } finally {
+      turnIndexing.delete(id)
+    }
+  }
 
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
@@ -1240,6 +1266,9 @@ export const register: Register = (on, options) => {
       void reloadLessons($, python, lessonList).then(l => void (lessonList = l))
       void refreshInfo($, python)
       void guarded($, 'bg', () => bgCheck($, python))
+      // roadmap 25: the vectors of what the turns indexed. Silent: Ollama off or missing is no news every 10 minutes, the session start's
+      // embed tells it once already, and a busy lock (another chat, the job) or a battery only means later
+      if (isIndexEachTurn && !indexProblem) void runCg($, python, tickEmbedArgs(embedModel), 60_000).catch(() => undefined)
     }))
     for (const t of timers) quietly(t)
     // session.end has 1.5 s, too little to index: a closed chat is picked up here, or by the next recall. Never awaited, so session.start is not held.
@@ -1458,6 +1487,9 @@ export const register: Register = (on, options) => {
         ended.set(e.agentId, await $.clock.now())
       } catch {}
     }
+    // roadmap 25: the main agent's turn, an interrupted one too (the owner's message is in the file already); a subagent's file is taken by the
+    // next turn of the main agent. Never awaited: the reply is out, nobody waits for the index. An index that cannot be used is told elsewhere.
+    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($)
     // a subagent's turn or one that cost nothing (interrupted, API error) does not move the cache clock
     if (e.agentId === undefined && e.usage !== undefined) {
       await guarded($, 'turn.complete', async () => {

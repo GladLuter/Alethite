@@ -60,6 +60,13 @@ export const expandArgs = (input: { conv: unknown; pos: unknown; scope?: string 
   compression,
 ]
 
+// Roadmap 25: after each turn of the main agent only this chat's transcripts are indexed (its subagents' too); the words are searchable at once.
+export const turnIndexArgs = (sessionId: string) => ['index', '--session', sessionId]
+// The vectors of the current chat come on the 10-minute tick, not each turn: at most 30 s of Ollama, on mains power, never beside another embed.
+export const tickEmbedArgs = (model: string) => ['embed', '--model', model, '--max-seconds', '30', '--on-mains']
+// What `index --session` answered: its unreadable transcripts, none when the answer has no list (an older cg.py, a stand-in in a test).
+export const turnIndexErrors = (out: Record<string, unknown>) => (Array.isArray(out.errors) ? (out.errors as IndexError[]) : [])
+
 const day = (ts: string) => ts.slice(0, 10)
 
 // Where a record of another computer came from, before its text: through an open share anyone who can write there could have put it, so the

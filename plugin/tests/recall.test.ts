@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { formatHits, formatRows, HIDE_MAX, recallArgs } from '../hooks/recall'
+import { formatHits, formatRows, HIDE_MAX, recallArgs, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from '../hooks/recall'
 import { LANGUAGES, T } from '../hooks/text'
 
 test('args: project scope by default, with the embedding model and the compression level', () =>
@@ -94,4 +94,16 @@ test('tool descriptions fit the 300 characters the model reads, in every languag
     expect(texts.recallMoreDescription!.length).toBeLessThanOrEqual(300)
   }
   expect(T.recallDescription.length).toBeLessThanOrEqual(300)
+})
+
+// roadmap 25
+test('after a turn: this chat only; the tick embeds 30 s on mains power', () => {
+  expect(turnIndexArgs('abc-1')).toEqual(['index', '--session', 'abc-1'])
+  expect(tickEmbedArgs('bge-m3')).toEqual(['embed', '--model', 'bge-m3', '--max-seconds', '30', '--on-mains'])
+})
+test('after a turn: the unreadable transcripts of the answer, none when it has no list', () => {
+  const bad = { path: 'C:/p/S.jsonl', error: 'PermissionError: x' }
+  expect(turnIndexErrors({ files: 1, rows: 2, errors: [bad], busy: false })).toEqual([bad])
+  expect(turnIndexErrors({ busy: true })).toEqual([])
+  expect(turnIndexErrors({ errors: 'no' })).toEqual([])
 })

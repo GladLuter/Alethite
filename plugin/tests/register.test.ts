@@ -5394,3 +5394,61 @@ for (const surface of ['desktop', 'terminal']) {
     await call
   })
 }
+
+// ---- roadmap 25: the current chat goes into the index after each turn ----
+const turnIndexed = (m: { runs: { argv: string[]; timeoutMs?: number }[] }) => m.runs.filter(r => r.argv[0] === 'index' && r.argv[1] === '--session')
+
+test('after each turn of the main agent the chat is indexed, an interrupted turn too; a subagent turn is not', async ($, on) => {
+  const m = await started($, on, () => ran('{"files":1,"rows":2,"errors":[],"busy":false}'))
+  await ($ as any).turn.complete(turn)
+  await m.clock.advance(0)
+  expect(turnIndexed(m)).toEqual([{ argv: ['index', '--session', 'id'], timeoutMs: 60_000 }])
+  await ($ as any).turn.complete({ ...turn, isAborted: true, usage: undefined }) // Esc or an API error: the owner's message is in the file
+  await m.clock.advance(0)
+  expect(turnIndexed(m)).toHaveLength(2)
+  await ($ as any).turn.complete({ ...turn, agentId: 'a1' })
+  await m.clock.advance(0)
+  expect(turnIndexed(m)).toHaveLength(2)
+  expect(m.toasts).toEqual([])
+})
+
+test('after a turn: one run per chat at a time, the next turn catches up', async ($, on) => {
+  let release!: () => void
+  const gate = new Promise<void>(r => (release = r))
+  const m = await started($, on, a => (a[0] === 'index' && a[1] === '--session' ? gate.then(() => ran('{"files":0,"rows":0,"errors":[],"busy":true}')) : ran('{}')))
+  await ($ as any).turn.complete(turn)
+  await ($ as any).turn.complete(turn)
+  await m.clock.advance(0)
+  expect(turnIndexed(m)).toHaveLength(1)
+  release()
+  await settle()
+  await ($ as any).turn.complete(turn)
+  await m.clock.advance(0)
+  expect(turnIndexed(m)).toHaveLength(2)
+})
+
+test('after a turn: unreadable transcripts go to the status line once per load, never a toast', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const bad = { path: 'C:/p/S.jsonl', error: 'PermissionError: x' }
+  const m = await started($, on, a => (a[0] === 'index' && a[1] === '--session' ? ran(JSON.stringify({ files: 0, rows: 0, errors: [bad], busy: false })) : ran('{}')), statuses)
+  for (let i = 0; i < 2; i++) {
+    await ($ as any).turn.complete(turn)
+    await settle()
+  }
+  expect(statuses.filter(t => t?.includes(T.indexErrors(1)))).toHaveLength(1)
+  expect(m.toasts).toEqual([])
+})
+
+test('indexEachTurn off: no run after a turn and no embed on the tick', { options: { indexEachTurn: false } }, async ($, on) => {
+  const m = await started($, on, () => ran('{}'))
+  await ($ as any).turn.complete(turn)
+  await m.clock.advance(600_000)
+  expect(turnIndexed(m)).toEqual([])
+  expect(ofCg(m, 'embed').filter(r => r.argv.includes('--on-mains'))).toEqual([])
+})
+
+test('the 10-minute tick embeds the turns, 30 s on mains power', SLOW, async ($, on) => {
+  const m = await started($, on, () => ran('{}'), [], undefined, {}, noTurn)
+  await m.clock.advance(600_000)
+  expect(ofCg(m, 'embed').filter(r => r.argv.includes('--on-mains'))).toEqual([{ argv: ['embed', '--model', 'embeddinggemma', '--max-seconds', '30', '--on-mains'], timeoutMs: 60_000 }])
+})
