@@ -375,6 +375,44 @@ const ENV_NAMES: &[&str] = &[
     "RUSTFLAGS",
     "RUSTC",
     "RUSTC_WRAPPER",
+    "RUSTDOCFLAGS",
+    "RUST_BACKTRACE",
+    // a proxy and its certificates (a URL with a login in it is dropped by `env_kept`)
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GOPROXY",
+    "GOPRIVATE",
+    "GONOPROXY",
+    "GONOSUMDB",
+    "GOSUMDB",
+    "GOTOOLCHAIN",
+    "CGO_ENABLED",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "ANDROID_NDK_HOME",
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "PKG_CONFIG_PATH",
+    "IFCPATH",
+    "EXTERNAL_INCLUDE",
+    "COMMANDPROMPTTYPE",
+    "PREFERREDTOOLARCHITECTURE",
+    "PROGRAMFILES(ARM)",
+    "COMMONPROGRAMFILES(ARM)",
+    "PYENV",
+    "PYENV_ROOT",
+    "PYENV_HOME",
 ];
 const ENV_PREFIXES: &[&str] = &[
     "PROCESSOR_",
@@ -407,6 +445,9 @@ const ENV_PREFIXES: &[&str] = &[
     "M2_",
     "CMAKE_",
     "VCPKG_",
+    "SCCACHE_",
+    "__DOTNET_",
+    "VSSDK",
 ];
 /// Never passed, even under a kept prefix (`CARGO_REGISTRY_TOKEN`, `NUGET_CREDENTIALPROVIDERS...`).
 const ENV_DENY: &[&str] = &[
@@ -424,20 +465,32 @@ const ENV_DENY: &[&str] = &[
     "IPC",
 ];
 
-/// Kept for a child: on the allow list and free of credential words; nothing of the session (ANTHROPIC_, CLAUDE).
-pub fn env_kept(name: &str) -> bool {
+/// A URL with a login in it (`http://user:pass@proxy`, `sparse+https://token@host`): the part after `://` up to the
+/// first `/`, `?`, `#`, separator or space holds an `@`.
+fn has_login(value: &str) -> bool {
+    value.split("://").skip(1).any(|rest| {
+        rest.split(['/', '?', '#', ',', ';', ' ', '"', '\''])
+            .next()
+            .is_some_and(|host| host.contains('@'))
+    })
+}
+
+/// Kept for a child: on the allow list, free of credential words in the name and of a login in the value; nothing of
+/// the session (ANTHROPIC_, CLAUDE).
+pub fn env_kept(name: &str, value: &str) -> bool {
     let u = name.to_uppercase();
     (ENV_NAMES.contains(&u.as_str()) || ENV_PREFIXES.iter().any(|p| u.starts_with(p)))
         && !ENV_DENY.iter().any(|w| u.contains(w))
         && !u.starts_with("ANTHROPIC_")
         && !u.starts_with("CLAUDE")
+        && !has_login(value)
 }
 
 /// A child gets only the variables `env_kept` allows.
 pub fn clean_env(c: &mut std::process::Command) {
     c.env_clear();
     for (k, v) in std::env::vars_os() {
-        if env_kept(&k.to_string_lossy()) {
+        if env_kept(&k.to_string_lossy(), &v.to_string_lossy()) {
             c.env(k, v);
         }
     }
@@ -809,8 +862,20 @@ mod tests {
             "VS170COMNTOOLS",
             "VisualStudioVersion",
             "VCToolsInstallDir",
+            "https_proxy",
+            "NODE_EXTRA_CA_CERTS",
+            "GOPROXY",
+            "CGO_ENABLED",
+            "ANDROID_HOME",
+            "CC",
+            "LDFLAGS",
+            "SCCACHE_DIR",
+            "IFCPATH",
+            "ProgramFiles(Arm)",
+            "RUST_BACKTRACE",
+            "PYENV_ROOT",
         ] {
-            assert!(env_kept(k), "{k}");
+            assert!(env_kept(k, "x"), "{k}");
         }
         for k in [
             "DATABASE_URL",
@@ -828,8 +893,24 @@ mod tests {
             "CLAUDE_CODE_X",
             "KEEP_ME",
             "PIP_INDEX_URL",
+            "SCCACHE_GCS_KEY_PATH",
         ] {
-            assert!(!env_kept(k), "{k}");
+            assert!(!env_kept(k, "x"), "{k}");
+        }
+        // a login in a URL stays behind, whatever the name
+        for v in [
+            "http://user:pass@proxy:8080",
+            "sparse+https://tok@example.com/index/",
+            "direct,https://u:p@goproxy.example",
+        ] {
+            assert!(!env_kept("HTTPS_PROXY", v), "{v}");
+        }
+        for v in [
+            "http://proxy:8080",
+            "https://proxy.golang.org,direct",
+            "localhost,.corp,user@host",
+        ] {
+            assert!(env_kept("HTTPS_PROXY", v), "{v}");
         }
     }
 }
