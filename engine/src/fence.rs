@@ -1,7 +1,7 @@
 //! Paths the agent may touch: inside the project root, never secrets.
 use std::path::{Component, Path, PathBuf, Prefix};
 
-/// Secret by name (case-insensitive): `.git`, `.env*`, keys, credentials.
+/// Secret by name (case-insensitive): `.git`, `.env*`, keys, credentials, cloud and .NET configuration, key stores.
 pub fn is_secret_name(name: &str) -> bool {
     // Windows drops trailing dots and spaces, so `x.pem.` is `x.pem`.
     let n = name.trim_end_matches(['.', ' ']).to_lowercase();
@@ -21,9 +21,29 @@ pub fn is_secret_name(name: &str) -> bool {
         ]
         .iter()
         .any(|p| n.starts_with(p))
-        || [".pem", ".key", ".pfx", ".p12"]
-            .iter()
-            .any(|s| n.ends_with(s))
+        // .NET keeps connection strings here: `appsettings.json`, `appsettings.Production.json`
+        || n.starts_with("appsettings")
+        // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
+        || [
+            ".ssh",
+            ".aws",
+            ".azure",
+            ".kube",
+            "kubeconfig",
+            ".docker",
+            ".gnupg",
+            "web.config",
+            ".htpasswd",
+            "usersecrets",
+        ]
+        .contains(&n.as_str())
+        || [
+            ".pem", ".key", ".pfx", ".p12", ".kdbx", ".jks", ".keystore", ".ovpn", ".ppk",
+            ".tfvars", ".tfstate",
+        ]
+        .iter()
+        .any(|s| n.ends_with(s))
+        || n.ends_with(".tfstate.backup")
 }
 
 /// Files that steer Claude Code, an editor or CI: writing one would run code or plant instructions in a later,
@@ -227,7 +247,9 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
         return Err(no("the target is the project folder itself")); // a temp file would land above the root
     }
     if control_in(inside) {
-        return Err(no("a file that controls Claude Code, an editor or CI; the owner edits it"));
+        return Err(no(
+            "a file that controls Claude Code, an editor or CI; the owner edits it",
+        ));
     }
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
@@ -300,10 +322,35 @@ mod tests {
             ".NETRC",
             ".pypirc",
             "a.pem.",
+            "appsettings.json",
+            "AppSettings.Production.json",
+            "Web.config",
+            ".ssh",
+            ".aws",
+            ".kube",
+            "kubeconfig",
+            ".docker",
+            "vault.kdbx",
+            "prod.tfvars",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "release.jks",
+            "putty.ppk",
+            "UserSecrets",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
-        assert!(!is_secret_name("main.rs") && !is_secret_name("keyboard.rs"));
+        for n in [
+            "main.rs",
+            "keyboard.rs",
+            ".dockerignore",
+            "Dockerfile",
+            "docker-compose.yml",
+            "web.config.md",
+            "settings.json",
+        ] {
+            assert!(!is_secret_name(n), "{n}");
+        }
     }
     #[test]
     fn control_files_are_not_written() {
@@ -323,7 +370,12 @@ mod tests {
         ] {
             assert!(control_in(Path::new(p)), "{p}");
         }
-        for p in ["src/claude.rs", "docs/agents.md.txt", "github/x.yml", "a/.vscode-like/x"] {
+        for p in [
+            "src/claude.rs",
+            "docs/agents.md.txt",
+            "github/x.yml",
+            "a/.vscode-like/x",
+        ] {
             assert!(!control_in(Path::new(p)), "{p}");
         }
     }
