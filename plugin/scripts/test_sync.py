@@ -833,6 +833,54 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(json.loads(memdb.meta(self.b.conn, 'history_forgets')), [['SB', 'owner', 'h1', 0], ['owner', 'h2']])
         self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
 
+    def test_the_owners_forget_in_a_temporary_index_still_reaches_the_main_index_when_its_history_names_the_same_text(self):
+        # the owner forgets a record in the temporary index before its first sync; that sync then reads a forget of the same text in our
+        # open history (planted under another conv here): the owner's forget is not demoted to one only read there
+        import indexdir
+        self.exchange()
+        conv, cls, h, k = self.own_key(self.b, 'кэш протух на ноутбуке')
+        self.plant_own(self.b, [{'type': 'forget', 'key': ['ZZZ-planted', cls, h, 0]}])
+        self.b.sync()  # the main index takes it as nobody's own: nothing of ours goes
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        shutil.rmtree(stand_in.projects)
+        shutil.copytree(self.b.projects, stand_in.projects)
+        stand_in.index()
+        self.assertEqual(memdb.forget(stand_in.conn, 'SB', stand_in.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке')), 1)
+        self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual(memdb.history_texts(stand_in.conn), set())
+        stand_in.close()
+        self.b.close()
+        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 2)  # the owner's key and the planted one: the same text
+        self.b.open()
+        self.assertNotIn('кэш протух на ноутбуке', self.b.texts())
+
+    def test_a_temporary_index_that_reads_the_main_indexs_forget_again_in_history_sends_it_in_its_new_generation(self):
+        # the main index forgot a record and is away before the i3 read that forget; the temporary index takes the forget from the home
+        # file, reads it again in our open history, and starts a new generation for a forget of its own: the old generations go
+        import indexdir
+        self.exchange()
+        memdb.forget(self.b.conn, 'SB', self.b.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке'))
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.b.close()
+        home = os.path.join(self.root, 'home-of-forgets')
+        os.makedirs(home)
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        with mock.patch.object(crypto, 'HOME_DIR', home):
+            indexdir.keep_forgets(self.b.db)
+            stand_in.close()
+            indexdir.apply_forgets(stand_in.db)
+            stand_in.open()
+        self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual(memdb.history_texts(stand_in.conn), set())  # the main index's forget, not one only read in history
+        memdb.forget(stand_in.conn, 'SB', stand_in.q('SELECT pos FROM chunks WHERE text = ?', 'ответ про кэш'))
+        for _ in range(2):
+            self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'NOTEBOOK'))), ['gen-0002'])  # the generation with the first forget is gone
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
+
     def own_key(self, c, text):
         return list(c.conn.execute('SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.text = ?', (text,)).fetchone())
 

@@ -308,7 +308,7 @@ def apply_forgets(db, push=False):
     """The index `db` that stands in for its folder forgets every key of the file, as an imported forget is forgotten: the record and its
     vectors go, the key stays in `forgotten`, no line goes to the outbox. Before it reads a transcript: an old copy lacks the forgets made in the
     folder after the move, a new index all of them. A HEARD key keeps its mark there (meta.history_forgets), so that no merge and no new
-    generation passes it on. With `push` a line does go: the index in its folder takes the forgets of a home index of unreadable settings,
+    generation passes it on, but for a text forgotten here already or by an unmarked key of the file: a trusted forget stays trusted. With `push` a line does go: the index in its folder takes the forgets of a home index of unreadable settings,
     which is never merged, so their lines go out from here; a HEARD key it never takes: it read that history itself."""
     keys = _kept()
     if keys:
@@ -318,10 +318,13 @@ def apply_forgets(db, push=False):
             if todo:
                 conn.execute('BEGIN IMMEDIATE')
                 with conn:
+                    # a text forgotten here before, or by an unmarked key of the file, stays trusted: it is not marked as heard
+                    trusted = {k[1:3] for k in keys if len(k) == 4} | {k[1:3] for k in todo if conn.execute(
+                        'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', k[1:3]).fetchone()}
                     for k in todo:
                         memdb.forget_key(conn, *k[:4], push=push)
                         memdb.forget_text(conn, k[1], k[2], push=False)
-                    memdb.add_history_texts(conn, [k[1:3] for k in todo if len(k) == 5])
+                    memdb.add_history_texts(conn, [k[1:3] for k in todo if len(k) == 5 and k[1:3] not in trusted])
 
 
 # ---- the move (/al-index-dir)

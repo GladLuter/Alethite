@@ -405,7 +405,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
     out. A forget of HISTORY is taken in here, so that a forgotten text does not come back into a fresh index from its transcripts, and its
     text (cls, hash) kept in meta.history_forgets: a fresh index (the temporary one too) cannot tell one planted there, and `indexdir.absorb`
     takes no forget of such a text into the main index, which read that history itself (by the text: `forget_text` puts the keys of every
-    copy into `forgotten`, under convs the line never named)."""
+    copy into `forgotten`, under convs the line never named). A text forgotten here before that line is not marked so: the owner's forget in a
+    temporary index, or one the main index left in the home forgets file, still goes to the main index and out in a new generation."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     verdict = WROTE if check is None else check(n, data)
     mine = own and bool(verdict)
@@ -494,10 +495,11 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                 elif kind == 'forget':
                     conv, cls, h, k = o['key']
                     if gen.cipher or mine:
+                        # a text forgotten here before (the owner, the main index, a sealed computer) stays as trusted as it was
+                        if verdict == HISTORY and not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                            heard.append((cls, h))
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                         memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
-                        if verdict == HISTORY:
-                            heard.append((cls, h))
                     else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1

@@ -1613,6 +1613,20 @@ class ForgetsFileTest(unittest.TestCase):
             self.assertEqual(sorted(conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted([heard, own]))
             self.assertEqual(memdb.history_texts(conn), {heard[1:3]})
 
+    def test_a_marked_key_of_a_text_forgotten_before_leaves_that_forget_trusted(self):
+        # the stand-in forgot the text itself, or the file holds an unmarked key of it too: the mark does not demote that forget
+        (own,) = self.forget(self.db, 'secret one')
+        (other,) = self.forget(os.path.join(self.far, 'other', 'index.db'), 'secret two')
+        with open(self.file, 'w') as f:
+            json.dump([['X', *own[1:], indexdir.HEARD], ['Y', *other[1:], indexdir.HEARD], ['Z', *other[1:]]], f)
+        with contextlib.closing(memdb.connect(self.standin)) as conn:
+            put(conn, 'S', 'secret one')
+            memdb.forget(conn, 'S', 1)
+        indexdir.apply_forgets(self.standin)
+        with contextlib.closing(memdb.connect(self.standin)) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM forgotten').fetchone(), (4,))
+            self.assertEqual(memdb.history_texts(conn), set())
+
     def test_a_file_that_cannot_be_written_stops_no_run(self):
         self.forget(self.db, 'secret one')
         with mock.patch.object(crypto, 'atomic_write', side_effect=OSError('disk full')):
