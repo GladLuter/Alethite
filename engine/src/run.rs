@@ -65,12 +65,48 @@ pub struct Talk<'a> {
     pub usage: Option<&'a crate::usage::Usage>,
 }
 
-/// Ask the model, run its tool calls in `ctx`, repeat until it answers in plain text. `res` gets the steps, the requests,
-/// the files changed and the commands run as they happen, so a stop still reports them.
-/// Shortens the oldest tool results, never those of the last step, until the conversation fits `budget` bytes: a
-/// local model would silently lose the start of it (the task), OpenRouter would refuse the request. A shortened result
-/// keeps its first 300 characters and says how to see the rest again.
-fn trim_history(msgs: &mut [Value], budget: usize) {
+/// Older steps that `trim_history` took out whole: said once, where they were, so the model knows its view starts later.
+const STEPS_CUT: &str = "[earlier steps were cut to keep the conversation within the model's context; the task above still holds]";
+
+/// A call's arguments over 600 characters as an object of the same keys, each long text replaced by its length: a
+/// written file stays in the history as its path, not its content. Still valid JSON, which Ollama's form parses.
+fn shorten_calls(m: &mut Value) {
+    let Some(calls) = m["tool_calls"].as_array_mut() else {
+        return;
+    };
+    for c in calls {
+        let Some(n) = c["function"]["arguments"]
+            .as_str()
+            .map(|a| a.chars().count())
+            .filter(|n| *n > 600)
+        else {
+            continue;
+        };
+        let short = match serde_json::from_str::<Value>(
+            c["function"]["arguments"].as_str().unwrap_or(""),
+        ) {
+            Ok(Value::Object(o)) => Value::Object(
+                o.into_iter()
+                    .map(|(k, v)| match v.as_str().map(|s| s.chars().count()) {
+                        Some(len) if len > 200 => {
+                            (k, json!(format!("[cut from {len} characters]")))
+                        }
+                        _ => (k, v),
+                    })
+                    .collect(),
+            ),
+            _ => json!({ "cut": format!("arguments of {n} characters") }),
+        };
+        c["function"]["arguments"] = json!(short.to_string());
+    }
+}
+
+/// Shortens the oldest tool results and call arguments, never those of the last step, until the conversation fits
+/// `budget` bytes: a local model would silently lose the start of it (the task), OpenRouter would refuse the request. A
+/// shortened result keeps its first 300 characters and says how to see the rest again. When that is not enough, whole
+/// older steps go, the oldest first (a call and its results together, which the APIs require): the system prompt, the
+/// task and the last step always stay.
+fn trim_history(msgs: &mut Vec<Value>, budget: usize) {
     let size = |m: &Value| m.to_string().len();
     let mut total: usize = msgs.iter().map(size).sum();
     let last = msgs
@@ -81,21 +117,55 @@ fn trim_history(msgs: &mut [Value], budget: usize) {
         if total <= budget {
             return;
         }
-        let Some(c) = m["content"].as_str().filter(|_| m["role"] == "tool") else {
-            continue;
-        };
-        let n = c.chars().count();
-        if n <= 600 {
-            continue;
-        }
-        let head: String = c.chars().take(300).collect();
-        let short = format!("{head}\n[older result cut from {n} characters to keep the conversation within the model's context; call the tool again if you need the rest]");
         let before = size(m);
-        m["content"] = json!(short);
+        if m["role"] == "assistant" {
+            shorten_calls(m);
+        } else if let Some(n) = m["content"]
+            .as_str()
+            .filter(|_| m["role"] == "tool")
+            .map(|c| c.chars().count())
+            .filter(|n| *n > 600)
+        {
+            let head: String = m["content"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(300)
+                .collect();
+            m["content"] = json!(format!("{head}\n[older result cut from {n} characters to keep the conversation within the model's context; call the tool again if you need the rest]"));
+        }
         total = total + size(m) - before;
+    }
+    let first = if msgs.get(2).is_some_and(|m| m["content"] == STEPS_CUT) {
+        3
+    } else {
+        2
+    };
+    let mut cut = false;
+    while total > budget {
+        let last = msgs
+            .iter()
+            .rposition(|m| m["role"] == "assistant")
+            .unwrap_or(0);
+        if first >= last || msgs[first]["role"] != "assistant" {
+            break;
+        }
+        let end = first
+            + 1
+            + msgs[first + 1..]
+                .iter()
+                .take_while(|m| m["role"] == "tool")
+                .count();
+        total -= msgs.drain(first..end).map(|m| size(&m)).sum::<usize>();
+        cut = true;
+    }
+    if cut && first == 2 {
+        msgs.insert(2, json!({"role": "user", "content": STEPS_CUT}));
     }
 }
 
+/// Ask the model, run its tool calls in `ctx`, repeat until it answers in plain text. `res` gets the steps, the requests,
+/// the files changed and the commands run as they happen, so a stop still reports them.
 pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Result<String, Stop> {
     let deadline = &ctx.deadline;
     let tool_defs = tools::defs(a.role, a.commands);
@@ -234,12 +304,56 @@ mod tests {
             cut(&msgs[3]) && !cut(&msgs[4]),
             "the oldest goes first, and only as far as needed"
         );
+        super::trim_history(&mut msgs, 15_000);
+        assert!(cut(&msgs[4]), "then the next one");
         super::trim_history(&mut msgs, 1_000);
-        assert!(
-            cut(&msgs[4]) && msgs[6]["content"] == big.as_str(),
+        assert_eq!(
+            msgs.iter()
+                .map(|m| m["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["system", "user", "user", "assistant", "tool"],
+            "the older step goes whole, said once"
+        );
+        assert_eq!(
+            (msgs[1]["content"].as_str(), msgs[2]["content"].as_str()),
+            (Some("task"), Some(super::STEPS_CUT))
+        );
+        assert_eq!(
+            msgs[4]["content"],
+            big.as_str(),
             "the last step stays whole"
         );
-        assert_eq!(msgs[1]["content"], "task");
+        let again = msgs.clone();
+        super::trim_history(&mut msgs, 1_000);
+        assert_eq!(
+            msgs, again,
+            "nothing more to cut, and the note is not repeated"
+        );
+    }
+    #[test]
+    fn a_written_file_stays_as_its_path_in_an_older_call() {
+        let content = "y".repeat(30_000);
+        let args = json!({"path": "src/big.rs", "content": content}).to_string();
+        let mut msgs = vec![
+            json!({"role": "system", "content": "s"}),
+            json!({"role": "user", "content": "task"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "write_file", "arguments": args}}]}),
+            json!({"role": "tool", "tool_call_id": "a", "content": "ok"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "b", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "b", "content": "x"}),
+        ];
+        super::trim_history(&mut msgs, 5_000);
+        let short: serde_json::Value = serde_json::from_str(
+            msgs[2]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            short,
+            json!({"path": "src/big.rs", "content": "[cut from 30000 characters]"})
+        );
+        assert_eq!(msgs.len(), 6, "shortening was enough: no step goes");
     }
     #[test]
     fn commands_are_listed_as_written() {
