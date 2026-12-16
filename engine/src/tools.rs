@@ -500,23 +500,49 @@ const ENV_DENY: &[&str] = &[
 ];
 
 /// A URL with a login in it (`http://user:pass@proxy`, `sparse+https://token@host`): the part after `://` up to the
-/// first `/`, `?`, `#`, separator or space holds an `@`.
+/// first `/`, `?`, `#`, separator or space holds an `@`. Without a scheme (`CARGO_HTTP_PROXY=user:pass@proxy:8080`) a
+/// part is a login when a `:` comes before its `@`: `git@host` and `localhost,user@host` hold no password, and the `:`
+/// of a drive (`C:\Users\a@b`, a folder of PATH) is none.
 fn has_login(value: &str) -> bool {
-    value.split("://").skip(1).any(|rest| {
+    let host = |rest: &str| {
         rest.split(['/', '?', '#', ',', ';', ' ', '"', '\''])
             .next()
-            .is_some_and(|host| host.contains('@'))
-    })
+            .unwrap_or("")
+            .to_owned()
+    };
+    value
+        .split("://")
+        .skip(1)
+        .any(|rest| host(rest).contains('@'))
+        || (!value.contains("://")
+            && value.split([',', ';', ' ']).any(|part| {
+                host(part).split_once('@').is_some_and(|(login, _)| {
+                    let drive = login.as_bytes().get(1) == Some(&b':')
+                        && matches!(login.as_bytes().get(2), Some(b'\\' | b'/'));
+                    login.contains(':') && !drive
+                })
+            }))
 }
 
-/// A secret in a kept variable's value: a login in a URL, an Azure SAS signature (`VCPKG_BINARY_SOURCES`), a password
-/// in Java options (`MAVEN_OPTS=-Dhttp.proxyPassword=...`).
-fn secret_value(value: &str) -> bool {
+/// A secret in a kept variable's value: a login in a URL, an Azure SAS signature (`VCPKG_BINARY_SOURCES`) or account
+/// key (`SCCACHE_AZURE_CONNECTION_STRING`), a password in Java options (`MAVEN_OPTS=-Dhttp.proxyPassword=...`). The
+/// words are not looked for in compiler flags (`CFLAGS=-DHAVE_SIG=1`), where they are macro names, not secrets.
+fn secret_value(name: &str, value: &str) -> bool {
     let v = value.to_lowercase();
     has_login(value)
-        || ["sig=", "password=", "passwd=", "pwd=", "token=", "secret="]
+        || (!name.ends_with("FLAGS")
+            && [
+                "sig=",
+                "password=",
+                "passwd=",
+                "pwd=",
+                "token=",
+                "secret=",
+                "accountkey=",
+                "sharedaccesssignature=",
+            ]
             .iter()
-            .any(|w| v.contains(w))
+            .any(|w| v.contains(w)))
 }
 
 /// Kept for a child: on the allow list, free of credential words in the name and of a secret in the value; nothing of
@@ -527,7 +553,7 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !ENV_DENY.iter().any(|w| u.contains(w))
         && !u.starts_with("ANTHROPIC_")
         && !u.starts_with("CLAUDE")
-        && !secret_value(value)
+        && !secret_value(&u, value)
 }
 
 /// A child gets only the variables `env_kept` allows.
@@ -1206,15 +1232,29 @@ mod tests {
             "http://user:pass@proxy:8080",
             "sparse+https://tok@example.com/index/",
             "direct,https://u:p@goproxy.example",
+            "user:pass@proxy:8080",
+            "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=abc==;EndpointSuffix=core.windows.net",
+            "BlobEndpoint=https://a.blob.core.windows.net;SharedAccessSignature=sv=2022",
         ] {
             assert!(!env_kept("HTTPS_PROXY", v), "{v}");
         }
+        assert!(!env_kept("CARGO_HTTP_PROXY", "user:pass@proxy:8080"));
+        assert!(!env_kept(
+            "SCCACHE_AZURE_CONNECTION_STRING",
+            "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=abc=="
+        ));
         for v in [
             "http://proxy:8080",
             "https://proxy.golang.org,direct",
             "localhost,.corp,user@host",
+            "proxy:8080",
+            "git@github.com:org/repo",
+            "C:\\Users\\ann@corp\\bin;C:\\Windows",
         ] {
             assert!(env_kept("HTTPS_PROXY", v), "{v}");
         }
+        // a macro of a build is no secret; a login in a URL still is
+        assert!(env_kept("CFLAGS", "-O2 -DHAVE_SIG=1 -DJWT_TOKEN=x"));
+        assert!(!env_kept("LDFLAGS", "-L http://u:p@host/lib"));
     }
 }
