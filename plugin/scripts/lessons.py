@@ -21,7 +21,9 @@ _LINE = re.compile(r'^(%s): (.*)$' % '|'.join(_LABELS.values()), re.M)
 REQUIRED = ('action', 'symptom', 'cause')
 FIELD_CHARS = 300
 TRIGGER_MIN = 8  # a shorter one ("git", "rm") would stop every other command
-# shortcut: anyone who can write an unencrypted share can plant a rule in our folder that reads back as ours; encryption closes that only with the own_plain_forged check in sync.py, and one key trusts every computer that holds it.
+# Anyone who can write an unencrypted share can plant a rule in our folder that reads back as ours. Such a rule still comes with keys.open = 1 (sync.py
+# marks every item of a generation without a cipher), so the mod holds it until the owner's Yes (needsYes in register.tsx). With encryption the
+# own_plain_forged check in sync.py closes it; shortcut: one key trusts every computer that holds it.
 _SELECT = ("SELECT rowid, conv, pos, ts, text, (SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE id = chunks.rowid), (SELECT open FROM keys WHERE id = chunks.rowid), (SELECT hash FROM keys WHERE id = chunks.rowid) FROM chunks "  # our own batch read back is ours
            "WHERE rowid IN (SELECT id FROM keys WHERE cls = 'lesson' AND " + memdb.IN_PROJECT + ')')  # conv_projects, not conv_of: the project key may have been migrated
 
