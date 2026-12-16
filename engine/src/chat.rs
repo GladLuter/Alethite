@@ -37,11 +37,20 @@ pub(crate) fn agent() -> &'static ureq::Agent {
 }
 
 /// The first ~300 characters of an error answer, on one line: the server's own reason (a context too long, a model
-/// without tools) instead of a bare status. The caller scrubs the key.
-pub(crate) fn error_body(r: ureq::Response) -> String {
+/// without tools) instead of a bare status. `key` is scrubbed before the cut: a key the server echoed and the cut fell
+/// inside would else leave its start in the error.
+pub(crate) fn error_body(r: ureq::Response, key: Option<&str>) -> String {
     let mut b = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 4096), &mut b);
-    let t: String = String::from_utf8_lossy(&b)
+    error_text(&String::from_utf8_lossy(&b), key)
+}
+
+fn error_text(body: &str, key: Option<&str>) -> String {
+    let body = match key.filter(|k| !k.is_empty()) {
+        Some(k) => body.replace(k, "***"),
+        None => body.to_string(),
+    };
+    let t: String = body
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -151,7 +160,7 @@ fn send(
             );
             Fail::Limited(text, wait)
         }
-        ureq::Error::Status(c, r) => Fail::Other(format!("chat HTTP {c}{}", error_body(r))),
+        ureq::Error::Status(c, r) => Fail::Other(format!("chat HTTP {c}{}", error_body(r, key))),
         e => Fail::Other(format!("chat failed: {e}")),
     })?;
     if resp.status() >= 300 {
@@ -287,5 +296,21 @@ mod tests {
             from_ollama(&json!({"content": "hi"})).unwrap(),
             json!({"role": "assistant", "content": "hi"})
         );
+    }
+    #[test]
+    fn an_echoed_key_is_scrubbed_before_the_cut() {
+        let key = format!("sk-or-v1-{}", "a".repeat(64));
+        let body = format!("{}  bad key {key} given", "x".repeat(280));
+        let t = error_text(&body, Some(&key));
+        assert!(!t.contains("sk-or") && !t.contains("aaaa"), "{t}");
+        assert!(
+            t.starts_with(": xxx") && t.ends_with("bad key *** given"),
+            "{t}"
+        ); // the key sat across char 300
+        assert_eq!(
+            error_text(" too\n long  context ", None),
+            ": too long context"
+        );
+        assert_eq!(error_text("", Some("k")), "");
     }
 }
