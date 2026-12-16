@@ -590,10 +590,11 @@ pub type Print = BTreeMap<String, (u64, Option<SystemTime>)>;
 const PRINT_ENTRIES: usize = 200_000;
 const PRINT_SECONDS: u64 = 3;
 
-/// Every path under the root that steers Claude Code, an editor, CI or a build tool, or holds a secret, and every
-/// program or script at the root, with its size and time. A command runs project code, which the write fence does not
-/// cover, so `run_command` compares prints taken around it. Links are listed, never followed; `skip_dir` folders are
-/// left out; of `.git` only `config` and `hooks/` count, the parts that run code (the rest changes with any git command).
+/// Every path under the root that steers Claude Code, an editor, CI or a build tool, or holds a secret (a folder by
+/// `is_secret_dir`, as the fence hides it), and every program or script at the root, with its size and time. A command runs
+/// project code, which the write fence does not cover, so `run_command` compares prints taken around it. Links are
+/// listed, never followed; `skip_dir` folders are left out, inside a watched folder too; of `.git` only `config` and
+/// `hooks/` count, the parts that run code (the rest changes with any git command).
 /// `None` when the walk was cut short by `max` entries or by `until`.
 pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
     let mut out = Print::new();
@@ -643,19 +644,25 @@ fn print_walk(
             }
             continue;
         }
+        // installed packages and build output are no secret, inside a watched folder too (`SecretsManager/bin`)
+        if t.is_dir() && skip_dir(name, &names) {
+            continue;
+        }
+        let secret = if t.is_dir() {
+            fence::is_secret_dir(name)
+        } else {
+            fence::is_secret_name(name)
+        };
         let hit = watched
             || fence::is_control_name(name)
-            || fence::is_secret_name(name)
+            || secret
             || (rel.is_empty() && fence::is_runnable_name(name));
         if hit {
             if let Ok(m) = e.metadata() {
                 out.insert(path.clone(), stamp(&m));
             }
         }
-        if t.is_dir()
-            && (hit || !skip_dir(name, &names))
-            && !print_walk(&e.path(), &path, hit, out, left, until)
-        {
+        if t.is_dir() && !print_walk(&e.path(), &path, hit, out, left, until) {
             return false;
         }
     }
@@ -1216,6 +1223,34 @@ mod tests {
         // cut short: no print at all
         assert!(fingerprint(r, 2, far()).is_none());
         assert!(fingerprint(r, 1000, Instant::now()).is_none());
+    }
+    #[test]
+    fn a_watched_folder_of_code_leaves_out_its_build_output_and_packages() {
+        let d = tmp("print-store");
+        let r = &d.0;
+        for f in [
+            "SecretsManager/bin/Debug",
+            "SecretsManager/obj",
+            "SecretsManager/node_modules/x",
+            "key.json",
+        ] {
+            std::fs::create_dir_all(r.join(f)).unwrap();
+        }
+        for f in [
+            "SecretsManager/SecretsManager.csproj",
+            "SecretsManager/Store.cs",
+        ] {
+            std::fs::write(r.join(f), "x").unwrap();
+        }
+        let far = || Instant::now() + Duration::from_secs(60);
+        let a = fingerprint(r, 1000, far()).unwrap();
+        std::fs::write(r.join("SecretsManager/bin/Debug/app.dll"), "x").unwrap();
+        std::fs::write(r.join("SecretsManager/obj/project.assets.json"), "x").unwrap();
+        std::fs::write(r.join("SecretsManager/node_modules/x/index.js"), "x").unwrap();
+        std::fs::write(r.join("key.json/a.txt"), "x").unwrap(); // a folder is named for secrets as the fence hides one
+        std::fs::write(r.join("SecretsManager/Store.cs"), "changed").unwrap();
+        let b = fingerprint(r, 1000, far()).unwrap();
+        assert_eq!(print_diff(&a, &b), ["SecretsManager/Store.cs"]);
     }
     #[test]
     fn build_output_is_skipped_only_beside_its_project_file() {
