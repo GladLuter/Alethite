@@ -11,7 +11,10 @@ and never try to reach files outside the project or secret files (they are refus
 
 fn system(role: &str, commands: &[String]) -> String {
     match role {
-        "coder" => format!("{SYSTEM_COMMON} You are the coder: you may also change files and run the allowed commands: {commands:?}."),
+        "coder" if commands.is_empty() => format!("{SYSTEM_COMMON} You are the coder: you may also change files; no command may be run."),
+        // One per line as written: a debug list would double every backslash and escape every quote, and run_command
+        // takes only the exact text.
+        "coder" => format!("{SYSTEM_COMMON} You are the coder: you may also change files and run these commands, each exactly as written on its own line:\n{}", commands.join("\n")),
         _ => format!("{SYSTEM_COMMON} You are the scout: you only read, list and search; you cannot change anything. Report what you found, with file paths and line numbers."),
     }
 }
@@ -62,7 +65,7 @@ pub struct Talk<'a> {
 /// the files changed and the commands run as they happen, so a stop still reports them.
 pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Result<String, Stop> {
     let deadline = &ctx.deadline;
-    let tool_defs = tools::defs(a.role);
+    let tool_defs = tools::defs(a.role, a.commands);
     let mut msgs: Vec<Value> = vec![
         json!({"role": "system", "content": system(a.role, a.commands)}),
         json!({"role": "user", "content": task}),
@@ -158,4 +161,22 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         Stop::Other(_) if ctx.deadline.expired() => time_err(),
         Stop::Other(e) => e,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn commands_are_listed_as_written() {
+        let s = super::system(
+            "coder",
+            &[
+                r"node_modules\.bin\tsc.cmd".into(),
+                "python -c \"x\"".into(),
+            ],
+        );
+        assert!(
+            s.ends_with("line:\nnode_modules\\.bin\\tsc.cmd\npython -c \"x\""),
+            "{s}"
+        );
+    }
 }

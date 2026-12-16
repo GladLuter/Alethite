@@ -43,7 +43,8 @@ fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
         "parameters": {"type": "object", "properties": props, "required": req}}})
 }
 
-pub fn defs(role: &str) -> Value {
+/// The tools of a role; `commands` are the coder's allowed commands, an enum of run_command (none: no run_command).
+pub fn defs(role: &str, commands: &[String]) -> Value {
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
@@ -55,7 +56,9 @@ pub fn defs(role: &str) -> Value {
     if role == "coder" {
         v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist. Files that steer Claude Code, a coding agent, an editor, CI or a build tool (.claude/, CLAUDE.md, AGENTS.md, .mcp.json, .vscode/, .github/, .cargo/ and the like), installed packages (node_modules/) and programs or scripts at the project root (.cmd, .bat, .exe, .ps1 and the like) cannot be written.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
         v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
-        v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string"}}), &["command"]));
+        if !commands.is_empty() {
+            v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string", "enum": commands}}), &["command"]));
+        }
     }
     Value::Array(v)
 }
@@ -744,6 +747,26 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn run_command_lists_the_commands_as_written() {
+        let cmds = vec![
+            r"node_modules\.bin\tsc.cmd".to_string(),
+            "python -c \"x\"".into(),
+        ];
+        let d = defs("coder", &cmds);
+        let run = d
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "run_command");
+        assert_eq!(
+            run.unwrap()["function"]["parameters"]["properties"]["command"]["enum"],
+            json!(cmds)
+        );
+        // no command allowed: no run_command to call
+        assert!(!defs("coder", &[]).to_string().contains("run_command"));
+        assert!(!defs("scout", &cmds).to_string().contains("run_command"));
+    }
     #[test]
     fn line_ends_follow_the_matched_part() {
         let le = |t: &str, o: &str, n: &str| line_ends(t, o, n);
