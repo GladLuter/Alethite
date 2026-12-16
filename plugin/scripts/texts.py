@@ -29,6 +29,7 @@ EN = {
     'handoff_note': '## Note',
     'handoff_commits': 'Latest commits:',
     'handoff_git_timeout': 'git did not answer in {s} s',
+    'handoff_filter_name': 'no status: a filter program of this repository has a name with "=", which cannot be switched off',
     'bad_session': 'not a session id: {id}',
     'session_not_found': 'session {id} not found in {dir}',
 
@@ -259,6 +260,7 @@ RU = {
     'handoff_note': '## Заметка',
     'handoff_commits': 'Последние коммиты:',
     'handoff_git_timeout': 'git не ответил за {s} с',
+    'handoff_filter_name': 'без status: у программы-фильтра этого репозитория имя со знаком «=», такую не отключить',
     'bad_session': 'это не id сессии: {id}',
     'session_not_found': 'сессия {id} не найдена в {dir}',
 
@@ -483,6 +485,7 @@ UK = {
     'handoff_note': '## Нотатка',
     'handoff_commits': 'Останні коміти:',
     'handoff_git_timeout': 'git не відповів за {s} с',
+    'handoff_filter_name': 'без status: програма-фільтр цього репозиторію має назву зі знаком «=», таку не вимкнути',
     'bad_session': 'це не id сесії: {id}',
     'session_not_found': 'сесію {id} не знайдено в {dir}',
 

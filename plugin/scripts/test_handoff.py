@@ -176,6 +176,38 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(exe, os.path.join(bin_, 'git.exe'))
         self.assertTrue(os.path.isabs(exe))
 
+    def test_status_runs_no_filter_program_of_the_repository(self):
+        repo = self.make_repo()
+        marker = os.path.join(self.tmp, 'ran')
+        with open(os.path.join(repo, '.gitattributes'), 'w') as f:
+            f.write('* filter=evil\n')
+        prog = '"%s" -c "open(%r, \'a\').close(); import sys; sys.stdout.write(sys.stdin.read())"' % (sys.executable.replace('\\', '/'), marker.replace('\\', '/'))  # sh reads the program
+        self.git(repo, 'config', 'filter.evil.clean', prog)
+        self.git(repo, 'config', 'filter.Evil.Two.process', prog)  # a name keeps its case and may hold dots
+        self.git(repo, 'config', 'filter.evil.required', 'true')
+        handoff._git_exe.cache_clear()
+        self.addCleanup(handoff._git_exe.cache_clear)
+        exe = handoff._git_exe()
+        subprocess.run([exe, '-C', repo, 'status', '--short'], capture_output=True, env=handoff._ENV)  # a.txt changed: status reads it
+        if not os.path.exists(marker):
+            self.skipTest('this git ran no filter program on status even without the overrides')
+        os.remove(marker)
+        os.utime(os.path.join(repo, 'a.txt'), (1, 1))  # a stat the index has not seen
+        out = handoff._status(repo)
+        self.assertFalse(os.path.exists(marker), out)
+        self.assertIn(' M a.txt', out)
+        self.git(repo, 'config', 'filter.a=b.clean', prog)  # -c would read it as the key filter.a
+        self.assertEqual(handoff._status(repo), ['(git: %s)' % t('handoff_filter_name')])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_status_leaves_submodules_out(self):
+        seen = []
+        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.x.clean\0', b'')):
+            handoff._status('C:\\x')
+        self.assertEqual(seen[1][-3:], ['status', '--short', '--ignore-submodules=all'])
+        self.assertIn('filter.x.clean=', seen[1])
+        self.assertIn('filter.x.required=false', seen[1])
+
     def test_git_timeout_is_one_short_line(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])

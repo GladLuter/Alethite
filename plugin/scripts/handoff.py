@@ -19,8 +19,8 @@ def _clip(s, n):
     return s if len(s) <= n else s[:n] + '…'
 
 
-# A read of someone's repository must not run its code: no fsmonitor hook, no signature program for log. (A clean filter
-# set in the repository's own config can still run on status; that needs write access to its .git already.)
+# A read of someone's repository must not run its code: no fsmonitor hook, no signature program for log. Its filter programs
+# (clean, smudge, process) run on status too, for a file whose stat changed: _status switches each one off by its name.
 _SAFE = ('-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false')
 
 
@@ -38,17 +38,24 @@ def _git_exe():
     return None
 
 
-def _git(root, *args):
-    """(ok, stdout lines) or (False, [first line of the error])."""
+def _run(root, *args):
+    """The finished git, or the first line of why it did not run."""
     exe = _git_exe()
     if exe is None:
-        return False, ['git is not on PATH']
+        return 'git is not on PATH'
     try:
-        p = subprocess.run([exe, '-C', root, *_SAFE, *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV, stdin=subprocess.DEVNULL)
+        return subprocess.run([exe, '-C', root, *_SAFE, *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:  # its text is the whole command line, a different one for every folder
-        return False, [t('handoff_git_timeout', s=_GIT_SECONDS)]
+        return t('handoff_git_timeout', s=_GIT_SECONDS)
     except (OSError, subprocess.SubprocessError) as e:
-        return False, [str(e)]
+        return str(e)
+
+
+def _git(root, *args):
+    """(ok, stdout lines) or (False, [first line of the error])."""
+    p = _run(root, *args)
+    if isinstance(p, str):
+        return False, [p]
     lines = (p.stdout if p.returncode == 0 else p.stderr).decode('utf-8', errors='replace').splitlines()
     return p.returncode == 0, lines if p.returncode == 0 else (lines[:1] or ['exit %d' % p.returncode])
 
@@ -56,6 +63,22 @@ def _git(root, *args):
 def _show(root, *args):
     ok, out = _git(root, *args)
     return out if ok else ['(git: %s)' % out[0]]
+
+
+def _status(root):
+    """`status --short` with every filter driver the config names switched off: an empty program is no program, and one that is not
+    required lets status read the file as it is. Reading the config runs nothing. A name with '=' cannot be given to -c (git splits
+    there), so such a repository gets no status; submodules are left out, since status runs a git of its own in each."""
+    p = _run(root, 'config', '-z', '--name-only', '--get-regexp', r'^filter\..*\.(clean|smudge|process|required)$')
+    if isinstance(p, str):
+        return ['(git: %s)' % p]
+    if p.returncode not in (0, 1):  # 1: no such key
+        return ['(git: %s)' % ((p.stderr.decode('utf-8', errors='replace').splitlines() or ['exit %d' % p.returncode])[0])]
+    names = {k[len('filter.'):k.rindex('.')] for k in p.stdout.decode('utf-8', errors='surrogateescape').split('\0') if k.count('.') >= 2}
+    if any('=' in n for n in names):
+        return ['(git: %s)' % t('handoff_filter_name')]
+    off = [a for n in sorted(names) for v in ('clean=', 'smudge=', 'process=', 'required=false') for a in ('-c', 'filter.%s.%s' % (n, v))]
+    return _show(root, *off, 'status', '--short', '--ignore-submodules=all')
 
 
 def _repos(dirs):
@@ -72,7 +95,7 @@ def _repos(dirs):
             root = os.path.normpath(out[0])
             if os.path.normcase(root) not in roots:
                 roots.add(os.path.normcase(root))
-                blocks.append('\n'.join(['### ' + root, *_show(root, 'status', '--short')[:30], t('handoff_commits'), *_show(root, 'log', '--oneline', '-5')]))
+                blocks.append('\n'.join(['### ' + root, *_status(root)[:30], t('handoff_commits'), *_show(root, 'log', '--oneline', '-5')]))
         elif 'not a git repository' not in out[0] and '(git: %s)' % out[0] not in blocks:
             blocks.append('(git: %s)' % out[0])
     return blocks
