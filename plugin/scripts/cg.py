@@ -21,7 +21,7 @@ from transcripts import find_session, last_usage, project_key, project_keys
 
 
 INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
-SHORT = (*INDEX_FREE, 'lessons-match')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
+SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
 class _Help(Exception):
@@ -525,6 +525,24 @@ def _lessons_match(a):
     return {'lessons': found, 'vector': state}
 
 
+def _lessons_suggest(a):
+    """/al-lessons suggest: the groups of repeated errors with no lesson yet; across projects with --all, then without the raw errors."""
+    import catalog
+    import suggest
+    conn = memdb.connect(a.db)
+    keys = None if a.all else project_keys(a.cwd, _aliases(a))
+    listed = lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
+    return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all), 'all': a.all}
+
+
+def _lessons_suggest_no(a):
+    import suggest
+    try:
+        return {'dismissed': suggest.dismiss(memdb.connect(a.db), a.key)}
+    except ValueError:
+        raise ValueError(texts.t('suggest_bad_key', group=a.key)) from None
+
+
 def _catalog_match(a):
     import catalog
     entries = catalog.load()
@@ -847,6 +865,12 @@ def _parser():
     s.add_argument('--min-score', type=float, default=0.45)
     s.add_argument('--limit', type=int, default=2)
     s.add_argument('--timeout', type=float, default=5)  # the owner waits for this one: a cold Ollama is skipped, not waited for
+    s = add('lessons-suggest', _lessons_suggest)
+    scope = s.add_mutually_exclusive_group()
+    scope.add_argument('--cwd', default=os.getcwd())
+    scope.add_argument('--all', action='store_true')
+    s.add_argument('--limit', type=int, default=10)
+    add('lessons-suggest-no', _lessons_suggest_no).add_argument('--key', required=True)
     add('catalog-match', _catalog_match)
     s = add('catalog-add', _catalog_add)
     s.add_argument('--id', required=True)

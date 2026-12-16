@@ -1,0 +1,178 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lessons
+import memdb
+import suggest
+
+CHARMAP = "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2192' in position {n}: character maps to <undefined>"
+CATALOG = [{'id': 'python-utf8-stdout', 'category': 'python', 'scope': 'project', 'action': 'Printed text', 'symptom': "'charmap' codec can't encode",
+            'cause': 'ANSI code page', 'fix': 'Set PYTHONUTF8=1', 'why': {'en': 'x', 'ru': 'x', 'uk': 'x'}, 'signals': ["'charmap' codec can't encode"]}]
+
+
+class NormalizeTest(unittest.TestCase):
+    def n(self, text):
+        return suggest.normalize(text)
+
+    def test_paths_of_every_kind_become_one_hole(self):
+        self.assertEqual(self.n('cannot open C:\\Users\\a\\x.py'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open C:/Users/a/x.py'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open \\\\host\\share\\x.txt'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open ~/work/x.py'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open /usr/lib/x.so'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open src/app/x.py'), 'cannot open <path>')
+        self.assertEqual(self.n('cannot open ./run.sh'), 'cannot open <path>')
+
+    def test_words_with_a_slash_are_no_path(self):
+        self.assertEqual(self.n('read and/or write'), 'read and/or write')
+
+    def test_hashes_ids_times_and_numbers_become_holes(self):
+        self.assertEqual(self.n('fatal: bad object 3f2a9c1d0e'), 'fatal: bad object <hash>')
+        self.assertEqual(self.n('no run 123e4567-e89b-12d3-a456-426614174000'), 'no run <id>')
+        self.assertEqual(self.n('at 2026-12-11T10:00:00Z'), 'at <time>')
+        self.assertEqual(self.n('line 12, col 3.5'), 'line <n>, col <n>')
+
+    def test_a_status_code_and_a_windows_code_stay(self):
+        self.assertEqual(self.n('HTTP Error 429: Too Many Requests'), 'HTTP Error 429: Too Many Requests')
+        self.assertEqual(self.n('status: 500 after 3 tries'), 'status: 500 after <n> tries')
+        self.assertEqual(self.n('[WinError 5] 0x80070005 Access is denied'), '[WinError <n>] 0x80070005 Access is denied')
+
+    def test_a_long_quoted_string_is_a_hole_and_a_short_one_stays(self):
+        self.assertEqual(self.n('KeyError: \'model\''), "KeyError: 'model'")
+        self.assertEqual(self.n('not found: "%s"' % ('x' * 50)), 'not found: <s>')
+
+    def test_the_tail_of_a_cut_error_is_its_group(self):
+        self.assertEqual(self.n('Traceback (most recent call last) … ValueError: bad'), 'ValueError: bad')
+
+    def test_two_errors_that_differ_in_a_path_and_a_line_share_a_key_and_two_kinds_do_not(self):
+        a = suggest.key_of(self.n('File "C:\\a\\x.py", line 12 ' + CHARMAP.format(n=5)))
+        b = suggest.key_of(self.n('File "D:\\b\\y.py", line 99 ' + CHARMAP.format(n=77).replace('2192', '00e9')))
+        c = suggest.key_of(self.n('File "C:\\a\\x.py", line 12 KeyError: \'model\''))
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
+    def test_the_signal_is_the_longest_piece_without_a_hole_and_a_general_error_has_none(self):
+        self.assertEqual(suggest.signal_of(self.n(CHARMAP.format(n=5))), "'charmap' codec can't encode character")
+        self.assertIsNone(suggest.signal_of(self.n('error <n> at C:\\x')))
+        self.assertIsNone(suggest.signal_of(self.n('failed: C:\\x\\y.py')))
+
+
+class GroupsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.db = os.path.join(tmp, 'index.db')
+        self.conn = memdb.connect(self.db)
+        self.addCleanup(self.conn.close)
+        self.pos = 0
+
+    def record(self, conv, kind, text, project='proj-a', parent='', day='2026-12-01'):
+        self.pos += 1
+        self.conn.execute('INSERT OR IGNORE INTO convs VALUES(?, ?, ?, ?)', (conv, parent, day, day))
+        if not parent:
+            self.conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
+        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, self.pos, day + 'T10:00:00Z', kind))
+        self.conn.commit()
+
+    def error(self, conv, n, project='proj-a', parent='', command='Bash: python C:\\w\\report.py --out x.txt', day='2026-12-01'):
+        self.record(conv, 'tool', command, project, parent, day)
+        self.record(conv, 'error', 'Traceback (most recent call last): File "C:\\w\\report.py", line %d, in main ' % n + CHARMAP.format(n=n), project, parent, day)
+
+    def groups(self, project=('proj-a',), entries=(), listed=None, **kw):
+        if listed is None:
+            listed = lessons.listing(self.conn, None if project is None else [*project, lessons.GLOBAL])
+        return suggest.groups(self.conn, None if project is None else list(project), list(entries), listed, **kw)
+
+    def test_an_error_in_three_conversations_is_a_group_and_in_two_is_not(self):
+        self.error('c1', 1)
+        self.error('c2', 2)
+        self.assertEqual(self.groups(), [])
+        self.error('c3', 3, day='2026-12-11')
+        [g] = self.groups()
+        self.assertEqual((g['convs'], g['projects'], g['last'], g['catalog']), (3, 1, '2026-12-11', None))
+        self.assertEqual(g['command'], 'Bash: python <path> --out x.txt')
+        self.assertIn("'charmap' codec can't encode character <s>", g['sample'])
+        self.assertEqual(len(g['examples']), 2)
+        self.assertTrue(g['examples'][0].startswith('Traceback'))
+
+    def test_a_subagent_is_its_main_chat(self):
+        self.error('c1', 1)
+        self.error('c2', 2)
+        self.error('c1-sub', 3, parent='c1')
+        self.assertEqual(self.groups(), [])
+
+    def test_another_project_shows_only_with_all_and_then_without_raw_errors(self):
+        self.error('c1', 1)
+        self.error('c2', 2)
+        self.error('c3', 3, project='proj-b')
+        self.assertEqual(self.groups(), [])
+        [g] = self.groups(project=None, examples=False)
+        self.assertEqual((g['convs'], g['projects'], g['examples']), (3, 2, []))
+        self.assertNotIn('report.py', json.dumps(g))  # the raw paths of the other project's errors stay out
+
+    def test_an_error_after_the_mods_own_tool_is_no_group(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1, command='mcp__alethite__recall: charmap')
+        self.assertEqual(self.groups(), [])
+
+    def test_a_lesson_by_its_trigger_or_by_its_text_covers_the_group(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        self.assertEqual(len(self.groups()), 1)
+        saved = lessons.save(self.conn, 'proj-a', {'action': 'Ran the report', 'symptom': 'It failed', 'cause': 'code page', 'trigger': 'report.py --out'})
+        self.assertEqual(self.groups(), [])
+        memdb.forget(self.conn, saved['conv'], saved['pos'])
+        self.assertEqual(len(self.groups()), 1)
+        lessons.save(self.conn, lessons.GLOBAL, {'action': 'Print', 'symptom': "'Charmap' codec can't encode character", 'cause': 'cp1251', 'fix': 'Set PYTHONUTF8=1'})
+        self.assertEqual(self.groups(), [])
+
+    def test_a_catalog_record_that_covers_it_is_offered_until_it_is_added(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        [g] = self.groups(entries=CATALOG)
+        self.assertEqual(g['catalog'], 'python-utf8-stdout')
+        lessons.save(self.conn, 'proj-a', {k: CATALOG[0].get(k) for k in lessons.FIELDS})
+        self.assertEqual(self.groups(entries=CATALOG, listed=lessons.listing(self.conn, ['proj-a'])), [])
+
+    def test_a_turned_down_group_is_not_offered_again(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        [g] = self.groups()
+        suggest.dismiss(self.conn, g['key'])
+        self.assertEqual(self.groups(), [])
+        self.assertIn(g['key'], json.loads(memdb.meta(self.conn, 'suggest_dismissed')))
+        with self.assertRaises(ValueError):
+            suggest.dismiss(self.conn, 'nope')
+
+    def test_most_conversations_first_and_the_limit(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        for c in ('d1', 'd2', 'd3', 'd4'):
+            self.record(c, 'error', 'fatal: bad object 3f2a9c1d0e%s' % c[1])
+        found = self.groups()
+        self.assertEqual([g['convs'] for g in found], [4, 3])
+        self.assertEqual(found[0]['command'], None)
+        self.assertEqual(len(self.groups(limit=1)), 1)
+
+    def test_cli_lists_and_turns_down(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        self.conn.close()
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        run = lambda *args: json.loads(subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', *args], capture_output=True, env=env).stdout.decode('utf-8'))
+        out = run('lessons-suggest', '--all')
+        self.assertEqual((len(out['groups']), out['all'], out['groups'][0]['examples']), (1, True, []))
+        self.assertEqual(run('lessons-suggest-no', '--key', out['groups'][0]['key'])['dismissed'], out['groups'][0]['key'])
+        self.assertEqual(run('lessons-suggest', '--all')['groups'], [])
+        self.assertIn('/al-lessons suggest', run('lessons-suggest-no', '--key', 'zz')['error'])
+
+
+if __name__ == '__main__':
+    unittest.main()
