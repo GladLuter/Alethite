@@ -31,7 +31,7 @@ import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
 import { askBlock, fenced, lengthOf, overLong } from './quote'
-import { chatLabel, grantKey } from './grant'
+import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
 
@@ -1376,9 +1376,9 @@ export const register: Register = (on, options) => {
   })
 
   // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it. From anyone else (another
-  // plugin, the SDK, the model through a tool) the owner reads the whole command first and says yes, as for a rule from the catalog.
+  // plugin, a task notification, the model through a tool) the owner reads the whole command first and says yes, as for a rule from the catalog.
   const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
-    if ((e.origin as { kind?: string } | undefined)?.kind === 'composer') return true
+    if (typedByOwner(e.origin)) return true
     const line = `/${e.command} ${e.args.trim()}`.trim()
     if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
     const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
@@ -1828,7 +1828,7 @@ export const register: Register = (on, options) => {
       if (!entry) return T.catalogShowAgain
     } else entry = (await catalogOf($)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
     const isRule = entry?.scope === 'all'
-    if (isRule && (origin as { kind?: string } | undefined)?.kind !== 'composer') {
+    if (isRule && !typedByOwner(origin)) {
       const yes = await $.ui.ask(T.ruleAsk(ruleLine(entry!.fix!), ruleCost(await rulesOf($, lessonList), entry!.fix!)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
       if (yes !== T.ruleAskYes) return T.ruleDeclined
     }
@@ -1897,7 +1897,8 @@ export const register: Register = (on, options) => {
     const kind = (e.origin as { kind?: string } | undefined)?.kind
     const origin = e.origin as { kind?: string; name?: string; asUser?: boolean } | undefined
     // our own New worker sends its first message as the owner's (asUser); another plugin's, or ours without asUser, is not
-    const isOwners = kind === undefined || kind === 'composer' || kind === 'bridge' || kind === 'sdk' || kind === 'unclassified' || (kind === 'plugin' && origin?.name === 'alethite' && origin.asUser === true)
+    // what the lessons ride on is the owner's words, typed or not attested: a command that changes something asks more (typedByOwner alone)
+    const isOwners = kind === undefined || kind === 'unclassified' || typedByOwner(origin) || (kind === 'plugin' && origin?.name === 'alethite' && origin.asUser === true)
     if (isOwners && !e.isMeta) await recheck($, python)
     // the review hint rides the owner's next message once; a failure here costs nothing but the hint
     const blocks: string[] = []

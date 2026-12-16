@@ -123,7 +123,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <address> \| openrouter on\|off \| minutes <N> \| recheck <N>]` | Cheap agents (Windows): no argument shows the state, `check` tests this computer |
 | `/al-cleanup [on \| off]` | Deletes the old chat from disk after a New worker handoff, once all of it is in the index. Off by default. Permanent |
 
-A command that changes a setting, deletes data or sends data out (`/al-agents` with a setting, `/al-cleanup on`, `/al-job on` and `off`, `/al-encrypt` but `status`, `/al-sync skip`, `/al-lessons order` and `forget`, `/al-index-dir` with a path, `/al-index rebuild`, `/al-bg remove` and `resume`) runs at once only when you type it; sent by another plugin, the SDK or the model, it waits for your "Yes, run it".
+A command that changes a setting, deletes data or sends data out (`/al-agents` with a setting, `/al-cleanup on`, `/al-job on` and `off`, `/al-encrypt` but `status`, `/al-sync skip`, `/al-lessons order` and `forget`, `/al-index-dir` with a path, `/al-index rebuild`, `/al-bg remove` and `resume`) runs at once only when you type it (in the terminal, the Code tab of the desktop app or a remote session); sent by another plugin or the model, it waits for your "Yes, run it".
 
 ---
 

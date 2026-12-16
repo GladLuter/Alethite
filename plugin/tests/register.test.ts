@@ -4787,9 +4787,10 @@ test('a command that changes a setting asks the owner when someone else sent it:
   expect(ofCg(m, 'agents-set')).toHaveLength(1)
   const before = q.asked.length
   await ($ as any).command.run(typedCmd('al-agents', 'minutes 5'))
+  await ($ as any).command.run({ ...typedCmd('al-agents', 'minutes 6'), origin: { kind: 'sdk' } }) // typed in the desktop app's Code tab
   await sent('al-agents', '') // the status changes nothing: not asked
   expect(q.asked).toHaveLength(before)
-  expect(ofCg(m, 'agents-set')).toHaveLength(2)
+  expect(ofCg(m, 'agents-set')).toHaveLength(3)
 })
 
 test('/al-agents check: the report, then a question; Yes writes exactly the shown recommendations, no second check', async ($, on) => {

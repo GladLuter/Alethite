@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { chatLabel, grantKey } from '../hooks/grant'
+import { chatLabel, grantKey, typedByOwner } from '../hooks/grant'
 import { T } from '../hooks/text'
 
 const bg = { kind: 'bg', command: 'npm test', cwd: 'C:/w', name: 'tests', ifCold: 'show', report: 'end' } as const
@@ -24,4 +24,9 @@ test('chatLabel: the button says what it grants', () => {
   expect(chatLabel(bg)).toBe(T.runAskChatCommand)
   expect(chatLabel({ kind: 'scout', backend: 'auto', commands: [] })).toBe(T.runAskChatAgent)
   expect(chatLabel({ kind: 'lesson' })).toBe(T.runAskChatLesson)
+})
+
+test('typedByOwner: the terminal, the desktop Code tab and a remote session are the owner typing; anything else is not', () => {
+  for (const kind of ['composer', 'sdk', 'bridge']) expect(typedByOwner({ kind })).toBe(true)
+  for (const origin of [undefined, null, {}, { kind: 'plugin', name: 'x' }, { kind: 'unclassified' }, { kind: 'task-notification' }, 'composer']) expect(typedByOwner(origin)).toBe(false)
 })
