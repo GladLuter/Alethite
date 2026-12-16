@@ -3,7 +3,7 @@ import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
-import { askBlock, askLine, cut, lengthOf, linesOf, overLong } from './quote'
+import { askBlock, askLine, cut, lengthOf, linesOf, oneLine, overLong } from './quote'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
@@ -70,6 +70,9 @@ export const endMark = (j: BgJob): { mark: '?' | '✓' | '✗'; tone?: 'error' |
 
 const codeOf = (j: BgJob) => (j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code))
 
+// The model named the run, and the name goes into a message sent as the owner's: one line, at most 100 code points, as the question showed it.
+const nameOf = (j: BgJob) => cut(oneLine(j.name), 100)
+
 // The lines of a status file: split on every line break, without control characters or empty lines.
 export const tailLines = (text: string) => linesOf(text).map(l => l.trim()).filter(Boolean)
 
@@ -82,7 +85,7 @@ export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now
       const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${cut(l, TAIL_CHARS)}`)
-      return T.bgFinish(j.name, codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), tail.join('\n'), j.log)
+      return T.bgFinish(nameOf(j), codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), tail.join('\n'), j.log)
     })
     .join('\n\n')
 
@@ -111,11 +114,11 @@ export const isChain = (rec: unknown): rec is BgChain => typeof (rec as BgChain 
 export const chainDone = (q: BgQueue, delivered: readonly number[], isAlive: boolean) => isOver(q, isAlive) && q.jobs.every(j => !j.ended || delivered.includes(j.id))
 
 // The end of one job as a note in the owner's message (cold cache, "show").
-export const jobNote = (j: BgJob, now: number) => T.bgNote(j.name, when(j.ended ?? new Date(now).toISOString(), now), codeOf(j), j.log)
+export const jobNote = (j: BgJob, now: number) => T.bgNote(nameOf(j), when(j.ended ?? new Date(now).toISOString(), now), codeOf(j), j.log)
 
 // What a new worker's handoff says of a chain: the results ready and not carried by the finish text, the job that runs, how many wait.
 export const chainNote = (q: BgQueue, ready: BgJob[], now: number) => {
-  const running = q.jobs.filter(j => j.state === 'running').map(j => T.bgHandoffNote(j.name, when(j.started ?? new Date(now).toISOString(), now), j.status_file ?? '', j.log))
+  const running = q.jobs.filter(j => j.state === 'running').map(j => T.bgHandoffNote(nameOf(j), when(j.started ?? new Date(now).toISOString(), now), j.status_file ?? '', j.log))
   const waiting = q.jobs.filter(j => j.state === 'waiting').length
   return [...ready.map(j => jobNote(j, now)), ...running, ...(waiting ? [T.bgHandoffWaiting(waiting)] : [])].join(' ')
 }

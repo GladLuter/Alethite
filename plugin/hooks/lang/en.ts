@@ -412,7 +412,7 @@ export const en = {
     last ? `the cheap-agent models were last checked on ${last}, ${days} or more days ago. Type /al-agents check to pick the best free model again.` : 'the cheap-agent models were never checked on this computer. Type /al-agents check to pick the best free model.',
   // the owner's yes before the model runs, saves or schedules something (tool.call runs ahead of the permission check)
   runAskYes: 'Yes',
-  runAskChatCommand: 'Yes, and do not ask again in this chat for this exact command in this folder',
+  runAskChatCommand: 'Yes, and do not ask again in this chat for a run exactly as shown here',
   runAskChatAgent: 'Yes, and do not ask again in this chat for this role, service and commands',
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no; nothing was done.',

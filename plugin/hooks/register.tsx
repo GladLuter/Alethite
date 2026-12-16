@@ -1608,7 +1608,7 @@ export const register: Register = (on, options) => {
     }
     const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
-    const said = await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => 'none' as const)
+    const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
     if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     return served($, 'background_run', async () => {

@@ -2,11 +2,15 @@ import { expect, test } from 'claude-code/testing'
 import { chatLabel, grantKey } from '../hooks/grant'
 import { T } from '../hooks/text'
 
-test('grantKey: a background run by its exact command and folder, an agent by role, service and set of commands, lessons as one', () => {
-  const run = grantKey({ kind: 'bg', command: 'npm test', cwd: 'C:/w' })
-  expect(grantKey({ kind: 'bg', command: 'npm test', cwd: 'C:/w' })).toBe(run)
-  expect(grantKey({ kind: 'bg', command: 'npm test ', cwd: 'C:/w' })).not.toBe(run)
-  expect(grantKey({ kind: 'bg', command: 'npm test', cwd: 'C:/x' })).not.toBe(run)
+const bg = { kind: 'bg', command: 'npm test', cwd: 'C:/w', name: 'tests', ifCold: 'show', report: 'end' } as const
+
+test('grantKey: a background run as the question showed it, an agent by role, service and set of commands, lessons as one', () => {
+  const run = grantKey(bg)
+  expect(grantKey({ ...bg })).toBe(run)
+  expect(grantKey({ ...bg, command: 'npm test ' })).not.toBe(run)
+  expect(grantKey({ ...bg, cwd: 'C:/x' })).not.toBe(run)
+  // the status file the mod reads, what a cold cache does, the name in the finish message, when it reports: each was in the question
+  for (const other of [{ statusFile: 'C:/w/.env' }, { ifCold: 'new_worker' }, { name: 'tests2' }, { report: 'now' }] as const) expect(grantKey({ ...bg, ...other })).not.toBe(run)
   const coder = grantKey({ kind: 'coder', backend: 'auto', commands: ['b', 'a'] })
   expect(grantKey({ kind: 'coder', backend: 'auto', commands: ['a', 'b', 'a'] })).toBe(coder) // a set: order and repeats do not matter
   expect(grantKey({ kind: 'coder', backend: 'auto', commands: ['a', 'b', 'c'] })).not.toBe(coder)
@@ -17,7 +21,7 @@ test('grantKey: a background run by its exact command and folder, an agent by ro
 })
 
 test('chatLabel: the button says what it grants', () => {
-  expect(chatLabel({ kind: 'bg', command: 'x', cwd: 'C:/w' })).toBe(T.runAskChatCommand)
+  expect(chatLabel(bg)).toBe(T.runAskChatCommand)
   expect(chatLabel({ kind: 'scout', backend: 'auto', commands: [] })).toBe(T.runAskChatAgent)
   expect(chatLabel({ kind: 'lesson' })).toBe(T.runAskChatLesson)
 })

@@ -3823,7 +3823,10 @@ const jb = (id: number, over: object = {}) => ({ id, name: 'train', command: 'x'
 const qs = (jobs: object[], over: object = {}) => JSON.stringify({ rev: 1, closed: false, auto_restarted: false, jobs, ...over })
 const bgCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__background_run', name: 'train', command: 'python train.py', if_cold: 'show', ...over })
 const BG_QUOTED = `-x "a b" & echo 'привіт' && dir`
-const BG_GRANTS = [['python train.py', 'C:/w'], ['python train.py', 'C:/x'], [BG_QUOTED, 'C:/w']].map(([command, cwd]) => grantKey({ kind: 'bg', command: command!, cwd: cwd! }))
+const bgGrant = (over: { command?: string; cwd?: string; name?: string; statusFile?: string; ifCold?: 'show' | 'new_worker'; report?: 'now' | 'end' } = {}) =>
+  grantKey({ kind: 'bg', command: 'python train.py', cwd: 'C:/w', name: 'train', ifCold: 'show', report: 'end', ...over })
+// every run the tests below start, exactly as each asks: another status file, name, cold-cache choice or report time is asked about again
+const BG_GRANTS = [bgGrant(), bgGrant({ cwd: 'C:/x', statusFile: 'C:/x/status.txt' }), bgGrant({ command: BG_QUOTED }), bgGrant({ name: 'next' }), bgGrant({ name: 'next', report: 'now' }), bgGrant({ name: 'late' })]
 const bgVerbs = (m: { runs: { argv: string[] }[] }) => m.runs.filter(r => verb(r.argv)[0]!.startsWith('bg-'))
 const norm = (p: string) => p.replace(/\\/g, '/') // the engine may hand paths back with backslashes
 const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files: Record<string, string> = {}, answerUsage: () => unknown = () => ({ value: usage }), init: object = {}) => {
@@ -3866,11 +3869,16 @@ test('background_run: the owner sees the command first; No or a closed question 
   await bgCall($)
   expect(ofCg(m, 'bg-start')).toHaveLength(2)
   expect(q.asked).toHaveLength(3)
-  expect(m.store.get('allowRun:id')).toEqual([grantKey({ kind: 'bg', command: 'python train.py', cwd: 'C:/w' })])
+  expect(m.store.get('allowRun:id')).toEqual([bgGrant()])
   q.answer = T.ruleAskNo
   expect(await bgCall($, { command: 'python train.py --all' })).toEqual({ deny: T.runDeclined }) // another command is asked about: "this chat" covered that one only
   expect(await bgCall($, { cwd: 'C:/x' })).toEqual({ deny: T.runDeclined }) // and another folder
-  expect(q.asked).toHaveLength(5)
+  // and whatever else the question showed: another status file the mod would read, a cold cache that starts a New worker, another name
+  expect(await bgCall($, { status_file: 'C:/w/.env' })).toEqual({ deny: T.runDeclined })
+  expect(await bgCall($, { if_cold: 'new_worker' })).toEqual({ deny: T.runDeclined })
+  expect(await bgCall($, { name: 'other' })).toEqual({ deny: T.runDeclined })
+  expect(await bgCall($, { report: 'now' })).toEqual({ deny: T.runDeclined })
+  expect(q.asked).toHaveLength(9)
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
@@ -3895,7 +3903,7 @@ test('background_run: two questions open at once, both answered "this chat": bot
   expect(waiting).toHaveLength(2)
   for (const answer of waiting) answer()
   await Promise.all(calls)
-  expect(new Set(m.store.get('allowRun:id') as string[])).toEqual(new Set(['python train.py', 'python eval.py'].map(command => grantKey({ kind: 'bg', command, cwd: 'C:/w' }))))
+  expect(new Set(m.store.get('allowRun:id') as string[])).toEqual(new Set(['python train.py', 'python eval.py'].map(command => bgGrant({ command }))))
 })
 
 test('background_run: the chain record is read after the owner answers: a chain told and removed meanwhile is not told again', async ($, on) => {
