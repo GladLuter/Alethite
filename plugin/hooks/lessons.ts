@@ -195,43 +195,75 @@ export const forgetArg = (args: string) => {
 
 // The ready lessons (plugin/catalog/lessons.json) as `cg.py catalog-match` gives them: convs and projects are null when the index was not read;
 // `text` is what a chat reads (a rule's fix), `lesson` the whole text /al-lessons add saves, which the owner's rule question shows.
-export type CatalogEntry = { id: string; category: string; scope: 'all' | 'project'; why: Record<string, string>; text: string; lesson: string; fix: string | null; trigger: string | null; convs: number | null; projects: number | null }
+// fuzzy_convs and fuzzy_projects (roadmap 23): the other chats close in meaning, from the Ollama vectors; null when they were not counted.
+export type CatalogEntry = {
+  id: string
+  category: string
+  scope: 'all' | 'project'
+  why: Record<string, string>
+  text: string
+  lesson: string
+  fix: string | null
+  trigger: string | null
+  convs: number | null
+  projects: number | null
+  fuzzy_convs?: number | null
+  fuzzy_projects?: number | null
+}
 export const CATALOG_CATEGORIES = ['all', 'python', 'js', 'rust', 'ml', 'windows', 'git', 'docs'] as const // catalog.py CATEGORIES, the order of CATALOG.md
 
-// `/al-lessons catalog [category]` and `/al-lessons add <n|id>`; null for one of them with wrong arguments; undefined for anything else.
-export const catalogArg = (args: string): { verb: 'catalog'; category: string | null } | { verb: 'add'; ref: number | string } | null | undefined => {
+// `/al-lessons catalog [category]`, `/al-lessons catalog why <n|id>` and `/al-lessons add <n|id>`; null for one of them with wrong arguments;
+// undefined for anything else.
+export const catalogArg = (
+  args: string,
+): { verb: 'catalog'; category: string | null } | { verb: 'add' | 'why'; ref: number | string } | null | undefined => {
   const [verb, ...rest] = args.trim().split(/\s+/)
+  const ref = (s: string) => (/^\d+$/.test(s) ? Number(s) : s)
+  if (verb === 'catalog' && rest[0]?.toLowerCase() === 'why') return rest.length === 2 ? { verb: 'why', ref: ref(rest[1]!) } : null
   if (verb === 'catalog') return rest.length <= 1 ? { verb, category: rest[0]?.toLowerCase() ?? null } : null
-  if (verb === 'add') return rest.length === 1 ? { verb, ref: /^\d+$/.test(rest[0]!) ? Number(rest[0]) : rest[0]! } : null
+  if (verb === 'add') return rest.length === 1 ? { verb, ref: ref(rest[0]!) } : null
   return undefined
 }
 
-// What /al-lessons catalog shows and numbers: by category, and in one category the most seen in the owner's chats first (file order on a tie
-// or with no counts). undefined for a category the catalog does not have.
+// What /al-lessons catalog shows and numbers: by category, and in one category the most seen in the owner's chats first, word for word and
+// then by meaning (file order on a tie or with no counts). undefined for a category the catalog does not have.
 export const catalogList = (entries: readonly CatalogEntry[], category: string | null) => {
   if (category !== null && !(CATALOG_CATEGORIES as readonly string[]).includes(category)) return undefined
   return CATALOG_CATEGORIES.filter(c => category === null || c === category).flatMap(c =>
     entries
       .filter(e => e.category === c)
       .map((e, i) => [e, i] as const)
-      .sort(([a, i], [b, j]) => (b.convs ?? 0) - (a.convs ?? 0) || i - j)
+      .sort(([a, i], [b, j]) => (b.convs ?? 0) - (a.convs ?? 0) || (b.fuzzy_convs ?? 0) - (a.fuzzy_convs ?? 0) || i - j)
       .map(([e]) => e),
   )
 }
 
 // The list as the owner reads it: a number for `add`, the price as the chat pays it, how often its signals came up, and what goes wrong without it.
-export const formatCatalog = (list: readonly CatalogEntry[], lang: string, countsError: string | null) => {
+export const formatCatalog = (list: readonly CatalogEntry[], lang: string, countsError: string | null, fuzzyError: string | null = null) => {
   const out: string[] = [T.catalogHead]
   let category = ''
   list.forEach((e, i) => {
     if (e.category !== category) out.push('', T.catalogCategories[(category = e.category)] ?? category)
-    const seen = e.convs === null ? '' : ` · ${e.convs ? T.catalogSeen(e.convs, e.projects ?? 0) : T.catalogUnseen}`
+    const fuzzy = e.fuzzy_convs ?? 0
+    const exact = e.convs ? T.catalogSeen(e.convs, e.projects ?? 0) : fuzzy ? T.catalogUnseenExact : T.catalogUnseen
+    const seen = e.convs === null ? '' : ` · ${exact}${fuzzy ? ` · ${T.catalogFuzzy(fuzzy, e.fuzzy_projects ?? 0)}` : ''}`
     out.push(`${i + 1}. ${e.id} · ${e.scope === 'all' ? T.catalogRule(catalogTokens(e)) : T.catalogLesson(catalogTokens(e))}${seen}`, `   ${T.catalogWithout} ${e.why[lang] ?? e.why.en}`)
   })
   if (!list.length) out.push('', T.catalogEmpty)
   if (countsError) out.push('', T.catalogNoCounts(countsError))
+  else if (fuzzyError) out.push('', T.catalogNoFuzzy(fuzzyError))
   return [...out, '', T.catalogFoot].join('\n')
 }
+
+// What `cg.py catalog-why` gives: the records of this computer closest to one catalog record, a line each. state is 'ok', or why the search
+// used only the words.
+export type WhyHit = { ts: string; project: string; kind: string; text: string }
+export const formatWhy = (id: string, hits: readonly WhyHit[], state: string) =>
+  [
+    hits.length ? T.catalogWhyHead(id) : T.catalogWhyNone(id),
+    ...hits.map(h => `- ${[h.ts, h.project, h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError].filter(Boolean).join(' · ')}: ${h.text}`),
+    ...(state === 'ok' ? [] : ['', T.catalogWhyWords(state)]),
+  ].join('\n')
 
 // One group of `cg.py lessons-suggest` (suggest.py): a tool error seen in several chats that no lesson covers yet. `sample` and `command`
 // have paths, numbers and hashes taken out; `examples` are raw errors of this project only, none for `suggest all`.

@@ -20,8 +20,8 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, ShareResult } from './lessons'
-import type { CatalogEntry, Found, Lesson, SuggestGroup } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, ShareResult } from './lessons'
+import type { CatalogEntry, Found, Lesson, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
@@ -1078,17 +1078,26 @@ const grantNow = ($: EngineInterface, key: string, grant: string) =>
 type CatalogCtx = { python: string; embedModel: string; shown: Map<string, CatalogEntry[]> }
 
 // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
-const catalogOf = async ($: EngineInterface, python: string) => {
-  const r = await runCg($, python, ['catalog-match'])
-  return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null }
+// withMeaning (roadmap 23): also the chats close in meaning, from the Ollama vectors; only the list asks, as it costs one call to Ollama.
+const catalogOf = async ($: EngineInterface, c: CatalogCtx, withMeaning = false) => {
+  const r = await runCg($, c.python, ['catalog-match', ...(withMeaning ? ['--model', c.embedModel] : [])])
+  return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null, fuzzyError: (r.fuzzy_error as string | null) ?? null }
 }
 
 const showCatalog = async ($: EngineInterface, c: CatalogCtx, category: string | null) => {
-  const { entries, countsError } = await catalogOf($, c.python)
+  const { entries, countsError, fuzzyError } = await catalogOf($, c, true)
   const list = catalogList(entries, category)
   if (!list) return T.catalogBadCategory(CATALOG_CATEGORIES.join(', '))
   c.shown.set(await $.session.id(), list)
-  return formatCatalog(list, language(), countsError)
+  return formatCatalog(list, language(), countsError, fuzzyError)
+}
+
+// /al-lessons catalog why: the records of this computer closest to one catalog record, so the owner sees what the count rests on.
+const catalogWhy = async ($: EngineInterface, c: CatalogCtx, ref: number | string) => {
+  const id = typeof ref === 'number' ? c.shown.get(await $.session.id())?.[ref - 1]?.id : ref
+  if (!id) return T.catalogShowAgain
+  const r = await runCg($, c.python, ['catalog-why', '--id', id, '--model', c.embedModel])
+  return formatWhy(id, r.hits as WhyHit[], r.state as string)
 }
 
 // After lesson_save or /al-lessons add: the list read again, and for a new rule the rules noted and the windows told. `stale`: the read failed,
@@ -1114,7 +1123,7 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   if (typeof ref === 'number') {
     entry = c.shown.get(await $.session.id())?.[ref - 1]
     if (!entry) return { text: T.catalogShowAgain, lessons }
-  } else entry = (await catalogOf($, c.python)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
+  } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
     if (!(await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson))))) return { text: T.ruleDeclined, lessons }
@@ -2018,6 +2027,7 @@ export const register: Register = (on, options) => {
       try {
         const c = { python, embedModel, shown: catalogShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
+        if (cat.verb === 'why') return { text: await catalogWhy($, c, cat.ref) }
         const before = lessonList
         const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
         if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays

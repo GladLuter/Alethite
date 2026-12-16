@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -278,4 +278,34 @@ test('share prints the block or says what keeps it back', () => {
   expect(no).not.toContain('```')
   expect(no).toContain(T.lessonShareLeakNames.path!)
   expect(no).toContain(T.lessonShareLeakNames.machine!)
+})
+
+test('catalog why takes one number or id', () => {
+  expect([catalogArg('catalog why 2'), catalogArg('catalog WHY docs-out-of-repo'), catalogArg('catalog why'), catalogArg('catalog why 1 2')]).toEqual([
+    { verb: 'why', ref: 2 },
+    { verb: 'why', ref: 'docs-out-of-repo' },
+    null,
+    null,
+  ])
+})
+
+test('the count by meaning orders a tie and shows beside the exact one', () => {
+  const near = (id: string, convs: number, fuzzy: number) => ({ ...entry(id, 'git', convs), fuzzy_convs: fuzzy, fuzzy_projects: fuzzy ? 2 : 0 })
+  expect(catalogList([near('g1', 0, 0), near('g2', 0, 4), near('g3', 1, 0)], 'git')!.map(e => e.id)).toEqual(['g3', 'g2', 'g1'])
+  const text = formatCatalog([near('g1', 3, 2), near('g2', 0, 4), near('g3', 0, 0)], 'en', null)
+  expect(text).toContain(`${T.catalogSeen(3, 1)} · ${T.catalogFuzzy(2, 2)}`)
+  expect(text).toContain(`${T.catalogUnseenExact} · ${T.catalogFuzzy(4, 2)}`)
+  expect(text).toContain(`g3 · ${T.catalogLesson(catalogTokens(entry('g3', 'git', 0)))} · ${T.catalogUnseen}\n`)
+  expect(formatCatalog([near('g1', 3, 0)], 'en', null, 'Ollama is not running')).toContain(T.catalogNoFuzzy('Ollama is not running'))
+  expect(formatCatalog([entry('g1', 'git', null)], 'en', 'no index', 'Ollama is not running')).not.toContain(T.catalogNoFuzzy('Ollama is not running'))
+})
+
+test('catalog why lists the closest records and says when only words were used', () => {
+  const hits = [
+    { ts: '2026-12-01', project: 'site', kind: 'error', text: 'UnicodeEncodeError' },
+    { ts: '2026-12-02', project: '', kind: 'owner', text: 'it fails again' },
+  ]
+  const text = formatWhy('python-utf8-stdout', hits, 'ok')
+  expect(text.split('\n')).toEqual([T.catalogWhyHead('python-utf8-stdout'), `- 2026-12-01 · site · ${T.catalogWhyError}: UnicodeEncodeError`, `- 2026-12-02 · ${T.catalogWhyOwner}: it fails again`])
+  expect(formatWhy('x', [], 'Ollama is not running')).toBe(`${T.catalogWhyNone('x')}\n\n${T.catalogWhyWords('Ollama is not running')}`)
 })
