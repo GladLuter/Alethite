@@ -38,7 +38,9 @@ fn compact(n: &str) -> String {
 
 /// What hides a file and a folder alike; `n` in `win_name` form.
 fn is_secret_common(n: &str) -> bool {
+    // a copy of `.git` (`.git.bak`) holds its `config`, with the credentials a remote URL may carry
     n == ".GIT"
+        || unbacked(n) == ".GIT"
         || [
             ".ENV",
             "ID_RSA",
@@ -60,17 +62,22 @@ fn is_secret_common(n: &str) -> bool {
         .any(|p| n.starts_with(p))
         || is_key_file(n)
         || is_key_file(unbacked(n))
+        // vim's swap file has a dot before the name: `.web.config.swp`
+        || unbacked(n).strip_prefix('.').is_some_and(is_key_file)
 }
 
-/// `n` without the tails a backup or an editor adds, as often as they come: `SERVER.KEY.BAK`, `MY.KEY~`, `CERT.PEM.OLD`.
+/// `n` without the tails a backup or an editor adds, as often as they come: `SERVER.KEY.BAK`, `MY.KEY~`, `CERT.PEM.OLD`,
+/// `SERVER.KEY_OLD`, `.SERVER.KEY.SWP`.
 fn unbacked(n: &str) -> &str {
     let mut n = n;
     loop {
         let m = n.trim_end_matches('~');
-        let m = [".BAK", ".OLD", ".ORIG"]
-            .iter()
-            .find_map(|t| m.strip_suffix(t))
-            .unwrap_or(m);
+        let m = [
+            ".BAK", ".OLD", ".ORIG", ".BACKUP", ".BKP", ".SWP", "_OLD", "-OLD",
+        ]
+        .iter()
+        .find_map(|t| m.strip_suffix(t))
+        .unwrap_or(m);
         if m == n {
             return n;
         }
@@ -98,6 +105,7 @@ fn is_key_file(n: &str) -> bool {
         "PRIVATE.ASC",
         ".TERRAFORMRC", // a Terraform Cloud token
         "TERRAFORM.RC",
+        ".YARNRC.YML", // an npmAuthToken of yarn 2 and later
     ]
     .contains(&n)
     || [
@@ -106,7 +114,8 @@ fn is_key_file(n: &str) -> bool {
     ]
     .iter()
     .any(|s| n.ends_with(s))
-    || n.ends_with(".TFSTATE.BACKUP")
+    // `terraform.tfstate.backup`, and the copy `terraform state mv` and `rm` leave: `terraform.tfstate.1700000000.backup`
+    || (n.contains(".TFSTATE.") && n.ends_with(".BACKUP"))
     // a host's private key; its `.pub` is public
     || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
 }
@@ -133,7 +142,8 @@ const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 /// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
 /// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
 /// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`). A file
-/// with `kubeconfig` as a word of its name (`kubeconfig.yaml`, `admin.kubeconfig`).
+/// with `kubeconfig` (or `kube_config`, `kube-config`) as a word of its name (`kubeconfig.yaml`, `admin.kubeconfig`,
+/// `kube_config_cluster.yml`), but a note about one (`kubeconfig.md`, `.rst`).
 fn is_secret_store(n: &str) -> bool {
     if n.split('.').skip(1).any(|w| TEMPLATE.contains(&w)) {
         return false;
@@ -168,7 +178,11 @@ fn is_secret_store(n: &str) -> bool {
         || before(&["KEY", "KEYS"], &["JSON"])
         || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
         || (!n.contains('.') && words.len() > 1 && words.last() == Some(&"TOKEN"))
-        || n.split(['.', '-', '_', ' ']).any(|w| w == "KUBECONFIG")
+        || (![".MD", ".RST"].iter().any(|e| n.ends_with(e))
+            && n.replace("KUBE_CONFIG", "KUBECONFIG")
+                .replace("KUBE-CONFIG", "KUBECONFIG")
+                .split(['.', '-', '_', ' '])
+                .any(|w| w == "KUBECONFIG"))
         || [
             ".DOCKERCFG",
             "AUTH.JSON",
@@ -699,6 +713,18 @@ mod tests {
             "web.config.bak",
             ".terraformrc",
             "terraform.rc",
+            // the names the tools themselves give: Terraform's copy of a state, RKE's kubeconfig, yarn's token, a vim swap file
+            "terraform.tfstate.1700000000.backup",
+            "kube_config_cluster.yml",
+            "kube-config.yaml",
+            ".yarnrc.yml",
+            "server.key.backup",
+            "server.key.bkp",
+            ".server.key.swp",
+            ".web.config.swp",
+            "server.key_old",
+            "server.key-old",
+            ".git.bak",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -747,6 +773,12 @@ mod tests {
             "main.tf",
             "variables.tf",
             "terraform.tfvars.example",
+            ".terraform.tfstate.lock.info",
+            "monkey.swp",
+            "monkey_old",
+            // a note about a kubeconfig
+            "kubeconfig.md",
+            "kube_config.rst",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
@@ -791,6 +823,8 @@ mod tests {
             "secret_sharing",
             "secret-scanner",
             ".ssh.bak", // a backup of a key folder
+            ".git.bak",
+            ".ssh_old",
         ] {
             assert!(is_secret_dir(n), "{n}");
         }
