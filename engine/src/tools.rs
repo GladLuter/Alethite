@@ -678,7 +678,8 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
                 ),
             }
         }
-        _ => "note: the project has too many files to check what this command changed among the files that steer Claude Code\n".into(),
+        // a print cut short: too many files, or the run's time nearly spent
+        _ => "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into(),
     };
     *ctx.print.borrow_mut() = after;
     out.map(|o| warn.clone() + &o).map_err(|e| warn + &e)
