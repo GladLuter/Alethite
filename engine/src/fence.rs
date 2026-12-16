@@ -58,33 +58,57 @@ fn is_secret_common(n: &str) -> bool {
         ]
         .iter()
         .any(|p| n.starts_with(p))
-        // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
-        || [
-            ".SSH",
-            ".AWS",
-            ".AZURE",
-            ".KUBE",
-            "KUBECONFIG",
-            ".DOCKER",
-            ".GNUPG",
-            "WEB.CONFIG",
-            ".HTPASSWD",
-            "HTPASSWD",
-            "USERSECRETS",
-            ".BOTO",
-            "SECRING.GPG",
-            "PRIVATE.ASC",
-        ]
-        .contains(&n)
-        || [
-            ".PEM", ".KEY", ".PFX", ".P12", ".PKCS12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN",
-            ".PPK", ".KEYTAB", ".TFVARS", ".TFSTATE",
-        ]
-        .iter()
-        .any(|s| n.ends_with(s))
-        || n.ends_with(".TFSTATE.BACKUP")
-        // a host's private key; its `.pub` is public
-        || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
+        || is_key_file(n)
+        || is_key_file(unbacked(n))
+}
+
+/// `n` without the tails a backup or an editor adds, as often as they come: `SERVER.KEY.BAK`, `MY.KEY~`, `CERT.PEM.OLD`.
+fn unbacked(n: &str) -> &str {
+    let mut n = n;
+    loop {
+        let m = n.trim_end_matches('~');
+        let m = [".BAK", ".OLD", ".ORIG"]
+            .iter()
+            .find_map(|t| m.strip_suffix(t))
+            .unwrap_or(m);
+        if m == n {
+            return n;
+        }
+        n = m;
+    }
+}
+
+/// A key or credentials file by its whole name or its ending; `n` in `win_name` form.
+fn is_key_file(n: &str) -> bool {
+    // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
+    [
+        ".SSH",
+        ".AWS",
+        ".AZURE",
+        ".KUBE",
+        "KUBECONFIG",
+        ".DOCKER",
+        ".GNUPG",
+        "WEB.CONFIG",
+        ".HTPASSWD",
+        "HTPASSWD",
+        "USERSECRETS",
+        ".BOTO",
+        "SECRING.GPG",
+        "PRIVATE.ASC",
+        ".TERRAFORMRC", // a Terraform Cloud token
+        "TERRAFORM.RC",
+    ]
+    .contains(&n)
+    || [
+        ".PEM", ".KEY", ".PFX", ".P12", ".PKCS12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN",
+        ".PPK", ".KEYTAB", ".TFVARS", ".TFVARS.JSON", ".TFSTATE",
+    ]
+    .iter()
+    .any(|s| n.ends_with(s))
+    || n.ends_with(".TFSTATE.BACKUP")
+    // a host's private key; its `.pub` is public
+    || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
 }
 
 /// Extensions of source code and project files: a file named for settings or keys it handles (`AppSettings.razor`,
@@ -108,7 +132,8 @@ const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 /// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `key` or `token` as the word before the extension
 /// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
 /// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
-/// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`).
+/// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`). A file
+/// with `kubeconfig` as a word of its name (`kubeconfig.yaml`, `admin.kubeconfig`).
 fn is_secret_store(n: &str) -> bool {
     if n.split('.').skip(1).any(|w| TEMPLATE.contains(&w)) {
         return false;
@@ -143,6 +168,7 @@ fn is_secret_store(n: &str) -> bool {
         || before(&["KEY", "KEYS"], &["JSON"])
         || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
         || (!n.contains('.') && words.len() > 1 && words.last() == Some(&"TOKEN"))
+        || n.split(['.', '-', '_', ' ']).any(|w| w == "KUBECONFIG")
         || [
             ".DOCKERCFG",
             "AUTH.JSON",
@@ -656,6 +682,23 @@ mod tests {
             "token.json_old",
             "token.json-old",
             "key.json~",
+            // the JSON form of tfvars, a kubeconfig under another name, a key file's backup, a Terraform Cloud token
+            "terraform.tfvars.json",
+            "prod.auto.tfvars.json",
+            "kubeconfig.yaml",
+            "kubeconfig.bak",
+            "config-kubeconfig",
+            "admin.kubeconfig",
+            "server.key.bak",
+            "cert.pem.old",
+            "my.key~",
+            "id.pfx.orig",
+            "prod.tfvars.bak~",
+            "secring.gpg.bak",
+            ".htpasswd.bak",
+            "web.config.bak",
+            ".terraformrc",
+            "terraform.rc",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -697,6 +740,13 @@ mod tests {
             "token_test.go",
             "environment.json",
             "json_token.ts",
+            "kubeconfig.go",
+            "kubeconfig_test.go",
+            "kubectl.yaml",
+            "monkey.bak",
+            "main.tf",
+            "variables.tf",
+            "terraform.tfvars.example",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
@@ -740,6 +790,7 @@ mod tests {
             "credential-provider",
             "secret_sharing",
             "secret-scanner",
+            ".ssh.bak", // a backup of a key folder
         ] {
             assert!(is_secret_dir(n), "{n}");
         }
