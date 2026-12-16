@@ -1007,7 +1007,7 @@ const settingsRig = (on: any, file: string | undefined, at: Record<string, strin
 test('settings file: its values win over /config, a key that is no setting is named in a toast, /al-health names the file', { options: { syncDir: 'D:\\old' } }, async ($, on) => {
   settingsRig(on, '{ "language": "ru", "syncDir": "Z:\\\\cg", "colour": 1 }')
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')), [], undefined, home)
-  await ($ as any).command.run({ command: 'al-sync', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   expect(ofCg(m, 'sync')[0]!.argv[1]).toBe('--sync-dir=Z:\\cg')
   expect(m.langs.at(-1)).toEqual(['--lang', 'ru'])
   expect(m.toasts).toEqual([T.toast(T.failed('settings', ru.settingsBad!(SETTINGS, ['colour'])))])
@@ -1017,7 +1017,7 @@ test('settings file: its values win over /config, a key that is no setting is na
 test('settings file: cg.py writes indexCipher there on "encrypt on": it is a setting of the mod, no bad key', async ($, on) => {
   settingsRig(on, '{ "shareCipher": "cryptography", "indexCipher": "efs" }')
   const m = await started($, on, a => (a[0] === 'encrypt' ? ran('{"action":"on","done":true,"notes":[]}') : ran('{}')), [], undefined, home)
-  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
   expect(m.toasts).toEqual([T.toast(T.encryptWindow)]) // no settingsBad toast
   expect(ofCg(m, 'encrypt')[0]!.argv).toContain('--index-cipher=efs')
 })
@@ -1028,10 +1028,10 @@ test('settings file: /al-encrypt reads it again: a chat not reloaded after the e
   on('fs.read', (_: unknown, e: { path: string }) => (isSettings(e.path) ? { value: file } : { deny: 'ENOENT' }))
   const m = await started($, on, a => (a[0] === 'encrypt' ? ran('{"action":"on","done":true,"notes":[]}') : ran('{}')), [], undefined, home)
   file = '{ "shareCipher": "cryptography", "indexCipher": "efs" }' // edited, the chat not reloaded
-  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
   expect(ofCg(m, 'encrypt')[0]!.argv).toEqual(['encrypt', 'on', '--sync-dir=', '--share-cipher=cryptography', '--index-cipher=efs', '--model', 'embeddinggemma'])
   file = '{ "indexCipher": "sqlcipher", }' // broken now: the values it had hold, and the owner is told
-  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
   expect(ofCg(m, 'encrypt')[1]!.argv).toContain('--index-cipher=efs')
   expect(m.toasts.filter(x => x.includes(SETTINGS))).toHaveLength(1)
 })
@@ -1081,7 +1081,7 @@ test('session.start does not call settings-fill when the file has every key', as
 test('reads the old settings file when the new one is missing: nothing is written, so the new folder is not made before cg.py moves the old one', { options: { language: 'uk', syncDir: 'D:\\old' } }, async ($, on) => {
   const written = settingsRig(on, undefined, { [OLD_SETTINGS]: '{ "language": "ru", "syncDir": "Z:\\\\cg" }' })
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')), [], undefined, home)
-  await ($ as any).command.run({ command: 'al-sync', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   expect(ofCg(m, 'sync')[0]!.argv[1]).toBe('--sync-dir=Z:\\cg') // the values of the old file hold
   expect(m.langs.at(-1)).toEqual(['--lang', 'ru'])
   expect((await ($ as any).command.run({ command: 'al-health', args: '' })).text).toContain(ru.healthSettings!(OLD_SETTINGS)) // the file in use is named
@@ -1111,7 +1111,7 @@ test('settings file: /al-encrypt finds it where it is now, after cg.py moved the
   const m = await started($, on, a => (a[0] === 'encrypt' ? ran('{"action":"on","done":true,"notes":[]}') : ran('{}')), [], undefined, home)
   at[SETTINGS] = '{ "shareCipher": "cryptography", "indexCipher": "efs" }' // the move: the old file is gone, the settings are in the new folder
   delete at[OLD_SETTINGS]
-  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
   expect(ofCg(m, 'encrypt')[0]!.argv).toContain('--index-cipher=efs')
   expect(written).toEqual([])
 })
@@ -1145,13 +1145,13 @@ const unreachable = { where: 'sync', error: `the sync folder is unavailable: ${S
 
 test('/al-sync: off without a folder: says where to set it and runs nothing', async ($, on) => {
   const m = await started($, on, () => synced())
-  expect((await ($ as any).command.run({ command: 'al-sync', args: '' })).text).toBe(T.cgSyncOff)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })).text).toBe(T.cgSyncOff)
   expect(ofCg(m, 'sync')).toEqual([])
 })
 
 test('/al-sync: the folder, the model, the auto-memory folder and the project root go to cg.py; the reply sums it up', { options: { syncDir: ` ${SHARE} ` } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')), [], () => withMemory)
-  const { text } = await ($ as any).command.run({ command: 'al-sync', args: '' })
+  const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   const [run] = ofCg(m, 'sync')
   expect(run).toEqual({ argv: ['sync', `--sync-dir=${SHARE}`, '--model', 'embeddinggemma', '--max-seconds', '60', '--memory-dir=C:/mem/memory', '--project-cwd=C:/w', '--share-cipher=sqlcipher'], timeoutMs: 120_000 })
   expect(text.split('\n')).toEqual([
@@ -1164,35 +1164,45 @@ test('/al-sync: the folder, the model, the auto-memory folder and the project ro
 
 test('/al-sync: a folder pasted with Explorer\'s quotes is the folder', { options: { syncDir: ` "${SHARE}" ` } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')))
-  await ($ as any).command.run({ command: 'al-sync', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   expect(ofCg(m, 'sync')[0]!.argv[1]).toBe(`--sync-dir=${SHARE}`)
 })
 
 test('/al-sync: the cipher of the sync folder is the setting', { options: { syncDir: SHARE, shareCipher: 'cryptography' } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')))
-  await ($ as any).command.run({ command: 'al-sync', args: 'skip NOTEBOOK 12' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: 'skip NOTEBOOK 12' })
   expect(ofCg(m, 'sync')[0]!.argv.slice(-4)).toEqual(['--share-cipher=cryptography', '--skip-batch', 'NOTEBOOK', '12'])
 })
 
 test('/al-sync: no auto-memory folder in this chat: no memory step, and the reply says so', { options: { syncDir: SHARE } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced({ memory: null }) : ran('{}')))
-  const { text } = await ($ as any).command.run({ command: 'al-sync', args: '' })
+  const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   expect(ofCg(m, 'sync')[0]!.argv.some(a => a.startsWith('--memory-dir'))).toBe(false)
   expect(text).toContain(T.syncMemoryOff)
 })
 
 test('/al-sync skip: the owner goes on past a broken batch; without a computer and a number, how to ask', { options: { syncDir: SHARE } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')))
-  await ($ as any).command.run({ command: 'al-sync', args: 'skip NOTEBOOK 12' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: 'skip NOTEBOOK 12' })
   expect(ofCg(m, 'sync')[0]!.argv.slice(-3)).toEqual(['--skip-batch', 'NOTEBOOK', '12'])
-  expect((await ($ as any).command.run({ command: 'al-sync', args: 'skip 12' })).text).toBe(T.cgSyncSkipUsage)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: 'skip 12' })).text).toBe(T.cgSyncSkipUsage)
   expect(ofCg(m, 'sync')).toHaveLength(1)
+})
+
+test('/al-sync skip sent by someone else waits for the owner: a batch skipped is never read', { options: { syncDir: SHARE } }, async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const m = await started($, on, a => (a[0] === 'sync' ? synced() : ran('{}')))
+  expect(await ($ as any).command.run({ origin: { kind: 'plugin', name: 'x' }, command: 'al-sync', args: 'skip NOTEBOOK 12' })).toEqual({ text: T.cmdDeclined })
+  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-sync skip NOTEBOOK 12'))])
+  expect(ofCg(m, 'sync')).toEqual([])
+  await ($ as any).command.run({ origin: { kind: 'plugin', name: 'x' }, command: 'al-sync', args: '' }) // a plain sync is what the job does anyway: not asked
+  expect([q.asked.length, ofCg(m, 'sync').length]).toEqual([1, 1])
 })
 
 test('/al-sync: errors of the run are in the reply, in one toast, and /al-health keeps the first', { options: { syncDir: SHARE } }, async ($, on) => {
   const broken = { where: 'pull', machine: 'NOTEBOOK', batch: 3, error: 'batch 3 is broken' }
   const m = await started($, on, a => (a[0] === 'sync' ? synced({ errors: [broken, unreachable] }) : ran('{}')))
-  const { text } = await ($ as any).command.run({ command: 'al-sync', args: '' })
+  const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   expect(text).toContain(T.cgSyncError('batch 3 is broken'))
   expect(text).toContain(T.cgSyncError(unreachable.error))
   expect(m.toasts).toEqual([T.toast(T.syncErrors(2))])
@@ -1201,7 +1211,7 @@ test('/al-sync: errors of the run are in the reply, in one toast, and /al-health
 
 test('/al-sync: cg.py fails: a toast and a short reply', { options: { syncDir: SHARE } }, async ($, on) => {
   const m = await started($, on, a => (a[0] === 'sync' ? failed('OperationalError: database is locked') : ran('{}')))
-  expect((await ($ as any).command.run({ command: 'al-sync', args: '' })).text).toBe(T.cmdFailed('al-sync', 'OperationalError: database is locked'))
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })).text).toBe(T.cmdFailed('al-sync', 'OperationalError: database is locked'))
   expect(m.toasts).toEqual([T.toast(T.failed('al-sync', 'OperationalError: database is locked'))])
 })
 
@@ -1325,7 +1335,7 @@ const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score:
     a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
   )
-  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
   return { m, contexts }
 }
 const typed = ($: any, text: string, extra: object = {}) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...extra })
@@ -1405,7 +1415,7 @@ test('lessons: a failed search costs the owner a line in /al-health once, and th
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text }))
   const m = await started($, on, a => (a[0] === 'lessons' ? listed() : a[0] === 'lessons-match' ? failed('OperationalError: database is locked') : ran('{}')))
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await typed($, 'опять 429 на сборке, что делать?')
   m.store.set('lastError', { at: 1, where: 'sync', msg: 'later' })
   await typed($, 'опять 429 на сборке, что делать?')
@@ -1455,35 +1465,35 @@ test('lessons: after a compaction of the chat a lesson is shown and stops a comm
 
 test('/al-lessons: the list; forget deletes by pos through cg.py; anything else, how to ask', async ($, on) => {
   const { m } = await lessonRig($, on)
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: '' })).text).toBe(
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })).text).toBe(
     'pos=1792000000000 [2026-10-20] Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos',
   )
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: 'forget 1792000000000' })).text).toBe(T.cgLessonsForgotten(1))
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 1792000000000' })).text).toBe(T.cgLessonsForgotten(1))
   expect(ofCg(m, 'forget')[0]!.argv).toEqual(['forget', '--conv=lessons-abc', '--pos=1792000000000'])
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: 'forget 5' })).text).toBe(T.cgLessonsForgotten(0))
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 5' })).text).toBe(T.cgLessonsForgotten(0))
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
 test('/al-lessons forget: a rule for all projects says it stays in chats already open, a lesson of the project does not', async ($, on) => {
   await lessonRig($, on, [], [lesson, rule])
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(1))
 })
 
 test('/al-lessons forget: a rule held back from this computer gets no note', async ($, on) => {
   answering(on, undefined) // never answered: the rule stays held
   await lessonRig($, on, [], [foreign], { store: seen() })
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(T.cgLessonsForgotten(1))
 })
 
 test('/al-lessons forget: lessons off, a rule for all projects still says it stays in chats already open', { options: { lessons: false } }, async ($, on) => {
   await lessonRig($, on, [], [rule])
-  expect((await ($ as any).command.run({ command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${rule.pos}` })).text).toBe(`${T.cgLessonsForgotten(1)} ${T.ruleForgottenLater}`)
 })
 
 test('/al-lessons order with no rules for all projects: its own text, not "1 to 0"', async ($, on) => {
   await lessonRig($, on, [], [lesson])
-  const { text } = await ($ as any).command.run({ command: 'al-lessons', args: 'order 1' })
+  const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'order 1' })
   expect(text.startsWith(`${T.rulesOrderNone}\n\n`)).toBe(true)
 })
 
@@ -1600,7 +1610,7 @@ test('rules section: a list read with no rules is fixed for the chat as empty to
   await lessonRig($, on, [], list, { store: refusing('rulesShown:id') })
   expect(await rulesSectionOf($)).toBeUndefined()
   list.push(rule)
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await settle()
   expect(await rulesSectionOf($)).toBeUndefined()
   ids.now = 'other'
@@ -1626,11 +1636,11 @@ test('rules section: a chat composed with lessons off stays without the section 
   on('prompt.compose', () => ({ sections: [] }))
   const store = new Map<string, unknown>()
   await started($, on, a => (a[0] === 'lessons' ? listed([rule]) : ran('{}')), [], undefined, home, undefined, store)
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   expect(await rulesSectionOf($)).toBeUndefined()
   expect(store.get('rulesShown:id')).toBe('')
   file = '{ "lessons": true }'
-  await ($ as any).command.run({ command: 'al-encrypt', args: 'on' }) // reads the file again
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' }) // reads the file again
   expect(await rulesSectionOf($)).toBeUndefined()
   ids.now = 'other'
   expect((await rulesSectionOf($))!.text).toBe(rulesText())
@@ -1649,7 +1659,7 @@ test('rules section: the text is fixed for the chat, a new chat and a compaction
   await lessonRig($, on, [], list)
   expect((await rulesSectionOf($))!.text).toBe(rulesText())
   list.push({ ...rule, id: 9, pos: 5, ts: '2026-10-22T10:00:00.000Z', fix: 'New rule' })
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   const both = [rulesText(), '- New rule'].join('\n')
   expect((await rulesSectionOf($))!.text).toBe(rulesText()) // same chat: as it was
   ids.now = 'other'
@@ -1704,7 +1714,7 @@ test('lesson_save scope all: a failed re-read of the list keeps the old list and
   let broken = false
   const list: object[] = [rule]
   const m = await started($, on, a => (a[0] === 'lessons' ? (broken ? failed('db locked') : listed(list)) : a[0] === 'lesson-save' ? ran(JSON.stringify({ text: 'Action: x', new: true })) : ran('{}')))
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   broken = true
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
   const g = { isOn: true, stale: true }
@@ -1776,7 +1786,7 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
   await settle()
   expect(asked).toHaveLength(1)
   expect(m.store.has(`rulesSeen:${rule.pos}`)).toBe(false)
-  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // the same chat: not again
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the same chat: not again
   await settle()
   expect(asked).toHaveLength(1)
   expect(await rulesSectionOf($)).toBeUndefined()
@@ -1835,7 +1845,7 @@ test('held share: Yes lets the project lesson into the context, and it is asked 
   expect(m.store.get(heldKey(opened))).toBe(true)
   await typed($, question)
   expect(contexts.at(-1)![0]).toContain('gh api in a loop')
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await settle()
   expect(asked).toHaveLength(1)
 })
@@ -2003,7 +2013,7 @@ test('/al-lessons: a rule from the other computer not accepted here shows its po
   answering(on, undefined)
   await lessonRig($, on, [], [foreign, own], { store: seen() })
   await settle()
-  const lines = (await ($ as any).command.run({ command: 'al-lessons', args: '' })).text.split('\n')
+  const lines = (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })).text.split('\n')
   expect(lines.at(-1)).toBe(`pos=${foreign.pos} [2026-10-21 PC-2] ${T.lessonHeld}`) // the held one is below the numbered rules, without a number
   expect(lines[1]).toContain('Answer in Ukrainian') // the own rule keeps its text
 })
@@ -2024,7 +2034,7 @@ test('recall: a lesson of the other computer that is held here does not reach th
   const hitOf = (conv: string, pos: number, kind = 'lesson') => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet: `s${pos}` })
   const hits = [hitOf(foreign.conv, foreign.pos), hitOf('p', foreign.pos, 'owner'), hitOf(RULES_CONV, 3)]
   await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own]) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await settle()
   const r = (await recall($, { query: 'x', scope: 'all' })).result as string
   expect(r).not.toContain(`lesson conv=${foreign.conv} pos=${foreign.pos}`)
@@ -2038,7 +2048,7 @@ test('recall: a lesson the list does not hold yet is read in before it is judged
   const hit = { conv: foreign.conv, parent: foreign.conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, snippet: 'held text' }
   const other = { ...hit, conv: 'lessons-other', pos: 5, snippet: 'other project' } // a lesson of another project: never in the list, never a reason to read it
   const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit, other], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   list.push(foreign) // the sync brought it after the last read
   const reads = ofCg(m, 'lessons').length
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
@@ -2052,7 +2062,7 @@ test('recall: a rule the list does not know stays hidden when the re-read fails'
   let isDown = false
   const hit = { conv: foreign.conv, parent: foreign.conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, snippet: 'held text' }
   await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
-  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // a list without the rule
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // a list without the rule
   isDown = true
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
 })
@@ -2065,7 +2075,7 @@ test('recall_more: a held rule of the other computer is no neighbour row, an acc
   const store = seen()
   store.set(`rulesSeen:${accepted.pos}`, true)
   await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own, accepted]) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, store)
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await settle()
   const r = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string
   expect(r).not.toContain('held text')
@@ -2099,7 +2109,7 @@ test('recall_more: a lesson row of the rules that the list does not hold is hidd
   let isDown = false
   const rows = [{ ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, text: 'held text' }]
   const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed(list)) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   list.push(foreign) // the sync brought it after the last read
   const reads = ofCg(m, 'lessons').length
   expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
@@ -2111,7 +2121,7 @@ test('recall_more: a rule the list does not know stays hidden when the re-read f
   let isDown = false
   const rows = [{ ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, text: 'held text' }]
   await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'expand' ? ran(JSON.stringify({ rows })) : ran('{}')), [], undefined, {}, undefined, seen())
-  await ($ as any).command.run({ command: 'al-lessons', args: '' }) // a list without the rule
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // a list without the rule
   isDown = true
   expect((await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: foreign.conv, pos: 5 })).result as string).not.toContain('held text')
 })
@@ -2120,7 +2130,7 @@ test('rules section: a failed re-read does not mark the list fresh, the next new
   on('prompt.compose', () => ({ sections: [] }))
   let isDown = false
   const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : ran('{}')))
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   m.store.set('rulesRev', 10_000_000_001) // newer than the list read, older than the failed one: only a stamped failure would hide it
   await m.clock.advance(1000)
   isDown = true
@@ -2151,7 +2161,7 @@ test('rulesRev is set by a rule saved for all projects and a forget of a rule', 
   const { m } = await lessonRig($, on, [], [ruleA, ruleB])
   const rev = () => m.store.get('rulesRev')
   expect(rev()).toBeUndefined()
-  await ($ as any).command.run({ command: 'al-lessons', args: `forget ${ruleA.pos}` })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${ruleA.pos}` })
   expect(typeof rev()).toBe('number')
   m.store.delete('rulesRev')
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
@@ -2170,8 +2180,8 @@ test('rulesRev is not set by a No to a rule of the other computer, an order or a
   const { m } = await lessonRig($, on, [], [ruleA, ruleB, foreign], { store: seen() })
   await settle()
   expect(m.store.get(`rulesSeen:${foreign.pos}`)).toBe(false)
-  await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })
-  await ($ as any).command.run({ command: 'al-lessons', args: `forget ${foreign.pos}` })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'order 2 1' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${foreign.pos}` })
   expect(m.store.get('rulesRev')).toBeUndefined()
 })
 
@@ -2189,14 +2199,14 @@ test('rules order: the section carries every rule, even 5 x 300 chars, oldest fi
 test('rules order: /al-lessons order 2 1 stores the pos and shows the list; the section follows it, and a changed order or a new rule waits for the next chat', async ($, on) => {
   const list: object[] = [ruleA, ruleB]
   const { m } = await lessonRig($, on, [], list)
-  const text = (await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1' })).text as string
+  const text = (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'order 2 1' })).text as string
   expect(m.store.get('rulesOrder')).toEqual([12, 11])
   expect(text.startsWith(`${T.rulesOrdered}\n\n`)).toBe(true)
   expect(text.indexOf('Rule B')).toBeLessThan(text.indexOf('Rule A'))
   expect(await rulesSectionOf($)).toEqual({ id: 'alethite:rules', text: rulesSection(['Rule B', 'Rule A']), scope: 'session' })
   list.push({ ...rule, id: 23, pos: 13, ts: '2026-10-23T10:00:00.000Z', fix: 'Rule C' })
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
-  await ($ as any).command.run({ command: 'al-lessons', args: 'order 2 1 3' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'order 2 1 3' })
   expect(await ruleLines($)).toEqual(['- Rule B', '- Rule A']) // this chat keeps its text
   ids.now = 'other'
   expect(await ruleLines($)).toEqual(['- Rule A', '- Rule B', '- Rule C']) // 2 1 3 turned B, A, C into A, B, C
@@ -2205,7 +2215,7 @@ test('rules order: /al-lessons order 2 1 stores the pos and shows the list; the 
 test('rules order: garbage leaves rulesOrder alone and answers with the refusal and the list', async ($, on) => {
   const { m } = await lessonRig($, on, [], [ruleA, ruleB])
   for (const args of ['order 1 1', 'order', 'order 0 2', 'order 1 x', 'order 1 2 3']) {
-    const text = (await ($ as any).command.run({ command: 'al-lessons', args })).text as string
+    const text = (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args })).text as string
     expect(text.startsWith(`${T.rulesOrderBad(2)}\n\n`)).toBe(true)
     expect(text).toContain('Rule A')
   }
@@ -2337,7 +2347,7 @@ test('lessons: with three that fit the third comes with the next message, and on
   const m = await started($, on, a =>
     a[0] === 'lessons' ? listed(three) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: three.slice(0, Number(a[a.indexOf('--limit') + 1])).map(l => ({ ...l, score: 0.8 })), vector: 'ok' })) : ran('{}'),
   )
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   for (let i = 0; i < 3; i++) await typed($, 'опять 429 на сборке, что делать?')
   expect(contexts.map(c => c.length)).toEqual([1, 1, 0])
   expect([/a7.*a8/s.test(contexts[0]![0]!), contexts[1]![0]!.includes('a9'), contexts[1]![0]!.includes('a7')]).toEqual([true, true, false])
@@ -2369,7 +2379,7 @@ const encrypted = { on: true, db: 'sqlcipher', key: 'ok', notes: [] }
 test('/al-encrypt: on, join and off point to the window first, wait as long as the host allows and tell how it ended; the folder and both ciphers are the settings', { options: { syncDir: SHARE, shareCipher: 'cryptography', indexCipher: 'efs' } }, async ($, on) => {
   const seen: number[] = [] // the toasts there were when cg.py was started
   const m = await started($, on, a => (a[0] === 'encrypt' ? (seen.push(m.toasts.length), ran(JSON.stringify({ action: a[1], done: a[1] !== 'join', notes: a[1] === 'join' ? ['n1'] : [] }))) : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-encrypt', args })).text
+  const run = async (args: string) => (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args })).text
   expect(await run('on')).toBe(T.encryptDone('on'))
   expect(await run('join')).toBe([T.encryptUnfinished, 'n1'].join('\n'))
   expect(await run('off')).toBe(T.encryptDone('off'))
@@ -2381,7 +2391,7 @@ test('/al-encrypt: on, join and off point to the window first, wait as long as t
 
 test('/al-encrypt: the state asks no window and shows the health lines; a word it does not know says how to ask and runs nothing', async ($, on) => {
   const m = await started($, on, a => (a[0] === 'encrypt' ? ran(JSON.stringify({ ...encrypted, on: false, db: 'plain', key: 'missing', notes: ['n1'] })) : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-encrypt', args })).text
+  const run = async (args: string) => (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args })).text
   expect(await run('')).toBe([T.healthEncryptionOff, 'n1'].join('\n'))
   expect(await run('status')).toBe([T.healthEncryptionOff, 'n1'].join('\n'))
   expect(await run('join now')).toBe(T.cgEncryptUsage)
@@ -2391,7 +2401,7 @@ test('/al-encrypt: the state asks no window and shows the health lines; a word i
 
 test('/al-encrypt: cg.py fails: a toast with its words, a short reply, the error kept for /al-health', async ($, on) => {
   const m = await started($, on, a => (a[0] === 'encrypt' ? failed('ValueError: the recovery code is not right') : ran('{}')))
-  expect((await ($ as any).command.run({ command: 'al-encrypt', args: 'join' })).text).toBe(T.cgEncryptFailed)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'join' })).text).toBe(T.cgEncryptFailed)
   expect(m.toasts).toEqual([T.toast(T.encryptWindow), T.toast(T.failed('al-encrypt', 'ValueError: the recovery code is not right'))])
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-encrypt', msg: 'ValueError: the recovery code is not right' })
 })
@@ -2399,7 +2409,7 @@ test('/al-encrypt: cg.py fails: a toast with its words, a short reply, the error
 test('/al-encrypt: a run the host stopped at its time limit says so and what to do, not that Python did not start; a start failure still says the latter', async ($, on) => {
   let why = 'alethite: $.process.run(python) aborted: still running after 600000ms' // as the engine words it
   const m = await started($, on, a => (a[0] === 'encrypt' ? { deny: why } : ran('{}')))
-  const run = async (args: string) => (await ($ as any).command.run({ command: 'al-encrypt', args })).text
+  const run = async (args: string) => (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args })).text
   expect(await run('join')).toBe(`al-encrypt join: ${T.encryptTimeout('join')}`)
   expect(m.toasts).toEqual([T.toast(T.encryptWindow), T.toast(T.failed('al-encrypt', T.encryptTimeout('join')))])
   expect(m.toasts[1]).not.toContain('al-encrypt — al-encrypt') // the name once at the head of the toast, not twice
@@ -2571,7 +2581,7 @@ test('band data: status and savings are asked at the start and after /al-sync', 
   expect(ofCg(m, 'savings')[0]!.argv).toEqual(['savings', '--session', 'id', '--cwd', 'C:/w'])
   expect(ofCg(m, 'status')[0]!.argv).toEqual(['status', '--cwd=C:/w'])
   const [s0, v0] = asked()
-  await ($ as any).command.run({ command: 'al-sync', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-sync', args: '' })
   await m.clock.advance(0) // the refresh is not awaited by the reply
   expect(asked()).toEqual([s0! + 1, v0! + 1])
 })
@@ -3353,7 +3363,7 @@ const workerOrigin = (name: string, asUser?: boolean) => ({ origin: { kind: 'plu
 test("our own asUser prompt (a New worker's first) carries no hidden context: no lessons search, the review hint waits for the owner's next message", async ($, on) => {
   const contexts = submits(on)
   const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [{ ...lesson, score: 0.81 }], vector: 'ok' })) : a[0] === 'review-hint' ? ran('{"ponytail":true,"edits":6}') : noTurn()))
-  await ($ as any).command.run({ command: 'al-lessons', args: '' })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await mountBand($)
   await typed($, '[al-handoff]\nsession abc\n[/al-handoff]\n\nопять 429 на сборке, что делать?', workerOrigin('alethite', true))
   expect(contexts).toEqual([[]])
@@ -4764,7 +4774,12 @@ test('a command that changes a setting asks the owner when someone else sent it:
   expect(await sent('al-job', 'on')).toEqual({ text: T.cmdDeclined })
   expect(await sent('al-cleanup', 'on')).toEqual({ text: T.cmdDeclined })
   expect(await sent('al-index', 'rebuild')).toEqual({ text: T.cmdDeclined })
-  expect(ofCg(m, 'job').filter(r => r.argv[1] === 'install')).toEqual([])
+  // off puts the history out unencrypted, a forget reaches the other computers, off takes the job away
+  for (const [command, args] of [['al-encrypt', 'off'], ['al-encrypt', 'on'], ['al-lessons', 'forget 1'], ['al-lessons', 'order 2 1'], ['al-job', 'off']] as const)
+    expect(await sent(command, args)).toEqual({ text: T.cmdDeclined })
+  expect(q.asked.at(-1)).toBe(T.cmdAsk(askBlock('/al-job off')))
+  expect(ofCg(m, 'job').filter(r => r.argv[1] === 'install' || r.argv[1] === 'remove')).toEqual([])
+  expect([...ofCg(m, 'encrypt'), ...ofCg(m, 'forget')]).toEqual([])
   expect(ofCg(m, 'cleanup').filter(r => r.argv[1] === 'on')).toEqual([])
   expect(ofCg(m, 'index').filter(r => r.argv.includes('--rebuild'))).toEqual([])
   q.answer = T.cmdAskYes

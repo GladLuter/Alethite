@@ -123,7 +123,7 @@ $CC = (Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\claude_*\claude-code\*\*\cla
 | `/al-agents [check \| key \| external on\|off \| ollama on\|off \| url <адрес> \| openrouter on\|off \| minutes <N> \| recheck <N>]` | Дешёвые агенты (Windows): без аргумента состояние, `check` проверяет этот компьютер |
 | `/al-cleanup [on \| off]` | Удаляет с диска старый чат после передачи дел кнопкой «Новый работник», когда всё из него уже в индексе. По умолчанию выключено. Необратимо |
 
-Команда, которая меняет настройку, удаляет данные или отправляет их наружу (`/al-agents` с настройкой, `/al-cleanup on`, `/al-job on`, `/al-index-dir` с путём, `/al-index rebuild`, `/al-bg remove` и `resume`), выполняется сразу, только если вы ввели её сами; если её прислал другой плагин, SDK или модель, она ждёт вашего «Да, выполнить».
+Команда, которая меняет настройку, удаляет данные или отправляет их наружу (`/al-agents` с настройкой, `/al-cleanup on`, `/al-job on` и `off`, `/al-encrypt` кроме `status`, `/al-sync skip`, `/al-lessons order` и `forget`, `/al-index-dir` с путём, `/al-index rebuild`, `/al-bg remove` и `resume`), выполняется сразу, только если вы ввели её сами; если её прислал другой плагин, SDK или модель, она ждёт вашего «Да, выполнить».
 
 ---
 

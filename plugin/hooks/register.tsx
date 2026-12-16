@@ -1403,6 +1403,7 @@ export const register: Register = (on, options) => {
     if (syncDir === '') return { text: T.cgSyncOff }
     const skip = skipArgs(e.args)
     if (skip === null) return { text: T.cgSyncSkipUsage }
+    if (skip.length && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // the batches skipped are never read
     try {
       const r = await runSync($, python, syncDir, embedModel, shareCipher, skip)
       lessonList = await reloadLessons($, python, lessonList) // the other computer's lessons, if it brought any
@@ -1432,6 +1433,8 @@ export const register: Register = (on, options) => {
     const args = encryptArgs(e.args, syncDir, shareCipher, indexCipher, embedModel)
     if (args === null) return { text: T.cgEncryptUsage }
     const isState = args[1] === 'status'
+    // off puts this computer's whole history out unencrypted; on and join change the key of the index and the share
+    if (!isState && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
     try {
       if (!isState) toast($, T.encryptWindow)
       const r = await runCg($, python, args, isState ? 120_000 : 600_000)
@@ -1792,7 +1795,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'al-job' }, async ($, e) => {
     const args = jobArgs(e.args)
     if (args === null) return { text: T.cgJobUsage }
-    if (args[1] === 'install' && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // a task of the computer's scheduler
+    if ((args[1] === 'install' || args[1] === 'remove') && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // a task of the computer's scheduler
     try {
       const r = await runCg($, python, args, 60_000)
       if (args[1] === 'install') return { text: T.cgJobOn(r.minutes as number) }
@@ -1859,6 +1862,7 @@ export const register: Register = (on, options) => {
     const nums = orderArg(e.args)
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
+    if ((nums?.length || pos !== null) && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
