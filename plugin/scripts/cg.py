@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -558,16 +558,50 @@ def _lessons_share(a):
 def _catalog_match(a):
     import catalog
     entries = catalog.load()
-    counts, error = None, None
+    counts, error, fuzzy, fuzzy_error = None, None, None, None
     try:
         conn = memdb.connect(a.db) if os.path.isfile(a.db) else None  # no index (or its place unknown): the list without counts, never a new empty index
-        counts = catalog.match(conn, entries) if conn else None
-        error = None if conn else texts.t('catalog_no_index')
+        if conn:
+            sets = catalog.matched(conn, entries)
+            counts = catalog.match(conn, entries, sets)
+            if a.model:  # roadmap 23: the count by meaning comes beside the exact one and never instead of it
+                fuzzy, fuzzy_error = catalog.fuzzy(conn, entries, a.model, sets)
+        else:
+            error = texts.t('catalog_no_index')
     except Exception as e:
         error = str(e) or type(e).__name__
+    none = {'convs': None, 'projects': None}
     return {'entries': [{'id': e['id'], 'category': e['category'], 'scope': e['scope'], 'why': e['why'], 'text': catalog.text_of(e), 'fix': e.get('fix'),
-                         'trigger': e.get('trigger'), 'lesson': lessons.saved_text(_catalog_fields(e)), **((counts or {}).get(e['id']) or {'convs': None, 'projects': None})} for e in entries],
-            'counts_error': error}  # not 'error': the mod reads that key as a failed call
+                         'trigger': e.get('trigger'), 'lesson': lessons.saved_text(_catalog_fields(e)), **((counts or {}).get(e['id']) or none),
+                         **{'fuzzy_' + k: v for k, v in ((fuzzy or {}).get(e['id']) or none).items()}} for e in entries],
+            'counts_error': error, 'fuzzy_error': fuzzy_error if a.model and not error else None}  # not 'error': the mod reads that key as a failed call
+
+
+WHY_HITS, WHY_CHARS = 2, 120
+
+
+def _catalog_why(a):
+    """/al-lessons catalog why: the records of this computer that come closest to a catalog record, so the owner sees why it was counted.
+    Only errors and the owner's own words, a few lines each; nothing leaves the computer."""
+    import catalog
+    e = catalog.find(catalog.load(), a.id)
+    if e is None:
+        raise ValueError(texts.t('catalog_unknown', id=a.id))
+    if not os.path.isfile(a.db):
+        return {'hits': [], 'state': texts.t('catalog_no_index')}
+    conn = memdb.connect(a.db)
+    first, *why = catalog.queries_of(e)
+    found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why)
+    hits = []
+    for h in found:
+        if h['kind'] not in catalog.FUZZY_KINDS:
+            continue
+        row = conn.execute('SELECT project FROM conv_projects WHERE conv = ? LIMIT 1', (h.get('parent') or h['conv'],)).fetchone()
+        name = re.split(r'[\\/]', row[0].rstrip('\\/'))[-1] if row else ''
+        hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS]})
+        if len(hits) == WHY_HITS:
+            break
+    return {'hits': hits, 'state': state}
 
 
 def _catalog_fields(e):
@@ -886,7 +920,10 @@ def _parser():
     s = add('lessons-share', _lessons_share)
     s.add_argument('--pos', type=int, required=True)
     s.add_argument('--cwd', default=os.getcwd())
-    add('catalog-match', _catalog_match)
+    add('catalog-match', _catalog_match).add_argument('--model')
+    s = add('catalog-why', _catalog_why)
+    s.add_argument('--id', required=True)
+    s.add_argument('--model', default=vectors.MODEL)
     s = add('catalog-add', _catalog_add)
     s.add_argument('--id', required=True)
     s.add_argument('--cwd', default=os.getcwd())

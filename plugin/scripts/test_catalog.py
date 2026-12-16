@@ -213,6 +213,24 @@ class CatalogMatchTest(IndexCase):
         self.assertEqual((none['entries'][0]['convs'], none['counts_error']), (None, 'there is no index on this computer yet (/al-index builds it)'))
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.db), 'missing.db')))  # no empty index made on the way
 
+    def test_cli_fuzzy_count_says_why_it_is_missing_and_why_shows_the_closest_records(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        run = lambda *args: json.loads(subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', *args], capture_output=True, env=env).stdout.decode('utf-8'))
+        self.record('c1', 'error', "UnicodeEncodeError: 'charmap' codec can't encode character")
+        self.record('c2', 'claude', "the 'charmap' codec can't encode it")
+        plain = run('catalog-match')
+        self.assertEqual((plain['fuzzy_error'], plain['entries'][0]['fuzzy_convs']), (None, None))
+        asked = run('catalog-match', '--model', 'no-such-model')  # this index has no vectors: the exact count stays, the reason comes
+        one = next(e for e in asked['entries'] if e['id'] == 'python-utf8-stdout')
+        self.assertEqual((one['convs'], one['fuzzy_convs']), (2, None))
+        self.assertIn('no-such-model', asked['fuzzy_error'])
+        why = run('catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model')
+        self.assertEqual([(h['kind'], h['project']) for h in why['hits']], [('error', 'proj-a')])  # Claude's own words are left out
+        self.assertTrue(why['hits'][0]['text'].startswith('«UnicodeEncodeError»'))  # the words that matched keep the marks of the word search
+        self.assertIn('no-such-model', why['state'])
+        self.assertIn('error', run('catalog-why', '--id', 'no-such-record'))
+
 
 class CatalogFuzzyTest(IndexCase):
     """Roadmap 23: records close in meaning count apart from the exact words, from the vectors the index already has."""
