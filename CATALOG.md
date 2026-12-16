@@ -6,7 +6,7 @@ Ready lessons for Claude Code with Alethite. A lesson comes back to the agent on
 
 In Claude Code, `/al-lessons catalog` shows this list with how often each problem came up in your own chats (counted on your computer, nothing is sent). `/al-lessons add <name>` adds a lesson and tells its price.
 
-Have a lesson that saved you time? Send it with the [lesson form](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).
+Have a lesson that saved you time? `/al-lessons share <pos>` prints it ready for the form. Send it with the [lesson form](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).
 
 ## For all projects
 

@@ -6,7 +6,7 @@
 
 В Claude Code `/al-lessons catalog` показывает этот список и сколько раз каждая проблема была в ваших чатах (считается на вашем компьютере, ничего не отправляется). `/al-lessons add <имя>` добавляет урок и называет его цену.
 
-Есть урок, который сэкономил вам время? Пришлите его через [форму урока](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).
+Есть урок, который сэкономил вам время? `/al-lessons share <pos>` напечатает его готовым для формы. Пришлите его через [форму урока](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).
 
 ## Для всех проектов
 
