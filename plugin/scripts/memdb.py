@@ -452,7 +452,7 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
     a conversation outside those project keys gives nothing (None: every project)."""
     if not conn.execute('SELECT 1 FROM (SELECT :c AS conv) WHERE ' + IN_PROJECT, {'c': conv, 'p': json.dumps(project)}).fetchone():
         return []
-    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500), k.open, k.hash FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
+    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500), k.open, k.hash, k.origin FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
                         'ORDER BY c.pos, c.rowid', (conv,)).fetchall()
     hit = [i for i, r in enumerate(rows) if r[0] == pos]
     if not hit:
@@ -464,7 +464,9 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
         if used > budget:
             break
         keep.append(i)
-    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i]), open=bool(rows[i][4])) for i in sorted(keep)]  # open, hash: for the mod to hide a held lesson
+    # open, hash: for the mod to hide a held lesson; origin: the computer the record came from (None for ours), which the mod shows beside it
+    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i][:6]), open=bool(rows[i][4]), origin=source(conn, rows[i][4], rows[i][6])['origin'])
+            for i in sorted(keep)]
 
 
 def owner_count(conn, since, until=None, machine=None, convs=None):

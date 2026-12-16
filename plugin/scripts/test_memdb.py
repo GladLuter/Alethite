@@ -766,6 +766,8 @@ class MemdbTest(unittest.TestCase):
         pos = old[len(old) // 2][0]
         want = [dict(zip(('pos', 'ts', 'kind', 'text'), r)) for r in old]
         self.assertEqual([{k: r[k] for k in ('pos', 'ts', 'kind', 'text')} for r in expand(self.conn, 'S', pos, radius=50)], want)
+        got = expand(self.conn, 'S', pos, radius=50)
+        self.assertEqual([r['origin'] for r in got], ['A' if r['text'].startswith('чужое') else None for r in got])  # whose each row is, for the mod's mark
 
     def test_owner_count_skips_other_computers(self):
         self.write('P/S.jsonl', [owner_line('раз'), owner_line('два'), owner_line('три')])
