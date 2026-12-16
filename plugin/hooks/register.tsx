@@ -50,6 +50,10 @@ const agentRun = atom({ plugin: 'alethite', key: 'agentRun' } as const, null)
 // the New worker picker closes and opens next time at its first level
 const disarm = ($: EngineInterface) => Promise.all([update($, isArmed, () => false), update($, afterLevel, () => null)])
 
+// A timer of the engine is not awaited: if setting it fails (the mod unloading), that must not end as an unhandled rejection. What
+// $.clock.after and every give back is not known here (a promise, a handle or nothing), so anything is taken.
+const quietly = (timer: unknown) => void Promise.resolve(timer).catch(() => {})
+
 // The helpers below take `$` and so stay in this file: the loader follows `$` only into functions declared here, never across an import.
 
 // The notice of cg.py about where the index is (not in its folder, a merge done) that was shown last: a toast only when it changes or comes back
@@ -363,7 +367,7 @@ const wake = async ($: EngineInterface, text: string, told: () => Promise<unknow
   let why: string
   let answered = false
   // its own mark: a drop or an error that comes after it is still told
-  void $.clock.after(WAKE_SLOW, () => void (answered || bgFailure($, name, `${tag}#slow`, T.bgWakeSlow).catch(() => {})))
+  quietly($.clock.after(WAKE_SLOW, () => void (answered || bgFailure($, name, `${tag}#slow`, T.bgWakeSlow).catch(() => {}))))
   try {
     const r = await $.prompt.submit({ text, asUser: true })
     if (r.drop === undefined) await told()
@@ -580,15 +584,17 @@ let firstRead: Promise<Lesson[]> | undefined
 const readFirst = ($: EngineInterface, python: string) => {
   if (firstRead) return firstRead
   const p: Promise<Lesson[]> = (firstRead = lessonsOf($, python).catch(err => {
-    void $.clock.after(60_000, () => {
-      if (firstRead === p) firstRead = undefined // not a newer read of a later session.start
-    })
+    quietly(
+      $.clock.after(60_000, () => {
+        if (firstRead === p) firstRead = undefined // not a newer read of a later session.start
+      }),
+    )
     throw err
   }))
   return p
 }
 // `p`, or a rejection after `ms` (the promise itself goes on)
-const within = <T,>($: EngineInterface, p: Promise<T>, ms: number) => new Promise<T>((ok, no) => (void $.clock.after(ms, () => no(new Error('timeout'))), void p.then(ok, no)))
+const within = <T,>($: EngineInterface, p: Promise<T>, ms: number) => new Promise<T>((ok, no) => (quietly($.clock.after(ms, () => no(new Error('timeout')))), void p.then(ok, no)))
 // The rules for all projects in the owner's order; a store that fails or holds junk gives the default order, the rules stay.
 const orderOf = async ($: EngineInterface, onFail?: () => void) => {
   const saved = await $.store.get('rulesOrder').catch(() => (onFail?.(), undefined))
@@ -1076,15 +1082,17 @@ export const register: Register = (on, options) => {
       void guarded($, 'bg', () => bgCheck($, python))
     })
     // session.end has 1.5 s, too little to index: a closed chat is picked up here, or by the next recall. Never awaited, so session.start is not held.
-    $.clock.after(
-      3_000,
-      () =>
-        void catchUp($, python, embedModel, syncDir, shareCipher).then(async failed => {
-          if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
-          if (failed) isCatchUpToasted = true
-          lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
-          await refreshInfo($, python)
-        }),
+    quietly(
+      $.clock.after(
+        3_000,
+        () =>
+          void catchUp($, python, embedModel, syncDir, shareCipher).then(async failed => {
+            if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
+            if (failed) isCatchUpToasted = true
+            lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
+            await refreshInfo($, python)
+          }),
+      ),
     )
     await guarded($, 'session.start', () => refresh($, python))
     agentsRuleOf.clear()
