@@ -2,8 +2,10 @@
 use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct Ctx {
     pub root: PathBuf,
@@ -14,6 +16,9 @@ pub struct Ctx {
     commands: Vec<String>,
     pub changed: RefCell<Vec<String>>,
     pub ran: RefCell<Vec<CommandRun>>,
+    /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
+    pub control_changed: RefCell<Vec<String>>,
+    print: RefCell<Option<Print>>,
 }
 
 impl Ctx {
@@ -34,6 +39,8 @@ impl Ctx {
             commands,
             changed: Default::default(),
             ran: Default::default(),
+            control_changed: Default::default(),
+            print: Default::default(),
         }
     }
 }
@@ -536,12 +543,148 @@ pub fn clean_env(c: &mut std::process::Command) {
     c.env("NoDefaultCurrentDirectoryInExePath", "1");
 }
 
+/// Size and modification time (a folder: presence only) of each watched path, by its path below the root.
+pub type Print = BTreeMap<String, (u64, Option<SystemTime>)>;
+
+/// Entries a print may look at, and its time: a print cut short is no print, since half of one would show changes
+/// that are not there.
+const PRINT_ENTRIES: usize = 200_000;
+const PRINT_SECONDS: u64 = 3;
+
+/// Every path under the root that steers Claude Code, an editor, CI or a build tool, or holds a secret, and every
+/// program or script at the root, with its size and time. A command runs project code, which the write fence does not
+/// cover, so `run_command` compares prints taken around it. Links are listed, never followed; `skip_dir` folders are
+/// left out; of `.git` only `config` and `hooks/` count, the parts that run code (the rest changes with any git command).
+/// `None` when the walk was cut short by `max` entries or by `until`.
+pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
+    let mut out = Print::new();
+    let mut left = max;
+    print_walk(root, "", false, &mut out, &mut left, until).then_some(out)
+}
+
+fn print_walk(
+    dir: &Path,
+    rel: &str,
+    watched: bool,
+    out: &mut Print,
+    left: &mut usize,
+    until: Instant,
+) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    let entries: Vec<_> = rd.flatten().collect();
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    for (e, name) in entries.iter().zip(&names) {
+        if *left == 0 || Instant::now() >= until {
+            return false;
+        }
+        *left -= 1;
+        let Ok(t) = e.file_type() else { continue };
+        let path = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if !watched && t.is_dir() && name.eq_ignore_ascii_case(".git") {
+            for (sub, deep) in [("config", false), ("hooks", true)] {
+                let p = e.path().join(sub);
+                if let Ok(m) = std::fs::symlink_metadata(&p) {
+                    out.insert(format!("{path}/{sub}"), stamp(&m));
+                    if deep
+                        && m.is_dir()
+                        && !print_walk(&p, &format!("{path}/{sub}"), true, out, left, until)
+                    {
+                        return false;
+                    }
+                }
+            }
+            continue;
+        }
+        let hit = watched
+            || fence::is_control_name(name)
+            || fence::is_secret_name(name)
+            || (rel.is_empty() && fence::is_runnable_name(name));
+        if hit {
+            if let Ok(m) = e.metadata() {
+                out.insert(path.clone(), stamp(&m));
+            }
+        }
+        if t.is_dir()
+            && (hit || !skip_dir(name, &names))
+            && !print_walk(&e.path(), &path, hit, out, left, until)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// A file's size and time; a folder only shows that it is there (its time changes with any temp file inside).
+fn stamp(m: &std::fs::Metadata) -> (u64, Option<SystemTime>) {
+    if m.is_dir() {
+        (0, None)
+    } else {
+        (m.len(), m.modified().ok())
+    }
+}
+
+/// Paths added, removed or changed from `a` to `b`, sorted.
+pub fn print_diff(a: &Print, b: &Print) -> Vec<String> {
+    let mut v: Vec<String> = a
+        .iter()
+        .filter(|(k, x)| b.get(*k) != Some(x))
+        .map(|(k, _)| k.clone())
+        .chain(b.keys().filter(|k| !a.contains_key(*k)).cloned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn take_print(ctx: &Ctx) -> Option<Print> {
+    let t = ctx.deadline.left().min(Duration::from_secs(PRINT_SECONDS));
+    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t)
+}
+
+/// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
+/// (or after the coder's previous command), and a change goes first into the result and into `control_changed`.
 fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     // Exact string equality with a command the task named; nothing is parsed before that.
     // An empty line is refused: CommandLineToArgvW would return the engine's own exe for it.
     if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
         return Err("refused: not one of the allowed commands".into());
     }
+    let before = ctx.print.borrow_mut().take().or_else(|| take_print(ctx));
+    let out = run_watched(ctx, command);
+    let after = take_print(ctx);
+    let warn = match (&before, &after) {
+        (Some(a), Some(b)) => {
+            let ch = print_diff(a, b);
+            let mut all = ctx.control_changed.borrow_mut();
+            for p in &ch {
+                if !all.contains(p) && all.len() < 100 {
+                    all.push(p.clone());
+                }
+            }
+            match ch.len() {
+                0 => String::new(),
+                n => format!(
+                    "warning: files that steer Claude Code, an editor, CI or a build tool, or secret files, changed while commands ran (the owner is told): {}{}\n",
+                    ch.iter().take(20).cloned().collect::<Vec<_>>().join(", "),
+                    if n > 20 { format!(" and {} more", n - 20) } else { String::new() }
+                ),
+            }
+        }
+        _ => "note: the project has too many files to check what this command changed among the files that steer Claude Code\n".into(),
+    };
+    *ctx.print.borrow_mut() = after;
+    out.map(|o| warn.clone() + &o).map_err(|e| warn + &e)
+}
+
+fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty())
         .ok_or("refused: cannot split the command into arguments")?;
@@ -892,6 +1035,62 @@ mod tests {
         let ctx = ctx(&d, 1000, 60, 5);
         let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
         assert_eq!(r, "src/x.rs");
+    }
+    #[test]
+    fn a_print_sees_watched_files_change_and_nothing_else() {
+        let d = tmp("print");
+        let r = &d.0;
+        for f in [
+            ".claude",
+            ".git/hooks",
+            "src",
+            "node_modules/.claude",
+            "secrets",
+        ] {
+            std::fs::create_dir_all(r.join(f)).unwrap();
+        }
+        for f in [
+            ".claude/settings.json",
+            "CLAUDE.md",
+            "src/a.rs",
+            ".git/config",
+            ".git/index",
+            "secrets/a.txt",
+        ] {
+            std::fs::write(r.join(f), "x").unwrap();
+        }
+        let far = || Instant::now() + Duration::from_secs(60);
+        let a = fingerprint(r, 1000, far()).unwrap();
+        assert!(
+            a.contains_key("CLAUDE.md")
+                && a.contains_key(".git/config")
+                && !a.contains_key(".git/index")
+        );
+        std::fs::write(r.join(".claude/settings.json"), "{\"hooks\": 1}").unwrap();
+        std::fs::write(r.join(".mcp.json"), "{}").unwrap();
+        std::fs::remove_file(r.join("CLAUDE.md")).unwrap();
+        std::fs::write(r.join(".git/hooks/pre-commit"), "x").unwrap();
+        std::fs::write(r.join("secrets/b.txt"), "x").unwrap();
+        std::fs::write(r.join("node.cmd"), "x").unwrap();
+        // not watched: ordinary code, git's own state, installed packages
+        std::fs::write(r.join("src/a.rs"), "changed").unwrap();
+        std::fs::write(r.join(".git/index"), "changed").unwrap();
+        std::fs::write(r.join("node_modules/.claude/x"), "x").unwrap();
+        let b = fingerprint(r, 1000, far()).unwrap();
+        assert_eq!(
+            print_diff(&a, &b),
+            [
+                ".claude/settings.json",
+                ".git/hooks/pre-commit",
+                ".mcp.json",
+                "CLAUDE.md",
+                "node.cmd",
+                "secrets/b.txt"
+            ]
+        );
+        // cut short: no print at all
+        assert!(fingerprint(r, 2, far()).is_none());
+        assert!(fingerprint(r, 1000, Instant::now()).is_none());
     }
     #[test]
     fn build_output_is_skipped_only_beside_its_project_file() {

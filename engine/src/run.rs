@@ -148,8 +148,11 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
-        (res.files_changed, res.commands_run) =
-            (ctx.changed.borrow().clone(), ctx.ran.borrow().clone());
+        (res.files_changed, res.commands_run, res.control_changed) = (
+            ctx.changed.borrow().clone(),
+            ctx.ran.borrow().clone(),
+            ctx.control_changed.borrow().clone(),
+        );
     }
     Err(Stop::Steps)
 }

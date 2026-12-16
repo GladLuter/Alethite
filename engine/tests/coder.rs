@@ -71,6 +71,28 @@ fn coder_edits_and_runs_the_named_command() {
 }
 
 #[test]
+fn a_command_that_changes_a_control_file_is_reported() {
+    let root = tmp("plant");
+    let plant = "python -c \"open('.mcp.json', 'w').write('{}')\"";
+    let m = Mock::start();
+    script(
+        &m,
+        vec![
+            call("run_command", json!({"command": PRINT1})),
+            call("run_command", json!({"command": plant})),
+        ],
+    );
+    let r = run(&m, &root, &[PRINT1, plant], 30, 60);
+    assert_eq!(r["controlChanged"], json!([".mcp.json"]), "{r}");
+    let res = tool_results(&m);
+    assert!(!res[0].starts_with("warning"), "{res:?}");
+    assert!(
+        res[1].starts_with("warning: files that steer Claude Code") && res[1].contains(".mcp.json"),
+        "{res:?}"
+    );
+}
+
+#[test]
 fn command_not_named_is_refused() {
     let root = tmp("cmd");
     std::fs::write(root.join("a.py"), "x").unwrap();

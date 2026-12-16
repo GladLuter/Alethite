@@ -161,12 +161,17 @@ fn write_refusal(inside: &Path) -> Option<&'static str> {
     // A command runs in the root, and cmd.exe looks there first: an npm shim calling a bare `node` would run `node.cmd`.
     let mut c = inside.components();
     if let (Some(Component::Normal(n)), None) = (c.next(), c.next()) {
-        let n = win_name(&n.to_string_lossy());
-        if RUNNABLE.iter().any(|e| n.ends_with(e)) {
+        if is_runnable_name(&n.to_string_lossy()) {
             return Some("a program or script at the project root, which a command could run in place of a tool of the same name");
         }
     }
     None
+}
+
+/// A program or script cmd.exe would run by its bare name (`RUNNABLE`).
+pub fn is_runnable_name(name: &str) -> bool {
+    let n = win_name(name);
+    RUNNABLE.iter().any(|e| n.ends_with(e))
 }
 
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
