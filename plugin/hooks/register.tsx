@@ -53,6 +53,17 @@ const disarm = ($: EngineInterface) => Promise.all([update($, isArmed, () => fal
 // A timer of the engine is not awaited: if setting it fails (the mod unloading), that must not end as an unhandled rejection. What
 // $.clock.after and every give back is not known here (a promise, a handle or nothing), so anything is taken.
 const quietly = (timer: unknown) => void Promise.resolve(timer).catch(() => {})
+// Stops a timer by what $.clock.every gave back, when that is a function or has dispose(); anything else (nothing, an id) is left, and the
+// caller's own check keeps its ticks empty. A promise is waited for first.
+const stopTimer = (timer: unknown) =>
+  void Promise.resolve(timer)
+    .then(t => {
+      const d = t as { dispose?: unknown; [Symbol.dispose]?: unknown } | null | undefined
+      if (typeof t === 'function') t()
+      else if (typeof d?.dispose === 'function') d.dispose()
+      else if (typeof Symbol.dispose === 'symbol' && typeof d?.[Symbol.dispose] === 'function') (d[Symbol.dispose] as () => void).call(d)
+    })
+    .catch(() => {})
 
 // The helpers below take `$` and so stay in this file: the loader follows `$` only into functions declared here, never across an import.
 
@@ -1016,8 +1027,10 @@ export const register: Register = (on, options) => {
   let isVectorToasted = false // the owner hears of a missing vector search once per load of the mod, not on every recall
   let isIndexToasted = false // likewise of unreadable transcripts a search came across
   let isCatchUpToasted = false // likewise a failed background catch-up: the status line shows it for 30 s only
-  // session.start can come again in the same load (a resumed chat): only the newest start's timers do work, older ones tick empty
+  // session.start can come again in the same load (a resumed chat): only the newest start's timers do work, older ones tick empty, and are
+  // stopped if the engine gave back something to stop them with (stopTimer)
   let tickGen = 0
+  let timers: unknown[] = []
   // the lessons of this chat's project (stage 4), read at the start, after a sync and after a save; what each chat was shown or stopped
   let lessonList: Lesson[] = []
   const shownIn = new Map<string, Set<number>>()
@@ -1067,20 +1080,23 @@ export const register: Register = (on, options) => {
 
     // timers outlive /clear (no session.start after it), so one tick also keeps a new session's figures fresh
     const gen = ++tickGen
-    $.clock.every(30_000, () => {
+    for (const t of timers) stopTimer(t)
+    timers = []
+    timers.push($.clock.every(30_000, () => {
       if (gen !== tickGen) return
       void guarded($, 'timer', () => refresh($, python))
       void guarded($, 'delayed', () => fireDue($, python, compression))
       void guarded($, 'bg', async () => (await watchBg($), await finishOwn($, python, compression)))
-    })
+    }))
     // a chat open for hours learns of a lesson saved in another chat or brought by the job's sync
     // and the band's data (never awaited together: one slow answer must not hold the other)
-    $.clock.every(600_000, () => {
+    timers.push($.clock.every(600_000, () => {
       if (gen !== tickGen) return
       void reloadLessons($, python, lessonList).then(l => void (lessonList = l))
       void refreshInfo($, python)
       void guarded($, 'bg', () => bgCheck($, python))
-    })
+    }))
+    for (const t of timers) quietly(t)
     // session.end has 1.5 s, too little to index: a closed chat is picked up here, or by the next recall. Never awaited, so session.start is not held.
     quietly(
       $.clock.after(
