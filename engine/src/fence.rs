@@ -295,6 +295,15 @@ fn inside_root(root: &Path, fin: &Path) -> Result<(), String> {
     }
 }
 
+/// A final path the coder may write: inside the root, not secret, and not refused by `write_refusal`.
+fn writable_final(root: &Path, fin: &Path) -> Result<(), String> {
+    inside_root(root, fin)?;
+    match fin.strip_prefix(root).ok().and_then(write_refusal) {
+        Some(why) => Err(no(why)),
+        None => Ok(()),
+    }
+}
+
 /// Open a project file. After opening, the handle's own final path is checked again, so a link
 /// swapped in between the check and the open cannot lead outside or to a secret.
 pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, String> {
@@ -341,7 +350,8 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
         .open(&tmp)
         .map_err(bad)?;
     let done = (|| {
-        check_final(root, &f)?;
+        // The temp file's own final path: a folder swapped for a link after `resolve` is caught here.
+        writable_final(root, &final_path(&f))?;
         let mut f = f;
         f.write_all(content).and_then(|_| f.flush()).map_err(bad)?;
         drop(f);
@@ -561,6 +571,11 @@ mod tests {
         assert!(inside_root(root, Path::new("C:/p/other/a.rs")).is_err());
         assert!(inside_root(root, Path::new("C:/p/root/.env")).is_err());
         assert!(inside_root(root, Path::new("C:/")).is_err());
+        // a temp file that a swapped link put into a control folder or node_modules
+        assert!(writable_final(root, Path::new("C:/p/root/src/.alethite-tmp-1")).is_ok());
+        assert!(writable_final(root, Path::new("C:/p/root/.claude/.alethite-tmp-1")).is_err());
+        assert!(writable_final(root, Path::new("C:/p/root/node_modules/.alethite-tmp-1")).is_err());
+        assert!(writable_final(root, Path::new("C:/p/root/.env/.alethite-tmp-1")).is_err());
     }
     #[test]
     fn outside_absolute_and_device_names_are_refused_before_any_lookup() {
