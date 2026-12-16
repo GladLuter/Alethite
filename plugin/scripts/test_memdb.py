@@ -626,6 +626,25 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(old)])
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': old}])  # ours
 
+    def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
+        # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours
+        # only where the transcript has it; a row read from an open share or back from our folder becomes ours, one of a sealed
+        # generation of another computer keeps its origin
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        texts = {'с открытой шары': ('HOMEPC', 1), 'из нашей папки': ('THIS-PC', 1), 'из запечатанной': ('HOMEPC', 0)}
+        for i, (text, (origin, opened)) in enumerate(texts.items()):
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', ?, '2020-01-01', 'claude')", (i + 1, text, 9000 + i))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'owner', ?, 0, ?, 1, 1, ?)",
+                              (i + 1, memdb.text_hash(text), origin, opened))
+        self.write('P/S.jsonl', [owner_line(t) for t in texts])
+        self.assertEqual(self.update()['rows'], 0)  # all three are here already
+        pos = [r['pos'] for r in memdb.read_records(os.path.join(self.projects, 'P', 'S.jsonl'))[0]]
+        rows = self.conn.execute('SELECT c.pos, c.ts, c.kind, k.origin, k.open, k.pushed, k.vec_pushed FROM chunks c JOIN keys k ON k.id = c.rowid '
+                                 'ORDER BY c.rowid').fetchall()
+        self.assertEqual(rows, [(pos[0], TS, 'owner', None, 0, 0, 0),  # another computer's copy of our record: out in our batches as ours
+                                (pos[1], TS, 'owner', None, 0, 1, 1),
+                                (pos[2], TS, 'owner', 'HOMEPC', 0, 1, 1)])
+
     def test_forget_deletes_here_for_good_and_tells_the_others(self):
         self.write('P/S.jsonl', [owner_line('секрет 42'), claude_line('ответ')])
         self.update()

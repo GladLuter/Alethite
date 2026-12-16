@@ -292,7 +292,8 @@ def _records(conn, conv, recs, whole, replace):
     added again. `replace`: the same file read again (rebuild); a record that has no key here but stands at the (pos, class) of a row this read
     did not match is that row processed anew (a fix of the secret filter or the parser): its text is replaced in place, its vectors go,
     and the old key is forgotten here and on the other computers (`_orphan` picks the row, and how far its forget goes); a record whose key
-    is here already forgets the rows of its place that the new filter makes into it (`_stale`). Nothing is ever deleted otherwise."""
+    is here already forgets the rows of its place that the new filter makes into it (`_stale`). Nothing is ever deleted otherwise.
+    A row whose key this read makes is the transcript's, in any read (`_ours`): it takes the place, time and kind the transcript gives."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -316,7 +317,7 @@ def _records(conn, conv, recs, whole, replace):
         for key, (rid, pos) in sorted(have.items(), key=lambda kv: kv[1][0]):
             if key not in matched:
                 orphans.setdefault((pos, key[0]), []).append((rid, key))
-    added, report = 0, None
+    added, report, mine = 0, None, meta(conn, 'machine')
     for i, (r, kind, text, key) in enumerate(plan):
         # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript)
         if key in gone or conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
@@ -324,8 +325,7 @@ def _records(conn, conv, recs, whole, replace):
         found = None if key in have else _orphan(conn, orphans.get((r['pos'], key[0])), text)
         if key in have:
             rid = have[key][0]
-            # our transcript makes this very text: a row of it read back from an open share is ours, whoever could have put it there
-            conn.execute('UPDATE keys SET open = 0 WHERE id = ? AND open != 0', (rid,))
+            _ours(conn, rid, r, kind, text, mine)
             # whoever can write an open share could have put there, before the rebuild, what the new filter makes of our row: an old row of
             # this place that the new filter turns into this record is still that line, with the very secret the filter now hides
             for old in _stale(conn, orphans.get((r['pos'], key[0])), text):
@@ -351,6 +351,29 @@ def _records(conn, conv, recs, whole, replace):
     if report is not None:
         set_report(conn, conv, report)
     return added
+
+
+def _ours(conn, rid, r, kind, text, mine):
+    """Row `rid` has the key of record `r` (`kind`, `text`) of our transcript, whoever put it here first: the transcript is the truth for
+    it. Its text is ours, so it counts as never read from an open share (keys.open 0), and it takes its place, time and kind (and text)
+    from the transcript: whoever can write an open share could have put our own line there at another place, where a rebuild would never
+    look for it. One read from an open share or back from our own folder (`mine`: meta.machine) becomes a record of this computer (origin
+    NULL): from an open share, a forget of that computer would else take our own record; one of another computer's goes out in our batches
+    then, as ours do. A row of a sealed generation of another computer keeps its origin: only the key holders write there, and it is that
+    computer's record of the same conversation too."""
+    old = conn.execute('SELECT text, pos, ts, kind FROM chunks WHERE rowid = ?', (rid,)).fetchone()
+    if old != (text, r['pos'], r['ts'], kind):
+        conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (text, r['pos'], r['ts'], kind, rid))
+        if old[0] != text:  # a row taken in masked: its vectors are of that text
+            conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+    origin, opened = conn.execute('SELECT origin, open FROM keys WHERE id = ?', (rid,)).fetchone()
+    if origin is not None and (opened or origin == mine):
+        if origin == mine:  # in our batches already
+            conn.execute('UPDATE keys SET origin = NULL WHERE id = ?', (rid,))
+        else:
+            conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0 WHERE id = ?', (rid,))
+    if opened:
+        conn.execute('UPDATE keys SET open = 0 WHERE id = ?', (rid,))
 
 
 def _orphan(conn, rows, text):

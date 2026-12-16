@@ -1246,6 +1246,57 @@ class SyncTest(unittest.TestCase):
     def test_what_the_fixed_filter_makes_of_our_row_planted_before_it_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
         self.assertEqual(self.twin_rebuild(True, future=True), (False, None, False))
 
+    def moved_rebuild(self, sealed, parser=False):
+        """Anyone who can write the open share moves our old row in our batch 1 to another place (pos + 1000), and adds nothing; the
+        reinstalled laptop reads it as history before its transcripts, then a fixed filter (`parser`: a fixed parser) and a rebuild, and two
+        syncs (`sealed`: with encryption on). Whether the old text is still in the laptop's index, in its current generation in the share
+        (None: sealed) and in the i3's index."""
+        self.exchange()
+        ours = 'кэш протух на ноутбуке'
+        lines = [dict(o, pos=o['pos'] + 1000) if o.get('type') == 'chunk' and o.get('text') == ours else o for o in self.b.batch_lines(1)]
+        with gzip.open(os.path.join(self.share, 'NOTEBOOK', 'batch-%08d.jsonl.gz' % 1), 'wt', encoding='utf-8') as f:
+            f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in lines))
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(self.b.projects, nb.projects)
+        self.assertEqual(nb.sync()['errors'], [])
+        nb.index()
+        kw = SEALED if sealed else {}
+        if parser:
+            read = memdb.read_records
+
+            def fixed(*a, **k):
+                recs, off = read(*a, **k)
+                return [dict(r, text=r['text'] + ' (v2)') if r['text'] == ours else r for r in recs], off
+
+            fix = mock.patch.object(memdb, 'read_records', fixed)
+        else:
+            real = memdb.redact
+            fix = mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]'))
+        with fix:
+            nb.index(rebuild=True)
+            for _ in range(2):
+                self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
+        gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
+        share = None if gen.cipher else any(ours + '"' in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
+                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**kw)['errors'], [])
+        self.assertIn(ours + ' (v2)' if parser else '[скрыто] протух на ноутбуке', nb.texts())
+        return ours in nb.texts(), share, ours in self.a.texts()
+
+    def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_secret_after_a_rebuild(self):
+        self.assertEqual(self.moved_rebuild(False), (False, False, False))
+
+    @needs_sqlcipher
+    def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
+        self.assertEqual(self.moved_rebuild(True), (False, None, False))
+
+    def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_old_parse_after_a_fix_of_the_parser(self):
+        self.assertEqual(self.moved_rebuild(False, parser=True), (False, False, False))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded
