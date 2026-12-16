@@ -4062,14 +4062,18 @@ test('a chain After-reset wait that fires: one /clear, the result once in the me
   expect([...store.keys()].filter(k => k.startsWith('bg:'))).toEqual([])
 })
 
-test('a chain wake that never answers: one toast after ten minutes, nothing marked told, no second submit', SLOW, async ($, on) => {
-  const { m, log, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })], { gate: new Promise(() => {}) })
+test('a chain wake with no answer for ten minutes: one toast, nothing marked told, no second submit; told once it answers', SLOW, async ($, on) => {
+  let release!: () => void
+  const { m, log, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })], { closed: true, gate: new Promise<void>(r => (release = r)) })
   await m.clock.advance(30_000)
   await until(() => told(log).length === 1)
   await m.clock.advance(10 * 60_000)
   expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('j1', T.bgWakeSlow)))).toHaveLength(1)
   expect(told(log)).toHaveLength(1)
   expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([])
+  release() // the finish ends inside the test (see 'a second tick while the wake-up submit hangs')
+  await until(() => !store.has('bg:id'))
+  expect(told(log)).toHaveLength(1)
 })
 
 test('a chain wake that the engine drops: one toast over three ticks, nothing marked told; told once after the drop clears', SLOW, async ($, on) => {
