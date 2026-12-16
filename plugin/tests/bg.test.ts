@@ -182,9 +182,11 @@ test('chainNote: ready results, what runs and how many wait', () => {
   expect(t).toContain(T.bgHandoffNote('b', when(new Date(now - 600_000).toISOString(), now), 'C:/s.txt', 'C:/l.log'))
   expect(t).toContain(T.bgHandoffWaiting(2))
   expect(chainNote(qof([r], { closed: true }), [], now)).toBe('')
-  // a status file named with characters that show nothing goes into the owner's message without them
+  // a status file named with characters that show nothing goes into the owner's message with each as its code, and a break as ⏎
   const hidden = qof([qjob({ id: 5, name: 'b', state: 'running', ended: null, code: null, status_file: 'C:/s\u200b\u{E0041}.txt' })])
-  expect(chainNote(hidden, [], now)).toBe(T.bgHandoffNote('b', when(new Date(now - 600_000).toISOString(), now), 'C:/s.txt', 'C:/l.log'))
+  expect(chainNote(hidden, [], now)).toBe(T.bgHandoffNote('b', when(new Date(now - 600_000).toISOString(), now), 'C:/s⟨U+200B⟩⟨U+E0041⟩.txt', 'C:/l.log'))
+  const broken = qof([qjob({ id: 6, name: 'b', state: 'running', ended: null, code: null, status_file: 'C:/s\n.txt' })])
+  expect(chainNote(broken, [], now)).toBe(T.bgHandoffNote('b', when(new Date(now - 600_000).toISOString(), now), 'C:/s ⏎ .txt', 'C:/l.log'))
 })
 
 test('bgArg: the /al-bg words', () => {
