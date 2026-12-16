@@ -514,6 +514,62 @@ class MemdbTest(unittest.TestCase):
         self.update(rebuild=True)
         self.assertEqual(self.kinds_of('agent-a1'), ['task', 'sub', 'report'])
 
+    def session(self, sid='S', **kw):
+        return memdb.update_session(self.conn, self.projects, sid, **kw)
+
+    def test_a_session_run_reads_that_chat_and_its_subagents_only(self):  # roadmap 25: after each turn, not a walk of every project
+        self.write('P/S.jsonl', [owner_line('первая'), claude_line('ответ')])
+        self.write('P/S/subagents/agent-a1.jsonl', [owner_line('сделай'), claude_line('итог')])
+        self.write('P/S/subagents/workflows/wf_1/agent-a2.jsonl', [owner_line('найди')])  # nested workflow agents too
+        self.write('P/OTHER.jsonl', [owner_line('чужой чат')])
+        s = self.session()
+        self.assertEqual((s['files'], s['rows'], s['errors'], s['busy']), (3, 5, [], False))
+        self.assertEqual((self.rows_of('S'), self.rows_of('agent-a1'), self.rows_of('agent-a2'), self.rows_of('OTHER')), (2, 2, 1, 0))
+        self.assertEqual(self.conn.execute("SELECT parent FROM convs WHERE conv = 'agent-a2'").fetchone()[0], 'S')
+        self.assertIsNone(status(self.conn)['last_update'])  # one chat is not the whole folder
+        self.assertEqual((self.update()['files'], self.rows_of('OTHER')), (1, 1))  # the full walk takes the rest, nothing twice
+
+    def test_a_session_run_takes_only_the_new_whole_lines(self):
+        path = self.write('P/S.jsonl', [owner_line('первая')])
+        self.assertEqual(self.session()['rows'], 1)
+        self.assertEqual(self.session()['files'], 0)  # nothing new: no file read
+        with open(path, 'ab') as f:  # a line Claude Code is still writing: its half waits for the next turn
+            f.write(json.dumps(claude_line('ответ'), ensure_ascii=False).encode('utf-8') + b'\n' + b'{"type": "user", "timest')
+        self.assertEqual(self.session()['rows'], 1)
+        with open(path, 'ab') as f:
+            f.write(json.dumps(owner_line('вторая'), ensure_ascii=False)[len('{"type": "user", "timest'):].encode('utf-8') + b'\n')
+        self.assertEqual(self.session()['rows'], 1)
+        self.assertEqual(self.kinds_of('S'), ['owner', 'claude', 'owner'])
+        self.assertEqual(self.update(rebuild=True)['rows'], 0)  # the same records as a read from the start
+
+    def test_a_session_with_no_transcript_yet_is_nothing_to_do(self):
+        self.assertEqual({k: v for k, v in self.session('NEW').items() if k != 'seconds'}, {'files': 0, 'rows': 0, 'errors': [], 'busy': False})
+
+    def test_a_session_run_on_a_busy_index_is_busy_and_the_next_one_catches_up(self):
+        self.write('P/S.jsonl', [owner_line('первая'), claude_line('ответ')])
+        other = memdb._open(self.db)
+        self.addCleanup(other.close)
+        other.execute('BEGIN IMMEDIATE')  # a sync or the job holds the write lock
+        s = self.session(wait=0.1)
+        self.assertEqual((s['busy'], s['rows'], self.rows_of('S')), (True, 0, 0))
+        other.rollback()
+        self.assertEqual((self.session()['rows'], self.rows_of('S')), (2, 2))
+
+    def test_an_unreadable_file_of_the_session_is_reported_and_the_rest_read(self):
+        self.write('P/S.jsonl', [owner_line('главный')])
+        self.write('P/S/subagents/agent-a1.jsonl', [owner_line('субагент')])
+        real = memdb.read_records
+
+        def fake(path, start=0):
+            if os.path.basename(path) == 'S.jsonl':
+                raise PermissionError(13, 'нет доступа')
+            return real(path, start)
+
+        with mock.patch.object(memdb, 'read_records', fake):
+            s = self.session()
+        self.assertEqual((s['files'], s['busy'], [os.path.basename(e['path']) for e in s['errors']]), (1, False, ['S.jsonl']))
+        self.assertEqual(self.session()['rows'], 1)  # retried the next turn
+
     def test_rebuild_keeps_the_vectors(self):  # stage 2 §6: a rebuild used to drop them, 5.5 hours of embedding on the i3
         self.write('P/S.jsonl', [owner_line('ёжик'), claude_line('ответ')])
         self.update()

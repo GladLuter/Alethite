@@ -24,6 +24,12 @@ INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'ag
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
+def _short(a):
+    """A run of SHORT, or the index of one chat after a turn (roadmap 25): a merge of the temporary index takes seconds, it waits for the
+    session start and a full index."""
+    return a.cmd in SHORT or (a.cmd == 'index' and bool(getattr(a, 'session', None)))
+
+
 class _Help(Exception):
     pass
 
@@ -44,6 +50,8 @@ def _session(s):
 
 
 def _index(a):
+    if a.session:  # roadmap 25, after each turn: this chat's files only, no import sweep, no wait for a busy index
+        return memdb.update_session(memdb.connect(a.db), a.projects, _session(a.session))
     import sync
     conn = memdb.connect(a.db)
     memdb.sweep_imports(conn, sync.machine_name())
@@ -137,6 +145,10 @@ def _compress(a):  # the owner's preview of a level: cg.py compress --level ultr
 
 
 def _embed(a):
+    if a.on_mains:  # the mod's tick every 10 minutes (roadmap 25): a laptop on its battery waits, as the job does
+        import job
+        if job.on_battery():
+            return {'done': 0, 'pending': None, 'model': a.model, 'seconds': 0, 'errors': [], 'skipped': 'battery'}
     conn = memdb.connect(a.db)  # first: it also makes the folder the lock file lies in
     try:
         lock = memdb.lock(a.db, 'embed', 0)  # noqa: F841 (held until the return)
@@ -825,7 +837,9 @@ def _parser():
         s.set_defaults(fn=fn)
         return s
 
-    add('index', _index).add_argument('--rebuild', action='store_true')
+    one = add('index', _index).add_mutually_exclusive_group()
+    one.add_argument('--rebuild', action='store_true')
+    one.add_argument('--session')  # one chat's transcripts only, a short run (the mod after each turn)
     s = add('status', _status)
     s.add_argument('--cwd')
     s.add_argument('--machine')  # the name of this computer's folder in the sync folder; COMPUTERNAME by default
@@ -855,6 +869,7 @@ def _parser():
     s = add('embed', _embed)
     s.add_argument('--model', default=vectors.MODEL)
     s.add_argument('--max-seconds', type=float, default=120)
+    s.add_argument('--on-mains', action='store_true')  # nothing on a battery
     add('last-turn', _last_turn).add_argument('--session', required=True)
     s = add('handoff', _handoff)
     s.add_argument('--session', required=True)
@@ -1037,7 +1052,7 @@ def main(argv):
                 home_notes.append(texts.t('home_move_waits', old=crypto.OLD_HOME_DIR, new=crypto.HOME_DIR))  # only here does a move wait for the task
                 crypto.HOME_DIR = crypto.OLD_HOME_DIR  # it and the mod share one index (its next run would build a second in a folder made again); a later run removes it and moves
             else:
-                home_notes += crypto.move_home(wait=a.cmd not in SHORT)  # the settings and the index are read from the new folder, a run with --db leaves the old one alone
+                home_notes += crypto.move_home(wait=not _short(a))  # the settings and the index are read from the new folder, a run with --db leaves the old one alone
             a.db = os.path.join(crypto.HOME_DIR, 'index.db')  # a place for files beside it (the handoff, the job's task file) when no index can be used: it is never opened then
             try:
                 a.where = indexdir.resolve()
@@ -1058,14 +1073,14 @@ def main(argv):
         # the folder is back and the home folder has a temporary index: it is merged first, and its locks are given back before the command
         # a plain pair never reads the key (memdb._open): a key that cannot be read must not stop it
         # a merge of a big index takes seconds: not in a run that needs no index, nor in the prompt hook's lessons-match, which has eight
-        pending = a.cmd not in SHORT and a.where and a.where.merge_from  # the path of the temporary index, or nothing
+        pending = not _short(a) and a.where and a.where.merge_from  # the path of the temporary index, or nothing
         enc = pending and (crypto.is_encrypted(a.where.db) or crypto.is_encrypted(a.where.merge_from))
         merged = pending and indexdir.merge_back(a.where, crypto.load_key(crypto.settings_path(a.db)) if enc else None)
         if pending and not os.path.exists(pending):  # merged and deleted just now: the command is not to see it as still to merge
             a.where = a.where._replace(merge_from=None)
         if a.where and (a.where.fallback or a.where.settings_error) and a.cmd not in INDEX_FREE:  # before anything is read from a transcript
             indexdir.apply_forgets(a.db)
-        elif a.where and a.where.configured and a.cmd not in SHORT:
+        elif a.where and a.where.configured and not _short(a):
             # forgets made on C: while the settings were unreadable; never on the per-prompt path, and a busy index takes them on the next run
             with contextlib.suppress(Exception):
                 # shortcut: may re-send forget lines the other computer already has (a new or older folder index, or a home index synced while settings were broken); it ignores a forget it has, upgrade if duplicate lines ever cost a real amount
@@ -1077,7 +1092,7 @@ def main(argv):
                 with contextlib.suppress(OSError):  # it must not replace the command's own exception, nor stop keep_forgets
                     indexdir.remark(a.where)
                 # this run, or the merge before it, may have made forgets or taken some in; the home index of unreadable settings keeps its own too
-                if (a.where.configured and not a.where.fallback or a.where.settings_error) and a.cmd not in SHORT:
+                if (a.where.configured and not a.where.fallback or a.where.settings_error) and not _short(a):
                     indexdir.keep_forgets(a.db)
         note = merged or indexdir.notice(a.where)
         if note and isinstance(out, dict):

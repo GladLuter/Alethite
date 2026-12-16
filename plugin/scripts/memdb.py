@@ -9,7 +9,7 @@ import time
 import crypto
 from redact import redact
 from texts import t
-from transcripts import MOD_TOOL_PREFIXES, lp, project_key, read_records
+from transcripts import MOD_TOOL_PREFIXES, find_session, lp, project_key, read_records
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, offset INTEGER);
@@ -650,6 +650,34 @@ def update(conn, projects, rebuild=False, home=None):
     conn.execute("INSERT OR REPLACE INTO meta VALUES('last_update', ?)", (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),))
     return {'files': files, 'rows': rows, 'convs': conn.execute('SELECT count(*) FROM convs').fetchone()[0],
             'seconds': time.perf_counter() - t0, 'errors': errors}
+
+
+def update_session(conn, projects, session_id, wait=2, home=None):
+    """Index what is new in one chat only: its main transcript and its subagents' (nested workflow agents too), not a walk of every
+    project. The mod runs it after each turn (roadmap 25). The write lock is waited for `wait` seconds at most: an index that a sync,
+    the job or a move holds is {'busy': True}, and the next turn takes up the lines left, since the offset only moves on a commit.
+    No last_update: one chat is not the whole folder, /al-health must not show it as fresh."""
+    t0, files, rows, errors = time.perf_counter(), 0, 0, []
+    main, subs = find_session(projects, session_id)
+    # a subagent lies under <session id>\subagents\: its parent is the session, as in update
+    todo = ([(main, session_id, '')] if main else []) + [(p, os.path.basename(p)[:-len('.jsonl')], session_id) for p in subs]
+    conn.execute('PRAGMA busy_timeout = %d' % int(wait * 1000))
+    for path, conv, parent in todo:
+        try:
+            added = _file(conn, path, conv, parent, False, home)
+        except FileNotFoundError:
+            continue
+        except db_errors() as e:
+            if 'locked' in str(e) or 'busy' in str(e):
+                return {'files': files, 'rows': rows, 'seconds': time.perf_counter() - t0, 'errors': errors, 'busy': True}
+            errors.append(_error(path, e))
+            continue
+        except Exception as e:
+            errors.append(_error(path, e))
+            continue
+        if added is not None:
+            files, rows = files + 1, rows + added
+    return {'files': files, 'rows': rows, 'seconds': time.perf_counter() - t0, 'errors': errors, 'busy': False}
 
 
 def status(conn):

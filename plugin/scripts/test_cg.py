@@ -239,6 +239,23 @@ class CgTest(unittest.TestCase):
         code, out = self.run_cg('expand', '--conv', hit['conv'], '--pos', str(hit['pos']), '--all')
         self.assertEqual((code, [r['kind'] for r in out['rows']]), (0, ['owner', 'claude']))
 
+    def test_index_of_one_session(self):  # roadmap 25: the mod's run after each turn
+        self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
+        self.write('P/S1/subagents/agent-a1.jsonl', [owner_line('сделай')])
+        self.write('P/S2.jsonl', [owner_line('другой чат')])
+        code, out = self.run_cg('index', '--session', 'S1')
+        self.assertEqual((code, out['files'], out['rows'], out['errors'], out['busy']), (0, 2, 3, [], False))
+        self.assertEqual(self.run_cg('index')[1]['rows'], 1)  # only S2 was left
+        code, out = self.run_cg('index', '--session', '../S1')
+        self.assertEqual((code, out['error'].startswith('ValueError: '), '../S1' in out['error']), (1, True, True))
+        self.assertEqual(self.run_cg('index', '--session', 'S1', '--rebuild')[0], 1)  # one or the other
+
+    def test_embed_on_mains_waits_on_a_battery(self):
+        a = cg._parser().parse_args(['--db', self.db, 'embed', '--on-mains'])
+        with mock.patch('job.on_battery', return_value=True), mock.patch.object(memdb, 'connect') as conn:
+            self.assertEqual(cg._embed(a)['skipped'], 'battery')
+        conn.assert_not_called()
+
     def test_expand_with_a_project_alias_finds_the_old_folder_and_cwd_with_all_is_refused(self):
         self.write('A/S1.jsonl', [owner_line('ёжик в старой папке', cwd='C:\\old\\proj'), claude_line('ок')])
         self.run_cg('index')
@@ -1272,7 +1289,8 @@ class CgTest(unittest.TestCase):
     def test_a_run_with_little_time_leaves_a_pending_merge_to_the_next_one(self):  # the prompt hook's lessons-match has 8 s, a big merge takes more
         far, home = self.temporary_index()
         there = lambda: [os.path.exists(os.path.join(home, n)) for n in ('index.db', indexdir.MARK)]
-        for cmd in (('lessons-match', '--text', 'some message to match'), ('last-turn', '--session', 'S1'), ('handoff', '--session', 'S1', '--today', '2026-10-27')):
+        for cmd in (('lessons-match', '--text', 'some message to match'), ('last-turn', '--session', 'S1'), ('handoff', '--session', 'S1', '--today', '2026-10-27'),
+                    ('index', '--session', 'S0')):  # another chat's index after its turn: the merge waits for a run with time
             code, out, _ = self.main_home(*cmd)
             self.assertEqual((code, 'index_notice' in out, there()), (0, False, [True, True]), cmd)
         code, out, _ = self.main_home('status')  # a run with time merges, and the command works on the index in the folder
