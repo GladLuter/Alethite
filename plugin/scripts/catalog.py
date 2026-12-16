@@ -9,7 +9,6 @@ import re
 import sys
 
 import lessons
-from transcripts import MOD_TOOL_PREFIXES
 
 PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'lessons.json')
 CATEGORIES = ('all', 'python', 'js', 'rust', 'ml', 'windows', 'git', 'docs')
@@ -110,12 +109,13 @@ def find(entries, rid):
     return next((e for e in entries if e['id'] == rid), None)
 
 
-# a mod tool call is no memory (memdb._SEARCH leaves them out); a lesson is left out too, or an added lesson would count itself
+# Both counts, the exact one and the one by meaning, read the same records: what went wrong (tool errors) and what the owner said about it.
+# Claude's own words would count its own guesses; a saved lesson would count itself; a tool call is no memory.
+COUNT_KINDS = ('error', 'owner')
 _MATCH = ("SELECT DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv), p.project FROM "
-          "(SELECT DISTINCT conv FROM chunks WHERE chunks MATCH :q AND kind != 'lesson' AND NOT (kind = 'tool' AND ("
-          + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + "))) m "
+          "(SELECT DISTINCT conv FROM chunks WHERE chunks MATCH :q AND kind IN %s) m "
           "LEFT JOIN convs c ON c.conv = m.conv "
-          "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)")
+          "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)" % (COUNT_KINDS,))
 
 
 def match_query(signals):
@@ -147,10 +147,9 @@ def match(conn, entries, sets=None):
 # ---- the fuzzy count (roadmap 23): records whose meaning is close to the record's, beside the exact words
 
 FUZZY_MIN = 0.55  # cosine of embeddinggemma at 256 numbers; a guess until it is measured on a real index
-FUZZY_KINDS = ('error', 'owner')  # what went wrong and what the owner said about it; Claude's own words would count its own guesses
 FUZZY_BLOCK = 50000  # vectors read at a time: a large index must not sit in memory at once
 _FUZZY_ROWS = ("SELECT v.vec, COALESCE(NULLIF(c.parent, ''), v.conv) FROM vecs v JOIN chunks ch ON ch.rowid = v.chunk "
-               "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n" % (FUZZY_KINDS,))
+               "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n" % (COUNT_KINDS,))
 
 
 def queries_of(e):

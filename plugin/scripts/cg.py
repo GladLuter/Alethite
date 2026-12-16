@@ -594,7 +594,7 @@ def _catalog_why(a):
     found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why)
     hits = []
     for h in found:
-        if h['kind'] not in catalog.FUZZY_KINDS:
+        if h['kind'] not in catalog.COUNT_KINDS:
             continue
         row = conn.execute('SELECT project FROM conv_projects WHERE conv = ? LIMIT 1', (h.get('parent') or h['conv'],)).fetchone()
         name = re.split(r'[\\/]', row[0].rstrip('\\/'))[-1] if row else ''

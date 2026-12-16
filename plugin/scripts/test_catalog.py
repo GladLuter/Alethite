@@ -187,13 +187,20 @@ class CatalogMatchTest(IndexCase):
         self.record('c1', 'error', "'charmap' codec can't encode")
         self.record('c1', 'owner', "again 'charmap' codec can't encode")
         self.record('c2', 'error', "'charmap' codec can't encode", project='proj-b')
-        self.record('c3', 'sub', "'charmap' codec can't encode", parent='c2')
+        self.record('c3', 'error', "'charmap' codec can't encode", parent='c2')
         self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 2, 'projects': 2})
 
     def test_a_saved_lesson_and_the_mods_own_tool_calls_do_not_count(self):
         self.record('lessons-1', 'lesson', "Symptom: 'charmap' codec can't encode")
         self.record('c1', 'tool', "mcp__alethite__recall {\"query\": \"'charmap' codec can't encode\"}")
         self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 0, 'projects': 0})
+
+    def test_claudes_words_and_a_subagent_brief_do_not_count_as_in_the_count_by_meaning(self):
+        self.record('c1', 'claude', "the 'charmap' codec can't encode, I think")
+        self.record('c2', 'task', "fix the 'charmap' codec can't encode error")
+        self.record('c3', 'tool', "Bash: python -c \"print('charmap' codec can't encode)\"")
+        self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 0, 'projects': 0})
+        self.assertEqual(catalog.COUNT_KINDS, ('error', 'owner'))
 
     def test_a_word_of_the_phrase_alone_is_no_match(self):
         self.record('c1', 'owner', 'the charmap of this font')
@@ -223,7 +230,7 @@ class CatalogMatchTest(IndexCase):
         self.assertEqual((plain['fuzzy_error'], plain['entries'][0]['fuzzy_convs']), (None, None))
         asked = run('catalog-match', '--model', 'no-such-model')  # this index has no vectors: the exact count stays, the reason comes
         one = next(e for e in asked['entries'] if e['id'] == 'python-utf8-stdout')
-        self.assertEqual((one['convs'], one['fuzzy_convs']), (2, None))
+        self.assertEqual((one['convs'], one['fuzzy_convs']), (1, None))  # Claude's words count in neither
         self.assertIn('no-such-model', asked['fuzzy_error'])
         why = run('catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model')
         self.assertEqual([(h['kind'], h['project']) for h in why['hits']], [('error', 'proj-a')])  # Claude's own words are left out
