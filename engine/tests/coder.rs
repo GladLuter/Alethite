@@ -502,9 +502,10 @@ fn multi_line_edit_works_on_a_mixed_ending_file() {
         )],
     );
     run(&m, &root, &[], 30, 60);
+    // `old` matched as written, with \n: that part keeps \n
     assert_eq!(
         std::fs::read_to_string(root.join("a.txt")).unwrap(),
-        "x\r\ny\r\nc\n",
+        "x\ny\r\nc\n",
         "{:?}",
         tool_results(&m)
     );

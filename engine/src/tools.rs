@@ -180,10 +180,10 @@ fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
     Ok(text)
 }
 
-fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
-    let mut f = fence::open(&ctx.root, path)?;
-    let text = read_capped(&mut f, MAX_TEXT_FILE).map_err(|e| e.replace("{path}", path))?;
-    // read_file hides the \r of a CRLF file, so the model writes \n: match and write the file's own line ends.
+/// `old` and `new` with the file's own line ends: read_file hides the \r of a CRLF file, so the model writes \n.
+/// `old` is tried as given first, since a mixed-ending file may hold it with plain \n; when such a multi-line `old`
+/// matches as given, that part of the file uses \n and `new` keeps \n too.
+fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
     let crlf = text.contains("\r\n") && !old.contains('\r');
     let fix = |s: &str| {
         if crlf && !s.contains('\r') {
@@ -192,13 +192,21 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
             s.to_string()
         }
     };
-    // As given first: a mixed-ending file may hold `old` with plain \n.
-    let old = &if text.matches(old).count() == 1 {
-        old.to_string()
-    } else {
-        fix(old)
-    };
-    let new = &fix(new);
+    let as_given = text.matches(old).count() == 1;
+    (
+        if as_given { old.to_string() } else { fix(old) },
+        if as_given && old.contains('\n') {
+            new.to_string()
+        } else {
+            fix(new)
+        },
+    )
+}
+
+fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
+    let mut f = fence::open(&ctx.root, path)?;
+    let text = read_capped(&mut f, MAX_TEXT_FILE).map_err(|e| e.replace("{path}", path))?;
+    let (old, new) = &line_ends(&text, old, new);
     let n = if old.is_empty() {
         0
     } else {
@@ -671,6 +679,24 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn line_ends_follow_the_matched_part() {
+        let le = |t: &str, o: &str, n: &str| line_ends(t, o, n);
+        // CRLF file, LF old: both get CRLF
+        assert_eq!(
+            le("a\r\nb\r\n", "a\nb", "x\ny"),
+            ("a\r\nb".into(), "x\r\ny".into())
+        );
+        // a one-line old says nothing of the part's ends: new follows the file
+        assert_eq!(le("a\r\nb\r\n", "a", "x\ny"), ("a".into(), "x\r\ny".into()));
+        // mixed file, LF old found as given: new keeps LF
+        assert_eq!(
+            le("a\nb\r\nc\n", "a\nb", "x\ny"),
+            ("a\nb".into(), "x\ny".into())
+        );
+        // LF file: nothing changes
+        assert_eq!(le("a\nb\n", "a\nb", "x\ny"), ("a\nb".into(), "x\ny".into()));
+    }
     #[test]
     fn read_capped_stops_at_the_cap() {
         assert_eq!(read_capped(&b"abc"[..], 3).unwrap(), "abc");
