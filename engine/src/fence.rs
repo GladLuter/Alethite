@@ -1,74 +1,79 @@
 //! Paths the agent may touch: inside the project root, never secrets.
 use std::path::{Component, Path, PathBuf, Prefix};
 
+/// The name as NTFS compares it: Windows drops trailing dots and spaces (`x.pem.` is `x.pem`), and NTFS matches names
+/// through its own upper-case table, so upper case (not lower: `ſ` and `ı` lower to themselves but upper to `S` and `I`).
+fn win_name(name: &str) -> String {
+    name.trim_end_matches(['.', ' ']).to_uppercase()
+}
+
 /// Secret by name (case-insensitive): `.git`, `.env*`, keys, credentials, cloud and .NET configuration, key stores.
 pub fn is_secret_name(name: &str) -> bool {
-    // Windows drops trailing dots and spaces, so `x.pem.` is `x.pem`.
-    let n = name.trim_end_matches(['.', ' ']).to_lowercase();
-    n == ".git"
+    let n = win_name(name);
+    n == ".GIT"
         || [
-            ".env",
-            "id_rsa",
-            "id_ed25519",
-            "id_ecdsa",
-            "id_dsa",
-            "credentials",
-            "secrets",
-            ".npmrc",
-            ".netrc",
-            ".pypirc",
-            ".git-credentials",
+            ".ENV",
+            "ID_RSA",
+            "ID_ED25519",
+            "ID_ECDSA",
+            "ID_DSA",
+            "CREDENTIALS",
+            "SECRETS",
+            ".NPMRC",
+            ".NETRC",
+            ".PYPIRC",
+            ".GIT-CREDENTIALS",
         ]
         .iter()
         .any(|p| n.starts_with(p))
         // .NET keeps connection strings here: `appsettings.json`, `appsettings.Production.json`
-        || n.starts_with("appsettings")
+        || n.starts_with("APPSETTINGS")
         // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
         || [
-            ".ssh",
-            ".aws",
-            ".azure",
-            ".kube",
-            "kubeconfig",
-            ".docker",
-            ".gnupg",
-            "web.config",
-            ".htpasswd",
-            "usersecrets",
+            ".SSH",
+            ".AWS",
+            ".AZURE",
+            ".KUBE",
+            "KUBECONFIG",
+            ".DOCKER",
+            ".GNUPG",
+            "WEB.CONFIG",
+            ".HTPASSWD",
+            "USERSECRETS",
         ]
         .contains(&n.as_str())
         || [
-            ".pem", ".key", ".pfx", ".p12", ".kdbx", ".jks", ".keystore", ".ovpn", ".ppk",
-            ".tfvars", ".tfstate",
+            ".PEM", ".KEY", ".PFX", ".P12", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN", ".PPK",
+            ".TFVARS", ".TFSTATE",
         ]
         .iter()
         .any(|s| n.ends_with(s))
-        || n.ends_with(".tfstate.backup")
+        || n.ends_with(".TFSTATE.BACKUP")
 }
 
 /// Files that steer Claude Code, an editor or CI: writing one would run code or plant instructions in a later,
 /// stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks, workflows, git hooks
 /// managers). The agent may read them; it may not write them. Checked on every path component, case-insensitive.
 pub fn is_control_name(name: &str) -> bool {
-    let n = name.trim_end_matches(['.', ' ']).to_lowercase();
+    let n = win_name(name);
     [
-        ".claude",
-        ".mcp.json",
-        "claude.md",
-        "claude.local.md",
-        "agents.md",
-        ".vscode",
-        ".idea",
-        ".vs",
-        ".github",
-        ".gitlab-ci.yml",
-        ".husky",
-        ".devcontainer",
-        ".gitattributes",
-        ".gitmodules",
-        ".lefthook.yml",
-        "lefthook.yml",
-        ".pre-commit-config.yaml",
+        ".CLAUDE",
+        ".MCP.JSON",
+        "CLAUDE.MD",
+        "CLAUDE.LOCAL.MD",
+        "AGENTS.MD",
+        ".VSCODE",
+        ".IDEA",
+        ".VS",
+        ".GITHUB",
+        ".GITLAB-CI.YML",
+        ".HUSKY",
+        ".DEVCONTAINER",
+        ".GITATTRIBUTES",
+        ".GITMODULES",
+        ".LEFTHOOK.YML",
+        "LEFTHOOK.YML",
+        ".PRE-COMMIT-CONFIG.YAML",
     ]
     .contains(&n.as_str())
 }
@@ -117,21 +122,19 @@ fn check_prefix(p: &str) -> Result<(), String> {
 /// DOS device names (`NUL`, `CON`, `COM1`...) open a device on Windows, with or without an extension.
 fn is_device_name(c: &str) -> bool {
     // `NUL.txt` and the stream form `nul:x` both open the device; COM and LPT also take the superscript digits.
-    let n: Vec<char> = c
-        .trim_end_matches(['.', ' '])
+    let n: Vec<char> = win_name(c)
         .split(['.', ':'])
         .next()
         .unwrap_or("")
         .trim_end()
-        .to_lowercase()
         .chars()
         .collect();
     let s: String = n.iter().collect();
     matches!(
         s.as_str(),
-        "nul" | "con" | "aux" | "prn" | "conin$" | "conout$"
+        "NUL" | "CON" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
     ) || (n.len() == 4
-        && (s.starts_with("com") || s.starts_with("lpt"))
+        && (s.starts_with("COM") || s.starts_with("LPT"))
         && matches!(n[3], '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
@@ -337,6 +340,7 @@ mod tests {
             "release.jks",
             "putty.ppk",
             "UserSecrets",
+            "\u{131}d_rsa", // dotless i: NTFS may match it as `id_rsa`
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -367,6 +371,10 @@ mod tests {
             ".gitattributes",
             "pkg/.idea/workspace.xml",
             ".mcp.json. ",
+            // long s and dotless i upper-case to S and I, as NTFS may compare them
+            ".mcp.j\u{17f}on",
+            "AGENT\u{17f}.md",
+            ".g\u{131}thub/workflows/x.yml",
         ] {
             assert!(control_in(Path::new(p)), "{p}");
         }
