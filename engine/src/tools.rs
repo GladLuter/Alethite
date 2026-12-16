@@ -856,10 +856,15 @@ fn walk(
             *stop = Some("time limit");
             return;
         }
-        if fence::is_secret_name(name) {
+        let Ok(t) = e.file_type() else { continue };
+        // a folder named for what its code handles (`SecretsManager`) is walked; one named as a store is not
+        if if t.is_dir() {
+            fence::is_secret_dir(name)
+        } else {
+            fence::is_secret_name(name)
+        } {
             continue;
         }
-        let Ok(t) = e.file_type() else { continue };
         let p = e.path();
         if t.is_dir() {
             if !skip_dir(name, &names) {
@@ -1083,6 +1088,35 @@ mod tests {
         let ctx = ctx(&d, 1000, 60, 5);
         let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
         assert_eq!(r, "src/x.rs");
+    }
+    #[test]
+    fn a_folder_of_code_named_for_secrets_is_walked_and_a_store_is_not() {
+        let d = tmp("secdirs");
+        for f in [
+            "SecretsManager",
+            "Secrets.Api",
+            "secrets",
+            "credentials-aws",
+        ] {
+            std::fs::create_dir_all(d.0.join(f)).unwrap();
+            std::fs::write(d.0.join(f).join("Program.cs"), "").unwrap();
+        }
+        std::fs::write(d.0.join("SecretsManager/SecretsManager.csproj"), "").unwrap();
+        std::fs::write(d.0.join("SecretsManager/secrets.json"), "").unwrap();
+        let ctx = ctx(&d, 1000, 60, 100);
+        let mut r: Vec<String> = call(&ctx, "list_files", &json!({"pattern": "*"}))
+            .lines()
+            .map(String::from)
+            .collect();
+        r.sort();
+        assert_eq!(
+            r,
+            [
+                "Secrets.Api/Program.cs",
+                "SecretsManager/Program.cs",
+                "SecretsManager/SecretsManager.csproj"
+            ]
+        );
     }
     #[test]
     fn a_print_sees_watched_files_change_and_nothing_else() {
