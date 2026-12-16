@@ -301,6 +301,7 @@ What else to know:
   - The auto-memory files of each project on the local disk (`.md`): Claude Code reads them.
   - The handoffs, the `handoffs` folder beside the index: the same text goes into the chat unencrypted. With EFS the files themselves are encrypted on the disk.
   - `forgotten.json` in `%USERPROFILE%\.claude\alethite`, made only when the index lives in another folder: the keys of the records deleted with `forget`. They are hashes, with no text.
+  - The unencrypted index that `/al-encrypt on` deletes (`index.db.plain`) goes as an ordinary deleted file: on a hard disk its old contents may stay readable with recovery tools until Windows writes over them. On an SSD this is much less likely. If that matters to you, run `cipher /w:C:\` once afterwards (it wipes the free space of the drive).
 
 ### The index in another folder
 
