@@ -77,5 +77,11 @@ test('the memory rule: at most 80 words, and the CLAUDE.md sentence right after 
 
 test('the background run and the cheap agent tell the model to name a program of the project with its path, in every language', () => {
   // the folder of a command is not searched for programs (NoDefaultCurrentDirectoryInExePath): a bare `gradlew` is not found
-  for (const d of [en, ru, uk]) for (const text of [d.bgDescription, d.cheapAgentDescription]) expect(text).toContain('`.\\gradlew ')
+  for (const d of [en, ru, uk]) {
+    expect(d.bgDescription).toContain('`.\\gradlew build`') // cmd.exe adds .bat itself
+    // a command of the cheap agent starts with no shell, which adds no .bat or .cmd: `.\gradlew` would start the sh script
+    expect(d.cheapAgentDescription).toContain('`.\\gradlew.bat test`')
+    expect(d.cheapAgentDescription).toContain('`.\\mvnw.cmd test`')
+    expect(d.cheapAgentDescription).not.toContain('`.\\gradlew test`')
+  }
 })

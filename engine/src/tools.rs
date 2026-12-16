@@ -77,7 +77,7 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
         v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist. Files that steer Claude Code, a coding agent, an editor, CI or a build tool (.claude/, CLAUDE.md, AGENTS.md, .mcp.json, .vscode/, .github/, .cargo/ and the like), installed packages (node_modules/) and programs or scripts at the project root (.cmd, .bat, .exe, .ps1 and the like) cannot be written.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
         v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
         if !commands.is_empty() {
-            v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing; the project folder is not searched for programs, so a program of the project runs only by its path, as .\\gradlew).", json!({"command": {"type": "string", "enum": commands}}), &["command"]));
+            v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing; the project folder is not searched for programs and .bat or .cmd is not added to a name, so a program of the project runs only by its path and its extension, as .\\gradlew.bat).", json!({"command": {"type": "string", "enum": commands}}), &["command"]));
         }
     }
     Value::Array(v)
@@ -724,6 +724,27 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     out.map(|o| warn.clone() + &o).map_err(|e| warn + &e)
 }
 
+/// What to add to the error of a program `arg0` (started as `prog`) that did not start: with no shell, Windows adds no `.bat` or `.cmd`
+/// to a name (`.\gradlew` is the sh script of Gradle, or nothing), and std looks a bare name up as `.exe` only. A name with an
+/// extension needs none.
+fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) -> bool) -> String {
+    if Path::new(arg0).extension().is_some() {
+        return String::new();
+    }
+    if !arg0.contains(['/', '\\']) {
+        return if not_found {
+            "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd".into()
+        } else {
+            String::new()
+        };
+    }
+    // the sh script beside the .bat fails as no Win32 program, not as a missing file: any error
+    match ["bat", "cmd"].into_iter().find(|e| is_file(&prog.with_extension(e))) {
+        Some(e) => format!("; with no shell .bat and .cmd are not added to a name, the command must name {arg0}.{e}"),
+        None => "; with no shell .bat and .cmd are not added to a name, write the program with its extension".into(),
+    }
+}
+
 fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty())
@@ -748,11 +769,8 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| {
             // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
-            let hint = if e.kind() == std::io::ErrorKind::NotFound && !argv[0].contains('.') {
-                "; a bare name is looked up as .exe only, write the full name, e.g. npm.cmd"
-            } else {
-                ""
-            };
+            let not_found = e.kind() == std::io::ErrorKind::NotFound;
+            let hint = start_hint(&argv[0], &prog, not_found, |p| p.is_file());
             format!("cannot start the command: {e}{hint}")
         })?;
     let Some(job) = Job::new(&child) else {
@@ -1088,6 +1106,26 @@ mod tests {
         let ctx = ctx(&d, 1000, 60, 5);
         let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
         assert_eq!(r, "src/x.rs");
+    }
+    #[test]
+    fn a_program_that_does_not_start_is_told_how_to_name_it() {
+        let bat = |p: &Path| p == Path::new("C:/p/gradlew.bat");
+        assert_eq!(
+            start_hint("./gradlew", Path::new("C:/p/gradlew"), false, bat),
+            "; with no shell .bat and .cmd are not added to a name, the command must name ./gradlew.bat"
+        );
+        assert!(start_hint("./mvnw", Path::new("C:/p/mvnw"), true, bat)
+            .ends_with("write the program with its extension"));
+        assert!(start_hint("npm", Path::new("npm"), true, bat).contains("npm.cmd"));
+        assert_eq!(start_hint("npm", Path::new("npm"), false, bat), "");
+        assert_eq!(
+            start_hint("./gradlew.bat", Path::new("C:/p/gradlew.bat"), true, bat),
+            ""
+        );
+        assert_eq!(
+            start_hint("cargo.exe", Path::new("cargo.exe"), true, bat),
+            ""
+        );
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
