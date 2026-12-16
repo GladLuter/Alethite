@@ -412,9 +412,11 @@ def status(conn):
 
 def source(conn, open_, origin):
     """Where a record came from, for a hit: {'origin': the computer that sent it, None for ours (no origin, or our own name read back from
-    our folder), 'open': True when another computer's record came from an open share, where anyone who can write there could have put it}."""
-    if origin is None or origin == meta(conn, 'machine'):
-        return {'origin': None, 'open': False}
+    our folder), 'open': True when it came from an open share, where anyone who can write there could have put it}. A record read back
+    from our own open folder could be planted there just the same: it is named as of this computer, and open."""
+    mine = meta(conn, 'machine')
+    if origin is None or origin == mine:
+        return {'origin': mine, 'open': True} if open_ and mine else {'origin': None, 'open': False}
     return {'origin': origin, 'open': bool(open_)}
 
 

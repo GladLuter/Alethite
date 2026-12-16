@@ -169,7 +169,7 @@ The file may hold only the keys you change:
 
 Until you run `/al-encrypt on`, nothing changes for you. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
 
-Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came from another computer through an unencrypted folder. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
+Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came through an unencrypted folder: from another computer, or read back from this computer's own subfolder, where anyone who can write the folder could have put it too. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
 
 The index and the sync folder each have their own cipher:
 

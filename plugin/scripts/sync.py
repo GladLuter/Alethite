@@ -9,6 +9,7 @@ import contextlib
 import datetime
 import gzip
 import hashlib
+import io
 import json
 import math
 import os
@@ -156,6 +157,7 @@ def start_generation(conn, machine_dir, machine, cipher, key):
         crypto.atomic_write(path, _dumps({'format': FORMAT, 'gen': n, 'cipher': cipher, 'fingerprint': gen.fingerprint, 'created': _now()}).encode('utf-8'))
         label = path
         _restart(conn, machine, n)
+        _set_notes(conn, gen, 0, {})  # its batches are all to come from here: one planted before our first push is no history of ours
         conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', ?)", ('1' if cipher else '0',))
         conn.commit()
     except BaseException:
@@ -289,26 +291,52 @@ def _aad(machine, gen, n):
     return '%s/%d/batch-%08d' % (machine, gen.n, n)
 
 
-def _write(gen, n, lines, machine, key):
+def _write(gen, n, lines, machine, key, note=None):
     """Batch `n` of generation `gen` as a whole or not at all: written to a .tmp beside it (a cut leaves only that, and the next run writes
-    it anew), then renamed. A finished batch is never overwritten."""
+    it anew), then renamed. A finished batch is never overwritten. `note` gets the sha256 of the file before any of it is written."""
     final = os.path.join(gen.path, 'batch-%08d%s' % (n, crypto.EXT[gen.cipher]))
     tmp = final + '.tmp'
     with contextlib.suppress(FileNotFoundError):  # a planted name must not be written through: 'xb' below refuses whatever is left
         os.remove(tmp)
-    sealed = crypto.seal(lines, gen.cipher, key, _aad(machine, gen, n)) if gen.cipher else None
+    if gen.cipher:  # by the generation, never by what came back: no gzip of plain lines under a sealed name
+        data = crypto.seal(lines, gen.cipher, key, _aad(machine, gen, n))
+    else:
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename='', fileobj=buf, mode='wb', mtime=0) as gz:
+            for line in lines:
+                gz.write(line.encode('utf-8') + b'\n')
+        data = buf.getvalue()
+    if note:
+        note(hashlib.sha256(data).hexdigest())
     with open(tmp, 'xb') as raw:
-        if gen.cipher:  # by the generation, never by what came back: no gzip of plain lines under a sealed name
-            raw.write(sealed)
-        else:
-            with gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as gz:
-                for line in lines:
-                    gz.write(line.encode('utf-8') + b'\n')
+        raw.write(data)
         raw.flush()
         os.fsync(raw.fileno())
     if os.path.exists(final):  # os.rename replaces a file on POSIX; on Windows it refuses by itself
         raise FileExistsError(final)
     os.rename(tmp, final)
+
+
+def _own_notes(conn, gen):
+    """(base, {number: sha256}) of what this index wrote into generation `gen` of our folder, None when it wrote nothing there yet. Anyone
+    who can write an open share can put a batch into our folder too: only a batch noted here, or one of the history that was there before
+    this index first wrote (base and below: a new or restored index has nothing else to go by), is ours to take in as ours."""
+    o = json.loads(memdb.meta(conn, 'own_written') or 'null')
+    return (o['base'], o['batches']) if isinstance(o, dict) and o.get('gen') == gen.n else None
+
+
+def _set_notes(conn, gen, base, batches):
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('own_written', ?)", (json.dumps({'gen': gen.n, 'base': base, 'batches': batches}),))
+
+
+def _note(conn, gen, machine, n, h):
+    """Batch `n` of ours, sha256 `h`, is about to go out: noted before the file is there, so a run that dies before its mark still knows it
+    on the next read of our folder. What our folder was read up to needs no note any more."""
+    base, batches = _own_notes(conn, gen) or (n - 1, {})
+    row = conn.execute('SELECT last_batch FROM peers WHERE machine = ? AND gen = ?', (machine, gen.n)).fetchone()
+    batches = {k: v for k, v in batches.items() if int(k) > (row[0] if row else 0)}
+    batches[str(n)] = h
+    _set_notes(conn, gen, base, batches)
 
 
 def _push(conn, gen, machine, key, digest, deadline, now, report):
@@ -322,7 +350,7 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
         model = memdb.meta(conn, 'embed_model')
         header = {'type': 'header', 'format': FORMAT, 'machine': machine, 'gen': gen.n, 'batch': n, 'model': model, 'dims': DIMS,
                   'digest': digest(model) if vec_ids and model else None, 'created': _now()}
-        _write(gen, n, [_dumps(header)] + lines, machine, key)
+        _write(gen, n, [_dumps(header)] + lines, machine, key, note=lambda h: _note(conn, gen, machine, n, h))
         conn.execute('BEGIN IMMEDIATE')
         try:
             # a record rebuilt since the collect (same id, other hash) was not what we sent: it stays unmarked and goes out again
@@ -353,10 +381,13 @@ def _sound(vec):
     n = math.fsum(x * x for x in v)
     return n == 0 or abs(n - 1) < 1e-3
 
-def _import(conn, path, peer, gen, n, own, key, model, digest, report):
+def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=None):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
-    on anything broken, and then nothing of the batch is kept."""
+    on anything broken, and then nothing of the batch is kept. `own`: of our folder; `check(n, data)`: whether a batch of our open folder is
+    one we wrote (`_own_notes`). One that is not is taken in as another computer's would be: its forgets take only what came from our folder,
+    and it marks nothing of ours as out."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
+    mine = own and (check is None or check(n, data))
     lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
     head = json.loads(lines[0])
     # a batch of before stage 5 has no `gen`: it is generation 0
@@ -393,9 +424,10 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         continue
                     row = conn.execute('SELECT id FROM keys WHERE conv = ? AND cls = ? AND hash = ? AND n = ?', (conv, cls, h, k)).fetchone()
                     if row:
-                        if own:  # ours, and in our batches already
+                        if mine:  # ours, and in our batches already
                             conn.execute('UPDATE keys SET pushed = 1 WHERE id = ?', row)
                         continue
+                    # of our folder the text as it is: a masked one would not match its hash when it goes out again in a new generation
                     rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)',
                                        (o['text'] if own else memdb.redact(o['text']), conv, o['pos'], o['ts'], o['kind'])).lastrowid
                     conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, ?, ?, ?, ?, ?, 1, 1, ?)',
@@ -421,16 +453,16 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         lens = [l for (l,) in conn.execute('SELECT length(vec) FROM vecs WHERE chunk = ?', (rid,))]
                         if any(lens):  # computed here already; the same model gives the same vector
                             refused.add(rid)
-                            if own:
+                            if mine:
                                 conn.execute('UPDATE keys SET vec_pushed = 1 WHERE id = ?', (rid,))
                             continue
                         conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))  # a sentinel: the record failed to embed here
                         taking.add(rid)
-                        if own:
+                        if mine:
                             conn.execute('UPDATE keys SET vec_pushed = 1 WHERE id = ?', (rid,))
                     if not _sound(vec):  # the whole record goes to the embedder here, its sound parts too
                         conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-                        if own:
+                        if mine:
                             conn.execute('UPDATE keys SET vec_pushed = 0 WHERE id = ?', (rid,))
                         taking.discard(rid)
                         refused.add(rid)
@@ -439,7 +471,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     conn.execute('INSERT OR REPLACE INTO vecs VALUES(?, ?, ?, ?)', (rid, o['part'], o['key'][0], vec))
                 elif kind == 'forget':
                     conv, cls, h, k = o['key']
-                    if gen.cipher or own:
+                    if gen.cipher or mine:
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                         memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
                     else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
@@ -456,6 +488,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     except BaseException:
         conn.rollback()
         raise
+    if own and not mine:
+        report['warnings'].append(t('own_batch_unconfirmed', machine=peer, n=n))
     if unsound:
         report['warnings'].append(t('unsound_vectors', machine=peer, n=len(unsound)))
     if taking:
@@ -520,13 +554,15 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
                  "skipped = '[]', error = NULL WHERE gen != excluded.gen", (peer, gen.n))
     last, skipped = conn.execute('SELECT last_batch, skipped FROM peers WHERE machine = ?', (peer,)).fetchone()
     skipped = set(json.loads(skipped))
+    notes = _own_notes(conn, gen) if own and not gen.cipher else None  # a sealed generation is written only by holders of the key
+    check = notes and (lambda k, data: k <= notes[0] or notes[1].get(str(k)) == hashlib.sha256(data).hexdigest())
     error, n = None, last + 1
     while now() < deadline:
         if n in skipped:
             conn.execute('UPDATE peers SET last_batch = ? WHERE machine = ?', (n, peer))
         elif n in names:
             try:
-                _import(conn, os.path.join(gen.path, names[n]), peer, gen, n, own, key, model, digest, report)
+                _import(conn, os.path.join(gen.path, names[n]), peer, gen, n, own, key, model, digest, report, check)
             except Exception as e:
                 # a share that hiccups or an index held by another run is no broken batch: no skip is offered, the next sync tries again
                 error = t('batch_unreadable' if _passing(e) else 'batch_broken', n=n, machine=peer, e='%s: %s' % (type(e).__name__, e))
@@ -837,8 +873,8 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         os.makedirs(own, exist_ok=True)
         if not _real(own, True):
             raise ValueError(t('share_link', path=own))
-        # first our own batches the index here does not know (a new or restored index): our records and their vectors come back,
-        # and nothing that is out already goes out again
+        # first what is new in our own folder: of a new or restored index our records and their vectors come back, a batch of ours whose
+        # mark was lost is marked now, and nothing that is out already goes out again; a batch we did not write counts as nobody's own
         pull = lambda g: _pull(conn, own, machine, True, key, model, digest_once, deadline, now, report, g)
         gen = _own_generation(conn, own, machine, cipher if key else None, key, pull)  # the one we write into, looked at once for pull and push
         if gen:
