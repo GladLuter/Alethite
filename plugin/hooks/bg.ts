@@ -134,9 +134,20 @@ export const bgArg = (args: string) => {
 export const queueText = (waiting: BgWaiting[]) =>
   waiting.length ? waiting.map((j, i) => `${i + 1}. ${T.bgQueueLine(j.name, j.report, j.expected_minutes)}`).join('\n') : T.bgQueueEmpty
 
-// The owner's question before a background run: the whole command, its name and folder; a text too long to show whole is refused, not cut.
-export const bgQuestion = (name: string, command: string, cwd: string): { ask: string } | { deny: string } => {
-  const long = overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500]])
+// A path inside a folder, as text: either slash, any case (Windows), and no empty, `.` or `..` part below the folder, since nothing is resolved.
+const pathOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+export const isInside = (file: string, dir: string) => {
+  const [f, d] = [pathOf(file), pathOf(dir)]
+  return d !== '' && f.startsWith(`${d}/`) && !f.slice(d.length + 1).split('/').some(x => x === '' || x === '.' || x === '..')
+}
+
+// The owner's question before a background run: the whole command, its name and folder, the status file the mod will read and what a cold
+// cache will do; a text too long to show whole is refused, not cut. The mod reads the status file itself (no permission check of the engine)
+// and its lines go into the chat, so it must be inside the run's folder: a run writes it there, and no other file of the disk is read.
+export const bgQuestion = (name: string, command: string, cwd: string, statusFile: string | undefined, ifCold: 'show' | 'new_worker'): { ask: string } | { deny: string } => {
+  const long = overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500], ['status_file', statusFile ?? '', 500]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-  return { ask: T.bgAsk(askLine(name), askBlock(command), askLine(cwd)) }
+  if (statusFile !== undefined && !isInside(statusFile, cwd)) return { deny: T.bgStatusOutside(askLine(cwd)) }
+  const more = `${statusFile === undefined ? '' : T.bgAskStatus(askLine(statusFile))}${ifCold === 'new_worker' ? T.bgAskNewWorker : T.bgAskShow}`
+  return { ask: T.bgAsk(askLine(name), askBlock(command), askLine(cwd), more) }
 }

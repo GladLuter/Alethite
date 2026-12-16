@@ -3831,7 +3831,7 @@ test('background_run: the owner sees the command first; No or a closed question 
   answer = undefined
   expect(await bgCall($)).toEqual({ deny: T.runDeclined })
   expect(bgVerbs(m)).toEqual([])
-  expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w') as { ask: string }).ask)
+  expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w', undefined, 'show') as { ask: string }).ask)
   answer = T.runAskChat
   await bgCall($)
   await bgCall($)
@@ -3841,15 +3841,21 @@ test('background_run: the owner sees the command first; No or a closed question 
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
   const { m, ui } = await runRig($, on, new Map(), { [QF]: qs([jb(1, { state: 'running', ended: null, code: null })]) })
-  const r = await bgCall($, { status_file: BG_STATUS, cwd: 'C:/x' })
+  const r = await bgCall($, { status_file: 'C:/x/status.txt', cwd: 'C:/x' })
   expect(r).toEqual({ result: T.bgStarted('train', `${BG_DIR}/log.txt`) })
   const a = bgVerbs(m)[0]!.argv
   expect(a[0]).toBe('bg-start')
-  expect(a).toEqual(expect.arrayContaining(['--session=id', '--name=train', '--cwd=C:/x', '--if-cold=show', '--command=python train.py', `--status-file=${BG_STATUS}`]))
+  expect(a).toEqual(expect.arrayContaining(['--session=id', '--name=train', '--cwd=C:/x', '--if-cold=show', '--command=python train.py', '--status-file=C:/x/status.txt']))
   expect(a).toEqual(expect.arrayContaining(['--report=end']))
   expect(a.some(x => x.startsWith('--chain=') || x.startsWith('--expected-minutes='))).toBe(false)
   expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
   expect(await bgTexts(ui)).toHaveLength(1) // the row is there at once
+})
+
+test('background_run: a status file outside cwd is refused before the owner is asked, nothing is started', async ($, on) => {
+  const { m } = await runRig($, on)
+  expect(await bgCall($, { status_file: 'C:/Users/me/.ssh/id_rsa' })).toEqual({ deny: T.bgStatusOutside('C:/w') })
+  expect(bgVerbs(m)).toEqual([])
 })
 
 test('background_run: a bad input starts nothing', async ($, on) => {

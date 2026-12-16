@@ -1541,7 +1541,7 @@ export const register: Register = (on, options) => {
       await fail($, 'background_run', err)
       return { deny: message(err) }
     }
-    const q = bgQuestion(name, command, cwd)
+    const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
     if (!(await ownerAllows($, 'bg', q.ask).catch(() => false))) return { deny: T.runDeclined }
     return served($, 'background_run', async () => {

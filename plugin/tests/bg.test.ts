@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { batchText, bgArg, bgQuestion, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
+import { batchText, bgArg, bgQuestion, isInside, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
 import type { BgJob, BgQueue } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
@@ -186,10 +186,25 @@ test('queueText: numbered waiting jobs, none says so', () => {
 })
 
 test('bgQuestion: the whole command in a code block with its length, name and folder on one line; too long is refused', () => {
-  const q = bgQuestion('a\nb', 'echo ```\r\nrm -rf x <!-- y -->', 'C:/w\u202e') as { ask: string }
+  const q = bgQuestion('a\nb', 'echo ```\r\nrm -rf x <!-- y -->', 'C:/w\u202e', undefined, 'show') as { ask: string }
   expect(q.ask).toContain('a ⏎ b')
   expect(q.ask).toContain(`\`\`\`\`\necho \`\`\`\nrm -rf x <!-- y -->\n\`\`\`\`\n${T.askLength(29)}`)
   expect(q.ask).not.toContain('\u202e')
-  expect(bgQuestion('n', 'x'.repeat(2001), 'C:/w')).toEqual({ deny: T.askTooLong('command', 2001, 2000) })
-  expect(bgQuestion('n'.repeat(101), 'x', 'C:/w')).toEqual({ deny: T.askTooLong('name', 101, 100) })
+  expect(q.ask).toContain(T.bgAskShow)
+  expect(bgQuestion('n', 'x'.repeat(2001), 'C:/w', undefined, 'show')).toEqual({ deny: T.askTooLong('command', 2001, 2000) })
+  expect(bgQuestion('n'.repeat(101), 'x', 'C:/w', undefined, 'show')).toEqual({ deny: T.askTooLong('name', 101, 100) })
+})
+
+test('bgQuestion: the status file and what a cold cache does are in the question; a status file outside cwd is refused', () => {
+  const q = bgQuestion('n', 'x', 'C:\\w', 'C:/W/out/status.txt', 'new_worker') as { ask: string }
+  expect(q.ask).toContain(T.bgAskStatus('C:/W/out/status.txt'))
+  expect(q.ask).toContain(T.bgAskNewWorker)
+  for (const file of ['C:/Users/me/.ssh/id_rsa', 'C:/w/../secret.txt', 'C:/w', 'C:/wx/s.txt', 'status.txt', 'C:/w//s.txt']) expect(bgQuestion('n', 'x', 'C:/w', file, 'show')).toEqual({ deny: T.bgStatusOutside('C:/w') })
+})
+
+test('isInside: below the folder by text, either slash and any case, no . or .. part', () => {
+  expect(isInside('C:\\W\\a\\s.txt', 'c:/w/')).toBe(true)
+  expect(isInside('c:/w/./s.txt', 'c:/w')).toBe(false)
+  expect(isInside('c:/w', 'c:/w')).toBe(false)
+  expect(isInside('/x', '')).toBe(false)
 })
