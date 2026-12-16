@@ -157,8 +157,17 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
 /// Ollama only: OpenRouter models run the task set (`suite`) instead.
 fn probe(base: &str, model: &str, d: &Deadline) -> Result<bool, String> {
     // Err only when the daily limit is spent: then no more probes make sense.
-    let ask = |msgs: &[Value], tools: &Value| match chat::complete_counted(
-        base, None, model, msgs, tools, 900, d, None, &mut 0,
+    let ask = |msgs: &[Value], tools: &Value| match chat::complete_tries(
+        base,
+        None,
+        model,
+        msgs,
+        tools,
+        900,
+        d,
+        None,
+        &mut 0,
+        chat::MAX_429_ATTEMPTS,
     ) {
         Err(e) if e == chat::DAILY_LIMIT => Err(e),
         r => Ok(r.ok()),

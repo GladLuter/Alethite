@@ -67,34 +67,8 @@ fn send(
 /// `key` (OpenRouter only) goes just into the Authorization header and is scrubbed from errors. Every attempt is
 /// counted (`requests`, and `usage` when given); a 429 is waited out by Retry-After inside the deadline,
 /// a spent daily limit stops at once.
-#[allow(clippy::too_many_arguments)]
-pub fn complete_counted(
-    base: &str,
-    key: Option<&str>,
-    model: &str,
-    messages: &[Value],
-    tools: &Value,
-    cap_secs: u64,
-    d: &Deadline,
-    usage: Option<&Usage>,
-    requests: &mut u32,
-) -> Result<Value, String> {
-    complete_tries(
-        base,
-        key,
-        model,
-        messages,
-        tools,
-        cap_secs,
-        d,
-        usage,
-        requests,
-        MAX_429_ATTEMPTS,
-    )
-}
-
-/// `complete_counted` with its own number of tries; with one try a 429 is not waited out but returned as `BUSY`
-/// (the check skips a busy model instead of spending its time and the free quota on it).
+/// With one try a 429 is not waited out but returned as `BUSY` (the check skips a busy model instead of spending its
+/// time and the free quota on it).
 #[allow(clippy::too_many_arguments)]
 pub fn complete_tries(
     base: &str,

@@ -182,7 +182,7 @@ fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
     let mut f = fence::open(&ctx.root, path)?;
-    let text = read_capped(&mut f, MAX_GREP_FILE).map_err(|e| e.replace("{path}", path))?;
+    let text = read_capped(&mut f, MAX_TEXT_FILE).map_err(|e| e.replace("{path}", path))?;
     // read_file hides the \r of a CRLF file, so the model writes \n: match and write the file's own line ends.
     let crlf = text.contains("\r\n") && !old.contains('\r');
     let fix = |s: &str| {
@@ -522,7 +522,8 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
 
 pub const MAX_ENTRIES: usize = 20_000;
 const MAX_LINE: usize = 500;
-const MAX_GREP_FILE: u64 = 1_000_000;
+/// The largest file grep searches and edit_file changes.
+const MAX_TEXT_FILE: u64 = 1_000_000;
 
 /// Matching files under the root as forward-slash relative paths; secrets, `node_modules` and links are
 /// skipped silently. The cap counts matches only. Stops at the cap or the deadline and says why in `stop`.
@@ -633,13 +634,13 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         };
         if file
             .metadata()
-            .map(|m| m.len() > MAX_GREP_FILE)
+            .map(|m| m.len() > MAX_TEXT_FILE)
             .unwrap_or(true)
         {
             continue;
         }
         let mut b = Vec::new();
-        if file.take(MAX_GREP_FILE).read_to_end(&mut b).is_err() {
+        if file.take(MAX_TEXT_FILE).read_to_end(&mut b).is_err() {
             continue;
         }
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {

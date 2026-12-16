@@ -78,21 +78,21 @@ pub fn is_control_name(name: &str) -> bool {
     .contains(&n.as_str())
 }
 
-fn control_in(p: &Path) -> bool {
+/// Any normal component of `p` passes `f` (given the component as text).
+fn any_component(p: &Path, f: impl Fn(&str) -> bool) -> bool {
     p.components()
-        .any(|c| matches!(c, Component::Normal(s) if is_control_name(&s.to_string_lossy())))
+        .any(|c| matches!(c, Component::Normal(s) if f(&s.to_string_lossy())))
+}
+
+fn control_in(p: &Path) -> bool {
+    any_component(p, is_control_name)
 }
 
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
 // `.env.d/` and `credentials/` are hidden too. Stricter than needed, in the safe direction.
 fn secret_in(p: &Path) -> bool {
-    p.components().any(|c| {
-        matches!(c, Component::Normal(s) if {
-            let n = s.to_string_lossy();
-            // `:` is an NTFS alternate data stream (`x.pem::$DATA`).
-            n.contains(':') || is_secret_name(&n)
-        })
-    })
+    // `:` is an NTFS alternate data stream (`x.pem::$DATA`).
+    any_component(p, |n| n.contains(':') || is_secret_name(n))
 }
 
 /// Canonical root.
