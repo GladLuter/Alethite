@@ -505,7 +505,7 @@ fn multi_line_edit_works_on_a_mixed_ending_file() {
 }
 
 #[test]
-fn command_does_not_see_tokens_keys_or_the_session() {
+fn command_sees_only_the_allowed_environment() {
     let root = tmp("env");
     let cmd = "python -c \"import os; print(sorted(os.environ))\"";
     let m = Mock::start();
@@ -519,15 +519,21 @@ fn command_does_not_see_tokens_keys_or_the_session() {
         "SOME_SECRET",
         "CLAUDEX",
         "ALETHITE_OPENROUTER_KEY",
+        "DATABASE_URL",
+        "KEEP_ME",
+        "CARGO_REGISTRY_TOKEN",
     ];
     let env: Vec<(&str, &str)> = bad
         .iter()
         .map(|k| (*k, "x"))
-        .chain([("KEEP_ME", "y")])
+        .chain([("CARGO_TERM_COLOR", "y")])
         .collect();
     run_with(&m, &root, &[cmd], 30, 60, &env, None);
     let out = tool_results(&m).remove(0).to_uppercase();
-    assert!(out.contains("KEEP_ME") && out.contains("'PATH'"), "{out}");
+    assert!(
+        out.contains("CARGO_TERM_COLOR") && out.contains("'PATH'"),
+        "{out}"
+    );
     for k in bad {
         assert!(
             !out.contains(&format!("'{}'", k.to_uppercase())),

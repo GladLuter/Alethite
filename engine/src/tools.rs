@@ -303,18 +303,125 @@ impl Drop for Job {
     }
 }
 
-/// A child gets the environment minus anything that looks like a credential or the session's identity:
-/// names holding TOKEN, KEY, SECRET, PASSWORD or EMAIL, and everything starting with ANTHROPIC_ or CLAUDE.
+/// Variables a build or test command needs: the system's own, the user's folders and the usual tool homes.
+/// Everything else stays behind (a connection string, a cloud profile, a registry login), whatever its name.
+const ENV_NAMES: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "PSMODULEPATH",
+    "DRIVERDATA",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CI",
+    "TZ",
+    "SHELL",
+    "MSYSTEM",
+    "INCLUDE",
+    "LIB",
+    "LIBPATH",
+    "PLATFORM",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "JAVA_HOME",
+    "GOPATH",
+    "GOROOT",
+    "GOCACHE",
+    "GOMODCACHE",
+    "GOFLAGS",
+    "NODE_ENV",
+    "PNPM_HOME",
+    "RUSTFLAGS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+];
+const ENV_PREFIXES: &[&str] = &[
+    "PROCESSOR_",
+    "LC_",
+    "CARGO_",
+    "RUSTUP_",
+    "DOTNET_",
+    "NUGET_",
+    "MSBUILD",
+    "VS",
+    "VC",
+    "WINDOWSSDK",
+    "WINDOWSLIB",
+    "UCRT",
+    "UNIVERSALCRTSDK",
+    "FRAMEWORK",
+    "NETFXSDK",
+    "EXTENSIONSDK",
+    "DEVENVDIR",
+    "__VSCMD",
+    "CONDA_",
+    "GRADLE_",
+    "MAVEN_",
+    "M2_",
+    "CMAKE_",
+    "VCPKG_",
+];
+/// Never passed, even under a kept prefix (`CARGO_REGISTRY_TOKEN`, `NUGET_CREDENTIALPROVIDERS...`).
+const ENV_DENY: &[&str] = &[
+    "TOKEN",
+    "KEY",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "EMAIL",
+    "AUTH",
+    "CREDENTIAL",
+    "COOKIE",
+    "PRIVATE",
+];
+
+/// Kept for a child: on the allow list and free of credential words; nothing of the session (ANTHROPIC_, CLAUDE).
+pub fn env_kept(name: &str) -> bool {
+    let u = name.to_uppercase();
+    (ENV_NAMES.contains(&u.as_str()) || ENV_PREFIXES.iter().any(|p| u.starts_with(p)))
+        && !ENV_DENY.iter().any(|w| u.contains(w))
+        && !u.starts_with("ANTHROPIC_")
+        && !u.starts_with("CLAUDE")
+}
+
+/// A child gets only the variables `env_kept` allows.
 pub fn clean_env(c: &mut std::process::Command) {
-    for (k, _) in std::env::vars_os() {
-        let u = k.to_string_lossy().to_uppercase();
-        if ["TOKEN", "KEY", "SECRET", "PASSWORD", "EMAIL"]
-            .iter()
-            .any(|w| u.contains(w))
-            || u.starts_with("ANTHROPIC_")
-            || u.starts_with("CLAUDE")
-        {
-            c.env_remove(k);
+    c.env_clear();
+    for (k, v) in std::env::vars_os() {
+        if env_kept(&k.to_string_lossy()) {
+            c.env(k, v);
         }
     }
 }
@@ -644,5 +751,39 @@ mod tests {
         );
         let r = call(&ctx, "run_command", &json!({"command": cmd}));
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
+    }
+
+    #[test]
+    fn env_keeps_the_system_and_tool_homes_only() {
+        for k in [
+            "Path",
+            "SystemRoot",
+            "TEMP",
+            "USERPROFILE",
+            "CARGO_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "VSINSTALLDIR",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "DOTNET_ROOT",
+        ] {
+            assert!(env_kept(k), "{k}");
+        }
+        for k in [
+            "DATABASE_URL",
+            "CONNECTION_STRING",
+            "GITHUB_PAT",
+            "AWS_PROFILE",
+            "NPM_CONFIG_REGISTRY",
+            "CARGO_REGISTRY_TOKEN",
+            "NUGET_AUTH",
+            "MY_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_X",
+            "KEEP_ME",
+            "PIP_INDEX_URL",
+        ] {
+            assert!(!env_kept(k), "{k}");
+        }
     }
 }
