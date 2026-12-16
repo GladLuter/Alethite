@@ -229,10 +229,22 @@ def forget_text(conn, cls, h, push=True):
     return len(keys)
 
 
+def forget_from(conn, origin, cls, h):
+    """A forget read from an open generation of `origin`: anyone who can write to the share can write one, and the hash is in our own open
+    batches. It takes only the copies of the text that came from `origin`, in any conv; never ours or another computer's, and no line in
+    `forgotten`, which would keep the text out of our own index too. Inside the caller's transaction. The number of records taken."""
+    ids = [rid for (rid,) in conn.execute('SELECT id FROM keys WHERE cls = ? AND hash = ? AND origin = ?', (cls, h, origin))]
+    for rid in ids:
+        conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
+        conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+        conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
+    return len(ids)
+
+
 def forget(conn, conv, pos):
     """The one way to delete from the index (a secret the filter missed): every record at `pos` of `conv` and every copy of its text in any
-    conv (a resumed session copies its history into a new transcript), here and, through our next batch, on the other computers. The
-    number of records forgotten."""
+    conv (a resumed session copies its history into a new transcript), here and, through our next batch, on the other computers. From an
+    open share they take only the copies that came from here (sync._import). The number of records forgotten."""
     conn.execute('BEGIN IMMEDIATE')
     with conn:
         texts = conn.execute('SELECT DISTINCT k.cls, k.hash FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ?',

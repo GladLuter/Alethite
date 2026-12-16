@@ -420,8 +420,12 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                             conn.execute('UPDATE keys SET vec_pushed = 1 WHERE id = ?', (rid,))
                     conn.execute('INSERT OR REPLACE INTO vecs VALUES(?, ?, ?, ?)', (rid, o['part'], o['key'][0], vec))
                 elif kind == 'forget':
-                    memdb.forget_key(conn, *o['key'], push=False)
-                    memdb.forget_text(conn, *o['key'][1:3], push=False)  # our copies under other convs too
+                    conv, cls, h, k = o['key']
+                    if gen.cipher or own:
+                        memdb.forget_key(conn, conv, cls, h, k, push=False)
+                        memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
+                    else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
+                        memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1
                 # another type is of a later format: left for the version that knows it
             except (ValueError, KeyError, TypeError) as e:

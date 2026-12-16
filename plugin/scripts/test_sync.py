@@ -4,6 +4,7 @@ import base64
 import contextlib
 import glob
 import gzip
+import importlib.util
 import json
 import os
 import re
@@ -29,6 +30,8 @@ from vectors import DOC_PREFIX, MODEL, embed_pending, hybrid_search, pack, searc
 
 CG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
 HOMES = {'HOMEPC': 'C:\\Users\\Ann', 'NOTEBOOK': 'C:\\Users\\alice', 'THIRD': 'C:\\Users\\third'}
+SEALED = {'key': bytes(range(32)), 'cipher': 'sqlcipher'}  # a share whose forgets reach every computer
+needs_sqlcipher = unittest.skipUnless(importlib.util.find_spec('sqlcipher3'), 'sqlcipher3 is not installed')
 
 
 class Computer:
@@ -129,9 +132,9 @@ class SyncTest(unittest.TestCase):
             c.index()
             c.embed()
 
-    def exchange(self):
+    def exchange(self, **kw):
         self.ready(self.a, self.b)
-        ra, rb, ra2 = self.a.sync(), self.b.sync(), self.a.sync()
+        ra, rb, ra2 = self.a.sync(**kw), self.b.sync(**kw), self.a.sync(**kw)
         for r in (ra, rb, ra2):
             self.assertEqual(r['errors'], [])
         return ra, rb, ra2
@@ -625,14 +628,35 @@ class SyncTest(unittest.TestCase):
         self.a.index(rebuild=True)
         self.assertEqual(search(self.a.conn, 'тумане'), [])
 
+    @needs_sqlcipher
     def test_forget_of_the_laptops_record_on_the_i3_reaches_the_laptop(self):
-        self.exchange()
+        self.exchange(**SEALED)
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'кэш протух на ноутбуке'")
         memdb.forget(self.a.conn, 'SB', pos)
-        self.a.sync()
-        self.b.sync()
+        self.a.sync(**SEALED)
+        self.b.sync(**SEALED)
         self.b.index(rebuild=True)  # its own transcript still holds it
         self.assertEqual(search(self.b.conn, 'протух'), [])
+
+    def test_a_forget_from_an_open_share_takes_only_what_came_from_that_computer(self):  # anyone who can write there could have written it
+        self.c = self.computer('THIRD')
+        self.c.say('SC', 'третий компьютер', 'ок')
+        self.ready(self.c)
+        self.c.sync()
+        self.exchange()
+        self.b.sync()  # the third computer's records reach the laptop too
+        for text, conv in (('кэш протух на ноутбуке', 'SB'), ('ёжик в тумане на i3', 'SA'), ('третий компьютер', 'SC')):
+            memdb.forget(self.a.conn, conv, self.a.q('SELECT pos FROM chunks WHERE text = ?', text))
+        self.assertEqual(self.a.sync()['errors'], [])
+        before = self.b.q('SELECT count(*) FROM forgotten')
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['forgotten']), ([], 3))
+        self.assertNotIn('ёжик в тумане на i3', self.b.texts())  # the i3's own record goes
+        self.assertIn('кэш протух на ноутбуке', self.b.texts())  # the laptop's own stays, and nothing of the share starts again
+        self.assertIn('третий компьютер', self.b.texts())  # another computer's stays: its own forget would take it
+        self.assertEqual((self.b.q('SELECT count(*) FROM forgotten'), memdb.meta(self.b.conn, 'restart_share')), (before, None))
+        self.b.index(rebuild=True)
+        self.assertEqual(search(self.b.conn, 'протух')[0]['conv'], 'SB')
 
     def test_a_fixed_secret_filter_replaces_the_text_on_the_laptop_too(self):
         self.a.say('SA', 'пароль zq-0123456789 тут', 'ок')
@@ -704,8 +728,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((r['pulled'], r['vectors']['pulled'], r['errors']), (42, 42, []))
 
     # 14. generations of a computer's folder (stage 5): the others read a new one again from its first batch
-    def start(self, c):
-        return cgsync.start_generation(c.conn, os.path.join(self.share, c.name), c.name, None, None)
+    def start(self, c, key=None, cipher=None):
+        return cgsync.start_generation(c.conn, os.path.join(self.share, c.name), c.name, cipher, key)
 
     def gen_dir(self, c, n):
         return os.path.join(c.share, c.name, 'gen-%04d' % n)
@@ -761,15 +785,16 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((sorted(cgsync._batches(self.gen_dir(self.a, 1))), os.listdir(os.path.join(self.share, 'HOMEPC'))), ([1], ['gen-0001']))
         self.assertEqual(self.peer_row(self.a, 'HOMEPC'), (1, 1, '[]', None))
 
+    @needs_sqlcipher
     def test_new_generation_carries_forgets(self):
-        self.exchange()
+        self.exchange(**SEALED)
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'кэш протух на ноутбуке'")
         memdb.forget(self.a.conn, 'SB', pos)
-        self.a.sync()  # the forget is in the batch of generation 0, which a new reader never looks at
-        self.start(self.a)
-        self.a.sync()
+        self.a.sync(**SEALED)  # the forget is in the first batch of A's generation, which a reader of the next one never looks at
+        self.start(self.a, **SEALED)
+        self.a.sync(**SEALED)
         c = self.computer('THIRD')  # the laptop's batch still holds the record
-        r = c.sync()
+        r = c.sync(**SEALED)
         self.assertEqual((r['errors'], r['forgotten']), ([], 1))
         self.assertEqual(c.texts(), sorted(['ёжик в тумане на i3', 'ответ про ёжика', 'ответ про кэш']))
 
@@ -806,19 +831,34 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'zq'), [])
         self.assertEqual((self.a.sync()['pushed'], cgsync.generation(own).n), (0, 1))  # once only
 
+    @needs_sqlcipher
     def test_applied_forget_restarts_origin_share(self):
-        self.exchange()
+        self.exchange(**SEALED)
+        gens = lambda c: sorted(os.listdir(os.path.join(self.share, c)))
+        before = gens('HOMEPC')
         pos = self.b.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
         self.assertEqual(memdb.forget(self.b.conn, 'SA', pos), 1)
         self.assertIsNone(memdb.meta(self.b.conn, 'restart_share'))  # the i3's record is in the i3's batches, not the laptop's
-        self.b.sync()
-        self.assertEqual(self.a.sync()['forgotten'], 1)
+        self.b.sync(**SEALED)
+        self.assertEqual(self.a.sync(**SEALED)['forgotten'], 1)
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')  # taken in after the i3's push: its next sync starts the generation
-        r = self.a.sync()
+        notebook = gens('NOTEBOOK')
+        r = self.a.sync(**SEALED)
         self.assertEqual((r['errors'], r['pushed']), ([], 1))
-        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0001'])
-        self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
-        self.assertEqual(cgsync.generation(os.path.join(self.share, 'NOTEBOOK')).n, 0)
+        self.assertEqual(len(gens('HOMEPC')), 1)
+        self.assertNotEqual(gens('HOMEPC'), before)  # a new generation, the old one gone
+        self.assertNotIn('тумане', ' '.join(self.a.texts()))
+        self.assertEqual(gens('NOTEBOOK'), notebook)
+
+    def test_an_open_forget_of_our_record_neither_takes_it_nor_restarts_our_share(self):
+        self.exchange()
+        memdb.forget(self.b.conn, 'SA', self.b.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        self.b.sync()
+        r = self.a.sync()
+        self.assertEqual((r['errors'], r['forgotten']), ([], 1))
+        self.assertIn('ёжик в тумане на i3', self.a.texts())
+        self.assertEqual((memdb.meta(self.a.conn, 'restart_share'), self.a.q('SELECT count(*) FROM forgotten')), (None, 0))
+        self.assertEqual((self.a.sync()['pushed'], os.listdir(os.path.join(self.share, 'HOMEPC'))), (0, ['batch-00000001.jsonl.gz']))
 
     def test_old_generation_stays_until_the_new_one_is_all_out(self):
         self.ready(self.a)
@@ -967,18 +1007,29 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.a.sync()['errors'], [])
         self.assertEqual(self.a.q('SELECT count(*) FROM chunks WHERE text = ?', self.SECRET), 0)
 
-    def test_an_applied_forget_removes_our_copies_under_other_convs(self):
+    def forget_secret_of_a(self, **kw):
+        """The i3 forgets its SS; the laptop has SS from the i3 and a copy SX of its own that it pushed before it pulls the forget."""
         self.a.say('SS', self.SECRET, 'ок')
-        self.exchange()
+        self.exchange(**kw)
         self.b.say('SX', self.SECRET, 'ок')  # a copy the i3 never saw: its forget line names SS only
-        self.b.index()
+        self.ready(self.b)
+        self.assertEqual(self.b.sync(**kw)['errors'], [])
         self.assertEqual(self.b.q('SELECT count(*) FROM chunks WHERE text = ?', self.SECRET), 2)
         memdb.forget(self.a.conn, 'SS', self.a.q('SELECT pos FROM chunks WHERE text = ? AND conv = ?', self.SECRET, 'SS'))
-        self.a.sync()
-        self.assertEqual(self.b.sync()['errors'], [])
-        self.assertEqual(self.b.q('SELECT count(*) FROM chunks WHERE text = ?', self.SECRET), 0)
+        self.a.sync(**kw)
+        self.assertEqual(self.b.sync(**kw)['errors'], [])
         self.assertEqual(self.b.q('SELECT count(*) FROM outbox'), 0)  # applied, not sent on
+
+    @needs_sqlcipher
+    def test_an_applied_forget_removes_our_copies_under_other_convs(self):
+        self.forget_secret_of_a(**SEALED)
+        self.assertEqual(self.b.q('SELECT count(*) FROM chunks WHERE text = ?', self.SECRET), 0)
         self.assertEqual(memdb.meta(self.b.conn, 'restart_share'), '1')  # the laptop pushed SX before it pulled the forget
+
+    def test_an_open_forget_takes_the_senders_copy_and_leaves_ours_under_other_convs(self):
+        self.forget_secret_of_a()
+        self.assertEqual([r[0] for r in self.b.conn.execute('SELECT conv FROM chunks WHERE text = ?', (self.SECRET,))], ['SX'])
+        self.assertIsNone(memdb.meta(self.b.conn, 'restart_share'))
 
     def test_a_failing_cleanup_does_not_stop_the_pull(self):
         self.ready(self.a, self.b)
