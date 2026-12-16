@@ -614,6 +614,17 @@ test('catch-up: the toast comes once per load of the mod, every failure is kept 
   expect(m.store.get('lastError')).toMatchObject({ where: 'embed', msg: 'Ollama не отвечает: x' })
 })
 
+test('a second session.start in the same load does not double the timers\' work', SLOW, async ($, on) => {
+  const m = await started($, on, () => indexed())
+  await m.clock.advance(3_000)
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  await m.clock.advance(3_000) // the second start's catch-up
+  const before = ofCg(m, 'savings').length
+  await m.clock.advance(610_000) // one 10-minute tick of each start: the older one does nothing
+  await settle()
+  expect(ofCg(m, 'savings').length - before).toBe(1)
+})
+
 test('toasts start with the mod name, once; status lines do not (the engine adds the name)', async ($, on) => {
   const statuses: (string | undefined)[] = []
   const m = await started($, on, a => (a[0] === 'embed' ? failed('Ollama не отвечает: x') : a[0] === 'recall' ? found({ errors: [bad], vector: 'нет' }) : a[0] === 'expand' ? failed('boom') : indexed([bad])), statuses)

@@ -991,6 +991,8 @@ export const register: Register = (on, options) => {
   let isVectorToasted = false // the owner hears of a missing vector search once per load of the mod, not on every recall
   let isIndexToasted = false // likewise of unreadable transcripts a search came across
   let isCatchUpToasted = false // likewise a failed background catch-up: the status line shows it for 30 s only
+  // session.start can come again in the same load (a resumed chat): only the newest start's timers do work, older ones tick empty
+  let tickGen = 0
   // the lessons of this chat's project (stage 4), read at the start, after a sync and after a save; what each chat was shown or stopped
   let lessonList: Lesson[] = []
   const shownIn = new Map<string, Set<number>>()
@@ -1039,7 +1041,9 @@ export const register: Register = (on, options) => {
 
 
     // timers outlive /clear (no session.start after it), so one tick also keeps a new session's figures fresh
+    const gen = ++tickGen
     $.clock.every(30_000, () => {
+      if (gen !== tickGen) return
       void guarded($, 'timer', () => refresh($, python))
       void guarded($, 'delayed', () => fireDue($, python, compression))
       void guarded($, 'bg', async () => (await watchBg($), await finishOwn($, python, compression)))
@@ -1047,6 +1051,7 @@ export const register: Register = (on, options) => {
     // a chat open for hours learns of a lesson saved in another chat or brought by the job's sync
     // and the band's data (never awaited together: one slow answer must not hold the other)
     $.clock.every(600_000, () => {
+      if (gen !== tickGen) return
       void reloadLessons($, python, lessonList).then(l => void (lessonList = l))
       void refreshInfo($, python)
       void guarded($, 'bg', () => bgCheck($, python))
