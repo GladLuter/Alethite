@@ -76,12 +76,16 @@ def _old(path):
         return None
 
 
-def candidates(conn, projects):
+def candidates(conn, projects, handoffs_dir=None):
     """Main transcripts on disk that a handoff names as its old chat: the transcripts that are on the disk now and the removed rows
-    (a removed chat names its old one too). The current chat is none of them: nothing hands off from it yet."""
+    (a removed chat names its old one too). The current chat is none of them: nothing hands off from it yet.
+    With `handoffs_dir`, only a chat whose handoff text the mod wrote there counts: a handoff block pasted by hand names a chat
+    that never handed off, and that chat must not be removed."""
     paths = savings._paths(projects)
     olds = {o for p in paths.values() if (o := _old(p))}
     olds |= {r['old'] for (s,) in conn.execute('SELECT read_new FROM removed') if (r := _load(s or 'null'))}
+    if handoffs_dir is not None:
+        olds = {o for o in olds if os.path.isfile(os.path.join(handoffs_dir, o + '.md'))}
     return [paths[c] for c in sorted(olds) if c in paths]
 
 
@@ -126,7 +130,7 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text. What cannot be removed is in 'errors' and tried again."""
     out = {'removed': 0, 'mb': 0.0, 'waiting': 0, 'errors': []}
     t = now()
-    for path in candidates(conn, projects):
+    for path in candidates(conn, projects, handoffs_dir):
         try:
             if not (synced and _ready(conn, path, t)):
                 out['waiting'] += 1
@@ -150,7 +154,7 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     return out
 
 
-def preview(conn, projects):
+def preview(conn, projects, handoffs_dir=None):
     """What `run` would remove without the conditions of the sync and the cold hour: {chats, mb}."""
-    found = candidates(conn, projects)
+    found = candidates(conn, projects, handoffs_dir)
     return {'chats': len(found), 'mb': sum(_mb(p) for p in found)}

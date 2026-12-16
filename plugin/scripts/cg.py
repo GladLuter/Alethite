@@ -323,7 +323,7 @@ def _cleanup(a):
     if a.action != 'status':
         crypto.set_fields(crypto.settings_path(a.db), {'deleteOldChats': True if a.action == 'on' else None})
     try:
-        preview = cleanup.preview(memdb.connect(a.db), a.projects)
+        preview = cleanup.preview(memdb.connect(a.db), a.projects, os.path.join(os.path.dirname(a.db), 'handoffs'))
     except Exception:  # the setting is written: the answer says so and leaves the number out
         preview = None
     return {'on': _cleanup_on(a), 'preview': preview}

@@ -261,6 +261,14 @@ class CleanupTest(unittest.TestCase):
         self.remove(A)
         self.assertEqual(cleanup.candidates(self.conn, self.projects), [self.path(Z)])
 
+    def test_a_pasted_handoff_block_without_the_mods_handoff_text_removes_nothing(self):
+        self.ready()
+        os.remove(os.path.join(self.handoffs, A + '.md'))  # B starts with a handoff block, but A never handed off through the mod
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['waiting']), (0, 0))
+        self.assertTrue(os.path.exists(self.path(A)))
+        self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
+
     def test_locked_file_reported_and_retried(self):
         self.ready()
         with mock.patch('os.remove', side_effect=PermissionError('locked')):
@@ -272,6 +280,7 @@ class CleanupTest(unittest.TestCase):
     def test_odd_chat_does_not_stop_the_pass(self):
         self.ready()
         self.write('P/%s.jsonl' % C, [call('c1', T, cc=50000, inp=2)])  # chat A was handed off from it: a second candidate, after A
+        open(os.path.join(self.handoffs, C + '.md'), 'w').close()
         memdb.update(self.conn, self.projects)
         real = cleanup.snapshot
 
@@ -371,6 +380,8 @@ class CleanupTest(unittest.TestCase):
         self.chat_a()
         self.write('P/%s.jsonl' % A, [user('хомяк ёжик', T)], 'a')
         self.write('P/%s.jsonl' % B, [user(block(A), HOUR2), call('b1', HOUR2, cc=60586, inp=2)])
+        os.makedirs(self.handoffs)
+        open(os.path.join(self.handoffs, A + '.md'), 'w').close()
         memdb.update(self.conn, self.projects)
         self.assertEqual(self.run_cleanup()['removed'], 1)
         memdb.update(self.conn, self.projects, rebuild=True)
