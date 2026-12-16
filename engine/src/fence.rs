@@ -24,13 +24,7 @@ pub fn is_secret_name(name: &str) -> bool {
         ]
         .iter()
         .any(|p| n.starts_with(p))
-        // the name itself or the name and an extension: `secrets.yml` and `credentials/`, not `SecretsManager.cs`
-        || ["CREDENTIALS", "SECRETS"]
-            .iter()
-            .any(|p| n == *p || n.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
-        // .NET keeps connection strings here: `appsettings.json`, `appsettings.Production.json`; not `AppSettings.cs`
-        || (n.starts_with("APPSETTINGS.")
-            && [".JSON", ".YAML", ".YML", ".XML"].iter().any(|s| n.ends_with(s)))
+        || is_secret_store(&n)
         // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
         || [
             ".SSH",
@@ -52,6 +46,38 @@ pub fn is_secret_name(name: &str) -> bool {
         .iter()
         .any(|s| n.ends_with(s))
         || n.ends_with(".TFSTATE.BACKUP")
+}
+
+/// Extensions of source code: a file named for what it handles (`SecretsManager.cs`, `AppSettings.cs`, `CredentialsProvider.ts`)
+/// is code, not a store of secrets. Any other extension (data, configuration, a backup) or none (a folder) is a store.
+const CODE: &[&str] = &[
+    ".CS", ".VB", ".FS", ".FSX", ".RS", ".TS", ".TSX", ".MTS", ".CTS", ".JS", ".JSX", ".MJS",
+    ".CJS", ".PY", ".GO", ".JAVA", ".KT", ".KTS", ".SCALA", ".GROOVY", ".SWIFT", ".M", ".MM", ".C",
+    ".H", ".CC", ".CPP", ".CXX", ".HPP", ".HH", ".RB", ".PHP", ".DART", ".LUA", ".PL", ".PM", ".R",
+    ".JL", ".EX", ".EXS", ".ERL", ".HS", ".ML", ".CLJ", ".VUE", ".SVELTE", ".ZIG", ".NIM",
+];
+
+/// Named as a store of secrets, `n` in `win_name` form: `secrets.yml`, `secrets-prod.yaml`, `credentials_backup.json`,
+/// `aws-credentials.json`, `appsettings.json.bak`, `client_secret_123.json`, `service-account.json`, the folders `secrets_old/`
+/// and `credentials/`. A longer name with a code extension is code (see `CODE`); `secrets` or `credentials` alone before the
+/// first dot is a store whatever follows (`secrets.py` holds keys as often as not).
+fn is_secret_store(n: &str) -> bool {
+    let stem = n.split('.').next().unwrap_or("");
+    if stem == "CREDENTIALS" || stem == "SECRETS" {
+        return true;
+    }
+    let named = [
+        "CREDENTIALS",
+        "SECRETS",
+        "APPSETTINGS",
+        "CLIENT_SECRET",
+        "SERVICE-ACCOUNT",
+        "SERVICE_ACCOUNT",
+    ]
+    .iter()
+    .any(|w| stem.starts_with(w))
+        || ["CREDENTIALS", "SECRETS"].iter().any(|w| stem.ends_with(w));
+    named && !n.rfind('.').is_some_and(|i| CODE.contains(&&n[i..]))
 }
 
 /// Files that steer Claude Code, another coding agent, an editor, CI or a build tool: writing one would run code or plant
@@ -438,7 +464,24 @@ mod tests {
             "credentials",
             "secrets",
             "Secrets.json",
+            "secrets.py",
             "\u{131}d_rsa", // dotless i: NTFS may match it as `id_rsa`
+            // a store under a longer name, a backup of one, a folder of them
+            "secrets-prod.yaml",
+            "secrets_dev.json",
+            "credentials-backup.json",
+            "credentials_backup.json",
+            "aws-credentials.json",
+            "my_secrets.yml",
+            "secrets_old",
+            "credentials-aws",
+            "appsettings.json.bak",
+            "appsettings.Production.json.old",
+            "AppSettings",
+            "client_secret_1234.apps.googleusercontent.com.json",
+            "service-account.json",
+            "service_account_prod.json",
+            "SecretsManager",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -452,9 +495,12 @@ mod tests {
             "settings.json",
             "AppSettings.cs",
             "AppSettingsService.cs",
-            "AppSettings",
             "CredentialsProvider.cs",
+            "CredentialsProvider.ts",
             "SecretsManager.cs",
+            "secrets_manager.py",
+            "UserCredentials.java",
+            "appsettings.vb",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
