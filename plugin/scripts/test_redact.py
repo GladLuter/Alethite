@@ -89,6 +89,19 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact('key ' + raw + ' end'), 'key ' + H + ' end', raw)
         self.assertEqual(redact('https://api.telegram.org/bot123456789:AAH' + 'x' * 32 + '/getMe'), 'https://api.telegram.org/bot' + H + '/getMe')
 
+    def test_tokens_of_azure_slack_google_stripe_and_age(self):
+        conn = 'DefaultEndpointsProtocol=https;AccountName=acc;AccountKey=Zm9vYmFy' + 'eA' * 20 + '==;EndpointSuffix=core.windows.net'
+        self.assertEqual(redact(conn), 'DefaultEndpointsProtocol=https;AccountName=acc;AccountKey=' + H + ';EndpointSuffix=core.windows.net')
+        bus = 'Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=root;SharedAccessKey=abc' + 'D' * 40 + '='
+        self.assertTrue(redact(bus).endswith(';SharedAccessKey=' + H))  # an access key already: its name goes too, as before
+        sas = 'https://acc.blob.core.windows.net/c/f?sv=2022-11-02&se=2026-12-31&sig=AbCdEfGhIjKl0123456789%3D&sp=r'
+        self.assertEqual(redact(sas), 'https://acc.blob.core.windows.net/c/f?sv=2022-11-02&se=2026-12-31&sig=' + H + '&sp=r')
+        for raw in ['xapp-1-A0123456789-1234567890123-' + 'ab' * 32, 'GOCSPX-' + 'AbCd' * 7, 'whsec_' + 'Ab01' * 8,
+                    'AGE-SECRET-KEY-1' + 'QYQSZQGP' * 7]:
+            self.assertEqual(redact('key ' + raw + ' end'), 'key ' + H + ' end', raw)
+        for ok in ['AccountName=acc', 'the sig= parameter', 'xapp- is the Slack app prefix', 'whsec_ is the webhook prefix']:
+            self.assertEqual(redact(ok), ok)
+
     def test_more_key_names(self):
         for raw, kept in [('DB_PASS=hunter22', 'DB_PASS='), ('pass: hunter22', 'pass: '), ('"pass": "hunter22"', '"pass": "'),
                           ('ENCRYPTION_KEY=abc123xyz', 'ENCRYPTION_KEY='), ('encryption-key: abc123xyz', 'encryption-key: '),

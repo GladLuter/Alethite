@@ -7,7 +7,7 @@ H = '[скрыто]'
 # Group `d` marks the names after which even a value of only digits is a password (a bare `pass: 12` is a test count, `token: "4096"` a size).
 _NAME = (r'(?:(?P<d>password|passwd|pwd|пароль|(?<=_)pass)|(?<![a-z])(?:(?<![^\W\d_][ \t])pass'
          r'|pass(?=["\']?[ \t]*[:=][ \t]*["\']?[^\s"\',;]*?(?![^\W\d_])[^\s"\',;]))|secret|token|passphrase'
-         r'|(?:api|access|secret|private|encryption|signing|session)[_-]?key\w*)')
+         r'|(?:api|access|secret|private|encryption|signing|session|account)[_-]?key\w*)')
 # a value after an opening quote runs to the closing quote, else to a separator
 _ANY = r'(?:(?<=["\'])[^"\'\n]+|[^\s"\',;]+)'
 # what follows a flag's name in prose ("the --token flag", "--token or --password"): no value, nothing to hide. Only a whole word
@@ -23,9 +23,11 @@ _RULES = [(re.compile(p), r) for p, r in [
     # the password may hold @: it ends at the last @ before the host
     (r'(?<=://)[^\s/:@]*:[^\s/?#]+(?=@)', H),
     (r'\b(?:sk-[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}'
-     r'|xox[abprs]-[\w-]{10,}|AIza[\w-]{35,}|eyJ[\w-]+\.[\w-]+\.[\w-]+'
+     r'|xox[abprs]-[\w-]{10,}|xapp-[\w-]{10,}|AIza[\w-]{35,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|GOCSPX-[\w-]{20,}|whsec_[A-Za-z0-9+/=]{20,}'
      r'|shp(?:at|ss)_\w{20,}|hf_[A-Za-z0-9]{20,}|glpat-[\w-]{20,}|npm_[A-Za-z0-9]{20,}|pypi-Ag[\w-]{50,}'
-     r'|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[\w-]{20,}|SG\.[\w-]{22}\.[\w-]{43})', H),
+     r'|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[\w-]{20,}|SG\.[\w-]{22}\.[\w-]{43}|AGE-SECRET-KEY-1[0-9A-Z]{20,})', H),
+    # the signature of an Azure SAS URL: the other parameters (sv, se, sp) say nothing
+    (r'(?i)([?&]sig=)[^&\s"\'#]+', r'\1' + H),
     (r'(?<!\d)\d{8,10}:[A-Za-z0-9_-]{35}', H),  # Telegram bot token
     # the recovery code of the encryption key (crypto.make_code): written down, it is typed back with hyphens, spaces or neither, so it goes
     # whole before the rules below can cut it at a space
