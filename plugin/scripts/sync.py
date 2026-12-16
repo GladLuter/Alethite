@@ -128,13 +128,17 @@ def delete(path):
 def _restart(conn, machine, n):
     """Inside the caller's transaction: we are at generation `n` of our folder from its first batch, and everything of ours goes out again
     into it (records, vectors, and every forget, which the new readers never saw). A restart for a forgotten text of ours (meta.restart_share
-    '1') leaves 'old': `sync` deletes the older generations once this one is all out."""
+    '1') leaves 'old': `sync` deletes the older generations once this one is all out. A forget of a text this index only read in the history of
+    our own open folder (meta.history_forgets) does not go: anyone who can write the share could have put it there, the computers that read
+    that folder took it as from an open one, and in a sealed generation it would be ours to them, taking their own copies."""
     conn.execute("INSERT INTO peers(machine, gen) VALUES(?, ?) ON CONFLICT(machine) DO UPDATE SET gen = excluded.gen, last_batch = 0, "
                  "skipped = '[]', error = NULL", (machine, n))
     conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0 WHERE origin IS NULL OR origin = ?', (machine,))
     conn.execute('DELETE FROM outbox')  # every line in it is a forget, and each goes out once again below
+    heard = memdb.history_texts(conn)
     for k in conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall():
-        memdb.forget_key(conn, *k)
+        if (k[1], k[2]) not in heard:
+            memdb.forget_key(conn, *k)
     conn.execute("DELETE FROM meta WHERE key = 'share_plain'")
     conn.execute("UPDATE meta SET value = 'old' WHERE key = 'restart_share'")
 

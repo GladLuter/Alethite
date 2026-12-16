@@ -790,6 +790,43 @@ class SyncTest(unittest.TestCase):
         self.b.open()
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
 
+    def reinstalled_with_planted_forget(self):
+        """The laptop's open folder holds a forget of the i3's own record that the laptop never wrote; the i3 took it as from an open
+        share. Then the laptop is reinstalled: its fresh index reads that folder as its history. That index, and the i3's text."""
+        self.exchange()
+        victim = self.own_key(self.a, 'ёжик в тумане на i3')
+        self.plant_own(self.b, [{'type': 'forget', 'key': victim}])
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('ёжик в тумане на i3', self.a.texts())
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        self.assertEqual(nb.sync()['errors'], [])
+        self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 1)  # kept out here: it may be a forget the laptop made before
+        return nb
+
+    def test_a_new_generation_of_a_fresh_index_sends_no_forget_it_read_in_its_own_open_history(self):
+        nb = self.reinstalled_with_planted_forget()
+        nb.say('SB2', 'новый секрет ноутбука', 'ok')  # a forget of its own goes out again, as ever
+        nb.index()
+        memdb.forget(nb.conn, 'SB2', nb.q("SELECT pos FROM chunks WHERE text = 'новый секрет ноутбука'"))
+        nb.conn.execute('BEGIN IMMEDIATE')
+        with nb.conn:
+            cgsync._restart(nb.conn, 'NOTEBOOK', 1)
+        self.assertEqual([json.loads(l)['key'][0] for (l,) in nb.conn.execute('SELECT line FROM outbox')], ['SB2'])
+        self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 2)  # and the one of its history stays forgotten here
+
+    @needs_sqlcipher
+    def test_a_forget_planted_in_our_open_folder_does_not_go_out_sealed_after_a_reinstall(self):
+        nb = self.reinstalled_with_planted_forget()
+        # encryption on, as the open share's warning advises: a sealed generation (the i3's is still open, so not read)
+        self.assertEqual([e['error'] for e in nb.sync(**SEALED)['errors']], [t('peer_plain', machine='HOMEPC')])
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[0], 1)  # the i3 did read the laptop's new sealed generation
+        self.assertIn('ёжик в тумане на i3', self.a.texts())
+        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)
+
     def test_the_texts_of_history_forgets_are_read_from_the_whole_keys_an_index_of_before_kept(self):
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
         memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])
