@@ -48,6 +48,7 @@ fn serve<T: serde::de::DeserializeOwned, R: serde::Serialize>(what: &str, f: fn(
 }
 
 fn main() {
+    tools::contain_self();
     match std::env::args().nth(1).as_deref() {
         Some("check") => serve("CheckTask", check::run),
         Some("run") => serve("RunTask", run::run),

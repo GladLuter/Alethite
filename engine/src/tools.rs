@@ -279,19 +279,20 @@ fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>
 }
 
 /// One Job object per command: closing it (or `kill`) ends the command and everything it started.
-/// shortcut: a grandchild started before the assignment right after spawn escapes; fine for build tools.
+/// The engine itself sits in a kill-on-close job too (`contain_self`): a grandchild started in the moment between spawn
+/// and the assignment below escapes this job's timeout kill, but not the engine's job, which ends it with the engine.
 struct Job(windows_sys::Win32::Foundation::HANDLE);
 
 impl Job {
-    fn new(child: &std::process::Child) -> Option<Job> {
-        use std::os::windows::io::AsRawHandle;
+    /// A new job that ends every process in it when its last handle closes.
+    fn kill_on_close() -> Option<Job> {
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {
             let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if h.is_null() {
                 return None;
             }
-            let job = Job(h); // closes on any early return below
+            let job = Job(h); // closes on the early return below
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             let set = SetInformationJobObject(
@@ -300,12 +301,33 @@ impl Job {
                 &info as *const _ as _,
                 std::mem::size_of_val(&info) as u32,
             );
-            (set != 0 && AssignProcessToJobObject(h, child.as_raw_handle() as _) != 0)
-                .then_some(job)
+            (set != 0).then_some(job)
         }
+    }
+    fn assign(&self, process: windows_sys::Win32::Foundation::HANDLE) -> bool {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, process) != 0
+        }
+    }
+    fn new(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        let job = Job::kill_on_close()?;
+        job.assign(child.as_raw_handle() as _).then_some(job)
     }
     fn kill(&self) {
         unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+/// Puts the engine in a kill-on-close job of its own, so whatever a command starts is in a job from its first
+/// instruction and ends with the engine at the latest. Nested in the job python put the engine in (Windows 8 and
+/// later). Not fatal when it fails (a parent job that forbids it): the per-command job still holds.
+pub fn contain_self() {
+    if let Some(job) = Job::kill_on_close() {
+        if job.assign(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }) {
+            // Open for the engine's whole life: the handle closes at exit and ends what is left in the job.
+            std::mem::forget(job);
+        }
     }
 }
 
