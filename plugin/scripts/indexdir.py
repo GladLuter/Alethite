@@ -35,6 +35,13 @@ _NEW = ('SELECT conv, cls, hash, n FROM tmp.keys k WHERE NOT EXISTS (SELECT 1 FR
 _UNFORGOTTEN = 'SELECT conv, cls, hash, n FROM tmp.forgotten EXCEPT SELECT conv, cls, hash, n FROM main.forgotten'
 
 
+def _unforgotten(conn):
+    """The forgets of tmp that main lacks, but for those tmp only read in the history of our own open folder (sync's meta.history_forgets):
+    a fresh temporary index cannot tell one that anyone who can write the share put there, and the main index read that history itself."""
+    heard = {tuple(k) for k in json.loads((conn.execute("SELECT value FROM tmp.meta WHERE key = 'history_forgets'").fetchone() or ('[]',))[0])}
+    return [k for k in conn.execute(_UNFORGOTTEN).fetchall() if tuple(k) not in heard]
+
+
 def _free(path):
     return shutil.disk_usage(path).free
 
@@ -151,7 +158,7 @@ def _absorb(conn):
 
     conn.execute('CREATE INDEX IF NOT EXISTS main.forgotten_text ON forgotten(cls, hash)')  # the _NEW query needs it; an index from before 0.9.2 lacks it
     forgets = records = vectors = 0
-    for k in conn.execute(_UNFORGOTTEN).fetchall():
+    for k in _unforgotten(conn):
         memdb.forget_key(conn, *k, push=False)  # the line for the other computers comes with the outbox, below
         memdb.forget_text(conn, k[1], k[2], push=False)  # and the copies under a conv the temporary index never had
         forgets += 1
@@ -204,7 +211,7 @@ def _absorb(conn):
                  'FROM tmp.peers WHERE true ON CONFLICT(machine) DO UPDATE SET last_batch = excluded.last_batch, skipped = excluded.skipped, '
                  'model = excluded.model, digest = excluded.digest, error = excluded.error, gen = excluded.gen '
                  'WHERE (excluded.gen, excluded.last_batch) > (peers.gen, peers.last_batch)')
-    if any(conn.execute('SELECT count(*) FROM (%s)' % q).fetchone()[0] for q in (_NEW, _UNFORGOTTEN)):
+    if conn.execute('SELECT count(*) FROM (%s)' % _NEW).fetchone()[0] or _unforgotten(conn):
         raise ValueError(t('index_merge_differs'))
     conn.execute("DELETE FROM main.meta WHERE key = 'merge_error'")
     return {'records': records, 'vectors': vectors, 'forgets': forgets}

@@ -724,6 +724,25 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([(h['origin'], h['open']) for h in search(self.b.conn, 'протух')], [(None, False)])
         self.assertEqual((self.b.sync()['errors'], self.b.batches()[-1]), ([], n))  # read once; our next batch goes after it
 
+    def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_a_temporary_one(self):
+        # the index folder is away: a fresh temporary index of the same computer takes our folder as its history, and its merge back
+        # must not bring in the forget the main index refused
+        import indexdir
+        self.exchange()
+        n = self.plant_own(self.b, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
+        r = self.b.sync()
+        self.assertEqual(r['warnings'], [t('own_batch_unconfirmed', machine='NOTEBOOK', n=n)])
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual(stand_in.q('SELECT count(*) FROM forgotten'), 1)  # its history: kept out of the stand-in, transcripts or not
+        stand_in.close()
+        self.b.close()
+        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 0)
+        self.b.open()
+        self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
+        self.assertIn('кэш протух на ноутбуке', self.b.texts())
+
     def own_key(self, c, text):
         return list(c.conn.execute('SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.text = ?', (text,)).fetchone())
 

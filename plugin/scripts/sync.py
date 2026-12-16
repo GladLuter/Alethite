@@ -390,13 +390,21 @@ def _sound(vec):
     n = math.fsum(x * x for x in v)
     return n == 0 or abs(n - 1) < 1e-3
 
+WROTE, HISTORY = 'wrote', 'history'  # what `_import` is told of a batch of our open folder
+
+
 def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=None):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
     on anything broken, and then nothing of the batch is kept. `own`: of our folder; `check(n, data)`: whether a batch of our open folder is
-    one we wrote (`_own_notes`). One that is not is taken in as another computer's would be: its forgets take only what came from our folder,
-    and it marks nothing of ours as out."""
+    one we wrote (`_own_notes`): WROTE for one noted here, HISTORY for one of what was there before this index first read it. One of
+    neither is taken in as another computer's would be: its forgets take only what came from our folder, and it marks nothing of ours as
+    out. A forget of HISTORY is taken in here, so that a forgotten text does not come back into a fresh index from its transcripts, and kept
+    in meta.history_forgets: a fresh index (the temporary one too) cannot tell one planted there, and `indexdir.absorb` takes none of them
+    into the main index, which read that history itself."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
-    mine = own and (check is None or check(n, data))
+    verdict = WROTE if check is None else check(n, data)
+    mine = own and bool(verdict)
+    heard = []  # forgets of HISTORY
     lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
     head = json.loads(lines[0])
     # a batch of before stage 5 has no `gen`: it is generation 0
@@ -483,6 +491,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                     if gen.cipher or mine:
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                         memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
+                        if verdict == HISTORY:
+                            heard.append([conv, cls, h, k])
                     else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1
@@ -491,6 +501,9 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                 raise ValueError(t('bad_line', line=i, e='%s: %s' % (type(e).__name__, e))) from None
         if adopt and taking:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_model', ?)", (theirs,))
+        if heard:
+            had = json.loads(memdb.meta(conn, 'history_forgets') or '[]')
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps(had + [k for k in heard if k not in had]),))
         conn.execute('INSERT INTO peers(machine, last_batch, model, digest) VALUES(?, ?, ?, ?) ON CONFLICT(machine) DO UPDATE SET '
                      'last_batch = excluded.last_batch, model = excluded.model, digest = excluded.digest', (peer, n, theirs, head.get('digest')))
         conn.commit()
@@ -557,6 +570,7 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
     if own and not gen.cipher and _own_notes(conn, gen) is None:  # a sealed generation is written only by holders of the key
         # nothing noted for this generation (an index from before the notes, or one that read our folder but never wrote into it): what
         # this index read there is ours. Only a fresh one (no row of ours) takes what is there now as its history: it has nothing else to go by
+        # (its forgets of that history stay in this index: `_import`)
         _set_notes(conn, gen, (prior[1] if prior[0] == gen.n else 0) if prior else max(names, default=0), {})
     if not names and not prior:
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
@@ -569,7 +583,7 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
     last, skipped = conn.execute('SELECT last_batch, skipped FROM peers WHERE machine = ?', (peer,)).fetchone()
     skipped = set(json.loads(skipped))
     notes = _own_notes(conn, gen) if own and not gen.cipher else None
-    check = notes and (lambda k, data: k <= notes[0] or notes[1].get(str(k)) == hashlib.sha256(data).hexdigest())
+    check = notes and (lambda k, data: WROTE if notes[1].get(str(k)) == hashlib.sha256(data).hexdigest() else HISTORY if k <= notes[0] else None)
     error, n = None, last + 1
     while now() < deadline:
         if n in skipped:
