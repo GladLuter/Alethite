@@ -1297,6 +1297,47 @@ class SyncTest(unittest.TestCase):
     def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_old_parse_after_a_fix_of_the_parser(self):
         self.assertEqual(self.moved_rebuild(False, parser=True), (False, False, False))
 
+    def planted_forget_rebuild(self, sealed, sync_first=False):
+        """Anyone who can write the open share adds to our batch 1 a forget of what the fixed filter makes of our row; the reinstalled
+        laptop indexes, then reads it as history (`sync_first`: the other way round), then a fixed filter, a rebuild and two syncs
+        (`sealed`: with encryption on). Whether the old text is still in the laptop's index, in its current generation in the share (None:
+        sealed) and in the i3's index."""
+        self.exchange()
+        ours = 'кэш протух на ноутбуке'
+        conv, cls, h, n = self.own_key(self.b, ours)
+        lines = self.b.batch_lines(1) + [{'type': 'forget', 'key': [conv, cls, memdb.text_hash(ours.replace('кэш', '[скрыто]')), 0]}]
+        with gzip.open(os.path.join(self.share, 'NOTEBOOK', 'batch-%08d.jsonl.gz' % 1), 'wt', encoding='utf-8') as f:
+            f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in lines))
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(self.b.projects, nb.projects)
+        for step in ((nb.sync, nb.index) if sync_first else (nb.index, nb.sync)):
+            self.assertEqual(step()['errors'], [])
+        kw = SEALED if sealed else {}
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            nb.index(rebuild=True)
+            for _ in range(2):
+                self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
+        gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
+        share = None if gen.cipher else any('"' + ours + '"' in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
+                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**kw)['errors'], [])
+        return ours in nb.texts(), share, ours in self.a.texts()
+
+    def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_planted_in_our_open_history_leaves_no_secret_after_a_rebuild(self):
+        self.assertEqual(self.planted_forget_rebuild(False), (False, False, False))
+
+    @needs_sqlcipher
+    def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_planted_in_our_open_history_leaves_no_secret_with_encryption_on(self):
+        self.assertEqual(self.planted_forget_rebuild(True), (False, None, False))
+
+    def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_read_before_the_transcripts_leaves_no_secret_after_a_rebuild(self):
+        self.assertEqual(self.planted_forget_rebuild(False, sync_first=True), (False, False, False))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded

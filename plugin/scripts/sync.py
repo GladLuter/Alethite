@@ -907,7 +907,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('open_backfill', '1')")
         if memdb.meta(conn, 'record_backfill') != '1':
             # once too: the other records imported before the hold came with open 0 as well, and a rebuild takes an old row with open 0 for
-            # ours (memdb._orphan); an index that started a sealed generation of its own synced with a key, and its rows are as it took them
+            # ours (memdb._olds); an index that started a sealed generation of its own synced with a key, and its rows are as it took them
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 if not key and memdb.meta(conn, 'own_sealed') != '1':

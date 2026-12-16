@@ -626,6 +626,74 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(old)])
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': old}])  # ours
 
+    def forgotten_new(self, parser, heard=True):
+        """Our record whose line a fixed filter (`parser`: a fixed parser) reads as other text, and that new text forgotten here before the
+        rebuild (`heard`: only as read in our own open history, as a forget anyone can plant there; else by the owner). Whether the old
+        text is still here, the texts of the conv and the outbox lines."""
+        old = 'ключ zq-0123456789 и всё'
+        new = 'новый разбор строки' if parser else 'ключ [скрыто] и всё'
+        self.write('P/S.jsonl', [owner_line(old), claude_line('ответ')])
+        self.update()
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO forgotten VALUES('S', 'owner', ?, 0)", (memdb.text_hash(new),))
+        if heard:
+            memdb.add_history_texts(self.conn, [('owner', memdb.text_hash(new))])
+        if parser:
+            self.write('P/S.jsonl', [owner_line(new), claude_line('ответ')])
+            self.update(rebuild=True)
+        else:
+            with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+                self.update(rebuild=True)
+        texts = sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE conv = 'S'"))
+        return old in texts, texts, [json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')]
+
+    def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_does_not_keep_the_old_row_from_going(self):
+        # anyone who can write an open share can plant there a forget of the new text: the record stays out, the old line goes all the same
+        kept, texts, out = self.forgotten_new(False)
+        self.assertEqual((kept, texts), (False, ['ответ']))
+        self.assertEqual(out, [{'type': 'forget', 'key': ['S', 'owner', memdb.text_hash('ключ zq-0123456789 и всё'), 0]}])
+
+    def test_a_forget_of_what_the_fixed_parser_makes_of_our_line_read_in_our_open_history_does_not_keep_the_old_parse(self):
+        kept, texts, out = self.forgotten_new(True)
+        self.assertEqual((kept, texts), (False, ['ответ']))
+        self.assertEqual(out, [{'type': 'forget', 'key': ['S', 'owner', memdb.text_hash('ключ zq-0123456789 и всё'), 0]}])
+
+    def test_a_text_the_owner_forgot_takes_nothing_of_its_place_that_the_filter_does_not_tie_to_it(self):
+        # what stands at the place of a text forgotten for good may be what replaced it (a rebuild of an older version)
+        kept, texts, out = self.forgotten_new(True, heard=False)
+        self.assertEqual((kept, texts, out), (True, ['ключ zq-0123456789 и всё', 'ответ'], []))
+
+    def test_a_fixed_filter_forgets_our_old_row_wherever_it_stands(self):
+        # a fresh index of the new version never read the old row from its transcript: it stands where our open history put it
+        old = 'ключ zq-0123456789 и всё'
+        self.write('P/S.jsonl', [owner_line(old), claude_line('ответ')])
+        self.update()
+        self.conn.execute("UPDATE chunks SET pos = pos + 1000 WHERE kind = 'owner'")
+        self.conn.execute('UPDATE keys SET pushed = 1, open = 1')
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(search(self.conn, 'zq'), [])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
+                         [{'type': 'forget', 'key': ['S', 'owner', memdb.text_hash(old), 0]}])
+
+    def test_a_copy_of_the_new_record_at_its_place_is_never_forgotten_with_the_old_row(self):
+        # the old rule of a new record took every row of its place the new filter makes into it, the record's own text too: a forget goes
+        # by the text, so the new record would go with it
+        old, new = 'ключ zq-0123456789 и всё', 'ключ [скрыто] и всё'
+        self.write('P/S.jsonl', [owner_line(old), claude_line('ответ')])
+        self.update()
+        pos = self.conn.execute("SELECT pos FROM chunks WHERE kind = 'owner'").fetchone()[0]
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(0, ?, 'S', ?, ?, 'owner')", (new, pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 5, NULL, 1, 1, 1)",
+                          (memdb.text_hash(new),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'")), [new, new])
+        gone = ['S', 'owner', memdb.text_hash(old), 0]
+        self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(gone)])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': gone}])
+
     def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
         # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours
         # only where the transcript has it; a row read from an open share or back from our folder becomes ours, one of a sealed
