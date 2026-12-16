@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
+import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
 import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -24,12 +24,13 @@ import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forget
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines } from './bg'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
+import { askBlock, fenced, lengthOf, overLong } from './quote'
 import type { LaunchIO, Model } from './worker'
 
 const snap = atom({ plugin: 'alethite', key: 'snap' } as const, null)
@@ -979,6 +980,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
 }
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
+const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1502,7 +1504,7 @@ export const register: Register = (on, options) => {
         const cost = ruleCost(await rulesOf($, lessonList), input.fix)
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
-      } else if (input.scope !== 'all' && !(await ownerAllows($, 'lesson', T.lessonAsk(lessonPreview(input))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
+      } else if (input.scope !== 'all' && !(await ownerAllows($, 'lesson', T.lessonAsk(fenced(lessonPreview(input)))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
@@ -1539,7 +1541,9 @@ export const register: Register = (on, options) => {
       await fail($, 'background_run', err)
       return { deny: message(err) }
     }
-    if (!(await ownerAllows($, 'bg', T.bgAsk(name, command, cwd)).catch(() => false))) return { deny: T.runDeclined }
+    const q = bgQuestion(name, command, cwd)
+    if ('deny' in q) return q
+    if (!(await ownerAllows($, 'bg', q.ask).catch(() => false))) return { deny: T.runDeclined }
     return served($, 'background_run', async () => {
       let oldQueue: BgQueue | undefined
       if (isChain(old)) oldQueue = await readQueue($, old.chain).catch(() => undefined)
@@ -1590,8 +1594,10 @@ export const register: Register = (on, options) => {
         at = typeof asked === 'string' ? Date.parse(asked) : NaN
         if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
       }
-      // the note goes later as the owner's own message: the owner reads it now, each time
-      if (!(await ownerAllows($, null, T.laterAsk(note, when(new Date(at).toISOString(), now))))) return { deny: T.runDeclined }
+      // the note goes later as the owner's own message: the owner reads all of it now, each time
+      const long = overLong([['note', note, NOTE_MAX]])
+      if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
+      if (!(await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now))))) return { deny: T.runDeclined }
       await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
       await update($, delayedAt, () => at!)
       return { result: T.laterSet(when(new Date(at).toISOString(), now)) }
@@ -1659,7 +1665,9 @@ export const register: Register = (on, options) => {
     if (input.agentId !== undefined) return { deny: T.agentsSubagent }
     const { role, task, commands = [], backend = 'auto' } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
-    if (!(await ownerAllows($, role, T.agentAsk(role, backend, task, commands as string[])).catch(() => false))) return { deny: T.runDeclined }
+    const q = agentQuestion(role, backend, task, commands as string[])
+    if ('deny' in q) return q
+    if (!(await ownerAllows($, role, q.ask).catch(() => false))) return { deny: T.runDeclined }
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const signal = next.signal as AbortSignal | undefined
     const out = await served($, 'cheap_agent', async () => {

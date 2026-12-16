@@ -3,7 +3,7 @@ import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
-import { cut, linesOf } from './quote'
+import { askBlock, askLine, cut, lengthOf, linesOf, overLong } from './quote'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
@@ -133,3 +133,10 @@ export const bgArg = (args: string) => {
 
 export const queueText = (waiting: BgWaiting[]) =>
   waiting.length ? waiting.map((j, i) => `${i + 1}. ${T.bgQueueLine(j.name, j.report, j.expected_minutes)}`).join('\n') : T.bgQueueEmpty
+
+// The owner's question before a background run: the whole command, its name and folder; a text too long to show whole is refused, not cut.
+export const bgQuestion = (name: string, command: string, cwd: string): { ask: string } | { deny: string } => {
+  const long = overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500]])
+  if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
+  return { ask: T.bgAsk(askLine(name), askBlock(command), askLine(cwd)) }
+}

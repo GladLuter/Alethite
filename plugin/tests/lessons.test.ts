@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, lessonContext, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -152,4 +152,9 @@ test('catalog text: a number for add, the price as a chat pays it, the counts on
   expect(text).toContain(T.catalogNoCounts('no index'))
   expect(formatCatalog([{ ...lesson, convs: 7, projects: 3 }], 'ru', null)).toContain(`${T.catalogSeen(7, 3)}\n   ${T.catalogWithout} g1 goes wrong`)
   expect(formatCatalog([], 'en', null)).toContain(T.catalogEmpty)
+})
+
+test('lessonPreview: each field as lessons._clean keeps it (Python whitespace made one space, then 300 code points), without control characters', () => {
+  const p = lessonPreview({ action: `${'\n'.repeat(150)}text`, symptom: 'a\u001c\u0085b\u2028c\u0007', cause: '😀'.repeat(400), fix: ' \u001f ', trigger: 5 })
+  expect(p).toBe(`${T.lessonField('action')}: text\n${T.lessonField('symptom')}: a b c\n${T.lessonField('cause')}: ${'😀'.repeat(299)}…`)
 })

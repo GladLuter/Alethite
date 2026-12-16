@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { delayTimes, when } from '../hooks/band'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
+import { batchText, bgArg, bgQuestion, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, progressBar, progressOf, queueText, readyBatches } from '../hooks/bg'
 import type { BgJob, BgQueue } from '../types'
 import { setLanguage, T } from '../hooks/text'
 
@@ -183,4 +183,13 @@ test('bgArg: the /al-bg words', () => {
 test('queueText: numbered waiting jobs, none says so', () => {
   expect(queueText([])).toBe(T.bgQueueEmpty)
   expect(queueText([{ id: 7, name: 'x', report: 'now', expected_minutes: 30 }, { id: 9, name: 'y', report: 'end', expected_minutes: null }])).toBe(`1. ${T.bgQueueLine('x', 'now', 30)}\n2. ${T.bgQueueLine('y', 'end', null)}`)
+})
+
+test('bgQuestion: the whole command in a code block with its length, name and folder on one line; too long is refused', () => {
+  const q = bgQuestion('a\nb', 'echo ```\r\nrm -rf x <!-- y -->', 'C:/w\u202e') as { ask: string }
+  expect(q.ask).toContain('a ⏎ b')
+  expect(q.ask).toContain(`\`\`\`\`\necho \`\`\`\nrm -rf x <!-- y -->\n\`\`\`\`\n${T.askLength(29)}`)
+  expect(q.ask).not.toContain('\u202e')
+  expect(bgQuestion('n', 'x'.repeat(2001), 'C:/w')).toEqual({ deny: T.askTooLong('command', 2001, 2000) })
+  expect(bgQuestion('n'.repeat(101), 'x', 'C:/w')).toEqual({ deny: T.askTooLong('name', 101, 100) })
 })

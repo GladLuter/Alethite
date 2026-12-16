@@ -413,10 +413,13 @@ export const uk: Partial<Texts> = {
   runAskChat: 'Так, і більше не питати в цьому чаті',
   runDeclined: 'Alethite: власник відповів «ні» (або закрив питання); нічого не зроблено.',
   bgAsk: (name: string, command: string, cwd: string) => `Модель хоче запустити фоновий прогін «${name}»:\n\n${command}\n\nу ${cwd}\n\nВін виконається на цьому комп’ютері з вашими правами. Запустити?`,
-  agentAsk: (role: string, backend: string, task: string, commands: string[]) =>
-    `Модель хоче дешевого ${role === 'coder' ? 'кодера (він може змінювати файли проєкту)' : 'розвідника (він читає файли проєкту)'} на ${backend}:\n\n${task.length > 600 ? `${task.slice(0, 599)}…` : task}` +
-    (commands.length ? `\n\nКоманди, які він може запускати:\n${commands.join('\n')}${role === 'coder' ? '\n\nКодер, який пише файли й запускає ці команди, може виконати будь-який написаний ним код.' : ''}` : '') +
-    '\n\nТе, що він прочитає, може піти в сервіс моделі. Запустити?',
+  agentAsk: (who: string, backend: string, task: string, more: string) => `Модель хоче дешевого ${who} на ${backend}:\n\n${task}${more}\n\nТе, що він прочитає, може піти в сервіс моделі. Запустити?`,
+  agentScout: 'розвідника (він читає файли проєкту)',
+  agentCoder: 'кодера (він може змінювати файли проєкту)',
+  agentAskCommands: (list: string) => `\n\nКоманди, які він може запускати, по одній у рядку (перенесення рядка всередині команди показано як ⏎):\n${list}`,
+  agentAskCoderRisk: '\n\nКодер, який пише файли й запускає ці команди, може виконати будь-який написаний ним код.',
+  askLength: (n: number) => `(${n} симв.)`,
+  askTooLong: (field: string, n: number, max: number) => `Alethite: у ${field} ${n} символів, більше за ${max}, які питання власникові показує повністю; нічого не зроблено. Скороти (подробиці поклади у файл).`,
   lessonAsk: (text: string) => `Модель хоче зберегти урок для цього проєкту (він повернеться в наступних чатах і піде синхронізацією на інші ваші комп’ютери):\n\n${text}\n\nЗберегти?`,
   lessonDeclined: 'Урок не збережено: власник відповів «ні».',
   lessonField: (k: string) => ({ action: 'Дія', symptom: 'Симптом', cause: 'Причина', fix: 'Рішення', trigger: 'Тригер' } as Record<string, string>)[k] ?? k,

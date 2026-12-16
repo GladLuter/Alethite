@@ -1,5 +1,6 @@
 // Text that someone else wrote (the model, a command's output, a synced record), made safe to show: one line in a list, a quoted line for the
 // model, a block in the owner's question. Pure: everything that touches `$` lives in register.tsx.
+import { T } from './text'
 
 // The C0 and C1 controls but the tab, and the marks that reorder text on screen (direction marks, bidi embeddings, overrides and isolates):
 // a planted text must not garble a dialog or turn a command around. The line breaks are split on before this is applied.
@@ -24,3 +25,11 @@ export const fenced = (text: string) => {
   const f = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map(r => r.length + 1)))
   return `${f}\n${text}\n${f}`
 }
+
+// What the owner reads of the model's text in a question: its lines cleaned, in a code block, with its length (a length above what shows means
+// characters were taken out). The owner must see all of what is agreed to, so a text over `max` code points is refused by the caller, never cut.
+export const askBlock = (text: string) => `${fenced(linesOf(text).join('\n'))}\n${T.askLength(lengthOf(text))}`
+// The same for a value that is one line (a name, a folder): its breaks show as ⏎.
+export const askLine = (text: string) => linesOf(text).join(' ⏎ ')
+// The first of [field, text, max] whose text is over its max, for the refusal.
+export const overLong = (fields: readonly (readonly [string, string, number])[]) => fields.find(([, text, max]) => lengthOf(text) > max)

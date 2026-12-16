@@ -3,7 +3,7 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
-import { oneLine } from './quote'
+import { cut, oneLine } from './quote'
 import { T } from './text'
 
 export { oneLine }
@@ -34,11 +34,19 @@ export const lessonSaveArgs = (input: Record<string, unknown>, cwd: string, mode
   ...(input.scope === 'all' ? ['--scope=all'] : []),
 ]
 
-// What the owner reads before a project lesson is saved: each given field on its line, in the owner's language, clipped like a rule.
+// A field as lessons._clean keeps it: Python's whitespace (str.split() with no argument, \x1c-\x1f and U+0085 too) made one space, then cut to
+// FIELD_CHARS code points. The owner reads what is saved, not a longer or a shorter text.
+const PY_SPACE = /[\t\n\v\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
+const FIELD_CHARS = 300 // lessons.py
+export const cleanField = (v: string) => cut(v.split(PY_SPACE).filter(Boolean).join(' '), FIELD_CHARS)
+
+// What the owner reads before a project lesson is saved: each given field on its line, in the owner's language, as lessons.py keeps it
+// (without the control characters, which only garble the dialog).
 export const lessonPreview = (input: Record<string, unknown>) =>
   FIELDS.flatMap(k => {
     const v = input[k]
-    return typeof v === 'string' && v.trim() ? [`${T.lessonField(k)}: ${clip(plain(v), RULE_CHARS)}`] : []
+    const field = typeof v === 'string' ? oneLine(cleanField(v)) : ''
+    return field ? [`${T.lessonField(k)}: ${field}`] : []
   }).join('\n')
 
 // The owner waits for this one: 3 s for Ollama inside cg.py, a cold model is skipped rather than waited for.

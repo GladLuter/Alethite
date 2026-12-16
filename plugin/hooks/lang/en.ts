@@ -413,10 +413,13 @@ export const en = {
   runAskChat: 'Yes, and do not ask again in this chat',
   runDeclined: 'Alethite: the owner said no (or closed the question); nothing was done.',
   bgAsk: (name: string, command: string, cwd: string) => `The model wants to start a background run "${name}":\n\n${command}\n\nin ${cwd}\n\nIt runs on this computer with your rights. Start it?`,
-  agentAsk: (role: string, backend: string, task: string, commands: string[]) =>
-    `The model wants a cheap ${role === 'coder' ? 'coder (it can change project files)' : 'scout (it reads project files)'} on ${backend}:\n\n${task.length > 600 ? `${task.slice(0, 599)}…` : task}` +
-    (commands.length ? `\n\nCommands it may run:\n${commands.join('\n')}${role === 'coder' ? '\n\nA coder that may write files and run these commands can run any code it writes.' : ''}` : '') +
-    '\n\nWhat it reads may go to the model\'s service. Start it?',
+  agentAsk: (who: string, backend: string, task: string, more: string) => `The model wants a cheap ${who} on ${backend}:\n\n${task}${more}\n\nWhat it reads may go to the model's service. Start it?`,
+  agentScout: 'scout (it reads project files)',
+  agentCoder: 'coder (it can change project files)',
+  agentAskCommands: (list: string) => `\n\nCommands it may run, one a line (a line break inside a command shows as ⏎):\n${list}`,
+  agentAskCoderRisk: '\n\nA coder that may write files and run these commands can run any code it writes.',
+  askLength: (n: number) => `(${n} characters)`,
+  askTooLong: (field: string, n: number, max: number) => `Alethite: ${field} is ${n} characters, more than the ${max} the owner's question shows in full; nothing was done. Make it shorter (put the details in a file).`,
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
   lessonDeclined: 'The lesson was not saved: the owner said no.',
   lessonField: (k: string) => ({ action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>)[k] ?? k,

@@ -5,7 +5,9 @@ import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
 import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
-import { progressBar, queueText } from '../hooks/bg'
+import { bgQuestion, progressBar, queueText } from '../hooks/bg'
+import { agentQuestion } from '../hooks/agents'
+import { askBlock, fenced } from '../hooks/quote'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
 
@@ -1336,7 +1338,7 @@ test('lesson_save: the fields go to cg.py one item each, the owner gets a toast,
   expect(ofCg(m, 'lesson-save')[0]!.argv).toEqual(['lesson-save', '--cwd', 'C:/w', '--model', 'embeddinggemma', '--action=-x', '--symptom=HTTP 429', '--cause=limit'])
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z') })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z'))]) // the whole lesson on one line, Fix included
-  expect(asked).toEqual([T.lessonAsk(`${T.lessonField('action')}: -x\n${T.lessonField('symptom')}: HTTP 429\n${T.lessonField('cause')}: limit`)])
+  expect(asked).toEqual([T.lessonAsk(fenced(`${T.lessonField('action')}: -x\n${T.lessonField('symptom')}: HTTP 429\n${T.lessonField('cause')}: limit`))])
 })
 
 test('lesson_save: a project lesson waits for the owner; No or a closed question saves nothing, "this chat" stops the asking', async ($, on) => {
@@ -3676,7 +3678,7 @@ test('worker_later sets an agent wait', async ($, on) => {
   expect(r.deny).toBeUndefined()
   expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, model: 'sonnet', text: 'plan X step 3', by: 'agent' })
   expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
-  expect(asked).toEqual([T.laterAsk('plan X step 3', when(IN2H, NOW))]) // the owner reads the note before it is set
+  expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW))]) // the owner reads the note before it is set
 })
 
 test('worker_later: No or a closed question sets nothing, and every wait is asked about', async ($, on) => {
@@ -3693,6 +3695,14 @@ test('worker_later: No or a closed question sets nothing, and every wait is aske
   await later($, { at: IN2H, note: 'n2' })
   expect(asked).toHaveLength(4) // no "this chat" for a wait: each note is read
   expect(m.store.get('delayed:id')).toMatchObject({ text: 'n2', by: 'agent' })
+})
+
+test('worker_later: a note too long for the question to show whole is refused, nothing asked or set', async ($, on) => {
+  const asked = answering(on, T.runAskYes)
+  const { m } = await delayed($, on, '')
+  expect(await later($, { at: IN2H, note: 'n'.repeat(2001) })).toEqual({ deny: T.askTooLong('note', 2001, 2000) })
+  expect(asked).toEqual([])
+  expect(m.store.has('delayed:id')).toBe(false)
 })
 
 test('worker_later after_reset', async ($, on) => {
@@ -3821,7 +3831,7 @@ test('background_run: the owner sees the command first; No or a closed question 
   answer = undefined
   expect(await bgCall($)).toEqual({ deny: T.runDeclined })
   expect(bgVerbs(m)).toEqual([])
-  expect(asked[0]).toBe(T.bgAsk('train', 'python train.py', 'C:/w'))
+  expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w') as { ask: string }).ask)
   answer = T.runAskChat
   await bgCall($)
   await bgCall($)
@@ -4608,7 +4618,7 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
   expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
   expect(seen.req).toBeUndefined()
-  expect(asked[0]).toBe(T.agentAsk('coder', 'auto', 'find the config', ['npm test']))
+  expect(asked[0]).toBe((agentQuestion('coder', 'auto', 'find the config', ['npm test']) as { ask: string }).ask)
   answer = T.runAskChat
   await agentCall($)
   await agentCall($)
@@ -4616,6 +4626,15 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   expect(asked).toHaveLength(3) // scout once, then coder again: "this chat" was given for the scout
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
+
+test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
+  const asked = answering(on, T.runAskYes)
+  const seen = spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
+  expect(await agentCall($, { task: 'x'.repeat(2001) })).toEqual({ deny: T.askTooLong('task', 2001, 2000) })
+  expect(asked).toEqual([])
+  expect(seen.req).toBeUndefined()
+})
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {
   const m = await agentRig($, on)

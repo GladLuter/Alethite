@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { agentRefusalText, agentResultText, agentRow, agentsArg, agentsStatusText, drain, feed, hasRecommendation, recheckNote } from '../hooks/agents'
+import { agentQuestion, agentRefusalText, agentResultText, agentRow, agentsArg, agentsStatusText, drain, feed, hasRecommendation, recheckNote } from '../hooks/agents'
+import { askBlock } from '../hooks/quote'
 import { T } from '../hooks/text'
 
 test('agentsArg: every form, and anything else is null', () => {
@@ -116,4 +117,16 @@ test('agentsStatusText: the last check and the reminder close the status', () =>
   const text = agentsStatusText({ maxMinutes: 45, recheck: { days: 7, last: '2026-12-01', due: true } })
   expect(text.split('\n').at(-1)).toBe(T.agentsRecheck(7, '2026-12-01', true))
   expect(agentsStatusText({}).split('\n').at(-1)).toBe(T.agentsRecheck(0, null, false))
+})
+
+test('agentQuestion: the whole task and one command a line in code blocks, a coder warned; too long is refused, not cut', () => {
+  const q = agentQuestion('coder', 'ollama', 'fix ```x```\u001b[2J', ['npm test', 'a\nb']) as { ask: string }
+  expect(q.ask).toContain(`\`\`\`\`\nfix \`\`\`x\`\`\`[2J\n\`\`\`\`\n${T.askLength(15)}`) // the length counts what was taken out
+  expect(q.ask).toContain('```\nnpm test\na ⏎ b\n```')
+  expect(q.ask).toContain(T.agentAskCoderRisk)
+  expect(q.ask).toContain(T.agentCoder)
+  expect(agentQuestion('scout', 'auto', 't', [])).toEqual({ ask: T.agentAsk(T.agentScout, 'auto', askBlock('t'), '') })
+  expect(agentQuestion('scout', 'auto', 'я'.repeat(2001), [])).toEqual({ deny: T.askTooLong('task', 2001, 2000) })
+  expect('ask' in agentQuestion('scout', 'auto', '😀'.repeat(2000), [])).toBe(true) // code points, not UTF-16 units
+  expect(agentQuestion('coder', 'auto', 't', ['x'.repeat(2001)])).toEqual({ deny: T.askTooLong('commands', 2001, 2000) })
 })
