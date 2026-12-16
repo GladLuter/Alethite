@@ -3886,6 +3886,20 @@ test('background_run: two questions open at once, both answered "this chat": bot
   expect(new Set(m.store.get('allowRun:id') as string[])).toEqual(new Set(['python train.py', 'python eval.py'].map(command => grantKey({ kind: 'bg', command, cwd: 'C:/w' }))))
 })
 
+test('background_run: the chain record is read after the owner answers: a chain told and removed meanwhile is not told again', async ($, on) => {
+  let release = () => {}
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => (release = () => r({ result: { answers: { [e.questions[0].question]: T.runAskYes } } }))))
+  const OLD = 'C:/bg/r0'
+  const store = new Map<string, unknown>([['allowRun:id', []], ['bg:id', { chain: OLD, delivered: [] }]])
+  await runRig($, on, store, { [`${OLD}/queue.json`]: qs([jb(1, { name: 'old' })], { closed: true }) })
+  const call = bgCall($)
+  await settle()
+  store.delete('bg:id') // a tick told the old chain and dropped its record while the question was open
+  release()
+  expect(await call).toEqual({ result: T.bgStarted('train', `${BG_DIR}/log.txt`) }) // no note of "old" a second time
+  expect(store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
+})
+
 test('background_run: a status file outside cwd is refused before the owner is asked, nothing is started', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { status_file: 'C:/Users/me/.ssh/id_rsa' })).toEqual({ deny: T.bgStatusOutside('C:/w') })

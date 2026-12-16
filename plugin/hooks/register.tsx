@@ -1549,7 +1549,6 @@ export const register: Register = (on, options) => {
     const input = e as unknown as { agentId?: string; name?: unknown; command?: unknown; cwd?: unknown; status_file?: unknown; if_cold?: unknown; report?: unknown; expected_minutes?: unknown }
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const id = await $.session.id()
-    const old = (await $.store.get(`bg:${id}`)) as BgChain | undefined
     const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
@@ -1566,6 +1565,8 @@ export const register: Register = (on, options) => {
     const said = await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
     return served($, 'background_run', async () => {
+      // read after the owner's answer, which may take minutes: a chain told and removed meanwhile must not be told again from a stale record
+      const old = (await $.store.get(`bg:${id}`)) as BgChain | undefined
       let oldQueue: BgQueue | undefined
       if (isChain(old)) oldQueue = await readQueue($, old.chain).catch(() => undefined)
       // a closed chain is over: the new run starts a chain of its own; any other (even one that cannot be read) is joined, Python decides
