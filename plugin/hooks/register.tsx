@@ -1502,7 +1502,7 @@ export const register: Register = (on, options) => {
         const cost = ruleCost(await rulesOf($, lessonList), input.fix)
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
-      } else if (!(await ownerAllows($, 'lesson', T.lessonAsk(lessonPreview(input))))) return T.lessonDeclined
+      } else if (input.scope !== 'all' && !(await ownerAllows($, 'lesson', T.lessonAsk(lessonPreview(input))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
