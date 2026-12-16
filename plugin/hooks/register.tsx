@@ -1621,6 +1621,10 @@ export const register: Register = (on, options) => {
       if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
       const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now)))
       if (said !== 'yes') return refusalOf(said)
+      // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
+      const [cur, after] = await Promise.all([$.store.get(`delayed:${id}`) as Promise<{ by?: unknown } | undefined>, $.clock.now()])
+      if (cur !== undefined && cur.by !== 'agent') return { deny: T.laterOwners }
+      if (!(at > after)) return { deny: T.laterBadTime }
       await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
       await update($, delayedAt, () => at!)
       return { result: T.laterSet(when(new Date(at).toISOString(), now)) }

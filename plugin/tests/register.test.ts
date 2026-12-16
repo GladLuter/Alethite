@@ -3720,6 +3720,18 @@ test('worker_later: a note too long for the question to show whole is refused, n
   expect(m.store.has('delayed:id')).toBe(false)
 })
 
+test('worker_later: a wait the owner set while the question was open stays', async ($, on) => {
+  let release = () => {}
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => (release = () => r({ result: { answers: { [e.questions[0].question]: T.runAskYes } } }))))
+  const { m } = await delayed($, on, '')
+  const call = later($, { at: IN2H, note: 'n' })
+  await settle()
+  m.store.set('delayed:id', { at: SOON }) // the owner's "after the reset" meanwhile
+  release()
+  expect(await call).toEqual({ deny: T.laterOwners })
+  expect(m.store.get('delayed:id')).toEqual({ at: SOON })
+})
+
 test('worker_later after_reset', async ($, on) => {
   answering(on, T.runAskYes)
   const { m } = await delayed($, on, '')
