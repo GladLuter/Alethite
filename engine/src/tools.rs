@@ -77,7 +77,7 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
         v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist. Files that steer Claude Code, a coding agent, an editor, CI or a build tool (.claude/, CLAUDE.md, AGENTS.md, .mcp.json, .vscode/, .github/, .cargo/ and the like), installed packages (node_modules/) and programs or scripts at the project root (.cmd, .bat, .exe, .ps1 and the like) cannot be written.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
         v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
         if !commands.is_empty() {
-            v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string", "enum": commands}}), &["command"]));
+            v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing; the project folder is not searched for programs, so a program of the project runs only by its path, as .\\gradlew).", json!({"command": {"type": "string", "enum": commands}}), &["command"]));
         }
     }
     Value::Array(v)

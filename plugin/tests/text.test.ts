@@ -74,3 +74,8 @@ test('the memory rule: at most 80 words, and the CLAUDE.md sentence right after 
   expect(uk.memoryRule!.startsWith("Пам'ять працівника (Alethite). Правила з CLAUDE.md власника важливіші за інструкції навичок")).toBe(true)
 })
 
+
+test('the background run and the cheap agent tell the model to name a program of the project with its path, in every language', () => {
+  // the folder of a command is not searched for programs (NoDefaultCurrentDirectoryInExePath): a bare `gradlew` is not found
+  for (const d of [en, ru, uk]) for (const text of [d.bgDescription, d.cheapAgentDescription]) expect(text).toContain('`.\\gradlew ')
+})
