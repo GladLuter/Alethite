@@ -11,7 +11,16 @@ fn win_name(name: &str) -> String {
 /// file, or a name of unknown kind; a folder is `is_secret_dir`.
 pub fn is_secret_name(name: &str) -> bool {
     let n = win_name(name);
-    is_secret_common(&n) || is_secret_store(&n)
+    let secret = |n: &str| is_secret_common(n) || is_secret_store(n);
+    // vim's swap file has a dot before the name, and a second and third one end in `.swo` and `.swn`: `.id_rsa.swp`
+    secret(&n) || vim_swap(&n).is_some_and(secret)
+}
+
+/// The name a swap file of vim (`n` in `win_name` form) is a copy of, with its tail: `.APPSETTINGS.JSON.SWO` is
+/// `APPSETTINGS.JSON.SWO`.
+fn vim_swap(n: &str) -> Option<&str> {
+    n.strip_prefix('.')
+        .filter(|m| [".SWP", ".SWO", ".SWN"].iter().any(|t| m.ends_with(t)))
 }
 
 /// Secret by the name of a folder: the shared names of `is_secret_common`, or `secret` or `credential` anywhere once the
@@ -73,7 +82,7 @@ fn unbacked(n: &str) -> &str {
     loop {
         let m = n.trim_end_matches('~');
         let m = [
-            ".BAK", ".OLD", ".ORIG", ".BACKUP", ".BKP", ".SWP", "_OLD", "-OLD",
+            ".BAK", ".OLD", ".ORIG", ".BACKUP", ".BKP", ".SWP", ".SWO", ".SWN", "_OLD", "-OLD",
         ]
         .iter()
         .find_map(|t| m.strip_suffix(t))
@@ -722,6 +731,12 @@ mod tests {
             "server.key.bkp",
             ".server.key.swp",
             ".web.config.swp",
+            // vim's second and third swap file, and the swap of a secret that is no key file
+            "server.key.swo",
+            ".id_rsa.swn",
+            ".id_rsa.swp",
+            ".appsettings.json.swp",
+            ".env.swo",
             "server.key_old",
             "server.key-old",
             ".git.bak",
@@ -775,6 +790,8 @@ mod tests {
             "terraform.tfvars.example",
             ".terraform.tfstate.lock.info",
             "monkey.swp",
+            ".monkey.swo",
+            ".main.rs.swp",
             "monkey_old",
             // a note about a kubeconfig
             "kubeconfig.md",
