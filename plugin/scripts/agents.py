@@ -95,21 +95,26 @@ def is_external(kind, url, model):
 
 def pin(url):
     """The URL with its host replaced by the address is_external checked, so the engine never resolves the name again
-    (a second lookup could answer with an outside address). An address literal, or a name that no longer resolves, stays."""
+    (a second lookup could answer with an outside address). An IPv4 address goes first: Ollama listens on 127.0.0.1 unless told
+    otherwise. An address literal, `localhost` (the system answers it, never DNS) or a name that no longer resolves stays."""
     try:
         u = urllib.parse.urlparse(url)
         host = u.hostname
+        if host == 'localhost':
+            return url
         ipaddress.ip_address(host)
         return url
     except (ValueError, TypeError):
         pass
     try:
-        ip = ipaddress.ip_address(_addresses(host)[0])
+        ips = [ipaddress.ip_address(a) for a in _addresses(host)]
+        ips = [getattr(ip, 'ipv4_mapped', None) or ip for ip in ips]
+        ip = next((i for i in ips if i.version == 4), ips[0])
     except (ValueError, OSError, IndexError, TypeError):
         return url
-    ip = getattr(ip, 'ipv4_mapped', None) or ip
     at = f'[{ip}]' if ip.version == 6 else str(ip)
-    return u._replace(netloc=at + (f':{u.port}' if u.port else '')).geturl()
+    user = u.netloc.rpartition('@')[0]
+    return u._replace(netloc=(user + '@' if user else '') + at + (f':{u.port}' if u.port else '')).geturl()
 
 
 def allowed(project, cfg):

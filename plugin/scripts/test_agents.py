@@ -182,9 +182,12 @@ class PolicyTest(unittest.TestCase):
                 self.assertIn(k, texts.TABLES[lang])
 
     def test_a_local_ollama_url_is_pinned_to_the_checked_address(self):
-        with mock.patch.object(agents, '_addresses', lambda h: {'box.lan': ('192.168.1.7',), 'six.lan': ('::1',)}[h]):
+        with mock.patch.object(agents, '_addresses', lambda h: {'box.lan': ('192.168.1.7',), 'six.lan': ('::1',), 'both.lan': ('::1', '127.0.0.1')}[h]):
             self.assertEqual(agents.pin('http://box.lan:11434/api'), 'http://192.168.1.7:11434/api')
             self.assertEqual(agents.pin('http://six.lan:11434'), 'http://[::1]:11434')
+            self.assertEqual(agents.pin('http://both.lan:11434'), 'http://127.0.0.1:11434')  # Ollama listens on IPv4 by default
+            self.assertEqual(agents.pin('http://localhost:11434'), 'http://localhost:11434')  # the system answers it, no DNS: the default URL stays
+            self.assertEqual(agents.pin('http://u:p@box.lan:11434'), 'http://u:p@192.168.1.7:11434')
             self.assertEqual(agents.pin('http://127.0.0.1:11434'), 'http://127.0.0.1:11434')
             c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': 'http://box.lan:11434'}))
             self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False)['url'], 'http://192.168.1.7:11434')
