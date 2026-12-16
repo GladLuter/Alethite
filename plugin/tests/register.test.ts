@@ -3615,6 +3615,14 @@ test('every command failure reads the same', async ($, on) => {
   expect(m.toasts).toEqual([T.toast(T.failed('al-index', 'boom')), T.toast(T.failed('al-job', 'boom'))])
 })
 
+test('a Python command that is a .bat shim runs nothing and says what to set instead', { options: { python: 'C:\\pyenv\\shims\\python.bat' } }, async ($, on) => {
+  const m = await started($, on, () => ran('{}'))
+  const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
+  expect(text).toBe(T.cgEncryptFailed)
+  expect(m.toasts.at(-1)).toContain(T.pythonScript('C:\\pyenv\\shims\\python.bat'))
+  expect(m.runs).toEqual([]) // no start was tried, with a shell or without
+})
+
 test('the embed command quotes the python path', { options: { python: 'C:\\Program Files\\Python\\python.exe' } }, async ($, on) => {
   const vectors = { model: 'embeddinggemma', with_vectors: 1, total: 2, updated: null }
   on('fs.list', () => ({ value: [] }))

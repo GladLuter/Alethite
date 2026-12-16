@@ -17,6 +17,10 @@ export const message = (err: unknown) => (err instanceof Error ? err.message : S
 
 type Answer = Record<string, unknown> | undefined
 
+// A Python command that is a script, such as the .bat shim of pyenv-win: the engine starts it with no shell, and Windows runs no script that way;
+// through a shell cmd.exe would read the arguments (the command of a background run among them) as its own syntax. Refused, with what to set instead.
+export const isPythonScript = (python: string) => /\.(bat|cmd|ps1)"?\s*$/i.test(python)
+
 // The one parse of cg.py's stdout: undefined when it is no JSON object (nothing is known then).
 export const parseJson = (stdout: string): Answer => {
   try {

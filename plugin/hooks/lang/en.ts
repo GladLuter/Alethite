@@ -80,6 +80,7 @@ export const en = {
 
   // errors: the toast of an owner-started action; cg.py could not be started at all
   failed: (where: string, msg: string) => `${where} — ${msg}`,
+  pythonScript: (python: string) => `The setting "Python command" is a script ("${python}"), and the mod starts Python with no shell, where Windows runs no .bat, .cmd or .ps1. Set the full path to python.exe there (with pyenv-win, what "pyenv which python" prints)`,
   pythonMissing: (python: string) => `Python did not start or did not answer in time (command "${python}", setting "Python command")`,
   cmdFailed: (name: string, reason: string) => `${name}: did not work: ${reason}`,
   cgTooLong: 'the answer of cg.py is too long and was cut',

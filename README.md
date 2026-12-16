@@ -141,7 +141,7 @@ The file `%USERPROFILE%\.claude\alethite\settings.json` is one per computer. The
 | `syncDir` | Sync folder | `""` (empty: no sync) |
 | `bandMinTokens` | Row highlight: chat size, tokens | `100000` |
 | `bandIdleMinutes` | Row highlight: idle time, minutes | `55` |
-| `python` | Python command, one executable with no arguments | `"python"` |
+| `python` | Python command, one executable with no arguments (python.exe, not a .bat or .cmd shim such as pyenv-win's) | `"python"` |
 | `embedModel` | Ollama embedding model | `"embeddinggemma"` |
 | `lessons` | Bring lessons back to messages and commands. Off also drops the rules for all projects from the system prompt of new chats | `true` |
 | `lessonsMinScore` | How close a message must be (0 to 1) | `0.45` |

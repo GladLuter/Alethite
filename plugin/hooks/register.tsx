@@ -16,7 +16,7 @@ import { cleanupArgs, cleanupReply } from './cleanup'
 import type { CleanupResult } from './cleanup'
 import { indexDirArgs, indexDirRefusal, indexDirReply } from './indexdir'
 import type { IndexDirResult } from './indexdir'
-import { healthLines, homeNotesOf, indexProblemOf, message, parseCg, parseJson } from './py'
+import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, parseCg, parseJson } from './py'
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
@@ -93,6 +93,7 @@ const setProblem = ($: EngineInterface, text: string) => {
 
 const runCg = async ($: EngineInterface, python: string, args: string[], timeoutMs = 120_000) => {
   // run() rejects only when the child cannot start or times out; cg.py speaks the language of the mod
+  if (isPythonScript(python)) throw new Error(T.pythonScript(python))
   const r = await $.process.run([python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), ...args], { timeoutMs }).catch((err: unknown) => {
     throw new Error(`${T.pythonMissing(python)} (${message(err)})`)
   })
@@ -1769,6 +1770,7 @@ export const register: Register = (on, options) => {
         if (p && typeof p.step === 'number' && typeof p.of === 'number') await update($, agentRun, r => (r && r.id === id ? { ...r, step: p.step as number, of: p.of as number } : r))
         else if (j && !('progress' in j)) result = j // a progress line of odd shape is no result
       }
+      if (isPythonScript(python)) throw new Error(T.pythonScript(python))
       try {
         const child = $.process.spawn({ argv: [python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), 'agents-run', '--cwd', root], input: JSON.stringify({ role, task, commands, backend }) })
         let rest = ''

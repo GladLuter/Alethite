@@ -80,6 +80,7 @@ export const uk: Partial<Texts> = {
 
   // errors: the toast of an owner-started action; cg.py could not be started at all
   failed: (where: string, msg: string) => `${where} — ${msg}`,
+  pythonScript: (python: string) => `Налаштування «Python command» вказує на скрипт («${python}»), а мод запускає Python без оболонки, і так Windows не запускає .bat, .cmd і .ps1. Вкажіть там повний шлях до python.exe (з pyenv-win його друкує «pyenv which python»)`,
   pythonMissing: (python: string) => `Python не запустився або не відповів вчасно (команда «${python}», налаштування «Python command»)`,
   cmdFailed: (name: string, reason: string) => `${name}: не вийшло: ${reason}`,
   cgTooLong: 'відповідь cg.py задовга і була обрізана',

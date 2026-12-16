@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { healthLines, homeNotesOf, parseCg, parseJson } from '../hooks/py'
+import { healthLines, homeNotesOf, isPythonScript, parseCg, parseJson } from '../hooks/py'
 import { T } from '../hooks/text'
 
 const parse = (r: { exitCode: number; stdout: string; stderr: string }) => parseCg(r, parseJson(r.stdout))
@@ -99,4 +99,10 @@ test('health: the rules line follows the lessons line, only when some lessons ar
   const on = lines(3)
   expect(on[on.indexOf(T.healthLessons(2, 0, 0, 0, true)) + 1]).toBe(T.healthRules(3, 140, true))
   expect(lines(0).join(' ')).not.toContain(T.healthRules(0, 140, true))
+})
+test('isPythonScript: a .bat, .cmd or .ps1 shim is refused, python.exe and a bare name are not', () => {
+  const shims = ['C:\\Users\\a\\.pyenv\\pyenv-win\\shims\\python.bat', 'python.CMD', '"C:\\Py Shims\\python.cmd"', 'run.ps1 ']
+  const fine = ['python', 'C:\\Python312\\python.exe', 'py', '"C:\\Program Files\\Python\\python.exe"', 'C:\\tools\\bat\\python.exe', 'python.batch']
+  expect([shims.map(isPythonScript), fine.map(isPythonScript)]).toEqual([shims.map(() => true), fine.map(() => false)])
+  expect(T.pythonScript('python.bat')).toContain('python.bat')
 })
