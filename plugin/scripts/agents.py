@@ -157,14 +157,32 @@ def local_engine(plugin_dir):
     return os.path.normpath(os.path.join(plugin_dir, '..', 'engine', 'target', 'release', EXE))
 
 
+@functools.lru_cache(maxsize=8)
+def _sum_ok(path, sha, size, mtime_ns):  # size and mtime in the key: a changed file is hashed again, an unchanged one once per process
+    h = hashlib.sha256()
+    try:
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+    except OSError:
+        return False
+    return h.hexdigest() == sha
+
+
 def engine_path(plugin_dir, home):
+    """The engine to run: a local build, else the downloaded one, but only while its sum still matches engine.json
+    (a file changed after the download is not run; the next fetch replaces it)."""
     local = local_engine(plugin_dir)
     if os.path.isfile(local):
         return local
     sha = _str(_meta(plugin_dir).get('sha256')).lower()
     if sha:
         p = os.path.join(home, 'bin', sha, EXE)
-        if os.path.isfile(p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return None
+        if _sum_ok(p, sha, st.st_size, st.st_mtime_ns):
             return p
     return None
 

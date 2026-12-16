@@ -664,6 +664,17 @@ class FetchTest(Base):
         self.assertEqual(agents.engine_path(plug, self.home), path)
         self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
 
+    def test_a_downloaded_engine_changed_on_disk_is_not_run(self):
+        data = b'MZ' + b'y' * 1000
+        plug = self.plugin(data)
+        path = agents.fetch_engine(plug, self.home, self.opener(data))
+        self.assertEqual(agents.engine_path(plug, self.home), path)
+        with open(path, 'ab') as f:
+            f.write(b'planted')
+        self.assertIsNone(agents.engine_path(plug, self.home))
+        agents.fetch_engine(plug, self.home, self.opener(data))  # a new fetch puts the right file back
+        self.assertEqual(agents.engine_path(plug, self.home), path)
+
     def test_wrong_sum_and_drop_leave_nothing(self):
         data = b'abc'
         with self.assertRaises(ValueError):
