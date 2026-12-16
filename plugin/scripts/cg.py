@@ -543,6 +543,18 @@ def _lessons_suggest_no(a):
         raise ValueError(texts.t('suggest_bad_key', group=a.key)) from None
 
 
+def _lessons_share(a):
+    """/al-lessons share: one lesson of this project or for all projects as a block for the catalog form, or what in it must not go public."""
+    import suggest
+    conn = memdb.connect(a.db)
+    lesson = next((l for l in lessons.listing(conn, [*project_keys(a.cwd, _aliases(a)), lessons.GLOBAL]) if l['pos'] == a.pos), None)
+    if lesson is None:
+        raise ValueError(texts.t('lesson_share_none', pos=a.pos))
+    block = suggest.share_block(lesson)
+    leaks = suggest.leaks(conn, block)
+    return {'block': None if leaks else block, 'leaks': leaks, 'form': suggest.FORM}
+
+
 def _catalog_match(a):
     import catalog
     entries = catalog.load()
@@ -871,6 +883,9 @@ def _parser():
     scope.add_argument('--all', action='store_true')
     s.add_argument('--limit', type=int, default=10)
     add('lessons-suggest-no', _lessons_suggest_no).add_argument('--key', required=True)
+    s = add('lessons-share', _lessons_share)
+    s.add_argument('--pos', type=int, required=True)
+    s.add_argument('--cwd', default=os.getcwd())
     add('catalog-match', _catalog_match)
     s = add('catalog-add', _catalog_add)
     s.add_argument('--id', required=True)

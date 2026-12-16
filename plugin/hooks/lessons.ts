@@ -272,3 +272,17 @@ export const suggestPrompt = (g: SuggestGroup, all: boolean) =>
     ...(!all && g.examples.length ? ['Examples as the index keeps them:', ...g.examples.map(x => `  - ${oneLine(x)}`)] : []),
     `Find the cause (recall can open those chats${all ? ' with scope all' : ''}), then save one lesson with lesson_save. Use scope all only if it is not about one project. If there is nothing to learn, say so in one line.`,
   ].join('\n')
+
+// `/al-lessons share <pos>` → the pos; null for share with wrong arguments; undefined for anything else.
+export const lessonShareArg = (args: string) => {
+  const [verb, ...rest] = args.trim().split(/\s+/)
+  if (verb !== 'share') return undefined
+  return rest.length === 1 && /^\d+$/.test(rest[0]!) ? Number(rest[0]) : null
+}
+
+// What `cg.py lessons-share` gives: the block for the lesson form, or what in the lesson must not go public (then no block).
+export type ShareResult = { block: string | null; leaks: string[]; form: string }
+export const formatShare = (r: ShareResult) =>
+  r.block === null
+    ? T.lessonShareLeaks(r.leaks.map(k => T.lessonShareLeakNames[k] ?? k).join(', '))
+    : [T.lessonShareHead, '', '```', r.block.trimEnd(), '```', '', T.lessonShareFoot(r.form)].join('\n')

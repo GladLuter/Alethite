@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lessons
 import memdb
 import suggest
+from transcripts import project_key
 
 CHARMAP = "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2192' in position {n}: character maps to <undefined>"
 CATALOG = [{'id': 'python-utf8-stdout', 'category': 'python', 'scope': 'project', 'action': 'Printed text', 'symptom': "'charmap' codec can't encode",
@@ -172,6 +173,58 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(run('lessons-suggest-no', '--key', out['groups'][0]['key'])['dismissed'], out['groups'][0]['key'])
         self.assertEqual(run('lessons-suggest', '--all')['groups'], [])
         self.assertIn('/al-lessons suggest', run('lessons-suggest-no', '--key', 'zz')['error'])
+
+
+class ShareTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.db = os.path.join(tmp, 'index.db')
+        self.conn = memdb.connect(self.db)
+        self.addCleanup(self.conn.close)
+        self.conn.execute("INSERT INTO conv_projects VALUES('c1', '~/work/Brightpath')")
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'DESK-7')")
+        self.conn.commit()
+
+    def lesson(self, **fields):
+        base = {'action': 'Printed a report', 'symptom': "'charmap' codec can't encode", 'cause': 'the ANSI code page', 'fix': 'Set PYTHONUTF8=1'}
+        saved = lessons.save(self.conn, project_key('C:\\w'), {**base, **fields})
+        return next(l for l in lessons.listing(self.conn, None) if l['pos'] == saved['pos'])
+
+    def leaks(self, **fields):
+        return suggest.leaks(self.conn, suggest.share_block(self.lesson(**fields)), home='/home/annabel')
+
+    def test_a_clean_lesson_prints_with_its_kind_text_and_symptom(self):
+        block = suggest.share_block(self.lesson())
+        self.assertTrue(block.startswith('Kind: Lesson of a project'))
+        self.assertIn('Action: Printed a report\nSymptom:', block)
+        self.assertTrue(block.endswith("What goes wrong without it:\n'charmap' codec can't encode\n"))
+        self.assertEqual(self.leaks(), [])
+
+    def test_a_rule_prints_its_fix_only(self):
+        rule = lessons.save(self.conn, lessons.GLOBAL, {'action': 'a', 'symptom': 'Long answers', 'cause': 'c', 'fix': 'Answer short.'})
+        [l] = [l for l in lessons.listing(self.conn, None) if l['pos'] == rule['pos']]
+        self.assertEqual(suggest.share_block(l), 'Kind: Rule for all projects (in every chat)\n\nThe lesson:\nAnswer short.\n\nWhat goes wrong without it:\nLong answers\n')
+
+    def test_a_path_a_project_a_computer_a_person_a_mail_or_a_hidden_secret_stops_it(self):
+        self.assertEqual(self.leaks(cause='C:\\w\\report.py has no encoding'), ['path'])
+        self.assertEqual(self.leaks(cause='the brightpath export'), ['project'])
+        self.assertEqual(self.leaks(cause='only on DESK-7'), ['machine'])
+        self.assertEqual(self.leaks(cause='Annabel set the code page'), ['user'])
+        self.assertEqual(self.leaks(cause='ask a@b.org'), ['email'])
+        self.assertEqual(self.leaks(cause='key [скрыто] expired'), ['hidden'])
+
+    def test_cli_gives_no_block_when_it_leaks_and_says_when_there_is_no_such_lesson(self):
+        clean, dirty = self.lesson(), self.lesson(cause='on DESK-7 only')
+        self.conn.close()
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        run = lambda pos: json.loads(subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', 'lessons-share', '--pos', str(pos), '--cwd', 'C:\\w'],
+                                                    capture_output=True, env=env).stdout.decode('utf-8'))
+        self.assertEqual(run(clean['pos'])['leaks'], [])
+        self.assertIn('Kind:', run(clean['pos'])['block'])
+        self.assertEqual((run(dirty['pos'])['block'], run(dirty['pos'])['leaks']), (None, ['machine']))
+        self.assertIn('/al-lessons', run(1)['error'])
 
 
 if __name__ == '__main__':

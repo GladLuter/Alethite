@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -260,4 +260,22 @@ test('suggest message: the group, the command and the examples of this project; 
   expect(all).toContain('in 4 chats of 1 projects')
   expect(all).not.toContain('report.py')
   expect(all).not.toContain('Examples')
+})
+
+test('share takes one lesson position', () => {
+  expect(lessonShareArg('share 4')).toBe(4)
+  expect(lessonShareArg('share')).toBeNull()
+  expect(lessonShareArg('share x')).toBeNull()
+  expect(lessonShareArg('share 1 2')).toBeNull()
+  expect(lessonShareArg('suggest')).toBeUndefined()
+})
+
+test('share prints the block or says what keeps it back', () => {
+  const ok = formatShare({ block: 'Kind: rule\n\nThe lesson:\nUse utf-8.\n', leaks: [], form: 'https://example.org/form' })
+  expect(ok).toContain('```\nKind: rule')
+  expect(ok).toContain('https://example.org/form')
+  const no = formatShare({ block: null, leaks: ['path', 'machine'], form: 'https://example.org/form' })
+  expect(no).not.toContain('```')
+  expect(no).toContain(T.lessonShareLeakNames.path!)
+  expect(no).toContain(T.lessonShareLeakNames.machine!)
 })

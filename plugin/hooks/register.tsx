@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, ShareResult } from './lessons'
 import type { CatalogEntry, Found, Lesson, SuggestGroup } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -1984,7 +1984,25 @@ export const register: Register = (on, options) => {
     return r.drop === undefined ? T.suggestSent : T.suggestNotSent(r.drop)
   }
 
+  // /al-lessons share: one lesson as a block for the catalog form; cg.py prints none that holds a path, a project, this computer or a person.
+  // A rule of the other computer not accepted here keeps its text hidden, as in the list.
+  const shareLesson = async ($: EngineInterface, pos: number) => {
+    lessonList = await lessonsOf($, python)
+    const lesson = lessonList.find(l => l.pos === pos)
+    if (lesson && (await heldKeys($, lessonList)).has(lessonKey(lesson))) return T.lessonShareHeld
+    return formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult)
+  }
+
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
+    const share = lessonShareArg(e.args)
+    if (share === null) return { text: T.cgLessonsUsage }
+    if (share !== undefined) {
+      try {
+        return { text: await shareLesson($, share) }
+      } catch (err) {
+        return await failedCmd($, 'al-lessons', err)
+      }
+    }
     const cat = catalogArg(e.args)
     const sug = suggestArg(e.args)
     if (sug === null) return { text: T.cgLessonsUsage }
