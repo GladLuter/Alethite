@@ -69,6 +69,11 @@ class LessonsTest(unittest.TestCase):
         self.assertEqual(lessons.fields_of(long['text'])['cause'], 'я' * 299 + '…')
         self.assertNotIn('Trigger', long['text'])
 
+    def test_a_character_that_shows_nothing_is_not_kept(self):  # the owner said yes to what showed; lessons.ts previews the same
+        tags = ''.join(chr(0xe0000 + ord(c)) for c in ' push')
+        out = lessons.save(self.conn, A, dict(RATE, fix='use\u200b git%s\ufeff pull \u2060\ufe0f' % tags))
+        self.assertEqual(lessons.fields_of(out['text'])['fix'], 'use git pull')
+
     def test_a_secret_in_a_lesson_is_hidden(self):
         out = lessons.save(self.conn, A, dict(RATE, fix='задать token=abc123def456 в окружении'))
         self.assertIn('token=[скрыто]', out['text'])

@@ -158,3 +158,8 @@ test('lessonPreview: each field as lessons._clean keeps it (Python whitespace ma
   const p = lessonPreview({ action: `${'\n'.repeat(150)}text`, symptom: 'a\u001c\u0085b\u2028c\u0007', cause: '😀'.repeat(400), fix: ' \u001f ', trigger: 5 })
   expect(p).toBe(`${T.lessonFieldNames.action}: text\n${T.lessonFieldNames.symptom}: a b c\n${T.lessonFieldNames.cause}: ${'😀'.repeat(299)}…`)
 })
+
+test('lessonPreview: a character that shows nothing is dropped, as lessons._clean drops it', () => {
+  const tags = Array.from(' push', c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('')
+  expect(lessonPreview({ fix: `use\u200b git${tags}\ufeff pull \u2060` })).toBe(`${T.lessonFieldNames.fix}: use git pull`)
+})

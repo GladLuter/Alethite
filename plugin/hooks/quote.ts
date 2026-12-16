@@ -10,6 +10,11 @@ const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g
 const BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/
 
 export const linesOf = (text: string) => text.split(BREAKS).map(l => l.replace(CONTROL, ''))
+
+// Characters that show nothing: the format characters (zero-width spaces and joiners, the BOM, the direction marks, the tags that can spell
+// a whole hidden text) and the variation selectors. A model can read what they spell; the owner cannot, so a question shows each as its code.
+export const HIDDEN = /[\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu
+const shownLines = (text: string) => text.split(BREAKS).map(l => l.replace(HIDDEN, c => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`).replace(CONTROL, ''))
 export const oneLine = (text: string) => linesOf(text).join(' | ')
 
 // At most `max` code points, never half of a surrogate pair; a cut text ends with …
@@ -27,9 +32,9 @@ export const fenced = (text: string) => {
 }
 
 // What the owner reads of the model's text in a question: its lines cleaned, in a code block, with its length (a length above what shows means
-// characters were taken out). The owner must see all of what is agreed to, so a text over `max` code points is refused by the caller, never cut.
-export const askBlock = (text: string) => `${fenced(linesOf(text).join('\n'))}\n${T.askLength(lengthOf(text))}`
+// characters were taken out); a character that shows nothing shows as its code. The owner must see all of what is agreed to, so a text over `max` code points is refused by the caller, never cut.
+export const askBlock = (text: string) => `${fenced(shownLines(text).join('\n'))}\n${T.askLength(lengthOf(text))}`
 // The same for a value that is one line (a name, a folder): its breaks show as ⏎.
-export const askLine = (text: string) => linesOf(text).join(' ⏎ ')
+export const askLine = (text: string) => shownLines(text).join(' ⏎ ')
 // The first of [field, text, max] whose text is over its max, for the refusal.
 export const overLong = (fields: readonly (readonly [string, string, number])[]) => fields.find(([, text, max]) => lengthOf(text) > max)

@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import json
 import re
+import unicodedata
 
 import memdb
 import vectors
@@ -41,6 +42,13 @@ def fields_of(text):
     return {names[m.group(1)]: m.group(2) for m in _LINE.finditer(text)}
 
 
+def _hidden(c):
+    """A character that shows nothing: a format character (zero width, the BOM, a direction mark, a tag that can spell a hidden text) or a
+    variation selector. A lesson goes back to the model in every chat it fits, and the owner who said yes to it could not see these; the
+    mod's preview (lessons.ts, quote.HIDDEN) drops the same."""
+    return unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f' or '\U000e0100' <= c <= '\U000e01ef'
+
+
 def _clean(fields):
     """The fields as they are kept, or ValueError with what is wrong: the three that make a lesson, each at most FIELD_CHARS, and a trigger
     long enough to name one command and not every one."""
@@ -51,7 +59,7 @@ def _clean(fields):
             continue
         if not isinstance(v, str):
             raise ValueError(t('lesson_field_type', field=k))
-        v = ' '.join(v.split())
+        v = ' '.join(''.join(c for c in v if not _hidden(c)).split())
         out[k] = v if len(v) <= FIELD_CHARS else v[:FIELD_CHARS - 1] + '…'
     missing = [k for k in REQUIRED if k not in out]
     if missing:

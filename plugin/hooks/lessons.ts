@@ -3,7 +3,7 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
-import { cut, oneLine } from './quote'
+import { cut, HIDDEN, oneLine } from './quote'
 import { T } from './text'
 
 export { oneLine }
@@ -38,7 +38,8 @@ export const lessonSaveArgs = (input: Record<string, unknown>, cwd: string, mode
 // FIELD_CHARS code points. The owner reads what is saved, not a longer or a shorter text.
 const PY_SPACE = /[\t\n\v\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
 const FIELD_CHARS = 300 // lessons.py
-export const cleanField = (v: string) => cut(v.split(PY_SPACE).filter(Boolean).join(' '), FIELD_CHARS)
+// lessons.py drops the characters that show nothing (quote.HIDDEN) first: a lesson goes back to the model in every chat it fits
+export const cleanField = (v: string) => cut(v.replace(HIDDEN, '').split(PY_SPACE).filter(Boolean).join(' '), FIELD_CHARS)
 
 // What the owner reads before a project lesson is saved: each given field on its line, in the owner's language, as lessons.py keeps it
 // (without the control characters, which only garble the dialog).
