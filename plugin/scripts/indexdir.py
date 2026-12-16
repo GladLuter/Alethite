@@ -307,8 +307,9 @@ def keep_forgets(db):
 def apply_forgets(db, push=False):
     """The index `db` that stands in for its folder forgets every key of the file, as an imported forget is forgotten: the record and its
     vectors go, the key stays in `forgotten`, no line goes to the outbox. Before it reads a transcript: an old copy lacks the forgets made in the
-    folder after the move, a new index all of them. A HEARD key keeps its mark there (meta.history_forgets), so that no merge and no new
-    generation passes it on, but for a text forgotten here already or by an unmarked key of the file: a trusted forget stays trusted. With `push` a line does go: the index in its folder takes the forgets of a home index of unreadable settings,
+    folder after the move, a new index all of them. A HEARD key keeps its mark there (meta.history_forgets), so that no merge passes it on and
+    a new generation sends it only as read in an open share, but for a text forgotten here already or by an unmarked key of the file: a
+    trusted forget stays trusted. With `push` a line does go: the index in its folder takes the forgets of a home index of unreadable settings,
     which is never merged, so their lines go out from here; a HEARD key it never takes: it read that history itself."""
     keys = _kept()
     if keys:

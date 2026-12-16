@@ -129,15 +129,18 @@ def _restart(conn, machine, n):
     """Inside the caller's transaction: we are at generation `n` of our folder from its first batch, and everything of ours goes out again
     into it (records, vectors, and every forget, which the new readers never saw). A restart for a forgotten text of ours (meta.restart_share
     '1') leaves 'old': `sync` deletes the older generations once this one is all out. A forget of a text this index only read in the history of
-    our own open folder (meta.history_forgets) does not go: anyone who can write the share could have put it there, the computers that read
-    that folder took it as from an open one, and in a sealed generation it would be ours to them, taking their own copies."""
+    our own open folder (meta.history_forgets) goes as a `forget_open` line: anyone who can write the share could have put it there, so every
+    reader takes it as from an open generation, sealed or not (only the copies that came from us), as those who read that folder took it;
+    a computer that had not read it before the old generations went still gets it. An older version skips the line."""
     conn.execute("INSERT INTO peers(machine, gen) VALUES(?, ?) ON CONFLICT(machine) DO UPDATE SET gen = excluded.gen, last_batch = 0, "
                  "skipped = '[]', error = NULL", (machine, n))
     conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0 WHERE origin IS NULL OR origin = ?', (machine,))
     conn.execute('DELETE FROM outbox')  # every line in it is a forget, and each goes out once again below
     heard = memdb.history_texts(conn)
     for k in conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall():
-        if (k[1], k[2]) not in heard:
+        if (k[1], k[2]) in heard:
+            conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': list(k)}, ensure_ascii=False),))
+        else:
             memdb.forget_key(conn, *k)
     conn.execute("DELETE FROM meta WHERE key = 'share_plain'")
     conn.execute("UPDATE meta SET value = 'old' WHERE key = 'restart_share'")
@@ -406,7 +409,9 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
     text (cls, hash) kept in meta.history_forgets: a fresh index (the temporary one too) cannot tell one planted there, and `indexdir.absorb`
     takes no forget of such a text into the main index, which read that history itself (by the text: `forget_text` puts the keys of every
     copy into `forgotten`, under convs the line never named). A text forgotten here before that line is not marked so: the owner's forget in a
-    temporary index, or one the main index left in the home forgets file, still goes to the main index and out in a new generation."""
+    temporary index, or one the main index left in the home forgets file, still goes to the main index and out in a new generation. A
+    `forget_open` line (such a forget sent again by `_restart`) is taken as from an open generation, sealed or not, and in a batch of ours
+    as one of HISTORY."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     verdict = WROTE if check is None else check(n, data)
     mine = own and bool(verdict)
@@ -492,15 +497,17 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                         unsound.add(rid)
                         continue
                     conn.execute('INSERT OR REPLACE INTO vecs VALUES(?, ?, ?, ?)', (rid, o['part'], o['key'][0], vec))
-                elif kind == 'forget':
+                elif kind in ('forget', 'forget_open'):
                     conv, cls, h, k = o['key']
-                    if gen.cipher or mine:
+                    # forget_open: one we only read in our own open history and sent again (`_restart`); as from an open generation
+                    if mine or gen.cipher and kind == 'forget':
                         # a text forgotten here before (the owner, the main index, a sealed computer) stays as trusted as it was
-                        if verdict == HISTORY and not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                        if (verdict == HISTORY or kind == 'forget_open') and not conn.execute(
+                                'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
                             heard.append((cls, h))
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                         memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
-                    else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
+                    else:  # an open generation, or a forget_open: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1
                 # another type is of a later format: left for the version that knows it

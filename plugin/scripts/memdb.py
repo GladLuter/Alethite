@@ -69,8 +69,8 @@ def meta(conn, key):
 
 def history_texts(conn, schema='main'):
     """The texts (cls, hash) of the forgets sync took in from the history of our own open folder (meta.history_forgets of `schema`): the
-    forget of one goes for every copy of it (`forget_text`), so the text, not the key the line named, is what nobody else is to be told of.
-    An index of before kept whole keys [conv, cls, hash, n]."""
+    forget of one goes for every copy of it (`forget_text`), so the text, not the key the line named, is what the main index is never told of
+    and the others only as read in an open share (sync's `forget_open`). An index of before kept whole keys [conv, cls, hash, n]."""
     row = conn.execute("SELECT value FROM %s.meta WHERE key = 'history_forgets'" % schema).fetchone()
     return {(k[1], k[2]) if len(k) == 4 else (k[0], k[1]) for k in json.loads(row[0] if row else '[]')}
 
