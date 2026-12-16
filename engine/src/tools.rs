@@ -463,6 +463,8 @@ const ENV_DENY: &[&str] = &[
     "PRIVATE",
     "ASKPASS", // a credential helper's channel (VS Code's git askpass), whatever prefix it hides under
     "IPC",
+    "PWD",
+    "SAS",
 ];
 
 /// A URL with a login in it (`http://user:pass@proxy`, `sparse+https://token@host`): the part after `://` up to the
@@ -475,7 +477,17 @@ fn has_login(value: &str) -> bool {
     })
 }
 
-/// Kept for a child: on the allow list, free of credential words in the name and of a login in the value; nothing of
+/// A secret in a kept variable's value: a login in a URL, an Azure SAS signature (`VCPKG_BINARY_SOURCES`), a password
+/// in Java options (`MAVEN_OPTS=-Dhttp.proxyPassword=...`).
+fn secret_value(value: &str) -> bool {
+    let v = value.to_lowercase();
+    has_login(value)
+        || ["sig=", "password=", "passwd=", "pwd=", "token=", "secret="]
+            .iter()
+            .any(|w| v.contains(w))
+}
+
+/// Kept for a child: on the allow list, free of credential words in the name and of a secret in the value; nothing of
 /// the session (ANTHROPIC_, CLAUDE).
 pub fn env_kept(name: &str, value: &str) -> bool {
     let u = name.to_uppercase();
@@ -483,7 +495,7 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !ENV_DENY.iter().any(|w| u.contains(w))
         && !u.starts_with("ANTHROPIC_")
         && !u.starts_with("CLAUDE")
-        && !has_login(value)
+        && !secret_value(value)
 }
 
 /// A child gets only the variables `env_kept` allows.
@@ -897,8 +909,10 @@ mod tests {
         ] {
             assert!(!env_kept(k, "x"), "{k}");
         }
-        // a login in a URL stays behind, whatever the name
+        // a login in a URL, a signature or a password stays behind, whatever the name
         for v in [
+            "x-azblob,https://a.blob.core.windows.net/c,sv=2022&sig=abc,readwrite",
+            "-Xmx2g -Dhttp.proxyPassword=hunter2",
             "http://user:pass@proxy:8080",
             "sparse+https://tok@example.com/index/",
             "direct,https://u:p@goproxy.example",
