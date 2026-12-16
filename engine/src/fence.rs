@@ -54,31 +54,76 @@ pub fn is_secret_name(name: &str) -> bool {
         || n.ends_with(".TFSTATE.BACKUP")
 }
 
-/// Files that steer Claude Code, an editor or CI: writing one would run code or plant instructions in a later,
-/// stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks, workflows, git hooks
-/// managers). The agent may read them; it may not write them. Checked on every path component, case-insensitive.
+/// Files that steer Claude Code, another coding agent, an editor or CI: writing one would run code or plant instructions
+/// in a later, stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks, workflows, git
+/// hooks managers). The agent may read them; it may not write them. Checked on every path component, case-insensitive.
 pub fn is_control_name(name: &str) -> bool {
     let n = win_name(name);
     [
+        // Claude Code and other coding agents
         ".CLAUDE",
+        ".CLAUDE-PLUGIN",
         ".MCP.JSON",
         "CLAUDE.MD",
         "CLAUDE.LOCAL.MD",
         "AGENTS.MD",
+        "GEMINI.MD",
+        ".GEMINI",
+        ".CURSOR",
+        ".CURSORRULES",
+        ".WINDSURF",
+        ".WINDSURFRULES",
+        ".CLINERULES",
+        ".ROO",
+        ".CONTINUE",
+        ".AIDER.CONF.YML",
+        ".JUNIE",
+        ".KIRO",
+        ".AMAZONQ",
+        ".CODEX",
+        // editors
         ".VSCODE",
         ".IDEA",
         ".VS",
-        ".GITHUB",
-        ".GITLAB-CI.YML",
-        ".HUSKY",
         ".DEVCONTAINER",
+        ".DEVCONTAINER.JSON",
+        // CI
+        ".GITHUB",
+        ".GITLAB",
+        ".GITLAB-CI.YML",
+        ".CIRCLECI",
+        "AZURE-PIPELINES.YML",
+        "AZURE-PIPELINES.YAML",
+        ".AZURE-PIPELINES",
+        "JENKINSFILE",
+        "BITBUCKET-PIPELINES.YML",
+        ".TRAVIS.YML",
+        "APPVEYOR.YML",
+        ".APPVEYOR.YML",
+        ".BUILDKITE",
+        ".DRONE.YML",
+        // git and its hook managers
         ".GITATTRIBUTES",
         ".GITMODULES",
+        ".GITHOOKS",
+        ".HUSKY",
         ".LEFTHOOK.YML",
         "LEFTHOOK.YML",
+        ".LEFTHOOK.YAML",
+        "LEFTHOOK.YAML",
+        "LEFTHOOK-LOCAL.YML",
+        ".LEFTHOOK-LOCAL.YML",
+        "LEFTHOOK-LOCAL.YAML",
+        ".LEFTHOOK-LOCAL.YAML",
+        ".SIMPLE-GIT-HOOKS.JSON",
+        ".SIMPLE-GIT-HOOKS.CJS",
+        ".SIMPLE-GIT-HOOKS.JS",
+        ".OVERCOMMIT.YML",
         ".PRE-COMMIT-CONFIG.YAML",
     ]
     .contains(&n.as_str())
+        // VS Code opens a workspace file with its own settings and tasks (`runOn: folderOpen`)
+        || n.ends_with(".CODE-WORKSPACE")
 }
 
 /// Any normal component of `p` passes `f` (given the component as text).
@@ -387,6 +432,20 @@ mod tests {
             ".mcp.j\u{17f}on",
             "AGENT\u{17f}.md",
             ".g\u{131}thub/workflows/x.yml",
+            "app.code-workspace",
+            ".devcontainer.json",
+            ".gitlab/ci/build.yml",
+            "Jenkinsfile",
+            "azure-pipelines.yml",
+            ".circleci/config.yml",
+            ".githooks/pre-commit",
+            "lefthook.yaml",
+            "GEMINI.md",
+            ".cursor/rules/a.mdc",
+            ".cursorrules",
+            ".clinerules",
+            ".continue/config.json",
+            ".claude-plugin/plugin.json",
         ] {
             assert!(control_in(Path::new(p)), "{p}");
         }
@@ -395,6 +454,8 @@ mod tests {
             "docs/agents.md.txt",
             "github/x.yml",
             "a/.vscode-like/x",
+            "src/cursor.rs",
+            "docs/jenkinsfile.md",
         ] {
             assert!(!control_in(Path::new(p)), "{p}");
         }
