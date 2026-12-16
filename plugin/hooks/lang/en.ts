@@ -228,7 +228,7 @@ export const en = {
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers; order <numbers>: the order of the rules; catalog: ready lessons; add <number>: add one of them)',
   cgLessonsHint: '[forget <pos> | order <n…> | catalog [category] | add <n|id>]',
   cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget on both computers?`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget it here? With encryption the other computers forget it too; without it, only those that got it from this computer.`,
   cgForgetYes: 'Yes, forget it',
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
   cgForgetNone: 'No such record.',

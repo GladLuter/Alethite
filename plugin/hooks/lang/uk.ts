@@ -229,7 +229,7 @@ export const uk: Partial<Texts> = {
   cgLessonsDescription: "Уроки цього проєкту й уроки для всіх проєктів (forget <pos>: видалити урок тут і на інших комп'ютерах; order <номери>: порядок правил; catalog: готові уроки; add <номер>: додати один із них)",
   cgLessonsHint: '[forget <pos> | order <n…> | catalog [категорія] | add <n|id>]',
   cgForgetUsage: 'Так: /al-index forget <conv> <pos>, де conv і pos зі знахідки recall.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nІнших копій тут: ${copies}. Скасувати не можна. Забути на обох комп'ютерах?`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nІнших копій тут: ${copies}. Скасувати не можна. Забути його тут? Із шифруванням його забудуть і інші комп'ютери; без шифрування — лише ті, що отримали його з цього комп'ютера.`,
   cgForgetYes: 'Так, забути',
   cgForgotten: (n: number) => n ? `Забуто записів: ${n}.` : 'Нічого не забуто.',
   cgForgetNone: 'Такого запису немає.',
