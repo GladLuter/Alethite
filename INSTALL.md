@@ -176,7 +176,7 @@ Turn it on on each computer: in a chat, `/al-job on` (or `/al-job on 15` for eve
 
 ### Lessons
 
-Lessons work by themselves. Claude saves an understood error with `lesson_save`. A lesson of the project is saved after your "Yes" (or "Yes, and do not ask again in this chat"); a rule for all projects is asked about each time. `/al-lessons` lists the project's lessons and the lessons for all projects (marked), `/al-lessons forget <pos>` deletes one, `/al-lessons order <n…>` sets the order of the rules for all projects. A new rule or a new order applies from the next chat or after `/compact`. `/al-lessons catalog [category]` shows ready lessons from the [catalog](CATALOG.md) with how often each problem came up in your chats, and `/al-lessons add <number or id>` adds one.
+Lessons work by themselves. Claude saves an understood error with `lesson_save`. A lesson of the project is saved after your "Yes" (or "Yes, and do not ask again in this chat about project lessons"; a lesson a subagent saves is asked about each time); a rule for all projects is asked about each time. `/al-lessons` lists the project's lessons and the lessons for all projects (marked), `/al-lessons forget <pos>` deletes one, `/al-lessons order <n…>` sets the order of the rules for all projects. A new rule or a new order applies from the next chat or after `/compact`. `/al-lessons catalog [category]` shows ready lessons from the [catalog](CATALOG.md) with how often each problem came up in your chats, and `/al-lessons add <number or id>` adds one.
 - A lesson comes beside a message close in meaning and stops once a command that holds its trigger.
 - To keep a rule for all projects, ask Claude to save it for all projects. Those rules come in every chat, so they cost tokens everywhere. `/al-health` shows how many there are and what they cost.
 - If lessons come where they do not belong, raise `lessonsMinScore` in `settings.json` to `0.55`. If they never come, lower it to `0.4`. To turn them off: `"lessons": false`.
@@ -219,9 +219,10 @@ Repairs, only when something went wrong:
   ```powershell
   python C:\_git\Alethite\plugin\scripts\cg.py forget --conv <conversation id> --pos <pos>
   ```
-  `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it on both computers. Nothing else ever leaves the index: not on a rebuild, and not when Claude Code rewrites or deletes transcripts.
+  `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it. Nothing else ever leaves the index: not on a rebuild, and not when Claude Code rewrites or deletes transcripts.
   The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later.
   If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
+  Without encryption a forget reaches the other computer only for the records it got from this one: a forget read from an unencrypted sync folder never removes that computer's own records, because anyone who can write to the folder could have written it. Forget such a record on the computer it came from, or turn encryption on.
 
 ### Memory compression
 
@@ -343,7 +344,7 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 
 ### Background runs
 
-- For a run longer than 10 minutes the agent calls `background_run`. Before the call it asks what to do if the cache is cold when the run ends: only show the result, or start a New worker in this chat. Then the mod asks you, with the command and its folder: "Yes", "Yes, and do not ask again in this chat", or "No".
+- For a run longer than 10 minutes the agent calls `background_run`. Before the call it asks what to do if the cache is cold when the run ends: only show the result, or start a New worker in this chat. Then the mod asks you, with the whole command, its folder, the status file and what a cold cache will do: "Yes", "Yes, and do not ask again in this chat for this exact command in this folder", or "No". A status file must lie inside the run's folder.
 - The mod starts the command detached through a `cg.py` wrapper, with no console window. Output goes to `log.txt` in the run folder `<chat>-<time>-<random>`, and the exit code to `exit.json`. The run folders are next to the index, by default `%USERPROFILE%\.claude\alethite\bg\`.
 - While the run goes, a row above the band shows its name, how long it has run, the last line of the status file the agent named, and your cold-cache choice. Waiting costs no tokens. Every 30 seconds the mod only reads files. Every 10 minutes it checks that the wrapper is alive (a lock file). A run that has vanished (reboot, killed process) is shown as lost.
 - `[×]` stops the watching. It does not stop the process.
@@ -383,7 +384,7 @@ Use `alethite:<name>`, for example `alethite:scout`. `resident` is expensive: it
 
 The main chat can hand rough work to a cheap model: a local Ollama or a free OpenRouter model. A separate program does the work, `alethite-engine.exe`, Windows only. Everything is off by default.
 
-1. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`. A run asks Ollama for a context of 32768 tokens itself, the size the check measures models at, so nothing needs to be set on the Ollama computer. When a run's conversation grows past about half of that, the oldest tool results are cut short.
+1. Ollama: `/al-agents ollama on`. If it is not on this computer, set the address with `/al-agents url <address>`. An http address is reached at the IP address it resolved to when it was checked; an https address is reached by its name, which its certificate must match. A port must be between 1 and 65535. A run asks Ollama for a context of 32768 tokens itself, the size the check measures models at, so nothing needs to be set on the Ollama computer. When a run's conversation grows past about half of that, the oldest tool results are cut short.
 2. OpenRouter: `/al-agents key` opens a Windows window for the key. The key is stored under DPAPI and is never shown. Then `/al-agents openrouter on`.
 3. On each computer type `/al-agents check`. It looks at the hardware, measures the Ollama models you have installed (when Ollama is on) and tests the free OpenRouter models that can call tools (when OpenRouter is on). Then it offers to write the recommended ones.
 
