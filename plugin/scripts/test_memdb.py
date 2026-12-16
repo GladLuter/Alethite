@@ -676,6 +676,24 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
                          [{'type': 'forget', 'key': ['S', 'owner', memdb.text_hash(old), 0]}])
 
+    def test_a_fixed_filter_takes_nothing_else_at_the_place_of_another_occurrence_of_the_same_text(self):
+        # the first occurrence takes every old row the filter ties to its text; the second is no fix of the parser, so a row of another
+        # text at its place, as anyone who can write an open share could put it there, stays
+        old = 'ключ zq-0123456789 и всё'
+        self.write('P/S.jsonl', [owner_line(old), claude_line('ответ'), owner_line(old)])
+        self.update()
+        pos = self.conn.execute("SELECT max(pos) FROM chunks WHERE kind = 'owner'").fetchone()[0]
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(0, 'чужой текст', 'S', ?, ?, 'owner')", (pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 0, NULL, 1, 1, 1)",
+                          (memdb.text_hash('чужой текст'),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)
+        self.assertEqual(sorted(t for (t,) in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'")),
+                         ['ключ [скрыто] и всё', 'ключ [скрыто] и всё', 'чужой текст'])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
+                         [{'type': 'forget', 'key': ['S', 'owner', memdb.text_hash(old), n]} for n in (0, 1)])
+
     def test_a_copy_of_the_new_record_at_its_place_is_never_forgotten_with_the_old_row(self):
         # the old rule of a new record took every row of its place the new filter makes into it, the record's own text too: a forget goes
         # by the text, so the new record would go with it
