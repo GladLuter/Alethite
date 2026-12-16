@@ -3,6 +3,7 @@ import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
+import { cut, linesOf } from './quote'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
@@ -69,12 +70,19 @@ export const endMark = (j: BgJob): { mark: '?' | '✓' | '✗'; tone?: 'error' |
 
 const codeOf = (j: BgJob) => (j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code))
 
-// One message for several jobs: each as finishText says it.
+// The lines of a status file: split on every line break, without control characters or empty lines.
+export const tailLines = (text: string) => linesOf(text).map(l => l.trim()).filter(Boolean)
+
+// One message for several jobs: each as finishText says it. It goes out as the owner's message, and the status file holds whatever the command
+// printed (a build, a scrape: anything its data held), so each tail line is a quote (`  > `), one line of at most 200 characters, under a line
+// that says it is data.
+const TAIL_CHARS = 200
 export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
   jobs
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now
-      return T.bgFinish(j.name, codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), (tails[i] ?? []).slice(-5).join('\n'), j.log)
+      const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${cut(l, TAIL_CHARS)}`)
+      return T.bgFinish(j.name, codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), tail.join('\n'), j.log)
     })
     .join('\n\n')
 

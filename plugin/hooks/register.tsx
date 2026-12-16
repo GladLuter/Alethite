@@ -24,7 +24,7 @@ import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forget
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob } from './bg'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines } from './bg'
 import { skipArgs, syncArgs, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
@@ -350,7 +350,7 @@ const bgFailure = async ($: EngineInterface, name: string, key: string, why: str
 // The lines of a status file (batchText keeps the last 5); a file that cannot be read gives none, the text goes without the tail.
 const tailOf = async ($: EngineInterface, file?: string | null) => {
   try {
-    return file ? (await $.fs.read(file)).split('\n').map(l => l.trim()).filter(Boolean) : []
+    return file ? tailLines(await $.fs.read(file)) : []
   } catch {
     return []
   }
