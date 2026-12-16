@@ -54,9 +54,10 @@ pub fn is_secret_name(name: &str) -> bool {
         || n.ends_with(".TFSTATE.BACKUP")
 }
 
-/// Files that steer Claude Code, another coding agent, an editor or CI: writing one would run code or plant instructions
-/// in a later, stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks, workflows, git
-/// hooks managers). The agent may read them; it may not write them. Checked on every path component, case-insensitive.
+/// Files that steer Claude Code, another coding agent, an editor, CI or a build tool: writing one would run code or plant
+/// instructions in a later, stronger session (`.claude/settings.json` hooks, `.mcp.json` servers, `CLAUDE.md`, tasks,
+/// workflows, git hooks managers, a cargo alias). The agent may read them; it may not write them. Checked on every path
+/// component, case-insensitive.
 pub fn is_control_name(name: &str) -> bool {
     let n = win_name(name);
     [
@@ -120,6 +121,12 @@ pub fn is_control_name(name: &str) -> bool {
         ".SIMPLE-GIT-HOOKS.JS",
         ".OVERCOMMIT.YML",
         ".PRE-COMMIT-CONFIG.YAML",
+        // build tools that run what their settings name: a cargo alias or toolchain, yarn's yarnPath
+        ".CARGO",
+        "RUST-TOOLCHAIN",
+        "RUST-TOOLCHAIN.TOML",
+        ".YARNRC",
+        ".YARNRC.YML",
     ]
     .contains(&n.as_str())
         // VS Code opens a workspace file with its own settings and tasks (`runOn: folderOpen`)
@@ -134,6 +141,32 @@ fn any_component(p: &Path, f: impl Fn(&str) -> bool) -> bool {
 
 fn control_in(p: &Path) -> bool {
     any_component(p, is_control_name)
+}
+
+/// What cmd.exe runs by a bare name (the default PATHEXT, and PowerShell's .ps1). `.js` is left out: `eslint.config.js`
+/// at the root is ordinary code.
+const RUNNABLE: &[&str] = &[
+    ".COM", ".EXE", ".BAT", ".CMD", ".VBS", ".VBE", ".JSE", ".WSF", ".WSH", ".MSC", ".PS1",
+];
+
+/// Why the coder may not write this path below the root, if it may not.
+fn write_refusal(inside: &Path) -> Option<&'static str> {
+    if control_in(inside) {
+        return Some("a file that steers Claude Code, a coding agent, an editor, CI or a build tool; the owner edits it");
+    }
+    // An installed package runs when a tool from it runs (`node_modules/.bin/tsc.cmd` runs `typescript/lib/tsc.js`).
+    if any_component(inside, |n| win_name(n) == "NODE_MODULES") {
+        return Some("an installed package (node_modules); the package manager installs packages, change the project's own files");
+    }
+    // A command runs in the root, and cmd.exe looks there first: an npm shim calling a bare `node` would run `node.cmd`.
+    let mut c = inside.components();
+    if let (Some(Component::Normal(n)), None) = (c.next(), c.next()) {
+        let n = win_name(&n.to_string_lossy());
+        if RUNNABLE.iter().any(|e| n.ends_with(e)) {
+            return Some("a program or script at the project root, which a command could run in place of a tool of the same name");
+        }
+    }
+    None
 }
 
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
@@ -297,10 +330,8 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
     if inside.as_os_str().is_empty() {
         return Err(no("the target is the project folder itself")); // a temp file would land above the root
     }
-    if control_in(inside) {
-        return Err(no(
-            "a file that controls Claude Code, an editor or CI; the owner edits it",
-        ));
+    if let Some(why) = write_refusal(inside) {
+        return Err(no(why));
     }
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
@@ -458,6 +489,33 @@ mod tests {
             "docs/jenkinsfile.md",
         ] {
             assert!(!control_in(Path::new(p)), "{p}");
+        }
+    }
+    #[test]
+    fn installed_packages_and_root_scripts_are_not_written() {
+        for p in [
+            "node_modules/typescript/lib/tsc.js",
+            "pkg/Node_Modules/.bin/tsc.cmd",
+            "node.cmd",
+            "git.EXE",
+            "build.bat. ",
+            "run.ps1",
+            "x.vbs",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            ".yarnrc.yml",
+        ] {
+            assert!(write_refusal(Path::new(p)).is_some(), "{p}");
+        }
+        for p in [
+            "eslint.config.js",
+            "scripts/build.cmd",
+            "tools/run.ps1",
+            "src/node_modules.rs",
+            "Cargo.toml",
+            "src/main.rs",
+        ] {
+            assert!(write_refusal(Path::new(p)).is_none(), "{p}");
         }
     }
     #[test]

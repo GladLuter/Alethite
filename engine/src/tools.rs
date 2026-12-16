@@ -53,7 +53,7 @@ pub fn defs(role: &str) -> Value {
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
     ];
     if role == "coder" {
-        v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist. Files that steer Claude Code, an editor or CI (.claude/, CLAUDE.md, AGENTS.md, .mcp.json, .vscode/, .github/ and the like) cannot be written.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
+        v.push(def("write_file", "Create or overwrite a project file with the given content. The folder must already exist. Files that steer Claude Code, a coding agent, an editor, CI or a build tool (.claude/, CLAUDE.md, AGENTS.md, .mcp.json, .vscode/, .github/, .cargo/ and the like), installed packages (node_modules/) and programs or scripts at the project root (.cmd, .bat, .exe, .ps1 and the like) cannot be written.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]));
         v.push(def("edit_file", "Replace text in a project file. old must occur exactly once in the file.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]));
         v.push(def("run_command", "Run one of the allowed commands, given exactly as listed (no shell: pipes and && do nothing).", json!({"command": {"type": "string"}}), &["command"]));
     }
@@ -433,6 +433,9 @@ pub fn clean_env(c: &mut std::process::Command) {
             c.env(k, v);
         }
     }
+    // cmd.exe (an npm shim, `npm run`) looks for a bare program name in the current folder, the project root, before
+    // PATH; with this set it does not (shortcut: honoured by cmd.exe and CreateProcess callers that ask Windows).
+    c.env("NoDefaultCurrentDirectoryInExePath", "1");
 }
 
 fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {

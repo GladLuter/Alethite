@@ -135,7 +135,11 @@ fn writes_are_fenced() {
         ".env".to_string(),
         "sub/.env.local".to_string(),
         "C:\\Windows\\alethite-x.txt".to_string(),
+        // cmd.exe would find it before the real node; an installed package runs with its tool
+        "node.cmd".to_string(),
+        "node_modules/typescript/tsc.js".to_string(),
     ];
+    std::fs::create_dir_all(root.join("node_modules/typescript")).unwrap();
     // Dangling links inside the root that point outside are never followed: the write replaces the link
     // itself (rename) and nothing lands outside. Symlinks need rights (else skipped); junctions need none.
     let mut links = vec!["jmiss".to_string()];
@@ -177,6 +181,8 @@ fn writes_are_fenced() {
         !base.join("x").exists()
             && !base.join("outside.txt").exists()
             && !root.join(".env").exists()
+            && !root.join("node.cmd").exists()
+            && !root.join("node_modules/typescript/tsc.js").exists()
     );
     assert_eq!(r["filesChanged"], json!(links));
     assert_eq!(std::fs::read_to_string(root.join("jmiss")).unwrap(), "BAD");
@@ -531,7 +537,9 @@ fn command_sees_only_the_allowed_environment() {
     run_with(&m, &root, &[cmd], 30, 60, &env, None);
     let out = tool_results(&m).remove(0).to_uppercase();
     assert!(
-        out.contains("CARGO_TERM_COLOR") && out.contains("'PATH'"),
+        out.contains("CARGO_TERM_COLOR")
+            && out.contains("'PATH'")
+            && out.contains("'NODEFAULTCURRENTDIRECTORYINEXEPATH'"),
         "{out}"
     );
     for k in bad {
