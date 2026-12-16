@@ -324,16 +324,17 @@ def _records(conn, conv, recs, whole, replace):
         found = None if key in have else _orphan(conn, orphans.get((r['pos'], key[0])), text)
         if key in have:
             rid = have[key][0]
+            # our transcript makes this very text: a row of it read back from an open share is ours, whoever could have put it there
+            conn.execute('UPDATE keys SET open = 0 WHERE id = ? AND open != 0', (rid,))
         elif found:
-            olds, strong = found
-            rid = olds[0][0]
+            rid = found[0][0]
             # the old keys are in the batches already, maybe with the very secret the filter now hides
-            for _, old in olds:
-                if not strong:
+            for _, old, ours in found:
+                if not ours:
                     if not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
                         add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
                     conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
-                forget_key(conn, conv, *old, push=strong)
+                forget_key(conn, conv, *old, push=ours)
             conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, text, conv, r['pos'], r['ts'], kind))
             conn.execute('INSERT INTO keys(id, conv, cls, hash, n) VALUES(?, ?, ?, ?, ?)', (rid, conv, *key))
             added += 1
@@ -349,15 +350,16 @@ def _records(conn, conv, recs, whole, replace):
 
 
 def _orphan(conn, rows, text):
-    """Which of `rows` (orphans of one (pos, class), oldest first; taken out of the list) the new record `text` replaces: ([(id, key), ...],
-    strong), the new record taking the first one's id; None for none. Every one whose text the new filter makes into `text` is that line
-    processed anew: their old keys go as our forget (`strong`). Not only the first: whoever can write an open share could have put a copy of
-    our old row there under another occurrence, before ours, and ours would keep the very secret the filter now hides. Else (a fix of the
-    parser) the oldest one never read from an open share (keys.open 0: our transcript, or a sealed generation), else the oldest. Its text
-    tells nothing, and whoever can write an open share could have put a row there, under our conv, at our place and with another computer's
-    text; after a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript. So its old key
-    goes only as one read in our own open history: a `forget_open` line, which takes only the copies that came from us, and the text in
-    meta.history_forgets; never our forget, which would take that computer's own copies."""
+    """Which of `rows` (orphans of one (pos, class), oldest first; taken out of the list) the new record `text` replaces: [(id, key, ours),
+    ...], the new record taking the first one's id; None for none. `ours`: the old key goes as our forget. Every one whose text the new
+    filter makes into `text` is that line processed anew, and ours. Not only the first: whoever can write an open share could have put a
+    copy of our old row there under another occurrence, before ours, and ours would keep the very secret the filter now hides. Else (a fix
+    of the parser) the oldest one never read from an open share (keys.open 0: our transcript, or a sealed generation, where only the key
+    holders write), which is ours too; else the oldest. Its text tells nothing, and whoever can write an open share could have put a row
+    there, under our conv, at our place and with another computer's text; after a new generation (sync._restart) a row read from our own
+    folder has origin NULL like one of our transcript. So the key of a row read from an open share goes only as one read in our own open
+    history: a `forget_open` line, which takes only the copies that came from us, and the text in meta.history_forgets; never our forget,
+    which would take that computer's own copies."""
     if not rows:
         return None
     info = []
@@ -368,7 +370,7 @@ def _orphan(conn, rows, text):
     picks = same or [next((x for x in info if x[4]), info[0])]
     for x in reversed(picks):
         del rows[x[0]]
-    return [x[1:3] for x in picks], bool(same)
+    return [(x[1], x[2], x[3] or x[4]) for x in picks]
 
 
 def set_report(conn, conv, rid):

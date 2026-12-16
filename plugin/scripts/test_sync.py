@@ -613,8 +613,20 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.a.embedded, [])
         self.assertEqual((self.a.sync()['pushed'], self.a.batches()), (0, [1]))  # nor pushed again
         self.assertEqual(cgsync.status(self.a.conn, 'HOMEPC')['origins'], {'HOMEPC': 2})
-        # nothing tells them from a batch planted in the open folder: they read as this computer's, unconfirmed
+        # the transcripts make the very same texts: they are ours, not a batch planted in the open folder
+        self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {(None, False)})
+
+    def test_a_record_read_back_from_our_open_folder_is_ours_only_once_a_transcript_makes_it(self):
+        self.ready(self.a)
+        self.a.sync()
+        self.a.close()
+        os.remove(self.a.db)
+        self.a.open()
+        self.a.sync()
+        # nothing tells them from a batch planted in the open folder yet: they read as this computer's, unconfirmed
         self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {('HOMEPC', True)})
+        self.a.index()
+        self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {(None, False)})
 
     def test_a_fresh_index_past_a_broken_batch_of_its_own_loses_none_of_the_later_ones(self):
         self.a.say('SBIG', *['сообщение номер %d ' % i + 'я' * 300 for i in range(40)])
@@ -1091,11 +1103,87 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(self.a.sync(**SEALED)['errors'], [])
         return out, nb.texts(), self.a.texts()
 
+    def records_of_before_the_hold(self, c):
+        """Every record of `c` as of an index from before keys.open: taken with 0, and the one-time backfill not done yet."""
+        c.conn.execute('UPDATE keys SET open = 0')
+        c.conn.execute("DELETE FROM meta WHERE key = 'record_backfill'")
+
+    def opened(self, c):
+        return sorted(c.conn.execute('SELECT c.text, k.open FROM keys k JOIN chunks c ON c.rowid = k.id').fetchall())
+
+    def test_records_imported_before_the_hold_count_as_read_from_an_open_share_once(self):
+        # a rebuild takes an old row with open 0 for ours: one read from an open share before the column must not pass for one
+        self.exchange()
+        self.records_of_before_the_hold(self.b)
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.opened(self.b), sorted([('кэш протух на ноутбуке', 0), ('ответ про кэш', 0), ('ёжик в тумане на i3', 1),
+                                                      ('ответ про ёжика', 1)]))
+        self.b.conn.execute('UPDATE keys SET open = 0')
+        self.b.sync()
+        self.assertEqual({o for _, o in self.opened(self.b)}, {0})  # once per index
+
+    @needs_sqlcipher
+    def test_records_of_an_index_that_synced_with_a_key_are_left_as_they_were(self):
+        self.exchange(**SEALED)
+        self.records_of_before_the_hold(self.b)
+        self.b.sync(**SEALED)
+        self.assertEqual({o for _, o in self.opened(self.b)}, {0})
+        self.records_of_before_the_hold(self.b)
+        self.b.sync()  # the key went missing once: its own sealed generation tells
+        self.assertEqual({o for _, o in self.opened(self.b)}, {0})
+
+    def parser_fix_in_a_temporary_index(self, fix, sync_first):
+        """No one plants anything: the index folder is away, a temporary index of the laptop reads its transcripts (after its first sync
+        of our folder when `sync_first`), a later version reads a line of ours as other text (`fix`) and the owner rebuilds there; the
+        folder is back and the main index takes the temporary one in. The main index's texts."""
+        import indexdir
+        self.exchange()
+        ours = 'кэш протух на ноутбуке'
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        shutil.rmtree(stand_in.projects)
+        shutil.copytree(self.b.projects, stand_in.projects)
+        if sync_first:
+            self.assertEqual(stand_in.sync()['errors'], [])
+        stand_in.index()
+        stand_in.embed()
+        real = memdb.read_records
+
+        def fixed(*a, **kw):
+            recs, off = real(*a, **kw)
+            return [dict(r, text=r['text'] + ' (v2)') if r['text'] == ours else r for r in recs], off
+
+        with mock.patch.object(memdb, 'read_records', fixed):
+            if fix:
+                stand_in.index(rebuild=True)
+            self.assertEqual(stand_in.sync()['errors'], [])
+            stand_in.close()
+            self.b.close()
+            indexdir.absorb(self.b.db, stand_in.db, None)
+            self.b.open()
+            self.b.index()
+            self.assertEqual(self.b.sync()['errors'], [])
+        return self.b.texts()
+
+    def test_a_fix_of_the_parser_in_a_temporary_index_before_its_first_sync_takes_the_old_row_out_of_the_main_index(self):
+        texts = self.parser_fix_in_a_temporary_index(True, False)
+        self.assertEqual(('кэш протух на ноутбуке' in texts, 'кэш протух на ноутбуке (v2)' in texts), (False, True))
+
+    def test_a_fix_of_the_parser_in_a_temporary_index_after_its_first_sync_takes_the_old_row_out_of_the_main_index(self):
+        # the row read back from our open folder first is the one our transcript makes: ours, not one anyone could have put there
+        texts = self.parser_fix_in_a_temporary_index(True, True)
+        self.assertEqual(('кэш протух на ноутбуке' in texts, 'кэш протух на ноутбуке (v2)' in texts), (False, True))
+
+    def test_without_a_fix_of_the_parser_the_temporary_index_changes_no_text_of_the_main_one(self):
+        texts = self.parser_fix_in_a_temporary_index(False, True)
+        self.assertEqual(('кэш протух на ноутбуке' in texts, 'кэш протух на ноутбуке (v2)' in texts), (True, False))
+
     @needs_sqlcipher
     def test_a_record_planted_at_our_place_is_no_old_row_of_ours_for_a_fix_of_the_parser_after_a_new_generation_either(self):
         victim = 'ёжик в тумане на i3'
         out, _, theirs = self.parser_rebuild_after_a_new_generation(True)
-        self.assertEqual([o['type'] for o in out], ['forget_open'])  # nothing it cannot tell by its text goes as our forget
+        # our transcript made our old row before the fix: that one is replaced, never the one read only from the open folder
+        self.assertEqual([(o['type'], o['key'][2]) for o in out], [('forget', memdb.text_hash('кэш протух на ноутбуке'))])
         self.assertIn(victim, theirs)  # the i3 keeps its own record
         self.assertEqual(self.a.q('SELECT count(*) FROM forgotten WHERE hash = ?', memdb.text_hash(victim)), 0)
 
@@ -1103,7 +1191,7 @@ class SyncTest(unittest.TestCase):
     def test_a_fix_of_the_parser_after_a_new_generation_still_takes_our_old_row_off_the_i3(self):
         out, ours, theirs = self.parser_rebuild_after_a_new_generation(False)
         h = memdb.text_hash('кэш протух на ноутбуке')
-        self.assertEqual([(o['type'], o['key'][2]) for o in out], [('forget_open', h)])
+        self.assertEqual([(o['type'], o['key'][2]) for o in out], [('forget', h)])  # our transcript made it before the fix
         self.assertEqual(('кэш протух на ноутбуке' in ours, 'кэш протух на ноутбуке (v2)' in ours), (False, True))
         self.assertEqual(('кэш протух на ноутбуке' in theirs, 'кэш протух на ноутбуке (v2)' in theirs), (False, True))
 

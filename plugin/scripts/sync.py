@@ -905,6 +905,14 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                 if not key:
                     conn.execute("UPDATE keys SET open = 1 WHERE cls = 'lesson' AND origin IS NOT NULL")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('open_backfill', '1')")
+        if memdb.meta(conn, 'record_backfill') != '1':
+            # once too: the other records imported before the hold came with open 0 as well, and a rebuild takes an old row with open 0 for
+            # ours (memdb._orphan); an index that started a sealed generation of its own synced with a key, and its rows are as it took them
+            conn.execute('BEGIN IMMEDIATE')
+            with conn:
+                if not key and memdb.meta(conn, 'own_sealed') != '1':
+                    conn.execute("UPDATE keys SET open = 1 WHERE origin IS NOT NULL AND cls != 'lesson' AND open = 0")
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('record_backfill', '1')")
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and _real(os.path.join(sync_dir, d), True))
         except OSError as e:

@@ -561,28 +561,33 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(sorted(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted(map(tuple, keys)))
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': k} for k in keys])
 
-    def parser_fix(self, origin):
+    def parser_fix(self, origin, opened=0):
         """A record of ours whose line a fixed parser reads as other text (same place, the file a little longer), its key `origin` as if
-        read back from our sync folder (None: from the transcript); the rebuild after it. The old key and the outbox lines."""
+        read back from our sync folder (None: from the transcript), `opened` as if from an open generation; the rebuild after it. The old
+        key and the outbox lines."""
         self.write('P/S.jsonl', [owner_line('старый разбор'), claude_line('ответ')])
         self.update()
         old = self.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.kind = 'owner'").fetchone()
-        self.conn.execute('UPDATE keys SET origin = ?, pushed = 1', (origin,))
+        self.conn.execute('UPDATE keys SET origin = ?, open = ?, pushed = 1', (origin, opened))
         self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
         self.assertEqual(self.update(rebuild=True)['rows'], 1)  # replaced in place, not added
         self.assertEqual((self.rows_of('S'), search(self.conn, 'старый')), (2, []))
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [old])
         return list(old), [json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')]
 
-    def test_rebuild_after_a_fix_of_the_parser_forgets_the_old_key_of_our_transcript_only_as_one_read_in_an_open_share(self):
-        # its text tells nothing, and after a new generation a row read from our open folder has origin NULL too: no forget of ours for it;
-        # the others take only the copies that came from here, which the old row of ours on them is
+    def test_rebuild_after_a_fix_of_the_parser_forgets_the_old_key_of_our_transcript_as_our_forget(self):
+        # a row never read from an open share is ours: nobody could have put it there, and a temporary index must hand its forget on
         old, out = self.parser_fix(None)
-        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {tuple(old[1:3])}))
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget', 'key': old}], set()))
 
-    def test_rebuild_forgets_an_old_row_read_from_our_sync_folder_whose_text_it_cannot_tell_only_as_one_read_there(self):
-        # anyone who can write an open share could have put that row there, with another computer's text: no forget of ours for it
+    def test_rebuild_forgets_an_old_row_read_from_our_sealed_folder_as_our_forget(self):
+        # only the key holders write a sealed generation
         old, out = self.parser_fix('THIS-PC')
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget', 'key': old}], set()))
+
+    def test_rebuild_forgets_an_old_row_read_from_our_open_sync_folder_whose_text_it_cannot_tell_only_as_one_read_there(self):
+        # anyone who can write an open share could have put that row there, with another computer's text: no forget of ours for it
+        old, out = self.parser_fix('THIS-PC', 1)
         self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {tuple(old[1:3])}))
 
     def test_a_fix_of_the_parser_replaces_the_oldest_row_of_its_place_never_read_from_an_open_share(self):
@@ -599,7 +604,7 @@ class MemdbTest(unittest.TestCase):
         texts = [r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner' ORDER BY rowid")]
         self.assertEqual(texts, ['чужой текст', 'новый разбор строки'])
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(old)])
-        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget_open', 'key': old}])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': old}])  # ours
 
     def test_forget_deletes_here_for_good_and_tells_the_others(self):
         self.write('P/S.jsonl', [owner_line('секрет 42'), claude_line('ответ')])
