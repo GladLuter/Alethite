@@ -8,10 +8,10 @@ type Row = [model: string, write1h: number, read: number]
 
 const SONNET5: Row = ['sonnet-5', 4, 0.2] // also the price of an unknown model
 
-// USD per MTok, most specific first; same numbers as cc_token_audit.py, change both
+// USD per MTok, most specific first; the same models and numbers as cc_token_audit.py (scripts/test_prices.py checks), change both
 const PRICES: Row[] = [
-  ['opus-5-5', 8, 0.2], ['opus-5', 10, 0.5], ['opus-4', 10, 0.5],
-  ['sonnet-5-5', 4, 0.1], SONNET5, ['sonnet-4', 6, 0.3],
+  ['opus-5-5', 8, 0.2], ['opus-5', 10, 0.5], ['opus-4-8', 10, 0.5], ['opus-4-7', 10, 0.5], ['opus-4-6', 10, 0.5], ['opus-4-5', 10, 0.5],
+  ['sonnet-5-5', 4, 0.1], SONNET5, ['sonnet-4-6', 6, 0.3], ['sonnet-4-5', 6, 0.3],
   ['haiku-5-5', 0.2, 0.01], ['haiku-4-5', 2, 0.1],
   ['fable-5-1', 20, 0.25], ['fable-5', 20, 1],
 ]
