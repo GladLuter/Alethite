@@ -401,7 +401,8 @@ def _encrypt(a):
         raise ValueError(texts.t('encrypt_index_away', dir=a.where.configured, home=os.path.dirname(a.where.merge_from or a.where.db)))
     s, _ = _settings(crypto.settings_path(a.db))
     sync_dir = _sync_dir(s) if a.sync_dir is None else a.sync_dir
-    kw = dict(model=a.model, memory_dir=_memory_dir(a.memory_dir), project_cwd=a.project_cwd, seconds=ENCRYPT_PUSH_SECONDS)
+    kw = dict(model=a.model, memory_dir=_memory_dir(a.memory_dir), project_cwd=a.project_cwd, seconds=ENCRYPT_PUSH_SECONDS,
+              ask_facts=s.get('askSyncedFacts') is True)  # the facts a join brings are held for the owner's yes as in /al-sync
     with _all_locks(a, 'encrypt_busy'):
         ui = dialogs.WindowsUI()
         if a.action == 'off':

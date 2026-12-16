@@ -322,7 +322,7 @@ def _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, **kw):
 
 # ---- the commands
 
-def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600):
+def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """Encryption on: a key (shown once as a recovery code), the index files encrypted by `index_cipher` ('efs': their folders are, and the
     files become plain SQLite with 16 KB pages), the sync folder switched to `cipher`; both go into the settings file beside the key (the
     background job reads them there) on every run. With the key in the settings already the code is not shown again. `seconds`: how long to
@@ -345,11 +345,11 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
     crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
     notes = []
     _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
-             max_seconds=seconds)
+             max_seconds=seconds, ask_facts=ask_facts)
     return _result('on', notes)
 
 
-def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600):
+def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """The key of another computer entered from its recovery code, after it was checked against what it must open (the encrypted data in the
     sync folder, the encrypted index here), then the same as `on`. Also the way back when the key here was lost."""
     _can(db, index_cipher, cipher)
@@ -378,11 +378,11 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     crypto.save_key(settings, key, cipher, index_cipher)
     notes = []
     _encrypt(db, sync_dir, cipher, machine or sync.machine_name(), ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
-             project_cwd=project_cwd, max_seconds=seconds)
+             project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
     return _result('join', notes)
 
 
-def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600):
+def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """Encryption off: the index files open again (the encrypted ones are replaced, no copy is kept), EFS taken off the folders that hold it
     and what lies in them, the key gone from the settings, our folder in the sync folder open again. The flag in the index that lets the sync
     leave an encrypted folder is set before the key goes (with no index, an open one is made to hold it)."""
@@ -404,7 +404,8 @@ def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=Non
         if key:
             crypto.save_key(settings, None)
         if sync_dir:
-            _share(conn, sync_dir, machine, None, None, ui, notes, model=model, memory_dir=memory_dir, project_cwd=project_cwd, max_seconds=seconds)
+            _share(conn, sync_dir, machine, None, None, ui, notes, model=model, memory_dir=memory_dir, project_cwd=project_cwd, max_seconds=seconds,
+                   ask_facts=ask_facts)
     return _result('off', notes)
 
 

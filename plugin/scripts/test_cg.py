@@ -633,6 +633,14 @@ class CgTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(t('encrypt_busy'), out['error'])
 
+    def test_encrypt_holds_the_facts_of_the_share_for_the_owners_yes_as_sync_does(self):  # join brings the facts of a new computer
+        self.settings(askSyncedFacts=True)
+        calls = []
+        for action in ('on', 'join', 'off'):
+            with mock.patch.object(encrypt, action, lambda *a, **kw: calls.append(kw) or {'done': True}):
+                self.main_json('encrypt', action, '--memory-dir', self.tmp)
+        self.assertEqual([kw['ask_facts'] for kw in calls], [True, True, True])
+
     def test_encrypt_runs_alone_and_holds_no_connection_to_the_index(self):
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])
         self.run_cg('index')
@@ -674,6 +682,7 @@ class CgTest(unittest.TestCase):
             code, out, _ = self.main_json('encrypt', 'on', '--share-cipher', 'rot13')
         self.assertEqual([(a[1], a[2]) for a, _ in calls], [(share, 'cryptography'), ('', 'sqlcipher')])
         self.assertEqual([kw['seconds'] for _, kw in calls], [120, 120])  # the push is short: the mod gives the whole command 600 s at most
+        self.assertEqual([kw['ask_facts'] for _, kw in calls], [False, False])
         self.assertLess(sum(cg.ENCRYPT_WAITS.values()) + cg.ENCRYPT_PUSH_SECONDS, 400)  # and the owner is left the rest, 200 s and more, in the windows
         self.assertEqual(code, 1)
         self.settings(shareCipher='rot13')
