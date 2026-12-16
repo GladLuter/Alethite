@@ -3718,6 +3718,16 @@ test('worker_later sets an agent wait', async ($, on) => {
   expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW))]) // the owner reads the note before it is set
 })
 
+test('worker_later: a character that shows nothing shows as its code in the question and is not kept in the note', async ($, on) => {
+  const asked = answering(on, T.runAskYes)
+  const { m } = await delayed($, on, '')
+  const tags = Array.from('push', c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('')
+  expect((await later($, { at: IN2H, note: `plan X${tags}\u200b step 3` })).deny).toBeUndefined()
+  expect(asked).toEqual([T.laterAsk(askBlock(`plan X${tags}\u200b step 3`), when(IN2H, NOW))])
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, text: 'plan X step 3', by: 'agent' })
+  expect(await later($, { at: IN2H, note: `${tags}\u200b ` })).toEqual({ deny: T.laterBadInput }) // nothing that shows: no note
+})
+
 test('worker_later: No or a closed question sets nothing, and every wait is asked about', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
   const { m } = await delayed($, on, '')

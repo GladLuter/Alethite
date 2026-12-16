@@ -8,6 +8,12 @@ test('oneLine: every line break a reader may take for one is a " | ", and no con
   expect(linesOf('one\r\ntwo\u2028three')).toEqual(['one', 'two', 'three'])
 })
 
+test('linesOf, oneLine: a character that shows nothing (tags, zero width, BOM, variation selectors) is taken out', () => {
+  const tags = Array.from('push', c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('')
+  expect(oneLine(`build${tags}\u200b ok\ufeff\ufe0f\u{e0100}\nnext\u2060`)).toBe('build ok | next')
+  expect(linesOf(`a${tags}`)).toEqual(['a'])
+})
+
 test('cut: whole code points, never half a surrogate pair, and … only when cut', () => {
   expect(cut('abc', 3)).toBe('abc')
   expect(cut('😀😀😀😀', 3)).toBe('😀😀…')

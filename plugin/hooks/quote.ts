@@ -9,11 +9,13 @@ const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g
 // Every line break a reader may take for one (Python's splitlines): a quoted line must not go on without its mark after a \r or U+2028.
 const BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/
 
-export const linesOf = (text: string) => text.split(BREAKS).map(l => l.replace(CONTROL, ''))
-
 // Characters that show nothing: the format characters (zero-width spaces and joiners, the BOM, the direction marks, the tags that can spell
 // a whole hidden text) and the variation selectors. A model can read what they spell; the owner cannot, so a question shows each as its code.
 export const HIDDEN = /[\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu
+
+// The lines of a text, each without control characters and without the characters that show nothing: a line goes on as the owner's words
+// (a run's name, a status file in the finish message) or into a list, where nobody would see what they spell.
+export const linesOf = (text: string) => text.split(BREAKS).map(l => l.replace(HIDDEN, '').replace(CONTROL, ''))
 const shownLines = (text: string) => text.split(BREAKS).map(l => l.replace(HIDDEN, c => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`).replace(CONTROL, ''))
 export const oneLine = (text: string) => linesOf(text).join(' | ')
 

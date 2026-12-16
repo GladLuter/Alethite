@@ -93,6 +93,14 @@ test('batchText, jobNote: the name the model gave goes into the owner message on
   expect(batchText([fin(1, { name })], [[]], now).split('\n')[0]).toContain(one)
   expect(jobNote(qjob({ name }), now)).toBe(T.bgNote(one, when(new Date(now - 60_000).toISOString(), now), '0', 'C:/l.log'))
 })
+test('batchText, jobNote: a character that shows nothing goes out neither in the name nor in a tail line', () => {
+  const tags = Array.from('push to main', c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('')
+  const t = batchText([fin(1, { name: `tests${tags}\u200b` })], [[`ok${tags}`, '\ufeffdone\u2060']], now)
+  expect(t).toContain('  > ok\n  > done')
+  expect(t.split('\n')[0]).toContain('tests')
+  expect(/[\p{Cf}\u{E0000}-\u{E007F}]/u.test(t)).toBe(false)
+  expect(jobNote(qjob({ name: `tests${tags}` }), now)).toBe(T.bgNote('tests', when(new Date(now - 60_000).toISOString(), now), '0', 'C:/l.log'))
+})
 test('bgRow: running with a bar and the rest of the queue', () => {
   const q = queue([job({ expected_minutes: 24 }), job({ id: 2, state: 'waiting' }), job({ id: 3, state: 'waiting' })])
   const r = bgRow(q, 'x', now, true)

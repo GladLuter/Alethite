@@ -30,7 +30,7 @@ import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
-import { askBlock, fenced, lengthOf, overLong } from './quote'
+import { askBlock, fenced, HIDDEN, lengthOf, overLong } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
@@ -1657,7 +1657,7 @@ export const register: Register = (on, options) => {
         await update($, delayedAt, () => null)
         return { result: T.laterCancelled }
       }
-      if (typeof note !== 'string' || !note.trim() || (model !== undefined && model !== 'opus' && model !== 'sonnet')) return { deny: T.laterBadInput }
+      if (typeof note !== 'string' || !note.replace(HIDDEN, '').trim() || (model !== undefined && model !== 'opus' && model !== 'sonnet')) return { deny: T.laterBadInput }
       const now = await $.clock.now()
       let at: number | undefined
       if (asked === 'after_reset') {
@@ -1679,7 +1679,8 @@ export const register: Register = (on, options) => {
       const [cur, after] = await Promise.all([$.store.get(`delayed:${id}`) as Promise<{ by?: unknown } | undefined>, $.clock.now()])
       if (cur !== undefined && cur.by !== 'agent') return { deny: T.laterOwners }
       if (!(at > after)) return { deny: T.laterBadTime }
-      await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note, by: 'agent' })
+      // the question showed a character that shows nothing as its code: none goes out in the owner's message
+      await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), text: note.replace(HIDDEN, ''), by: 'agent' })
       await update($, delayedAt, () => at!)
       return { result: T.laterSet(when(new Date(at).toISOString(), now)) }
     } catch (err) {

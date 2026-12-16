@@ -70,10 +70,11 @@ export const endMark = (j: BgJob): { mark: '?' | '✓' | '✗'; tone?: 'error' |
 
 const codeOf = (j: BgJob) => (j.state === 'lost' || j.code === null ? T.bgUnknown : String(j.code))
 
-// The model named the run, and the name goes into a message sent as the owner's: one line, at most 100 code points, as the question showed it.
+// The model named the run, and the name goes into a message sent as the owner's: one line, at most 100 code points, as the question showed it
+// but for the characters that show nothing (the question showed them as codes; none goes out).
 const nameOf = (j: BgJob) => cut(oneLine(j.name), 100)
 
-// The lines of a status file: split on every line break, without control characters or empty lines.
+// The lines of a status file: split on every line break, without control characters, characters that show nothing or empty lines.
 export const tailLines = (text: string) => linesOf(text).map(l => l.trim()).filter(Boolean)
 
 // One message for several jobs: each as finishText says it. It goes out as the owner's message, and the status file holds whatever the command
