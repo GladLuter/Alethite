@@ -4152,6 +4152,18 @@ test('a chain wake with no answer for ten minutes: one toast, nothing marked tol
   expect(told(log)).toHaveLength(1)
 })
 
+test('a slow wake that the engine then drops: the drop is told too, the slow toast does not hide it', SLOW, async ($, on) => {
+  let release!: () => void
+  const { m, log, state } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })], { closed: true, gate: new Promise<void>(r => (release = r)) })
+  await m.clock.advance(30_000)
+  await until(() => told(log).length === 1)
+  await m.clock.advance(10 * 60_000)
+  state.drop = 'no'
+  release()
+  await until(() => m.toasts.some(t => t.includes(T.bgFinishFailed('j1', 'no'))))
+  expect(m.toasts.filter(t => t.includes(T.bgFinishFailed('j1', T.bgWakeSlow)))).toHaveLength(1)
+})
+
 test('a chain wake that the engine drops: one toast over three ticks, nothing marked told; told once after the drop clears', SLOW, async ($, on) => {
   const { m, log, state, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })])
   state.drop = 'no'

@@ -362,7 +362,8 @@ const tailOf = async ($: EngineInterface, file?: string | null) => {
 const wake = async ($: EngineInterface, text: string, told: () => Promise<unknown>, name: string, tag: string) => {
   let why: string
   let answered = false
-  void $.clock.after(WAKE_SLOW, () => void (answered || bgFailure($, name, tag, T.bgWakeSlow)))
+  // its own mark: a drop or an error that comes after it is still told
+  void $.clock.after(WAKE_SLOW, () => void (answered || bgFailure($, name, `${tag}#slow`, T.bgWakeSlow).catch(() => {})))
   try {
     const r = await $.prompt.submit({ text, asUser: true })
     if (r.drop === undefined) await told()
