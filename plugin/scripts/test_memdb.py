@@ -542,6 +542,25 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.update(rebuild=True)['rows'], 0)  # once done, done
         self.assertEqual(self.rows_of('S'), 2)
 
+    def test_a_fixed_filter_forgets_every_old_row_of_its_place_it_turns_into_the_new_record(self):
+        # a copy of our old row under another occurrence, before ours, as anyone who can write an open share could put it there: ours
+        # must not keep the secret
+        self.write('P/S.jsonl', [owner_line('ключ zq-0123456789 и всё'), claude_line('ответ')])
+        self.update()
+        old = 'ключ zq-0123456789 и всё'
+        pos = self.conn.execute("SELECT pos FROM chunks WHERE kind = 'owner'").fetchone()[0]
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(0, ?, 'S', ?, ?, 'owner')", (old, pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 7, NULL, 1, 1, 1)",
+                          (memdb.text_hash(old),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual((self.kinds_of('S'), search(self.conn, 'zq')), (['owner', 'claude'], []))
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'").fetchall(), [('ключ [скрыто] и всё',)])
+        keys = [['S', 'owner', memdb.text_hash(old), n] for n in (7, 0)]
+        self.assertEqual(sorted(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted(map(tuple, keys)))
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': k} for k in keys])
+
     def parser_fix(self, origin):
         """A record of ours whose line a fixed parser reads as other text (same place, the file a little longer), its key `origin` as if
         read back from our sync folder (None: from the transcript); the rebuild after it. The old key and the outbox lines."""

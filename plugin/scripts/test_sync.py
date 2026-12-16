@@ -1107,6 +1107,46 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(('кэш протух на ноутбуке' in ours, 'кэш протух на ноутбуке (v2)' in ours), (False, True))
         self.assertEqual(('кэш протух на ноутбуке' in theirs, 'кэш протух на ноутбуке (v2)' in theirs), (False, True))
 
+    def twin_rebuild(self, sealed):
+        """Anyone who can write the open share puts a copy of our old row in our batch 1, under another occurrence and before ours; the
+        reinstalled laptop reads both as history, then a fixed filter and a rebuild, and two syncs (`sealed`: with encryption on). Whether
+        the old text is still in the laptop's index, in its current generation in the share (None: sealed) and in the i3's index."""
+        self.exchange()
+        ours = 'кэш протух на ноутбуке'
+        conv, cls, h, n = self.own_key(self.b, ours)
+        pos = self.b.q('SELECT pos FROM chunks WHERE text = ?', ours)
+        lines = self.b.batch_lines(1)
+        twin = {'type': 'chunk', 'key': [conv, cls, h, n + 7], 'text': ours, 'pos': pos, 'ts': TS, 'kind': 'owner'}
+        with gzip.open(os.path.join(self.share, 'NOTEBOOK', 'batch-%08d.jsonl.gz' % 1), 'wt', encoding='utf-8') as f:
+            f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [lines[0], twin] + lines[1:]))
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(self.b.projects, nb.projects)
+        self.assertEqual(nb.sync()['errors'], [])
+        nb.index()
+        kw = SEALED if sealed else {}
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            nb.index(rebuild=True)
+            for _ in range(2):  # with encryption on, the i3 still shares without it until its own sync below
+                self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
+        gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
+        share = None if gen.cipher else any(ours in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
+                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**kw)['errors'], [])
+        self.assertIn('[скрыто] протух на ноутбуке', nb.texts())
+        return ours in nb.texts(), share, ours in self.a.texts()
+
+    def test_a_copy_of_our_old_row_planted_before_it_leaves_no_secret_after_a_rebuild(self):
+        self.assertEqual(self.twin_rebuild(False), (False, False, False))
+
+    @needs_sqlcipher
+    def test_a_copy_of_our_old_row_planted_before_it_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
+        self.assertEqual(self.twin_rebuild(True), (False, None, False))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded

@@ -325,13 +325,15 @@ def _records(conn, conv, recs, whole, replace):
         if key in have:
             rid = have[key][0]
         elif found:
-            rid, old, strong = found
-            # the old key is in the batches already, maybe with the very secret the filter now hides
-            if not strong:
-                if not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
-                    add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
-                conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
-            forget_key(conn, conv, *old, push=strong)
+            olds, strong = found
+            rid = olds[0][0]
+            # the old keys are in the batches already, maybe with the very secret the filter now hides
+            for _, old in olds:
+                if not strong:
+                    if not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
+                        add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
+                    conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
+                forget_key(conn, conv, *old, push=strong)
             conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, text, conv, r['pos'], r['ts'], kind))
             conn.execute('INSERT INTO keys(id, conv, cls, hash, n) VALUES(?, ?, ?, ?, ?)', (rid, conv, *key))
             added += 1
@@ -347,22 +349,26 @@ def _records(conn, conv, recs, whole, replace):
 
 
 def _orphan(conn, rows, text):
-    """Which of `rows` (orphans of one (pos, class), oldest first; taken out of the list) the new record `text` replaces: (id, key, strong),
-    None for none. One whose text the new filter makes into `text` is that line processed anew: its old key goes as our forget (`strong`).
-    Else (a fix of the parser) the oldest one never read from an open share (keys.open 0: our transcript, or a sealed generation), else the
-    oldest. Its text tells nothing, and whoever can write an open share could have put a row there, under our conv, at our place and with
-    another computer's text; after a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript.
-    So its old key goes only as one read in our own open history: a `forget_open` line, which takes only the copies that came from us, and
-    the text in meta.history_forgets; never our forget, which would take that computer's own copies."""
+    """Which of `rows` (orphans of one (pos, class), oldest first; taken out of the list) the new record `text` replaces: ([(id, key), ...],
+    strong), the new record taking the first one's id; None for none. Every one whose text the new filter makes into `text` is that line
+    processed anew: their old keys go as our forget (`strong`). Not only the first: whoever can write an open share could have put a copy of
+    our old row there under another occurrence, before ours, and ours would keep the very secret the filter now hides. Else (a fix of the
+    parser) the oldest one never read from an open share (keys.open 0: our transcript, or a sealed generation), else the oldest. Its text
+    tells nothing, and whoever can write an open share could have put a row there, under our conv, at our place and with another computer's
+    text; after a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript. So its old key
+    goes only as one read in our own open history: a `forget_open` line, which takes only the copies that came from us, and the text in
+    meta.history_forgets; never our forget, which would take that computer's own copies."""
     if not rows:
         return None
     info = []
     for i, (rid, key) in enumerate(rows):
         old, opened = conn.execute('SELECT c.text, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.rowid = ?', (rid,)).fetchone()
         info.append((i, rid, key, redact(old) == text, not opened))
-    pick = next((x for x in info if x[3]), None) or next((x for x in info if x[4]), None) or info[0]
-    del rows[pick[0]]
-    return pick[1], pick[2], pick[3]
+    same = [x for x in info if x[3]]
+    picks = same or [next((x for x in info if x[4]), info[0])]
+    for x in reversed(picks):
+        del rows[x[0]]
+    return [x[1:3] for x in picks], bool(same)
 
 
 def set_report(conn, conv, rid):
