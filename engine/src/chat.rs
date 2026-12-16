@@ -16,6 +16,13 @@ enum Fail {
     Other(String),
 }
 
+/// One agent for every request of the engine, so a connection is kept alive between requests (OpenRouter's TLS handshake
+/// is not repeated each step). No redirects: a redirect would send the whole conversation to another host.
+pub(crate) fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().redirects(0).build())
+}
+
 fn send(
     base: &str,
     key: Option<&str>,
@@ -25,12 +32,7 @@ fn send(
     timeout: Duration,
 ) -> Result<Value, Fail> {
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-    // No redirects: a redirect would send the whole conversation to another host.
-    let mut req = ureq::AgentBuilder::new()
-        .redirects(0)
-        .build()
-        .post(&url)
-        .timeout(timeout);
+    let mut req = agent().post(&url).timeout(timeout);
     if let Some(k) = key {
         req = req.set("Authorization", &format!("Bearer {k}"));
     }

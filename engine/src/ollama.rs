@@ -9,7 +9,7 @@ pub(crate) fn call(
     t: Duration,
 ) -> Result<Value, String> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let agent = ureq::AgentBuilder::new().redirects(0).build(); // a redirect could send the request to another host
+    let agent = crate::chat::agent(); // never follows a redirect
     let r = match body {
         Some(b) => agent.post(&url).timeout(t).send_string(&b.to_string()),
         None => agent.get(&url).timeout(t).call(),

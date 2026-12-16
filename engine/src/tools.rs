@@ -48,9 +48,9 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
-        def("list_files", "List project files matching a glob pattern such as **/*.rs (node_modules is not listed or searched; read_file still reads a file there). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
+        def("list_files", "List project files matching a glob pattern such as **/*.rs (installed packages and build output such as node_modules, .venv, target, bin and obj are not listed or searched; read_file still reads a file there; case is ignored). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
-        def("grep", "Search project files line by line with a regular expression (node_modules is not searched). Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
+        def("grep", "Search project files line by line with a regular expression (installed packages and build output are not searched). Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
     ];
     if role == "coder" {
@@ -604,7 +604,23 @@ const MAX_LINE: usize = 500;
 /// The largest file grep searches and edit_file changes.
 const MAX_TEXT_FILE: u64 = 1_000_000;
 
-/// Matching files under the root as forward-slash relative paths; secrets, `node_modules` and links are
+/// Folders of installed packages or build output, not the project's own code: walking them only spends the deadline.
+/// `target` beside Cargo.toml or pom.xml and `bin`/`obj` beside a .NET project file; the others anywhere.
+pub fn skip_dir(name: &str, siblings: &[String]) -> bool {
+    let has = |f: fn(&str) -> bool| siblings.iter().any(|s| f(&s.to_lowercase()));
+    match name.to_lowercase().as_str() {
+        "node_modules" | ".venv" | "venv" | "__pycache__" => true,
+        "target" => has(|s| s == "cargo.toml" || s == "pom.xml"),
+        "bin" | "obj" => has(|s| {
+            [".csproj", ".fsproj", ".vbproj"]
+                .iter()
+                .any(|e| s.ends_with(e))
+        }),
+        _ => false,
+    }
+}
+
+/// Matching files under the root as forward-slash relative paths; secrets, `skip_dir` folders and links are
 /// skipped silently. The cap counts matches only. Stops at the cap or the deadline and says why in `stop`.
 fn walk(
     dir: &Path,
@@ -618,7 +634,12 @@ fn walk(
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    for e in rd.flatten() {
+    let entries: Vec<_> = rd.flatten().collect();
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    for (e, name) in entries.iter().zip(&names) {
         if stop.is_some() {
             return;
         }
@@ -630,14 +651,15 @@ fn walk(
             *stop = Some("time limit");
             return;
         }
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name == "node_modules" || fence::is_secret_name(&name) {
+        if fence::is_secret_name(name) {
             continue;
         }
         let Ok(t) = e.file_type() else { continue };
         let p = e.path();
         if t.is_dir() {
-            walk(&p, root, out, dl, max, stop, hit);
+            if !skip_dir(name, &names) {
+                walk(&p, root, out, dl, max, stop, hit);
+            }
         } else if t.is_file() {
             if let Ok(r) = p.strip_prefix(root) {
                 let r = r.to_string_lossy().replace('\\', "/");
@@ -657,8 +679,10 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
         .transpose()
         .map_err(|e| format!("bad glob: {e}"))?;
     let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
+    // Windows file names ignore case: `*.CS` finds `a.cs`.
     let opts = glob::MatchOptions {
         require_literal_separator: true,
+        case_sensitive: false,
         ..Default::default()
     };
     let hit = |f: &str| {
@@ -846,6 +870,27 @@ mod tests {
         let ctx = ctx(&d, 1000, 60, 5);
         let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
         assert_eq!(r, "src/x.rs");
+    }
+    #[test]
+    fn build_output_is_skipped_only_beside_its_project_file() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(skip_dir("node_modules", &[]) && skip_dir(".venv", &[]));
+        assert!(skip_dir("target", &n(&["Cargo.toml", "src"])));
+        assert!(!skip_dir("target", &n(&["src"])));
+        assert!(skip_dir("obj", &n(&["App.csproj"])) && skip_dir("Bin", &n(&["app.CSPROJ"])));
+        assert!(!skip_dir("bin", &n(&["package.json"])));
+        assert!(!skip_dir("src", &n(&["Cargo.toml"])));
+    }
+    #[test]
+    fn glob_ignores_case() {
+        let d = tmp("case");
+        std::fs::write(d.0.join("a.cs"), "").unwrap();
+        let r = call(
+            &ctx(&d, 1000, 60, MAX_ENTRIES),
+            "list_files",
+            &json!({"pattern": "*.CS"}),
+        );
+        assert_eq!(r, "a.cs");
     }
     #[test]
     fn grep_cuts_long_lines() {
