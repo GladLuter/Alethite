@@ -17,8 +17,6 @@ pub fn is_secret_name(name: &str) -> bool {
             "ID_ED25519",
             "ID_ECDSA",
             "ID_DSA",
-            "CREDENTIALS",
-            "SECRETS",
             ".NPMRC",
             ".NETRC",
             ".PYPIRC",
@@ -26,8 +24,13 @@ pub fn is_secret_name(name: &str) -> bool {
         ]
         .iter()
         .any(|p| n.starts_with(p))
-        // .NET keeps connection strings here: `appsettings.json`, `appsettings.Production.json`
-        || n.starts_with("APPSETTINGS")
+        // the name itself or the name and an extension: `secrets.yml` and `credentials/`, not `SecretsManager.cs`
+        || ["CREDENTIALS", "SECRETS"]
+            .iter()
+            .any(|p| n == *p || n.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
+        // .NET keeps connection strings here: `appsettings.json`, `appsettings.Production.json`; not `AppSettings.cs`
+        || (n.starts_with("APPSETTINGS.")
+            && [".JSON", ".YAML", ".YML", ".XML"].iter().any(|s| n.ends_with(s)))
         // whole names: a prefix would also hide `.dockerignore` or `.sshrc`-like project files
         || [
             ".SSH",
@@ -340,6 +343,10 @@ mod tests {
             "release.jks",
             "putty.ppk",
             "UserSecrets",
+            "appsettings.Development.yaml",
+            "credentials",
+            "secrets",
+            "Secrets.json",
             "\u{131}d_rsa", // dotless i: NTFS may match it as `id_rsa`
         ] {
             assert!(is_secret_name(n), "{n}");
@@ -352,6 +359,11 @@ mod tests {
             "docker-compose.yml",
             "web.config.md",
             "settings.json",
+            "AppSettings.cs",
+            "AppSettingsService.cs",
+            "AppSettings",
+            "CredentialsProvider.cs",
+            "SecretsManager.cs",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }

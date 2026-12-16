@@ -242,7 +242,7 @@ fn missing_file_through_junction_is_refused() {
 #[test]
 fn absolute_path_under_secret_looking_root_is_allowed() {
     let base = tmp("abs");
-    let root = base.join("secrets-tool");
+    let root = base.join("secrets");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("a.txt"), "FINE").unwrap();
     let canon = root.canonicalize().unwrap();
