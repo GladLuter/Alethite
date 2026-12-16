@@ -140,20 +140,26 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
 def search_many(conn, qvecs, project, limit=50):
     """For each query vector, (chunks.rowid, cosine) pairs, best first; of several pieces of one record the best counts. The vectors are read
     once for all queries. Same project scope as memdb.word_hits."""
-    # shortcut: brute force over all vectors in numpy; switch to sqlite-vec past ~500k vectors (the BLOBs move as they are)
+    # shortcut: brute force over all vectors in numpy (the scan is C, the Python loop stops at `limit` records); switch to sqlite-vec past ~500k vectors
     np = _np()
     # a BLOB of another length (a broken write, another model) would break the matrix: such rows are left out
     rows = conn.execute('SELECT chunk, vec FROM vecs WHERE length(vec) = :n AND ' + memdb.IN_PROJECT, {'p': json.dumps(project), 'n': 4 * DIMS}).fetchall()
     if not rows:
         return [[] for _ in qvecs]
     matrix = np.frombuffer(b''.join(r[1] for r in rows), dtype='float32').reshape(len(rows), DIMS)
+    chunks = [r[0] for r in rows]
     out = []
     for q in qvecs:  # one product per query, not one matrix product: its floats then equal those of a lone search to the last digit
-        col = (matrix @ np.frombuffer(q, dtype='float32')).tolist()
-        best = {}
-        for (chunk, _), s in zip(rows, col):
-            best[chunk] = max(s, best.get(chunk, s))
-        out.append(sorted(best.items(), key=lambda kv: -kv[1])[:limit])
+        col = matrix @ np.frombuffer(q, dtype='float32')
+        # best first in C, then the first piece of each record until `limit` records: no Python loop over every vector
+        best, seen = [], set()
+        for i in np.argsort(-col, kind='stable').tolist():
+            if chunks[i] not in seen:
+                seen.add(chunks[i])
+                best.append((chunks[i], float(col[i])))
+                if len(best) == limit:
+                    break
+        out.append(best)
     return out
 
 
