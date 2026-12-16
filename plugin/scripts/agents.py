@@ -93,6 +93,25 @@ def is_external(kind, url, model):
     return not ips or not all((ip.is_loopback or ip.is_private or ip.is_link_local) and not (getattr(ip, 'teredo', None) or getattr(ip, 'sixtofour', None)) for ip in ips)
 
 
+def pin(url):
+    """The URL with its host replaced by the address is_external checked, so the engine never resolves the name again
+    (a second lookup could answer with an outside address). An address literal, or a name that no longer resolves, stays."""
+    try:
+        u = urllib.parse.urlparse(url)
+        host = u.hostname
+        ipaddress.ip_address(host)
+        return url
+    except (ValueError, TypeError):
+        pass
+    try:
+        ip = ipaddress.ip_address(_addresses(host)[0])
+    except (ValueError, OSError, IndexError, TypeError):
+        return url
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    at = f'[{ip}]' if ip.version == 6 else str(ip)
+    return u._replace(netloc=at + (f':{u.port}' if u.port else '')).geturl()
+
+
 def allowed(project, cfg):
     return project in cfg['externalProjects']
 
@@ -114,10 +133,10 @@ def pick(role, backend, cfg, project, has_key):
             r = Refusal('agents_no_model')
         elif kind == 'openrouter' and not has_key:
             r = Refusal('agents_no_key')
-        elif is_external(kind, url, model) and not allowed(project, cfg):
+        elif (external := is_external(kind, url, model)) and not allowed(project, cfg):
             r = Refusal('agents_not_allowed')
         else:
-            return {'kind': kind, 'url': url, 'model': model}
+            return {'kind': kind, 'url': url if external or kind != 'ollama' else pin(url), 'model': model}
         if refusal is None or RANK[r.text_key] > RANK[refusal.text_key]:
             refusal = r
     return refusal or Refusal('agents_off')

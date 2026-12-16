@@ -181,6 +181,14 @@ class PolicyTest(unittest.TestCase):
             for lang in ('en', 'ru', 'uk'):
                 self.assertIn(k, texts.TABLES[lang])
 
+    def test_a_local_ollama_url_is_pinned_to_the_checked_address(self):
+        with mock.patch.object(agents, '_addresses', lambda h: {'box.lan': ('192.168.1.7',), 'six.lan': ('::1',)}[h]):
+            self.assertEqual(agents.pin('http://box.lan:11434/api'), 'http://192.168.1.7:11434/api')
+            self.assertEqual(agents.pin('http://six.lan:11434'), 'http://[::1]:11434')
+            self.assertEqual(agents.pin('http://127.0.0.1:11434'), 'http://127.0.0.1:11434')
+            c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': 'http://box.lan:11434'}))
+            self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False)['url'], 'http://192.168.1.7:11434')
+
     def test_unparseable_urls_are_external(self):
         for u in ('http://[127.0.0.1]', 'http://[::1'):
             self.assertTrue(agents.is_external('ollama', u, 'm'), u)
