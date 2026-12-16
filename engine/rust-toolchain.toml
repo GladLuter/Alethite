@@ -1,0 +1,5 @@
+# One Rust for the release build, CI and the local checks: a new compiler comes in by changing this line.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]
