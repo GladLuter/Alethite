@@ -13,6 +13,7 @@ _CAP = 10500  # the whole text
 _STOPPED_CAP = 7000  # the "where we stopped" section
 _ENV = dict(os.environ, LC_ALL='C', GIT_OPTIONAL_LOCKS='0')  # English errors for the "not a repository" check; status must not write to the owner's repo
 _GIT_SECONDS = 10
+_LINE = 160  # a line of git output: a commit subject or a path
 
 
 def _clip(s, n):
@@ -154,8 +155,12 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
     head += [t('handoff_recall', id=session_id),
              t('handoff_removed') if cleanup else t('handoff_resume', cwd=next((r['cwd'] for r in recs if r['cwd']), ''), id=session_id)]
 
+    # what git prints comes from the repository (a commit subject, a file name), not from the owner, and this block is the owner's first
+    # message of the next chat: it goes in as quoted data, each line cut short, under a line that says so
+    state = t('handoff_git_data') + '\n' + '\n>\n'.join('\n'.join('> ' + _clip(line, _LINE) for line in b.splitlines()) for b in git)
+
     def render():
-        parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early)] + ([t('handoff_state') + '\n' + '\n\n'.join(git)] if git else [])
+        parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early)] + ([t('handoff_state') + '\n' + state] if git else [])
         # a marker quoted inside the text, of either name, would end the block early for strip_handoff
         body = HANDOFF_MARK.sub(lambda m: m.group()[:-1] + ' ]', '\n\n'.join(parts))
         return HANDOFF_START + '\n' + body + '\n' + HANDOFF_END
