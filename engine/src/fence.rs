@@ -49,6 +49,12 @@ fn is_secret_common(n: &str) -> bool {
             ".NETRC",
             ".PYPIRC",
             ".GIT-CREDENTIALS",
+            "_NETRC", // the name git and curl read on Windows
+            ".PGPASS",
+            "_PGPASS",
+            ".MY.CNF",
+            ".S3CFG",
+            ".VAULT-TOKEN",
         ]
         .iter()
         .any(|p| n.starts_with(p))
@@ -63,16 +69,22 @@ fn is_secret_common(n: &str) -> bool {
             ".GNUPG",
             "WEB.CONFIG",
             ".HTPASSWD",
+            "HTPASSWD",
             "USERSECRETS",
+            ".BOTO",
+            "SECRING.GPG",
+            "PRIVATE.ASC",
         ]
         .contains(&n)
         || [
-            ".PEM", ".KEY", ".PFX", ".P12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN", ".PPK",
-            ".TFVARS", ".TFSTATE",
+            ".PEM", ".KEY", ".PFX", ".P12", ".PKCS12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN",
+            ".PPK", ".KEYTAB", ".TFVARS", ".TFSTATE",
         ]
         .iter()
         .any(|s| n.ends_with(s))
         || n.ends_with(".TFSTATE.BACKUP")
+        // a host's private key; its `.pub` is public
+        || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
 }
 
 /// Extensions of source code and project files: a file named for settings or keys it handles (`AppSettings.razor`,
@@ -96,7 +108,7 @@ const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 /// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `key` or `token` as the word before the extension
 /// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
 /// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
-/// `appsettings*` (`appsettings.json.bak`).
+/// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`).
 fn is_secret_store(n: &str) -> bool {
     if n.split('.').skip(1).any(|w| TEMPLATE.contains(&w)) {
         return false;
@@ -107,17 +119,22 @@ fn is_secret_store(n: &str) -> bool {
     if n.rfind('.').is_some_and(|i| CODE.contains(&&n[i..])) {
         return false;
     }
-    // `word` as the last word of the part just before the extension part `ext`: `SA-KEY.JSON`, `TOKEN.JSON.BAK`
+    // `word` as the last word of the part just before the extension part `ext`: `SA-KEY.JSON`, `SA KEY.JSON`,
+    // `TOKEN.JSON.BAK`; the extension part without an editor's `~` or a tail after `-` or `_` (`TOKEN.JSON_OLD`)
     let parts: Vec<&str> = n.split('.').collect();
     let before = |word: &[&str], ext: &[&str]| {
         parts.windows(2).any(|p| {
-            ext.contains(&p[1])
+            p[1].trim_end_matches('~')
+                .split(['-', '_'])
+                .next()
+                .is_some_and(|e| ext.contains(&e))
                 && p[0]
-                    .rsplit(['-', '_'])
+                    .rsplit(['-', '_', ' '])
                     .next()
                     .is_some_and(|w| word.contains(&w))
         })
     };
+    let words: Vec<&str> = n.split(['-', '_', ' ']).collect();
     let c = compact(n);
     let stem = n.split('.').next().unwrap_or("");
     n.split('.').skip(1).any(|w| w == "ENV")
@@ -125,9 +142,16 @@ fn is_secret_store(n: &str) -> bool {
         || c.contains("VAULTPASS")
         || before(&["KEY", "KEYS"], &["JSON"])
         || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
-        || [".DOCKERCFG", "AUTH.JSON", "LOCAL.SETTINGS.JSON"]
-            .iter()
-            .any(|w| n.starts_with(w))
+        || (!n.contains('.') && words.len() > 1 && words.last() == Some(&"TOKEN"))
+        || [
+            ".DOCKERCFG",
+            "AUTH.JSON",
+            "LOCAL.SETTINGS.JSON",
+            "TOKEN.JSON",
+            "ENV.JSON",
+        ]
+        .iter()
+        .any(|w| n.starts_with(w))
         || ["SERVICEACCOUNT", "FIREBASE-ADMINSDK"]
             .iter()
             .any(|w| n.contains(w))
@@ -610,6 +634,28 @@ mod tests {
             "token.json.bak",
             ".vault_pass",
             "vault-password.txt",
+            ".pgpass",
+            "_pgpass",
+            "_netrc",
+            ".my.cnf",
+            ".s3cfg",
+            ".boto",
+            ".vault-token",
+            "htpasswd",
+            "krb5.keytab",
+            "cert.pkcs12",
+            "secring.gpg",
+            "private.asc",
+            "ssh_host_rsa_key",
+            "ssh_host_ed25519_key",
+            "env.json",
+            "github_token",
+            "refresh_token",
+            "sa key.json",
+            "token.json~",
+            "token.json_old",
+            "token.json-old",
+            "key.json~",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
@@ -642,6 +688,15 @@ mod tests {
             "monkey.json",
             "keyboard.json",
             "keys.ts",
+            "ssh_host_rsa_key.pub",
+            "pubring.gpg",
+            "public.asc",
+            "token",
+            "tokens",
+            "design_tokens",
+            "token_test.go",
+            "environment.json",
+            "json_token.ts",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
