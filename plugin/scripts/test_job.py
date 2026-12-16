@@ -105,7 +105,7 @@ class TaskTest(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
         out = job.install(self.dir, 20, python='C:\\Py\\python.exe', run=run, supported=lambda: True)
-        self.assertEqual(calls, [['schtasks', '/Create', '/TN', 'Alethite', '/XML', os.path.join(self.dir, 'job.xml'), '/F']])
+        self.assertEqual(calls, [[job.schtasks_exe(), '/Create', '/TN', 'Alethite', '/XML', os.path.join(self.dir, 'job.xml'), '/F']])
         with open(out['file'], encoding='utf-16') as f:
             self.assertIn('<Interval>PT20M</Interval>', f.read())
         self.assertEqual((out['installed'], out['minutes']), (True, 20))
@@ -130,6 +130,14 @@ class TaskTest(unittest.TestCase):
     def test_a_task_with_no_interval_in_its_xml_has_the_default_one(self):  # not "no task": the old one would be neither removed nor carried over
         self.assertEqual(job.installed(run=ran(0, b'<Task><Triggers/></Task>'), supported=lambda: True), job.MINUTES)
         self.assertEqual(job.installed(run=ran(1, b'<Task><Triggers/></Task>'), supported=lambda: True), 0)  # a refused query is no task
+
+    def test_schtasks_is_the_system_one(self):  # by its bare name Windows would run a schtasks.exe from the project folder first
+        seen = []
+        with mock.patch.dict(os.environ, {'SystemRoot': r'C:\Windows'}):
+            job._schtasks(['/Query', '/TN', 'x'], lambda args, **kw: seen.append(args) or SimpleNamespace(returncode=0, stdout=b'', stderr=b''))
+        self.assertEqual(seen[0][0], os.path.join(r'C:\Windows', 'System32', 'schtasks.exe'))
+        self.assertTrue(seen[0][0].lower().endswith(os.path.join('system32', 'schtasks.exe')))
+        self.assertEqual(seen[0][1:], ['/Query', '/TN', 'x'])
 
     def test_schtasks_does_not_wait_longer_than_the_prompt_hook_does(self):
         seen = {}

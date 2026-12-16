@@ -76,8 +76,13 @@ def task_xml(command, arguments, minutes, start, user=None):
 ''' % (minutes, start.strftime('%Y-%m-%dT%H:%M:%S'), user_id, escape(command), escape(arguments), escape(os.path.dirname(CG)))
 
 
+def schtasks_exe():
+    """schtasks.exe of System32 by its full path: by its bare name Windows looks in the current folder (a project's) before System32."""
+    return os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'schtasks.exe')
+
+
 def _schtasks(args, run):
-    r = run(['schtasks', *args], capture_output=True, timeout=3)  # a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
+    r = run([schtasks_exe(), *args], capture_output=True, timeout=3)  # a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
     out = (r.stdout or b'') + (r.stderr or b'')
     return r.returncode, out.decode('oem' if os.name == 'nt' else 'utf-8', errors='replace') if isinstance(out, bytes) else out  # schtasks speaks the OEM code page; the codec is Windows-only
 
