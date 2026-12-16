@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import struct
 import tracemalloc
 import unittest
 from unittest import mock
@@ -21,6 +22,7 @@ import crypto
 import lessons
 import memdb
 import sync as cgsync
+import vectors
 from memdb import connect, update
 from test_memdb import LEAK, TS, claude_line, owner_line, search
 from test_vectors import fake
@@ -455,6 +457,45 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'ёжик')[0]['conv'], 'SA')
         self.assertEqual(memdb.meta(self.b.conn, 'embed_model'), 'other')
         self.assertEqual(self.b.embed('other')['done'], 2)  # the laptop embeds them with its own model
+
+    def test_a_vector_that_is_not_finite_or_not_of_unit_length_is_left_out_and_embedded_here(self):  # one of them would lead every search
+        self.ready(self.a)
+        self.a.sync()
+        path = os.path.join(self.share, 'HOMEPC', 'batch-00000001.jsonl.gz')
+        with gzip.open(path, 'rt', encoding='utf-8') as f:
+            lines = [json.loads(l) for l in f if l.strip()]
+        vecs = [l for l in lines if l['type'] == 'vec']
+        self.assertEqual(len(vecs), 2)
+        vecs[0]['vec'] = base64.b64encode(struct.pack('<%df' % 256, float('inf'), *[0.0] * 255)).decode()
+        vecs[1]['vec'] = base64.b64encode(struct.pack('<%df' % 256, *[1e30] * 256)).decode()
+        with gzip.open(path, 'wt', encoding='utf-8') as f:
+            f.write(''.join(json.dumps(l, ensure_ascii=False) + '\n' for l in lines))
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['pulled'], r['vectors']['pulled']), ([], 2, 0))
+        self.assertEqual(r['warnings'], [t('unsound_vectors', machine='HOMEPC', n=2)])
+        self.assertEqual(self.b.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SA')"), 0)
+        self.b.embed()
+        self.assertEqual(self.b.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SA')"), 2)
+        self.assertTrue(any('ёжик' in x for x in self.b.embedded))
+        for v, ok in (([0.0] * 256, True), ([1.0] + [0.0] * 255, True), ([0.5] + [0.0] * 255, False), ([float('nan')] + [0.0] * 255, False)):
+            self.assertEqual(cgsync._sound(struct.pack('<256f', *v)), ok, v[:1])
+
+    def test_a_hit_says_which_computer_its_record_came_from_and_whether_through_an_open_share(self):
+        self.exchange()
+        self.assertEqual({h['conv']: (h['origin'], h['open']) for h in search(self.a.conn, 'ёжик OR ноутбуке')},
+                         {'SA': (None, False), 'SB': ('NOTEBOOK', True)})
+        hits, state = hybrid_search(self.a.conn, 'протух ноутбуке', embed_fn=fake)
+        self.assertEqual(state, 'ok')
+        self.assertEqual({h['conv']: (h['origin'], h['open']) for h in hits}, {'SA': (None, False), 'SB': ('NOTEBOOK', True)})
+        # a vector hit that the words do not find carries it too
+        only = vectors._ranked(self.a.conn, 'zzz', None, 8, pack(fake(['кэш протух на ноутбуке'])[0]), search_many(self.a.conn, [pack(fake(['кэш протух на ноутбуке'])[0])], None)[0])[0]
+        self.assertEqual({h['conv']: (h['origin'], h['open']) for h in only}, {'SA': (None, False), 'SB': ('NOTEBOOK', True)})
+
+    @needs_sqlcipher
+    def test_a_hit_of_a_sealed_share_is_another_computers_but_not_open(self):
+        self.exchange(**SEALED)
+        self.assertEqual({h['conv']: (h['origin'], h['open']) for h in search(self.a.conn, 'ёжик OR ноутбуке')},
+                         {'SA': (None, False), 'SB': ('NOTEBOOK', False)})
 
     def test_another_build_of_the_same_model_is_only_a_warning(self):
         self.ready(self.a, self.b)

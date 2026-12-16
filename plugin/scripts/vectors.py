@@ -197,8 +197,8 @@ def _ranked(conn, query, project, limit, qvec, vec):
     if qvec is None:
         return words, rrf_scores([[h['id'] for h in words]], [1.0])
     info = {r[0]: r[1:] for r in conn.execute(
-        'SELECT rowid, conv, pos, ts, kind, (SELECT parent FROM convs WHERE convs.conv = chunks.conv) FROM chunks WHERE rowid IN (%s)'
-        % ','.join('?' * len(vec)), [c for c, _ in vec])}
+        'SELECT c.rowid, c.conv, c.pos, c.ts, c.kind, (SELECT parent FROM convs WHERE convs.conv = c.conv), k.open, k.origin '
+        'FROM chunks c LEFT JOIN keys k ON k.id = c.rowid WHERE c.rowid IN (%s)' % ','.join('?' * len(vec)), [c for c, _ in vec])}
     # a few words give the exact match the lead; subagent chatter counts half, as in the word search
     wv = 0.5 if len(re.findall(r'\w+', query)) <= 2 else 1.0
     score = rrf_scores([[h['id'] for h in words], [c for c, _ in vec]],
@@ -207,8 +207,9 @@ def _ranked(conn, query, project, limit, qvec, vec):
     ranked = sorted(score, key=score.__getitem__, reverse=True)[:3 * limit]  # the spare ones stand in for the repeats cut drops
     for i in ranked:
         if i not in hits:  # only the vectors found it
-            conv, pos, ts, kind, parent = info[i]
-            hits[i] = {'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': _best_piece(conn, i, qvec), 'id': i}
+            conv, pos, ts, kind, parent, o, origin = info[i]
+            hits[i] = {'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': _best_piece(conn, i, qvec), 'id': i,
+                       **memdb.source(conn, o, origin)}
     return [hits[i] for i in ranked], {i: score[i] for i in ranked}
 
 

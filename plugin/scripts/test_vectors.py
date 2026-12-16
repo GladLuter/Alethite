@@ -379,7 +379,8 @@ class VectorsTest(unittest.TestCase):
         hits, state = hybrid_search(self.conn, 'истёк', embed_fn=synonym)
         self.assertEqual(state, 'ok')
         self.assertEqual((hits[0]['conv'], hits[0]['kind'], hits[0]['snippet']), ('S3', 'owner', 'кэш протух'))
-        self.assertEqual(set(hits[0]), {'conv', 'parent', 'ts', 'kind', 'pos', 'snippet', 'id'})
+        self.assertEqual(set(hits[0]), {'conv', 'parent', 'ts', 'kind', 'pos', 'snippet', 'id', 'origin', 'open'})
+        self.assertEqual((hits[0]['origin'], hits[0]['open']), (None, False))  # ours
 
     def test_hybrid_merges_both_legs(self):
         embed_pending(self.conn, embed_fn=fake)

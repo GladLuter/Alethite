@@ -50,7 +50,8 @@ IN_PROJECT = """(:p = 'null'
 # the mod's own tool calls are no memory; rows of them from before transcripts.py stopped emitting them are left out here
 _SEARCH = """
 SELECT conv, pos, ts, kind, snippet(chunks, 0, '«', '»', '…', 24),
-       (SELECT parent FROM convs WHERE convs.conv = chunks.conv), rowid
+       (SELECT parent FROM convs WHERE convs.conv = chunks.conv), rowid,
+       (SELECT open FROM keys WHERE keys.id = chunks.rowid), (SELECT origin FROM keys WHERE keys.id = chunks.rowid)
 FROM chunks WHERE chunks MATCH :q AND NOT (kind = 'tool' AND (""" + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + """)) AND """ + IN_PROJECT + """
 ORDER BY bm25(chunks) * CASE WHEN kind IN ('sub', 'tool') THEN 0.5 ELSE 1.0 END LIMIT :n
 """
@@ -403,6 +404,14 @@ def status(conn):
             'vectors': vector_status(conn)}
 
 
+def source(conn, open_, origin):
+    """Where a record came from, for a hit: {'origin': the computer that sent it, None for ours (no origin, or our own name read back from
+    our folder), 'open': True when another computer's record came from an open share, where anyone who can write there could have put it}."""
+    if origin is None or origin == meta(conn, 'machine'):
+        return {'origin': None, 'open': False}
+    return {'origin': origin, 'open': bool(open_)}
+
+
 def word_hits(conn, query, project=None, n=50):
     """At most `n` hits containing all the words of the query, else any of them; best first, repeats still in. `project`: None (every
     project) or a list of project keys."""
@@ -412,8 +421,8 @@ def word_hits(conn, query, project=None, n=50):
         rows = conn.execute(_SEARCH, {'q': q, 'p': json.dumps(project), 'n': n}).fetchall()
         if rows:
             break
-    return [{'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': snippet, 'id': rowid}
-            for conv, pos, ts, kind, snippet, parent, rowid in rows]
+    return [{'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': snippet, 'id': rowid, **source(conn, o, origin)}
+            for conv, pos, ts, kind, snippet, parent, rowid, o, origin in rows]
 
 
 def cut(hits, budget, limit=None):

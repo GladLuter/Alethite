@@ -10,11 +10,13 @@ import datetime
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import socket
 import stat
+import struct
 import time
 import urllib.request
 
@@ -343,6 +345,15 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
 
 # ---- pull: what the other computers pushed, and our own batches when the index here is new
 
+def _sound(vec):
+    """A vector as vectors.pack makes it: finite numbers of unit length, or all zeros. Another one (inf, NaN, 1e30) from a share would put
+    its record first in every vector search."""
+    v = struct.unpack('<%df' % DIMS, vec)
+    if not all(map(math.isfinite, v)):
+        return False
+    n = math.fsum(x * x for x in v)
+    return n == 0 or abs(n - 1) < 1e-3
+
 def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
     on anything broken, and then nothing of the batch is kept."""
@@ -354,7 +365,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
             and head.get('gen', 0) == gen.n):
         raise ValueError(t('batch_header', machine=peer, n=n))
     counts = {'chunks': 0, 'forgets': 0}
-    skipped = set()
+    skipped, unsound = set(), set()
     conn.execute('BEGIN IMMEDIATE')
     try:
         have = memdb.meta(conn, 'embed_model')
@@ -418,6 +429,14 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         taking.add(rid)
                         if own:
                             conn.execute('UPDATE keys SET vec_pushed = 1 WHERE id = ?', (rid,))
+                    if not _sound(vec):  # the whole record goes to the embedder here, its sound parts too
+                        conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+                        if own:
+                            conn.execute('UPDATE keys SET vec_pushed = 0 WHERE id = ?', (rid,))
+                        taking.discard(rid)
+                        refused.add(rid)
+                        unsound.add(rid)
+                        continue
                     conn.execute('INSERT OR REPLACE INTO vecs VALUES(?, ?, ?, ?)', (rid, o['part'], o['key'][0], vec))
                 elif kind == 'forget':
                     conv, cls, h, k = o['key']
@@ -438,6 +457,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     except BaseException:
         conn.rollback()
         raise
+    if unsound:
+        report['warnings'].append(t('unsound_vectors', machine=peer, n=len(unsound)))
     if taking:
         mine = digest(theirs)
         if head.get('digest') and mine and mine != head['digest']:
