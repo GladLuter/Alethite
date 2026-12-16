@@ -55,6 +55,13 @@ test('agentRefusalText: the reason, and what was changed before the run stopped'
   expect(agentRefusalText({ ok: false, error: 'no model' })).toBe('no model')
 })
 
+test('agentResultText and agentRefusalText: control files a command changed come last, for the owner to look at', () => {
+  const r = { text: 'done', filesChanged: ['a.ts'], commandsRun: [{}], controlChanged: ['.mcp.json', '.claude/settings.json'] }
+  expect(agentResultText(r)).toBe(`done\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1)}\n${T.agentsControl('.mcp.json, .claude/settings.json')}`)
+  expect(agentRefusalText({ ok: false, error: 'step limit', controlChanged: ['CLAUDE.md'] })).toBe(`step limit\n${T.agentsControl('CLAUDE.md')}`)
+  expect(agentResultText({ text: 'hi', controlChanged: [] })).toBe('hi')
+})
+
 test('hasRecommendation: any model in recommend, whatever ok says', () => {
   expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: 'a', coder: '' } } })).toBe(true)
   expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: '', coder: '' } } })).toBe(false)

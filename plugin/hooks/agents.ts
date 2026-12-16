@@ -65,11 +65,17 @@ export const agentsStatusText = (s: AgentsStatus) =>
 export const recheckNote = (s: AgentsStatus | undefined, shownOn: unknown, today: string) =>
   s?.recheck?.due === true && shownOn !== today ? T.agentsRecheckDue(s.recheck.last ?? null, s.recheck.days ?? 0) : undefined
 
-// What a run changed or ran (the engine's filesChanged and commandsRun), also when it stopped half way: edits made before a limit are still on disk.
+// What a run changed or ran (the engine's filesChanged, commandsRun and controlChanged), also when it stopped half way: edits made before a limit are still on disk.
+// controlChanged: control or secret files a command changed (the write tools cannot), so the owner looks before a later session runs them.
 const tailOf = (r: Record<string, unknown>) => {
   const files = Array.isArray(r.filesChanged) ? r.filesChanged.map(String) : []
   const cmds = Array.isArray(r.commandsRun) ? r.commandsRun.length : 0
-  return [...(files.length ? [T.agentsFiles(files.join(', '))] : []), ...(cmds ? [T.agentsCommands(cmds)] : [])]
+  const control = Array.isArray(r.controlChanged) ? r.controlChanged.map(String) : []
+  return [
+    ...(files.length ? [T.agentsFiles(files.join(', '))] : []),
+    ...(cmds ? [T.agentsCommands(cmds)] : []),
+    ...(control.length ? [T.agentsControl(control.join(', '))] : []),
+  ]
 }
 
 // What the model reads of a finished run: the text (at most 20 000 characters) and then what it changed or ran, never cut.

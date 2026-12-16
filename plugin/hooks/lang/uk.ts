@@ -398,6 +398,7 @@ export const uk: Partial<Texts> = {
   agentsLimit: (min: number) => `Межа часу одного прогону: ${min} хв`,
   agentsFiles: (files: string) => `Змінені файли: ${files}`,
   agentsCommands: (n: number) => `Запущено команд: ${n}`,
+  agentsControl: (files: string) => `Увага: поки йшли команди агента, змінилися файли, що керують Claude Code, редактором, CI чи збиранням, або файли із секретами: ${files}. Перегляньте їх, перш ніж ними скористається наступна сесія.`,
   agentsWriteAsk: 'Записати рекомендовані моделі в налаштування?',
   agentsWriteYes: 'Так, записати',
   agentsWritten: 'Рекомендовані моделі записано в налаштування.',

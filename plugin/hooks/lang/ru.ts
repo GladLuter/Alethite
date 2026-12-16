@@ -395,6 +395,7 @@ export const ru: Partial<Texts> = {
   agentsLimit: (min: number) => `Предел времени одного прогона: ${min} мин`,
   agentsFiles: (files: string) => `Изменены файлы: ${files}`,
   agentsCommands: (n: number) => `Запущено команд: ${n}`,
+  agentsControl: (files: string) => `Внимание: пока шли команды агента, изменились файлы, которые управляют Claude Code, редактором, CI или сборкой, или файлы с секретами: ${files}. Посмотрите их, прежде чем ими воспользуется следующая сессия.`,
   agentsWriteAsk: 'Записать рекомендованные модели в настройки?',
   agentsWriteYes: 'Да, записать',
   agentsWritten: 'Рекомендованные модели записаны в настройки.',
