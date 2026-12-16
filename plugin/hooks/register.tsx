@@ -1521,7 +1521,8 @@ export const register: Register = (on, options) => {
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
       } else if (input.scope !== 'all') {
-        const said = await ownerAllows($, { kind: 'lesson' }, T.lessonAsk(fenced(lessonPreview(input))))
+        // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
+        const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
         if (said !== 'yes') return said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))

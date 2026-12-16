@@ -1360,6 +1360,20 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   expect(m.store.get('allowRun:id')).toEqual(['lesson'])
 })
 
+test('lesson_save from a subagent: the owner is asked each time, "this chat" of the main chat does not cover it and is not offered', async ($, on) => {
+  const seen: string[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (seen.push(JSON.stringify(e)), { result: { answers: { [e.questions[0].question]: T.runAskYes } } }))
+  const { m } = await lessonRig($, on, undefined, undefined, { store: new Map<string, unknown>([['allowRun:id', ['lesson']]]) })
+  const save = (over: object) => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', ...over })
+  await save({})
+  expect(seen).toEqual([]) // the main chat: covered
+  await save({ agentId: AG })
+  await save({ agentId: AG })
+  expect(seen).toHaveLength(2)
+  expect(seen.some(q => q.includes(T.runAskChatLesson))).toBe(false)
+  expect(ofCg(m, 'lesson-save')).toHaveLength(3)
+})
+
 test('lessons: one that fits goes beside the owner\'s message once a chat, in the hidden context; nothing else is asked or added', async ($, on) => {
   const { m, contexts } = await lessonRig($, on)
   await typed($, 'короткий') // too short to be about anything
