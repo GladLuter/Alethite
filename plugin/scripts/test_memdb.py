@@ -715,7 +715,7 @@ class MemdbTest(unittest.TestCase):
     def test_a_rebuild_masks_anew_any_other_row_of_ours_in_the_chat_that_the_filter_now_changes(self):
         # rows of the chat no line of the transcript makes any more (an older copy of the chat restored): one that holds what the filter
         # now hides loses its old key, as ours or as one read in an open share, and stays masked at its place; one that holds nothing of it
-        # stays as it is, and so does another computer's
+        # stays as it is; another computer's keeps its key, masked in place
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
         self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ')])
         self.update()
@@ -732,7 +732,7 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT c.rowid, c.text, c.pos, k.origin, k.open, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
                                            "WHERE c.conv = 'S' AND c.rowid >= 100 ORDER BY c.rowid").fetchall(),
                          [(100, 'ключ [скрыто] наш', 5000, None, 0, 0), (101, 'ключ [скрыто] из шары', 5001, None, 1, 0),
-                          (102, 'ключ zq-0123456789 с i3', 5002, 'HOMEPC', 0, 1), (103, 'просто конец разговора', 5003, None, 0, 1),
+                          (102, 'ключ [скрыто] с i3', 5002, 'HOMEPC', 0, 1), (103, 'просто конец разговора', 5003, None, 0, 1),
                           (104, made, 5004, None, 0, 1)])
         self.assertEqual(self.conn.execute('SELECT count(*) FROM vecs').fetchone()[0], 0)  # of the text with the secret
         key = lambda t: ['S', 'claude', memdb.text_hash(t), 0]
@@ -779,7 +779,7 @@ class MemdbTest(unittest.TestCase):
                                  "WHERE c.conv = 'G' ORDER BY c.pos, c.rowid").fetchall()
         self.assertEqual(rows, [('ключ [скрыто] старый', pos[0], 'owner', 0, None, 0), ('ответ', pos[1], 'claude', 0, None, 1),
                                 ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),  # the chat holds it already: no second copy
-                                (leak + ' с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record, never taken
+                                ('ключ [скрыто] старый с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record: masked in place
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'R' ORDER BY pos").fetchall(), [('ключ [скрыто] старый',), ('дальше',)])
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'lessons-x'").fetchall(), [(lesson,)])
         key = lambda c, t: [c, 'owner', memdb.text_hash(t), 0]
@@ -808,6 +808,30 @@ class MemdbTest(unittest.TestCase):
                                            (masked,)).fetchall(), [(None,), ('HOMEPC',)])
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM forgotten').fetchone()[0], 0)
+
+    def test_a_rebuild_masks_in_place_what_the_filter_now_hides_in_a_row_of_another_computer(self):
+        # taken in before the fix: a copy of our old line planted in its open folder under another occurrence, its own record of a chat we
+        # share, its lesson. Masked here alone: key and origin stay, so its forget still finds the row, and no forget goes out for it
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        raw = 'ключ zq-0123456789 тут'
+        self.write('P/S.jsonl', [owner_line(raw), claude_line('ответ')])
+        self.update()
+        lesson = 'Action: ключ zq-0123456789\nSymptom: s\nCause: c'
+        for rid, (text, conv, cls, n, opened) in enumerate([(raw, 'S', 'owner', 1, 1), (raw + ' и там', 'S', 'owner', 0, 0),
+                                                           (lesson, 'lessons-x', 'lesson', 0, 0)], 100):
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, 7, ?, ?)", (rid, text, conv, TS, cls))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, ?, ?, ?, ?, 'HOMEPC', 1, 1, ?)",
+                              (rid, conv, cls, memdb.text_hash(text), n, opened))
+            self.conn.execute("INSERT INTO vecs VALUES(?, 0, ?, X'01')", (rid, conv))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.update(rebuild=True)
+        self.assertEqual(self.conn.execute("SELECT c.rowid, c.text, k.hash, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.rowid >= 100 "
+                                           "ORDER BY c.rowid").fetchall(),
+                         [(100, 'ключ [скрыто] тут', memdb.text_hash(raw), 'HOMEPC'), (101, 'ключ [скрыто] тут и там', memdb.text_hash(raw + ' и там'), 'HOMEPC'),
+                          (102, lesson.replace('zq-0123456789', '[скрыто]'), memdb.text_hash(lesson), 'HOMEPC')])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM vecs WHERE chunk >= 100').fetchone()[0], 0)  # of the raw text
+        self.assertEqual([json.loads(l)['key'][2] for (l,) in self.conn.execute('SELECT line FROM outbox')], [memdb.text_hash(raw)])  # ours
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM forgotten WHERE conv != 'S' OR n != 0").fetchone()[0], 0)
 
     def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
         # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours

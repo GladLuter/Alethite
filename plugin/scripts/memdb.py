@@ -436,23 +436,32 @@ def _remask(conn):
     transcript lacks or that a first read of a file did not tie to its record, an old parse, or our line moved by whoever can write an open
     share. Its old key goes as `_drop` takes it (as ours when never read from an open share, else as one read there), and the masked text
     stays at its place as a record of ours with a new key, as held as the row was (keys.open), unless it is forgotten or the chat holds it
-    already: the chat stays in memory, the secret goes. Not a lesson: its save filters it, and the answer to a held one is kept by its hash.
-    Another computer's row is never taken: a forget of it would take that computer's own record. The scan runs before the write lock is
-    taken. The number of records added."""
+    already: the chat stays in memory, the secret goes. Not a lesson of ours: its save filters it, and the answer to a held one is kept by
+    its hash. A row of another computer is never forgotten, which would take that computer's own record: it is masked in place, as
+    sweep_imports did once (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it
+    may be a copy of our old line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan
+    runs before the write lock is taken. The number of records added."""
     mine = meta(conn, 'machine')
     todo = []
-    rows = conn.execute("SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text FROM keys k JOIN chunks c ON c.rowid = k.id "
-                        "WHERE k.cls != 'lesson' AND (k.origin IS NULL OR k.origin = ?) ORDER BY k.id", (mine,)).fetchall()
-    for rid, conv, cls, h, n, text in rows:
+    rows = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text, k.origin IS NULL OR k.origin IS ? FROM keys k '
+                        'JOIN chunks c ON c.rowid = k.id ORDER BY k.id', (mine,))
+    for rid, conv, cls, h, n, text, own in rows:  # one at a time: the texts of the whole index need not be held at once
+        if own and cls == 'lesson':
+            continue
         new = redact(text)
         if new != text:
-            todo.append((rid, conv, (cls, h, n), text, new))
+            todo.append((rid, conv, (cls, h, n), text, new, own))
     if not todo:
         return 0
     added = 0
     conn.execute('BEGIN IMMEDIATE')
     try:
-        for rid, conv, key, text, new in todo:
+        for rid, conv, key, text, new, own in todo:
+            if not own:
+                if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ? AND rowid IN '
+                                '(SELECT id FROM keys WHERE origin IS NOT NULL AND origin IS NOT ?)', (new, rid, text, mine)).rowcount:
+                    conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+                continue
             row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
                                'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
                                (rid, conv, *key, text, mine)).fetchone()
