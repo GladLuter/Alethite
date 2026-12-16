@@ -3,7 +3,10 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
+import { oneLine } from './quote'
 import { T } from './text'
+
+export { oneLine }
 
 export type Lesson = { open?: boolean; hash: string; id: number; conv: string; pos: number; ts: string; text: string; trigger: string | null; from: string | null; fix: string | null; global: boolean }
 export type Found = { open?: boolean; hash: string; id: number; conv: string; pos: number; text: string; score: number }
@@ -54,7 +57,6 @@ export const lessonsMatchArgs = (text: string, cwd: string, model: string, minSc
   '3',
 ]
 
-export const oneLine = (text: string) => text.split('\n').join(' | ')
 export const clip = (s: string, max = LESSON_CHARS) => (s.length <= max ? s : `${s.slice(0, max - 1)}…`)
 // One line without the marks the index cuts out (transcripts.py): a lesson text holding one would end the block early. Repeated, as cutting
 // one can join the pieces around it into another.
@@ -65,11 +67,9 @@ export const plain = (text: string) => {
   return t
 }
 
-// The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters, cut on whole characters.
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g // all but the newline, which `plain` turns into " | "
+// The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters (`plain`), cut on whole characters.
 export const forgetPreview = (texts: readonly string[], max = 300) => {
-  const all = Array.from(plain(texts.join('\n').replace(CONTROL, '')))
+  const all = Array.from(plain(texts.join('\n')))
   return all.length <= max ? all.join('') : `${all.slice(0, max).join('')}…(${all.length})` // a cut text says so and how long it is
 }
 
