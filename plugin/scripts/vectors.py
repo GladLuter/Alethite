@@ -34,12 +34,16 @@ class OllamaDown(RuntimeError):
     """Ollama cannot be reached or does not answer in time: no record is to blame, so nothing is retried record by record."""
 
 
+def local_open(req, timeout):
+    """urlopen with no proxy: what goes to Ollama, the text of the owner's conversations among it, must stay on this computer."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+
+
 def ollama_embed(texts, model=MODEL, url=OLLAMA, timeout=120):
     req = urllib.request.Request(url + '/api/embed', json.dumps({'model': model, 'input': texts, 'keep_alive': '30m'}).encode(),
                                  {'Content-Type': 'application/json'})
     try:
-        # no proxy: the text of the owner's conversations must stay on this computer
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+        with local_open(req, timeout) as r:
             out = json.load(r)['embeddings']
         if len(out) < len(texts):  # an empty answer would otherwise surface as an IndexError far from here
             raise ValueError(t('too_few_vectors', got=len(out), want=len(texts)))

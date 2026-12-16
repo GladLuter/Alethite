@@ -18,13 +18,12 @@ import socket
 import stat
 import struct
 import time
-import urllib.request
 
 import crypto
 import memdb
 from texts import t
 from transcripts import project_key
-from vectors import DIMS, MODEL, OLLAMA
+from vectors import DIMS, MODEL, OLLAMA, local_open
 
 FORMAT = 1
 BATCH_FILE = 32 * 2 ** 20  # the largest batch file read; a real one is a few MiB
@@ -216,7 +215,7 @@ def _own_generation(conn, own, machine, cipher, key, pull):
 def ollama_digest(model, url=OLLAMA, timeout=5):
     """The digest Ollama gives the model, for the batch header and the warning when two computers run different builds; None if unknown."""
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url + '/api/tags', timeout=timeout) as r:
+        with local_open(url + '/api/tags', timeout) as r:
             models = json.load(r).get('models') or []
     except (OSError, ValueError):
         return None

@@ -4,9 +4,9 @@ import json
 import os
 import re
 import statistics
-import tempfile
 import time
 
+import crypto
 from cc_token_audit import minutes, price
 from transcripts import HANDOFF_BLOCK, INJECTED, _USAGE, _blocks, _load, find_session, last_usage, lp
 
@@ -310,15 +310,12 @@ def _load_cache(cache_path):
 
 
 def _save_cache(cache_path, cache, keep):
-    tmp = None
-    try:  # a failed cache write costs only speed
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache_path) or '.', suffix='.tmp')
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump({'v': CACHE_VERSION, 'files': {k: e for k, e in cache.items() if k != 'ref' and k.split('|', 1)[1] in keep},
-                       **({'ref': cache['ref']} if 'ref' in cache else {})}, f)
-        os.replace(tmp, cache_path)
-    except OSError:
-        tmp and os.path.exists(tmp) and os.remove(tmp)
+    data = {'v': CACHE_VERSION, 'files': {k: e for k, e in cache.items() if k != 'ref' and k.split('|', 1)[1] in keep},
+            **({'ref': cache['ref']} if 'ref' in cache else {})}
+    try:
+        crypto.atomic_write(cache_path, json.dumps(data).encode('utf-8'))
+    except OSError:  # a failed cache write costs only speed
+        pass
 
 
 def lean_stats(projects, since, until, gone, now, cache_path=None):
