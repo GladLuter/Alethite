@@ -761,6 +761,35 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
 
+    def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_the_home_forgets_file(self):
+        # the temporary index read it as its history, a run of broken settings kept its forgets at home, the next good run applies them
+        import indexdir
+        self.exchange()
+        self.plant_own(self.b, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
+        self.b.sync()
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        stand_in.sync()
+        stand_in.close()
+        self.b.close()
+        home = os.path.join(self.root, 'home-of-forgets')
+        os.makedirs(home)
+        with mock.patch.object(crypto, 'HOME_DIR', home):
+            indexdir.keep_forgets(stand_in.db)
+            indexdir.apply_forgets(self.b.db, push=True)
+            later = os.path.join(self.root, 'later.db')  # a new temporary index in a second outage forgets it, and keeps it as history
+            indexdir.apply_forgets(later)
+        self.b.open()
+        self.assertEqual((self.b.q('SELECT count(*) FROM forgotten'), self.b.q('SELECT count(*) FROM outbox')), (0, 0))
+        self.assertIn('кэш протух на ноутбуке', self.b.texts())
+        with contextlib.closing(memdb.connect(later)) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM forgotten').fetchone(), (1,))
+            self.assertEqual(memdb.history_texts(conn), {tuple(self.own_key(self.b, 'кэш протух на ноутбуке')[1:3])})
+        self.b.close()
+        self.assertEqual(indexdir.absorb(self.b.db, later, None)['forgets'], 0)
+        self.b.open()
+        self.assertIn('кэш протух на ноутбуке', self.b.texts())
+
     def test_the_texts_of_history_forgets_are_read_from_the_whole_keys_an_index_of_before_kept(self):
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
         memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])

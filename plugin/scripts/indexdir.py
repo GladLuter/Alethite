@@ -18,6 +18,7 @@ from vectors import DIMS
 MIN_FREE = 2 * 2 ** 30  # a new index in the home folder (C:) only while that much is free there
 MARK = 'index.db.fallback'  # in the home folder: the index beside it stands in for indexDir, and the file holds that folder
 FORGETS = 'forgotten.json'  # in the home folder: the keys (no text) of every forget an index in another folder holds, for a stand-in index to apply
+HEARD = 'history'  # the mark in that file of a forget read in our own open history (`keep_forgets`)
 # db: the index to open; configured: indexDir, None when it is not set or is the home folder; fallback: the home index stands in for it;
 # merge_from: the home index to merge into db, None when there is none; settings_error: why the settings could not be read, the home index
 # is worked with (and the forgets applied) meanwhile, None when they were read
@@ -281,20 +282,23 @@ def merge_back(where, key):
 # ---- forgets that a stand-in index must not lose: kept in the home folder by the index in another folder, applied by the one that stands in for it
 
 def _kept():
-    """The keys in the home folder's file. A file that is missing or cannot be read holds none: it is written anew at the end of a run."""
+    """The keys in the home folder's file: [conv, cls, hash, n], and [conv, cls, hash, n, HEARD] for a forget its index only read in the history
+    of our own open folder. A file that is missing or cannot be read holds none: it is written anew at the end of a run."""
     try:
         with open(os.path.join(crypto.HOME_DIR, FORGETS), encoding='utf-8') as f:
-            return {tuple(k) for k in json.load(f) if isinstance(k, list) and len(k) == 4}
+            return {tuple(k) for k in json.load(f) if isinstance(k, list) and (len(k) == 4 or len(k) == 5 and k[4] == HEARD)}
     except (OSError, ValueError, TypeError):
         return set()
 
 
 def keep_forgets(db):
     """Adds the forget keys of the index `db` (in a folder other than the home one) to the home folder's file, after the run that made them.
-    Keys only, never a text. Never an error: the next run writes what this one could not."""
+    Keys only, never a text. A key of a text the index only read forgotten in our own open history (sync's meta.history_forgets) is marked
+    HEARD: anyone who can write the share could have put it there. Never an error: the next run writes what this one could not."""
     with contextlib.suppress(Exception):
         with contextlib.closing(memdb.connect(db)) as conn:
-            have = set(conn.execute('SELECT conv, cls, hash, n FROM forgotten'))
+            heard = memdb.history_texts(conn)
+            have = {(*k, HEARD) if (k[1], k[2]) in heard else k for k in conn.execute('SELECT conv, cls, hash, n FROM forgotten')}
         kept = _kept()
         if have - kept:  # shortcut: the whole file is rewritten, fine for the few forgets an owner makes, append lines past thousands
             crypto.atomic_write(os.path.join(crypto.HOME_DIR, FORGETS), json.dumps(list(kept | have)).encode('utf-8'))
@@ -303,18 +307,21 @@ def keep_forgets(db):
 def apply_forgets(db, push=False):
     """The index `db` that stands in for its folder forgets every key of the file, as an imported forget is forgotten: the record and its
     vectors go, the key stays in `forgotten`, no line goes to the outbox. Before it reads a transcript: an old copy lacks the forgets made in the
-    folder after the move, a new index all of them. With `push` a line does go: the index in its folder takes the forgets of a home index of
-    unreadable settings, which is never merged, so their lines go out from here."""
+    folder after the move, a new index all of them. A HEARD key keeps its mark there (meta.history_forgets), so that no merge and no new
+    generation passes it on. With `push` a line does go: the index in its folder takes the forgets of a home index of unreadable settings,
+    which is never merged, so their lines go out from here; a HEARD key it never takes: it read that history itself."""
     keys = _kept()
     if keys:
         with contextlib.closing(memdb.connect(db)) as conn:
-            todo = keys - set(conn.execute('SELECT conv, cls, hash, n FROM forgotten'))
+            have = set(conn.execute('SELECT conv, cls, hash, n FROM forgotten'))
+            todo = [k for k in keys if k[:4] not in have and not (push and len(k) == 5)]
             if todo:
                 conn.execute('BEGIN IMMEDIATE')
                 with conn:
                     for k in todo:
-                        memdb.forget_key(conn, *k, push=push)
+                        memdb.forget_key(conn, *k[:4], push=push)
                         memdb.forget_text(conn, k[1], k[2], push=False)
+                    memdb.add_history_texts(conn, [k[1:3] for k in todo if len(k) == 5])
 
 
 # ---- the move (/al-index-dir)

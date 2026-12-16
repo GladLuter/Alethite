@@ -1593,6 +1593,26 @@ class ForgetsFileTest(unittest.TestCase):
         indexdir.keep_forgets(self.db)  # and the next run writes it anew
         self.assertEqual([tuple(k) for k in json.loads(self.kept())], [key])
 
+    def test_a_forget_read_in_our_own_open_history_is_marked_and_never_taken_by_the_index_in_its_folder(self):
+        (heard, own) = self.forget(self.db, 'planted maybe', 'secret one')
+        with contextlib.closing(memdb.connect(self.db)) as conn:
+            memdb.add_history_texts(conn, [heard[1:3]])
+            conn.commit()
+        indexdir.keep_forgets(self.db)
+        self.assertEqual(sorted(json.loads(self.kept())), sorted([[*heard, indexdir.HEARD], list(own)]))
+        main = os.path.join(self.far, 'main', 'index.db')
+        with contextlib.closing(memdb.connect(main)) as conn:
+            put(conn, 'S', 'planted maybe')
+            put(conn, 'S', 'secret one', pos=2)
+        indexdir.apply_forgets(main, push=True)
+        with contextlib.closing(memdb.connect(main)) as conn:
+            self.assertEqual((texts_of(conn), conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), (['planted maybe'], [own]))
+            self.assertEqual(memdb.history_texts(conn), set())
+        indexdir.apply_forgets(self.standin)  # a stand-in forgets both, and keeps the mark
+        with contextlib.closing(memdb.connect(self.standin)) as conn:
+            self.assertEqual(sorted(conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted([heard, own]))
+            self.assertEqual(memdb.history_texts(conn), {heard[1:3]})
+
     def test_a_file_that_cannot_be_written_stops_no_run(self):
         self.forget(self.db, 'secret one')
         with mock.patch.object(crypto, 'atomic_write', side_effect=OSError('disk full')):
