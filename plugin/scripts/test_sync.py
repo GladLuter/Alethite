@@ -1377,6 +1377,33 @@ class SyncTest(unittest.TestCase):
     def test_a_line_of_ours_no_transcript_makes_any_more_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
         self.assertEqual(self.restored_rebuild(True), (False, None, False))
 
+    @needs_sqlcipher
+    def test_a_rebuild_never_takes_the_record_of_a_line_of_a_chat_we_share_off_the_computer_with_the_old_filter(self):
+        # one chat on both computers (one projects folder), encryption on; the i3 still runs the old filter, and its record of the line
+        # comes into the laptop masked, under the key of the i3's text
+        line = 'кэш протух в общем чате'
+        self.a.say('SX', line, 'ответ общий')
+        self.b.say('SX', line, 'ответ общий')
+        self.a.index()
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            self.b.index()
+            for _ in range(2):
+                self.b.sync(**SEALED)
+            self.assertEqual(self.b.conn.execute("SELECT c.text, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.conv = 'SX' "
+                                                 "AND k.cls = 'owner' ORDER BY k.id").fetchall(),
+                             [('[скрыто] протух в общем чате', None), ('[скрыто] протух в общем чате', 'HOMEPC')])
+            self.b.index(rebuild=True)
+            self.assertEqual(self.b.q('SELECT count(*) FROM outbox'), 0)
+            for _ in range(2):
+                self.b.sync(**SEALED)
+        for _ in range(2):
+            self.a.sync(**SEALED)
+        self.assertIn(line, self.a.texts())
+        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)
+
     PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
 
     def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):

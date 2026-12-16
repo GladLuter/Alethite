@@ -737,6 +737,26 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.rows_of('S'), 5)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 2)
 
+    def test_a_rebuild_never_takes_another_computers_record_of_a_line_of_a_chat_we_share(self):
+        # one projects folder on two computers: the other one's record of the line, under the key of its text, came in masked by our
+        # filter, and its text is our record's; a forget of its key would take that computer's own record
+        raw = 'ключ zq-0123456789 общий'
+        fix = mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]'))
+        self.write('P/S.jsonl', [owner_line(raw), claude_line('ответ')])
+        with fix:
+            self.update()
+        masked = 'ключ [скрыто] общий'
+        pos = self.conn.execute('SELECT pos FROM chunks WHERE text = ?', (masked,)).fetchone()[0]
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(100, ?, 'S', ?, ?, 'owner')", (masked, pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(100, 'S', 'owner', ?, 0, 'HOMEPC', 1, 1, 0)",
+                          (memdb.text_hash(raw),))
+        with fix:
+            self.assertEqual(self.update(rebuild=True)['rows'], 0)
+        self.assertEqual(self.conn.execute("SELECT k.origin FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.text = ? ORDER BY k.id",
+                                           (masked,)).fetchall(), [(None,), ('HOMEPC',)])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM forgotten').fetchone()[0], 0)
+
     def test_a_row_with_the_key_of_our_record_takes_its_place_time_and_kind_from_the_transcript(self):
         # whoever can write an open share could have put our own line there at another place, and a rebuild looks for an old row of ours
         # only where the transcript has it; a row read from an open share or back from our folder becomes ours, one of a sealed
