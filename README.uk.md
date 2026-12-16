@@ -145,6 +145,7 @@ $CC = (Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\claude_*\claude-code\*\*\cla
 | `embedModel` | Модель ембеддингів Ollama | `"embeddinggemma"` |
 | `lessons` | Повертати уроки до повідомлень і команд. Вимкнення прибирає й правила для всіх проєктів із системної частини нових чатів | `true` |
 | `lessonsMinScore` | Наскільки близьким має бути повідомлення (0-1) | `0.45` |
+| `indexEachTurn` | Додавати поточний чат у пам'ять після кожної відповіді, щоб інший чат одразу його знаходив | `true` |
 | `indexCipher` | Як шифрується індекс (`/al-encrypt on` записує сам) | `"sqlcipher"` (також `"efs"`) |
 | `shareCipher` | Як шифрується тека синхронізації (`/al-encrypt on` записує сам). `"cryptography"` означає AES-GCM, вбудований у Windows | `"sqlcipher"` (також `"cryptography"`) |
 | `indexDir` | Тека індексу (пише `/al-index-dir`, вручну не правити) | немає ключа |

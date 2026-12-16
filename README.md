@@ -145,6 +145,7 @@ The file `%USERPROFILE%\.claude\alethite\settings.json` is one per computer. The
 | `embedModel` | Ollama embedding model | `"embeddinggemma"` |
 | `lessons` | Bring lessons back to messages and commands. Off also drops the rules for all projects from the system prompt of new chats | `true` |
 | `lessonsMinScore` | How close a message must be (0 to 1) | `0.45` |
+| `indexEachTurn` | Put the current chat into the memory after each reply, so another chat finds it at once | `true` |
 | `indexCipher` | How the index is encrypted (`/al-encrypt on` writes it) | `"sqlcipher"` (also `"efs"`) |
 | `shareCipher` | How the sync folder is encrypted (`/al-encrypt on` writes it). `"cryptography"` is the AES-GCM built into Windows | `"sqlcipher"` (also `"cryptography"`) |
 | `indexDir` | The index folder (written by `/al-index-dir`, do not edit by hand) | no key |
