@@ -1560,7 +1560,7 @@ export const register: Register = (on, options) => {
       }))
   const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
 
-  on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>
+  on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
     served($, 'lesson_save', async () => {
       const input = e as unknown as Record<string, unknown>
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
@@ -1574,6 +1574,7 @@ export const register: Register = (on, options) => {
         const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
         if (said !== 'yes') return said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
+      if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
@@ -1640,7 +1641,7 @@ export const register: Register = (on, options) => {
     }, msg => msg)
   })
 
-  on('tool.call', { tool: 'mcp__alethite__worker_later' }, async ($, e) => {
+  on('tool.call', { tool: 'mcp__alethite__worker_later' }, async ($, e, next) => {
     const input = e as unknown as { agentId?: string; at?: unknown; model?: unknown; note?: unknown; cancel?: unknown }
     if (input.agentId !== undefined) return { deny: T.laterSubagent }
     const { at: asked, model, note, cancel } = input
@@ -1671,6 +1672,7 @@ export const register: Register = (on, options) => {
       if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
       const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now)))
       if (said !== 'yes') return refusalOf(said)
+      if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it sets nothing
       // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
       const [cur, after] = await Promise.all([$.store.get(`delayed:${id}`) as Promise<{ by?: unknown } | undefined>, $.clock.now()])
       if (cur !== undefined && cur.by !== 'agent') return { deny: T.laterOwners }

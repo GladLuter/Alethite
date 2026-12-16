@@ -417,7 +417,7 @@ export const en = {
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no; nothing was done.',
   runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
-  runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was started.',
+  runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was done.',
   cmdAsk: (command: string) => `This command was not typed by you (it came from another plugin, the SDK or the model). It changes a setting, deletes data or sends data out. Run it?\n\n${command}`,
   cmdAskYes: 'Yes, run it',
   cmdDeclined: 'Not run: a command that changes a setting, deletes data or sends data out runs only when you type it or say yes.',
