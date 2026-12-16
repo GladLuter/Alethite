@@ -1,6 +1,8 @@
 """Mechanical handoff for a new worker chat: the owner's last words, Claude's last reply, git state. No model calls."""
+import functools
 import glob
 import os
+import shutil
 import subprocess
 
 from compress import compress
@@ -17,10 +19,25 @@ def _clip(s, n):
     return s if len(s) <= n else s[:n] + '…'
 
 
+# A read of someone's repository must not run its code: no fsmonitor hook, no signature program for log. (A clean filter
+# set in the repository's own config can still run on status; that needs write access to its .git already.)
+_SAFE = ('-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false')
+
+
+@functools.lru_cache(maxsize=1)
+def _git_exe():
+    """git from PATH's absolute folders only: Windows would otherwise try the current folder first, which is the project's."""
+    path = os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and os.path.isabs(d))
+    return shutil.which('git', path=path)
+
+
 def _git(root, *args):
     """(ok, stdout lines) or (False, [first line of the error])."""
+    exe = _git_exe()
+    if exe is None:
+        return False, ['git is not on PATH']
     try:
-        p = subprocess.run(['git', '-C', root, '-c', 'core.quotepath=off', *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV)
+        p = subprocess.run([exe, '-C', root, *_SAFE, *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:  # its text is the whole command line, a different one for every folder
         return False, [t('handoff_git_timeout', s=_GIT_SECONDS)]
     except (OSError, subprocess.SubprocessError) as e:

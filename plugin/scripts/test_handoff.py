@@ -134,6 +134,22 @@ class HandoffTest(unittest.TestCase):
         self.assertLess(t.index('я первая часть'), t.index('а вторая часть'))
         self.assertLess(t.index('а вторая часть'), t.index('ответ'))
 
+    def test_git_runs_by_its_full_path_without_the_repositorys_hooks(self):
+        seen = []
+        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'', b'')):
+            handoff._git('C:\\x', 'status', '--short')
+        self.assertTrue(os.path.isabs(seen[0][0]), seen[0][0])
+        self.assertIn('core.fsmonitor=false', seen[0])
+        self.assertIn('log.showSignature=false', seen[0])
+
+    def test_no_git_on_path_is_a_failure_not_a_lookup_in_the_project(self):
+        handoff._git_exe.cache_clear()
+        try:
+            with mock.patch.dict(os.environ, {'PATH': ''}):
+                self.assertEqual(handoff._git('C:\\x', 'status'), (False, ['git is not on PATH']))
+        finally:
+            handoff._git_exe.cache_clear()
+
     def test_git_timeout_is_one_short_line(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])
