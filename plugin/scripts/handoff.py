@@ -69,13 +69,18 @@ def _show(root, *args):
 def _status(root):
     """`status --short` with every filter driver the config names switched off: an empty program is no program, and one that is not
     required lets status read the file as it is. Reading the config runs nothing. A name with '=' cannot be given to -c (git splits
-    there), so such a repository gets no status; submodules are left out, since status runs a git of its own in each."""
+    there), nor one that is not UTF-8 (Git for Windows reads its arguments as UTF-8, so it would be another name), so such a repository
+    gets no status; submodules are left out, since status runs a git of its own in each."""
     p = _run(root, 'config', '-z', '--name-only', '--get-regexp', r'^filter\..*\.(clean|smudge|process|required)$')
     if isinstance(p, str):
         return ['(git: %s)' % p]
     if p.returncode not in (0, 1):  # 1: no such key
         return ['(git: %s)' % ((p.stderr.decode('utf-8', errors='replace').splitlines() or ['exit %d' % p.returncode])[0])]
-    names = {k[len('filter.'):k.rindex('.')] for k in p.stdout.decode('utf-8', errors='surrogateescape').split('\0') if k.count('.') >= 2}
+    try:
+        keys = p.stdout.decode('utf-8').split('\0')
+    except UnicodeDecodeError:
+        return ['(git: %s)' % t('handoff_filter_name')]
+    names = {k[len('filter.'):k.rindex('.')] for k in keys if k.count('.') >= 2}
     if any('=' in n for n in names):
         return ['(git: %s)' % t('handoff_filter_name')]
     off = [a for n in sorted(names) for v in ('clean=', 'smudge=', 'process=', 'required=false') for a in ('-c', 'filter.%s.%s' % (n, v))]

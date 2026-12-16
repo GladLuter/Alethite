@@ -207,17 +207,26 @@ class HandoffTest(unittest.TestCase):
         handoff._git_exe.cache_clear()
         self.addCleanup(handoff._git_exe.cache_clear)
         exe = handoff._git_exe()
-        subprocess.run([exe, '-C', repo, 'status', '--short'], capture_output=True, env=handoff._ENV)  # a.txt changed: status reads it
-        if not os.path.exists(marker):
-            self.skipTest('this git ran no filter program on status even without the overrides')
+        # a stat the index has not seen: status reads the file through its filter. Without the overrides the program must run, or
+        # this test would prove nothing
+        os.utime(os.path.join(repo, 'a.txt'), (1, 1))
+        subprocess.run([exe, '-C', repo, 'status', '--short'], capture_output=True, env=handoff._ENV)
+        if not os.path.exists(marker):  # a git that strips filters itself (a sandbox's wrapper) proves nothing either way; CI has a real one
+            (self.fail if os.environ.get('CI') else self.skipTest)('this git ran no filter program on status even without the overrides')
         os.remove(marker)
-        os.utime(os.path.join(repo, 'a.txt'), (1, 1))  # a stat the index has not seen
+        os.utime(os.path.join(repo, 'a.txt'), (2, 2))  # status refreshed the index: another stat it has not seen
         out = handoff._status(repo)
         self.assertFalse(os.path.exists(marker), out)
         self.assertIn(' M a.txt', out)
         self.git(repo, 'config', 'filter.a=b.clean', prog)  # -c would read it as the key filter.a
         self.assertEqual(handoff._status(repo), ['(git: %s)' % t('handoff_filter_name')])
         self.assertFalse(os.path.exists(marker))
+
+    def test_a_filter_name_that_is_no_utf8_gets_no_status(self):  # it could not be named to -c as the config spells it
+        seen = []
+        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.ok.clean\0filter.\xff.clean\0', b'')):
+            self.assertEqual(handoff._status('C:\\x'), ['(git: %s)' % t('handoff_filter_name')])
+        self.assertEqual(len(seen), 1)  # no status ran
 
     def test_status_leaves_submodules_out(self):
         seen = []
