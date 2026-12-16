@@ -189,8 +189,19 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(agents.pin('http://localhost:11434'), 'http://localhost:11434')  # the system answers it, no DNS: the default URL stays
             self.assertEqual(agents.pin('http://u:p@box.lan:11434'), 'http://u:p@192.168.1.7:11434')
             self.assertEqual(agents.pin('http://127.0.0.1:11434'), 'http://127.0.0.1:11434')
+            self.assertEqual(agents.pin('https://box.lan/ollama'), 'https://box.lan/ollama')  # its certificate names box.lan, not the address
+            self.assertEqual(agents.pin('http://box.lan:99999'), 'http://box.lan:99999')  # no ValueError: the engine refuses it
+            self.assertEqual(agents.pin('http://box.lan'), 'http://192.168.1.7')
             c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': 'http://box.lan:11434'}))
             self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False)['url'], 'http://192.168.1.7:11434')
+
+    def test_a_port_out_of_range_is_external_and_pick_does_not_fail_on_it(self):
+        for u in ('http://box.lan:99999', 'http://127.0.0.1:0', 'http://127.0.0.1:65536'):
+            self.assertTrue(agents.odd_url(u), u)
+            self.assertTrue(agents.is_external('ollama', u, 'm'), u)
+            c = agents.config(settings_with(ollama={'on': True, 'scout': 's', 'url': u}))
+            self.assertEqual(agents.pick('scout', 'ollama', c, 'P', False), Refusal('agents_not_allowed'))
+        self.assertFalse(agents.odd_url('http://127.0.0.1:65535'))
 
     def test_unparseable_urls_are_external(self):
         for u in ('http://[127.0.0.1]', 'http://[::1'):
@@ -500,7 +511,7 @@ class CommandsTest(Base):
     def test_an_unparseable_url_is_refused_by_set(self):
         self.settings({'other': 1})
         before = self.read_settings()
-        for u in ('http://[::1', 'http://[127.0.0.1]'):
+        for u in ('http://[::1', 'http://[127.0.0.1]', 'http://box.lan:99999', 'http://box.lan:0'):
             code, out = self.cg('agents-set', '--url', u)
             self.assertEqual(code, 1)
             self.assertIn(texts.t('agents_bad_url', value=u), out[-1]['error'])

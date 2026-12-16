@@ -63,12 +63,14 @@ def _int(v, low, high, default):
 
 
 def odd_url(url):
-    """A URL the engine's parser may read differently from urllib: anything but a plain http(s) URL without credentials, backslashes or whitespace."""
+    """A URL the engine's parser may read differently from urllib: anything but a plain http(s) URL without credentials, backslashes or
+    whitespace, with a port of 1 to 65535 if any."""
     if not isinstance(url, str) or any(c in url for c in '\\@') or any(ord(c) <= 32 or ord(c) == 127 for c in url):
         return True
     try:
-        return urllib.parse.urlparse(url).scheme not in ('http', 'https')
-    except ValueError:  # e.g. an unclosed [ : fail closed
+        u = urllib.parse.urlparse(url)
+        return u.scheme not in ('http', 'https') or u.port == 0
+    except ValueError:  # e.g. an unclosed [ or a port past 65535: fail closed
         return True
 
 
@@ -96,15 +98,20 @@ def is_external(kind, url, model):
 def pin(url):
     """The URL with its host replaced by the address is_external checked, so the engine never resolves the name again
     (a second lookup could answer with an outside address). An IPv4 address goes first: Ollama listens on 127.0.0.1 unless told
-    otherwise. An address literal, `localhost` (the system answers it, never DNS) or a name that no longer resolves stays."""
+    otherwise. An address literal, `localhost` (the system answers it, never DNS) or a name that no longer resolves stays, and so does
+    an https URL: its certificate is checked against the name, never an address. A URL that cannot be read (a port past 65535) stays
+    as it is, for the engine to refuse. A link-local IPv6 address loses its zone (%eth0): the engine's URL parser takes none."""
     try:
         u = urllib.parse.urlparse(url)
-        host = u.hostname
-        if host == 'localhost':
-            return url
+        host, port = u.hostname, u.port
+    except (ValueError, TypeError):
+        return url
+    if not host or host == 'localhost' or u.scheme == 'https':
+        return url
+    try:
         ipaddress.ip_address(host)
         return url
-    except (ValueError, TypeError):
+    except ValueError:
         pass
     try:
         ips = [ipaddress.ip_address(a) for a in _addresses(host)]
@@ -114,7 +121,7 @@ def pin(url):
         return url
     at = f'[{ip}]' if ip.version == 6 else str(ip)
     user = u.netloc.rpartition('@')[0]
-    return u._replace(netloc=(user + '@' if user else '') + at + (f':{u.port}' if u.port else '')).geturl()
+    return u._replace(netloc=(user + '@' if user else '') + at + (f':{port}' if port is not None else '')).geturl()
 
 
 def allowed(project, cfg):
