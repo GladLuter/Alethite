@@ -28,7 +28,7 @@ from test_memdb import LEAK, TS, claude_line, owner_line, search
 from test_vectors import fake
 from texts import t
 from transcripts import project_key
-from vectors import DOC_PREFIX, MODEL, embed_pending, hybrid_search, pack, search_many
+from vectors import MODEL, embed_pending, hybrid_search, pack, search_many
 
 CG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
 HOMES = {'HOMEPC': 'C:\\Users\\Ann', 'NOTEBOOK': 'C:\\Users\\alice', 'THIRD': 'C:\\Users\\third'}
