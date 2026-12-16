@@ -542,6 +542,28 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.update(rebuild=True)['rows'], 0)  # once done, done
         self.assertEqual(self.rows_of('S'), 2)
 
+    def parser_fix(self, origin):
+        """A record of ours whose line a fixed parser reads as other text (same place, the file a little longer), its key `origin` as if
+        read back from our sync folder (None: from the transcript); the rebuild after it. The old key and the outbox lines."""
+        self.write('P/S.jsonl', [owner_line('старый разбор'), claude_line('ответ')])
+        self.update()
+        old = self.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.kind = 'owner'").fetchone()
+        self.conn.execute('UPDATE keys SET origin = ?, pushed = 1', (origin,))
+        self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)  # replaced in place, not added
+        self.assertEqual((self.rows_of('S'), search(self.conn, 'старый')), (2, []))
+        self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [old])
+        return list(old), [json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')]
+
+    def test_rebuild_after_a_fix_of_the_parser_forgets_the_old_key_of_our_transcript_everywhere(self):
+        old, out = self.parser_fix(None)
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget', 'key': old}], set()))
+
+    def test_rebuild_forgets_an_old_row_read_from_our_sync_folder_whose_text_it_cannot_tell_only_as_one_read_there(self):
+        # anyone who can write an open share could have put that row there, with another computer's text: no forget of ours for it
+        old, out = self.parser_fix('THIS-PC')
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([], {tuple(old[1:3])}))
+
     def test_forget_deletes_here_for_good_and_tells_the_others(self):
         self.write('P/S.jsonl', [owner_line('секрет 42'), claude_line('ответ')])
         self.update()

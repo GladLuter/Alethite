@@ -1017,6 +1017,42 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'пароль')[0]['snippet'].replace('«', '').replace('»', ''), 'пароль [скрыто] тут')
         self.assertEqual((self.b.rows(), self.b.vecs()), (4, 4))
 
+    @needs_sqlcipher
+    def test_a_record_planted_at_our_place_in_our_open_history_is_no_old_row_of_ours_for_a_rebuild(self):
+        # anyone who can write the open share rewrites our batch 1: before our record, a chunk under our conv and at its place whose
+        # text is the i3's own record. The reinstalled laptop reads it as history before its transcripts; a fixed filter, a rebuild,
+        # then encryption on: the new sealed generation must carry no forget of ours for the i3's text
+        self.exchange()
+        conv, cls, h, n = self.own_key(self.b, 'кэш протух на ноутбуке')
+        pos = self.b.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке')
+        lines = self.b.batch_lines(1)
+        victim = 'ёжик в тумане на i3'
+        planted = {'type': 'chunk', 'key': [conv, cls, memdb.text_hash(victim), 0], 'text': victim, 'pos': pos, 'ts': TS, 'kind': 'owner'}
+        with gzip.open(os.path.join(self.share, 'NOTEBOOK', 'batch-%08d.jsonl.gz' % 1), 'wt', encoding='utf-8') as f:
+            f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [lines[0], planted] + lines[1:]))
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(self.b.projects, nb.projects)
+        self.assertEqual(nb.sync()['errors'], [])
+        nb.index()
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            nb.index(rebuild=True)
+        out = [json.loads(l)['key'] for (l,) in nb.conn.execute('SELECT line FROM outbox')]
+        self.assertIn([conv, cls, h, n], out)  # our old row's key goes, the planted one's does not
+        self.assertNotIn(memdb.text_hash(victim), [k[2] for k in out])
+        self.assertNotIn('кэш протух на ноутбуке', nb.texts())
+        self.assertIn('[скрыто] протух на ноутбуке', nb.texts())
+        nb.sync(**SEALED)
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[0], 1)  # the i3 read the laptop's sealed generation
+        self.assertIn(victim, self.a.texts())
+        self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
+        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten WHERE hash = ?', memdb.text_hash(victim)), 0)
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded

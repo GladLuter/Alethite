@@ -291,7 +291,8 @@ def _records(conn, conv, recs, whole, replace):
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
     added again. `replace`: the same file read again (rebuild); a record that has no key here but stands at the (pos, class) of a row this read
     did not match is that row processed anew (a fix of the secret filter or the parser): its text is replaced in place, its vectors go,
-    and the old key is forgotten here and on the other computers. Nothing is ever deleted otherwise."""
+    and the old key is forgotten here and on the other computers (`_orphan` picks the row, and how far its forget goes). Nothing is ever
+    deleted otherwise."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -320,11 +321,15 @@ def _records(conn, conv, recs, whole, replace):
         # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript)
         if key in gone or conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
             continue
+        found = None if key in have else _orphan(conn, orphans.get((r['pos'], key[0])), text)
         if key in have:
             rid = have[key][0]
-        elif orphans.get((r['pos'], key[0])):
-            rid, old = orphans[(r['pos'], key[0])].pop(0)
-            forget_key(conn, conv, *old)  # the old key is in the batches already, maybe with the very secret the filter now hides
+        elif found:
+            rid, old, ours = found
+            # the old key is in the batches already, maybe with the very secret the filter now hides
+            if not ours and not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
+                add_history_texts(conn, [old[:2]])
+            forget_key(conn, conv, *old, push=ours)
             conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, text, conv, r['pos'], r['ts'], kind))
             conn.execute('INSERT INTO keys(id, conv, cls, hash, n) VALUES(?, ?, ?, ?, ?)', (rid, conv, *key))
             added += 1
@@ -337,6 +342,23 @@ def _records(conn, conv, recs, whole, replace):
     if report is not None:
         set_report(conn, conv, report)
     return added
+
+
+def _orphan(conn, rows, text):
+    """Which of `rows` (orphans of one (pos, class), oldest first; taken out of the list) the new record `text` replaces: (id, key, ours),
+    None for none. One whose text the new filter makes into `text` is that line processed anew; else the oldest of our transcripts (origin
+    NULL: a fix of the parser). Else the oldest one read from our own folder: anyone who can write an open share could have put it there,
+    under our conv and at our place, with another computer's text, so its key is forgotten only as one read in our own open history
+    (`ours` False: no line of ours, meta.history_forgets), never as our forget, which would take that computer's own copies."""
+    if not rows:
+        return None
+    info = []
+    for i, (rid, key) in enumerate(rows):
+        old, origin = conn.execute('SELECT c.text, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.rowid = ?', (rid,)).fetchone()
+        info.append((i, rid, key, redact(old) == text, origin is None))
+    pick = next((x for x in info if x[3]), None) or next((x for x in info if x[4]), None) or info[0]
+    del rows[pick[0]]
+    return pick[1], pick[2], pick[3] or pick[4]
 
 
 def set_report(conn, conv, rid):
