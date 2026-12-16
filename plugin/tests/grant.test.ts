@@ -26,7 +26,7 @@ test('chatLabel: the button says what it grants', () => {
   expect(chatLabel({ kind: 'lesson' })).toBe(T.runAskChatLesson)
 })
 
-test('typedByOwner: the terminal, the desktop Code tab and a remote session are the owner typing; anything else is not', () => {
-  for (const kind of ['composer', 'sdk', 'bridge']) expect(typedByOwner({ kind })).toBe(true)
-  for (const origin of [undefined, null, {}, { kind: 'plugin', name: 'x' }, { kind: 'unclassified' }, { kind: 'task-notification' }, 'composer']) expect(typedByOwner(origin)).toBe(false)
+test('typedByOwner: only the terminal is the owner typing; an SDK host, a remote session or anything else is not', () => {
+  expect(typedByOwner({ kind: 'composer' })).toBe(true)
+  for (const origin of [undefined, null, {}, { kind: 'sdk' }, { kind: 'bridge' }, { kind: 'plugin', name: 'x' }, { kind: 'unclassified' }, { kind: 'task-notification' }, 'composer']) expect(typedByOwner(origin)).toBe(false)
 })

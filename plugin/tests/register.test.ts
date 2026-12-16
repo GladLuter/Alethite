@@ -4795,10 +4795,14 @@ test('a command that changes a setting asks the owner when someone else sent it:
   expect(ofCg(m, 'agents-set')).toHaveLength(1)
   const before = q.asked.length
   await ($ as any).command.run(typedCmd('al-agents', 'minutes 5'))
-  await ($ as any).command.run({ ...typedCmd('al-agents', 'minutes 6'), origin: { kind: 'sdk' } }) // typed in the desktop app's Code tab
   await sent('al-agents', '') // the status changes nothing: not asked
   expect(q.asked).toHaveLength(before)
-  expect(ofCg(m, 'agents-set')).toHaveLength(3)
+  expect(ofCg(m, 'agents-set')).toHaveLength(2)
+  // an SDK host (the desktop Code tab, or a script) and a remote session need not be the owner typing: asked
+  q.answer = T.ruleAskNo
+  for (const kind of ['sdk', 'bridge']) expect(await ($ as any).command.run({ ...typedCmd('al-encrypt', 'off'), origin: { kind } })).toEqual({ text: T.cmdDeclined })
+  expect(q.asked.slice(before)).toEqual([T.cmdAsk(askBlock('/al-encrypt off')), T.cmdAsk(askBlock('/al-encrypt off'))])
+  expect(ofCg(m, 'encrypt')).toEqual([])
 })
 
 test('/al-agents check: the report, then a question; Yes writes exactly the shown recommendations, no second check', async ($, on) => {

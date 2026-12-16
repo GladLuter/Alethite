@@ -1376,8 +1376,9 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it. From anyone else (another
-  // plugin, a task notification, the model through a tool) the owner reads the whole command first and says yes, as for a rule from the catalog.
+  // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
+  // else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
+  // and says yes, as for a rule from the catalog.
   const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
     if (typedByOwner(e.origin)) return true
     const line = `/${e.command} ${e.args.trim()}`.trim()
@@ -1901,8 +1902,8 @@ export const register: Register = (on, options) => {
     const kind = (e.origin as { kind?: string } | undefined)?.kind
     const origin = e.origin as { kind?: string; name?: string; asUser?: boolean } | undefined
     // our own New worker sends its first message as the owner's (asUser); another plugin's, or ours without asUser, is not
-    // what the lessons ride on is the owner's words, typed or not attested: a command that changes something asks more (typedByOwner alone)
-    const isOwners = kind === undefined || kind === 'unclassified' || typedByOwner(origin) || (kind === 'plugin' && origin?.name === 'alethite' && origin.asUser === true)
+    // what the lessons ride on is the owner's words, typed or not attested (an SDK host, a remote session): a command that changes something asks more (typedByOwner)
+    const isOwners = kind === undefined || kind === 'unclassified' || kind === 'sdk' || kind === 'bridge' || typedByOwner(origin) || (kind === 'plugin' && origin?.name === 'alethite' && origin.asUser === true)
     if (isOwners && !e.isMeta) await recheck($, python)
     // the review hint rides the owner's next message once; a failure here costs nothing but the hint
     const blocks: string[] = []
