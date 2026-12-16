@@ -743,6 +743,30 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
 
+    def test_a_forget_planted_under_another_conv_does_not_reach_the_main_index_through_a_temporary_one(self):
+        # the hash of our text is in our open batches: a forget under a conv of the planter's choosing takes our copy under its own key
+        import indexdir
+        self.exchange()
+        conv, cls, h, k = self.own_key(self.b, 'кэш протух на ноутбуке')
+        self.plant_own(self.b, [{'type': 'forget', 'key': ['ZZZ-planted', cls, h, 0]}])
+        self.b.sync()
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual(stand_in.q('SELECT count(*) FROM forgotten'), 2)  # the planted key and the key of our copy
+        stand_in.close()
+        self.b.close()
+        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 0)
+        self.b.open()
+        self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
+        self.assertIn('кэш протух на ноутбуке', self.b.texts())
+
+    def test_the_texts_of_history_forgets_are_read_from_the_whole_keys_an_index_of_before_kept(self):
+        self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
+        memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])
+        self.assertEqual(json.loads(memdb.meta(self.b.conn, 'history_forgets')), [['SB', 'owner', 'h1', 0], ['owner', 'h2']])
+        self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
+
     def own_key(self, c, text):
         return list(c.conn.execute('SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.text = ?', (text,)).fetchone())
 

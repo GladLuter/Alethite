@@ -67,6 +67,23 @@ def meta(conn, key):
     return (conn.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone() or (None,))[0]
 
 
+def history_texts(conn, schema='main'):
+    """The texts (cls, hash) of the forgets sync took in from the history of our own open folder (meta.history_forgets of `schema`): the
+    forget of one goes for every copy of it (`forget_text`), so the text, not the key the line named, is what nobody else is to be told of.
+    An index of before kept whole keys [conv, cls, hash, n]."""
+    row = conn.execute("SELECT value FROM %s.meta WHERE key = 'history_forgets'" % schema).fetchone()
+    return {(k[1], k[2]) if len(k) == 4 else (k[0], k[1]) for k in json.loads(row[0] if row else '[]')}
+
+
+def add_history_texts(conn, texts):
+    """Adds the texts (cls, hash) to meta.history_forgets. Inside the caller's transaction."""
+    had = json.loads(meta(conn, 'history_forgets') or '[]')
+    known = history_texts(conn)
+    new = sorted({tuple(x) for x in texts} - known)
+    if new:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps(had + [list(x) for x in new]),))
+
+
 def cls_of(kind):
     """The class of a kind in a record key: a report is a sub that turned out to be the last, and the last can change later."""
     return 'sub' if kind == 'report' else kind

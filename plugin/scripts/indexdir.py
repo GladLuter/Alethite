@@ -36,10 +36,11 @@ _UNFORGOTTEN = 'SELECT conv, cls, hash, n FROM tmp.forgotten EXCEPT SELECT conv,
 
 
 def _unforgotten(conn):
-    """The forgets of tmp that main lacks, but for those tmp only read in the history of our own open folder (sync's meta.history_forgets):
-    a fresh temporary index cannot tell one that anyone who can write the share put there, and the main index read that history itself."""
-    heard = {tuple(k) for k in json.loads((conn.execute("SELECT value FROM tmp.meta WHERE key = 'history_forgets'").fetchone() or ('[]',))[0])}
-    return [k for k in conn.execute(_UNFORGOTTEN).fetchall() if tuple(k) not in heard]
+    """The forgets of tmp that main lacks, but for the texts tmp only read forgotten in the history of our own open folder (sync's
+    meta.history_forgets), under any conv: a fresh temporary index cannot tell one that anyone who can write the share put there, and the
+    main index read that history itself."""
+    heard = memdb.history_texts(conn, 'tmp')
+    return [k for k in conn.execute(_UNFORGOTTEN).fetchall() if (k[1], k[2]) not in heard]
 
 
 def _free(path):

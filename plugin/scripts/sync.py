@@ -398,9 +398,10 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
     on anything broken, and then nothing of the batch is kept. `own`: of our folder; `check(n, data)`: whether a batch of our open folder is
     one we wrote (`_own_notes`): WROTE for one noted here, HISTORY for one of what was there before this index first read it. One of
     neither is taken in as another computer's would be: its forgets take only what came from our folder, and it marks nothing of ours as
-    out. A forget of HISTORY is taken in here, so that a forgotten text does not come back into a fresh index from its transcripts, and kept
-    in meta.history_forgets: a fresh index (the temporary one too) cannot tell one planted there, and `indexdir.absorb` takes none of them
-    into the main index, which read that history itself."""
+    out. A forget of HISTORY is taken in here, so that a forgotten text does not come back into a fresh index from its transcripts, and its
+    text (cls, hash) kept in meta.history_forgets: a fresh index (the temporary one too) cannot tell one planted there, and `indexdir.absorb`
+    takes no forget of such a text into the main index, which read that history itself (by the text: `forget_text` puts the keys of every
+    copy into `forgotten`, under convs the line never named)."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     verdict = WROTE if check is None else check(n, data)
     mine = own and bool(verdict)
@@ -492,7 +493,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                         memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
                         if verdict == HISTORY:
-                            heard.append([conv, cls, h, k])
+                            heard.append((cls, h))
                     else:  # an open generation: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1
@@ -501,9 +502,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
                 raise ValueError(t('bad_line', line=i, e='%s: %s' % (type(e).__name__, e))) from None
         if adopt and taking:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_model', ?)", (theirs,))
-        if heard:
-            had = json.loads(memdb.meta(conn, 'history_forgets') or '[]')
-            conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps(had + [k for k in heard if k not in had]),))
+        memdb.add_history_texts(conn, heard)
         conn.execute('INSERT INTO peers(machine, last_batch, model, digest) VALUES(?, ?, ?, ?) ON CONFLICT(machine) DO UPDATE SET '
                      'last_batch = excluded.last_batch, model = excluded.model, digest = excluded.digest', (peer, n, theirs, head.get('digest')))
         conn.commit()
