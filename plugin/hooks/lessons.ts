@@ -46,7 +46,7 @@ export const lessonPreview = (input: Record<string, unknown>) =>
   FIELDS.flatMap(k => {
     const v = input[k]
     const field = typeof v === 'string' ? oneLine(cleanField(v)) : ''
-    return field ? [`${T.lessonField(k)}: ${field}`] : []
+    return field ? [`${T.lessonFieldNames[k] ?? k}: ${field}`] : []
   }).join('\n')
 
 // The owner waits for this one: 3 s for Ollama inside cg.py, a cold model is skipped rather than waited for.

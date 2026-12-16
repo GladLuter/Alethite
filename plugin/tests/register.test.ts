@@ -1339,24 +1339,22 @@ test('lesson_save: the fields go to cg.py one item each, the owner gets a toast,
   expect(ofCg(m, 'lesson-save')[0]!.argv).toEqual(['lesson-save', '--cwd', 'C:/w', '--model', 'embeddinggemma', '--action=-x', '--symptom=HTTP 429', '--cause=limit'])
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z') })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z'))]) // the whole lesson on one line, Fix included
-  expect(asked).toEqual([T.lessonAsk(fenced(`${T.lessonField('action')}: -x\n${T.lessonField('symptom')}: HTTP 429\n${T.lessonField('cause')}: limit`))])
+  expect(asked).toEqual([T.lessonAsk(fenced(`${T.lessonFieldNames.action}: -x\n${T.lessonFieldNames.symptom}: HTTP 429\n${T.lessonFieldNames.cause}: limit`))])
 })
 
 test('lesson_save: a project lesson waits for the owner; No or a closed question saves nothing, "this chat" stops the asking', async ($, on) => {
-  let answer: string | undefined = T.ruleAskNo
-  const asked: string[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const q = answeringAs(on, T.ruleAskNo)
   const { m } = await lessonRig($, on)
   const save = () => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })
   expect(await save()).toEqual({ result: T.lessonDeclined })
-  answer = undefined
+  q.answer = undefined
   expect(await save()).toEqual({ result: T.lessonUnanswered }) // closed, or headless: not the owner's No
   expect(ofCg(m, 'lesson-save')).toHaveLength(0)
-  answer = T.runAskChatLesson
+  q.answer = T.runAskChatLesson
   await save()
   await save()
   expect(ofCg(m, 'lesson-save')).toHaveLength(2)
-  expect(asked).toHaveLength(3) // the second save in this chat asks nothing
+  expect(q.asked).toHaveLength(3) // the second save in this chat asks nothing
   expect(m.store.get('allowRun:id')).toEqual(['lesson'])
 })
 
@@ -1730,6 +1728,12 @@ const answering = (on: any, answer: string | undefined) => {
   const asked: string[] = []
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), { result: { answers: answer === undefined ? {} : { [e.questions[0].question]: answer } } }))
   return asked
+}
+// The same with an answer the test changes as it goes (`q.answer`); undefined is a dialog closed with a deny.
+const answeringAs = (on: any, answer: string | undefined) => {
+  const q = { answer, asked: [] as string[] }
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (q.asked.push(e.questions[0].question), q.answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: q.answer } } }))
+  return q
 }
 const settle = async () => {
   for (let i = 0; i < 2000; i++) await Promise.resolve()
@@ -3697,18 +3701,16 @@ test('worker_later sets an agent wait', async ($, on) => {
 })
 
 test('worker_later: No or a closed question sets nothing, and every wait is asked about', async ($, on) => {
-  let answer: string | undefined = T.ruleAskNo
-  const asked: string[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const q = answeringAs(on, T.ruleAskNo)
   const { m } = await delayed($, on, '')
   expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runDeclined })
-  answer = undefined
+  q.answer = undefined
   expect(await later($, { at: IN2H, note: 'n' })).toEqual({ deny: T.runUnanswered })
   expect(m.store.has('delayed:id')).toBe(false)
-  answer = T.runAskYes
+  q.answer = T.runAskYes
   await later($, { at: IN2H, note: 'n' })
   await later($, { at: IN2H, note: 'n2' })
-  expect(asked).toHaveLength(4) // no "this chat" for a wait: each note is read
+  expect(q.asked).toHaveLength(4) // no "this chat" for a wait: each note is read
   expect(m.store.get('delayed:id')).toMatchObject({ text: 'n2', by: 'agent' })
 })
 
@@ -3852,25 +3854,23 @@ test('background_run: a subagent is refused, nothing is started', async ($, on) 
 })
 
 test('background_run: the owner sees the command first; No or a closed question starts nothing, "this chat" stops the asking', async ($, on) => {
-  let answer: string | undefined = T.ruleAskNo
-  const asked: string[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const q = answeringAs(on, T.ruleAskNo)
   const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
   expect(await bgCall($)).toEqual({ deny: T.runDeclined })
-  answer = undefined
+  q.answer = undefined
   expect(await bgCall($)).toEqual({ deny: T.runUnanswered })
   expect(bgVerbs(m)).toEqual([])
-  expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w', undefined, 'show') as { ask: string }).ask)
-  answer = T.runAskChatCommand
+  expect(q.asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w', undefined, 'show') as { ask: string }).ask)
+  q.answer = T.runAskChatCommand
   await bgCall($)
   await bgCall($)
   expect(ofCg(m, 'bg-start')).toHaveLength(2)
-  expect(asked).toHaveLength(3)
+  expect(q.asked).toHaveLength(3)
   expect(m.store.get('allowRun:id')).toEqual([grantKey({ kind: 'bg', command: 'python train.py', cwd: 'C:/w' })])
-  answer = T.ruleAskNo
+  q.answer = T.ruleAskNo
   expect(await bgCall($, { command: 'python train.py --all' })).toEqual({ deny: T.runDeclined }) // another command is asked about: "this chat" covered that one only
   expect(await bgCall($, { cwd: 'C:/x' })).toEqual({ deny: T.runDeclined }) // and another folder
-  expect(asked).toHaveLength(5)
+  expect(q.asked).toHaveLength(5)
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
@@ -4690,24 +4690,22 @@ const spawning = (on: any, pieces: (string | Promise<void>)[], seen: { req?: any
 const agentCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'scout', task: 'find the config', ...over })
 
 test('cheap_agent: each role is asked about with its task and commands; No starts nothing, "this chat" covers that role only', async ($, on) => {
-  let answer: string | undefined = T.ruleAskNo
-  const asked: string[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const q = answeringAs(on, T.ruleAskNo)
   const seen = spawning(on, [OKRUN])
   await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
   expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
-  answer = undefined
+  q.answer = undefined
   expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runUnanswered })
   expect(seen.req).toBeUndefined()
-  expect(asked[0]).toBe((agentQuestion('coder', 'auto', 'find the config', ['npm test']) as { ask: string }).ask)
-  answer = T.runAskChatAgent
+  expect(q.asked[0]).toBe((agentQuestion('coder', 'auto', 'find the config', ['npm test']) as { ask: string }).ask)
+  q.answer = T.runAskChatAgent
   await agentCall($)
   await agentCall($)
   await agentCall($, { role: 'coder' })
-  expect(asked).toHaveLength(4) // No, the closed one, scout once, then coder again: "this chat" was given for the scout
+  expect(q.asked).toHaveLength(4) // No, the closed one, scout once, then coder again: "this chat" was given for the scout
   await agentCall($, { role: 'coder', commands: ['npm test'] }) // coder with no commands was allowed for this chat, not with these
   await agentCall($, { role: 'coder', commands: [] })
-  expect(asked).toHaveLength(5)
+  expect(q.asked).toHaveLength(5)
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
@@ -4729,27 +4727,25 @@ test('/al-agents without arguments asks agents-status and prints it', async ($, 
 })
 
 test('a command that changes a setting asks the owner when someone else sent it: No runs nothing, Yes runs it, typed runs at once', async ($, on) => {
-  let answer: string | undefined = T.ruleAskNo
-  const asked: string[] = []
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (asked.push(e.questions[0].question), answer === undefined ? { deny: 'closed' } : { result: { answers: { [e.questions[0].question]: answer } } }))
+  const q = answeringAs(on, T.ruleAskNo)
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran('{}') : a[0] === 'job' ? ran(JSON.stringify({ installed: true, minutes: 30 })) : undefined) })
   const sent = (command: string, args: string) => ($ as any).command.run({ command, args, origin: { kind: 'plugin', name: 'x' } })
   expect(await sent('al-agents', 'url http://far:1')).toEqual({ text: T.cmdDeclined })
   expect(ofCg(m, 'agents-set')).toEqual([])
-  expect(asked).toEqual([T.cmdAsk(askBlock('/al-agents url http://far:1'))])
+  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-agents url http://far:1'))])
   expect(await sent('al-job', 'on')).toEqual({ text: T.cmdDeclined })
   expect(await sent('al-cleanup', 'on')).toEqual({ text: T.cmdDeclined })
   expect(await sent('al-index', 'rebuild')).toEqual({ text: T.cmdDeclined })
   expect(ofCg(m, 'job').filter(r => r.argv[1] === 'install')).toEqual([])
   expect(ofCg(m, 'cleanup').filter(r => r.argv[1] === 'on')).toEqual([])
   expect(ofCg(m, 'index').filter(r => r.argv.includes('--rebuild'))).toEqual([])
-  answer = T.cmdAskYes
+  q.answer = T.cmdAskYes
   await sent('al-agents', 'url http://far:1')
   expect(ofCg(m, 'agents-set')).toHaveLength(1)
-  const before = asked.length
+  const before = q.asked.length
   await ($ as any).command.run(typedCmd('al-agents', 'minutes 5'))
   await sent('al-agents', '') // the status changes nothing: not asked
-  expect(asked).toHaveLength(before)
+  expect(q.asked).toHaveLength(before)
   expect(ofCg(m, 'agents-set')).toHaveLength(2)
 })
 

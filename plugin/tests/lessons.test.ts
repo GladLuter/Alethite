@@ -156,5 +156,5 @@ test('catalog text: a number for add, the price as a chat pays it, the counts on
 
 test('lessonPreview: each field as lessons._clean keeps it (Python whitespace made one space, then 300 code points), without control characters', () => {
   const p = lessonPreview({ action: `${'\n'.repeat(150)}text`, symptom: 'a\u001c\u0085b\u2028c\u0007', cause: '😀'.repeat(400), fix: ' \u001f ', trigger: 5 })
-  expect(p).toBe(`${T.lessonField('action')}: text\n${T.lessonField('symptom')}: a b c\n${T.lessonField('cause')}: ${'😀'.repeat(299)}…`)
+  expect(p).toBe(`${T.lessonFieldNames.action}: text\n${T.lessonFieldNames.symptom}: a b c\n${T.lessonFieldNames.cause}: ${'😀'.repeat(299)}…`)
 })

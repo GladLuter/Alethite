@@ -434,7 +434,7 @@ export const en = {
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
   lessonDeclined: 'The lesson was not saved: the owner said no.',
   lessonUnanswered: 'The lesson was not saved: the owner gave no answer (the question was closed, or it cannot be shown with -p, in headless mode or where AskUserQuestion is missing).',
-  lessonField: (k: string) => ({ action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>)[k] ?? k,
+  lessonFieldNames: { action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>,
   laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
 }
 

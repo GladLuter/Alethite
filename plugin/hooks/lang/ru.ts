@@ -431,6 +431,6 @@ export const ru: Partial<Texts> = {
   lessonAsk: (text: string) => `Модель хочет сохранить урок для этого проекта (он вернётся в следующих чатах и уйдёт синхронизацией на другие ваши компьютеры):\n\n${text}\n\nСохранить?`,
   lessonDeclined: 'Урок не сохранён: владелец ответил «нет».',
   lessonUnanswered: 'Урок не сохранён: владелец не ответил (вопрос закрыли, или его нельзя показать с -p, в headless-режиме или без AskUserQuestion).',
-  lessonField: (k: string) => ({ action: 'Действие', symptom: 'Симптом', cause: 'Причина', fix: 'Решение', trigger: 'Триггер' } as Record<string, string>)[k] ?? k,
+  lessonFieldNames: { action: 'Действие', symptom: 'Симптом', cause: 'Причина', fix: 'Решение', trigger: 'Триггер' } as Record<string, string>,
   laterAsk: (note: string, at: string) => `Модель хочет нового работника ${at}, который начнёт с этого сообщения от вашего имени:\n\n${note}\n\nНазначить?`,
 }
