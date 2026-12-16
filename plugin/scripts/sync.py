@@ -151,6 +151,10 @@ def start_generation(conn, machine_dir, machine, cipher, key):
     label = None  # set once this call has written one: only that is taken back on a failure
     try:
         n = max(_gens(machine_dir), default=0) + 1  # beyond every gen-NNNN folder there is, a readable one or not; under the lock
+        # kept before the label is out: a start killed after its label is told by it from a generation anyone put into an open share
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('own_started', ?)", (str(n),))
+        conn.commit()
+        conn.execute('BEGIN IMMEDIATE')
         gen = Gen(n, os.path.join(machine_dir, 'gen-%04d' % n), cipher, crypto.fingerprint(key) if key else None)
         os.makedirs(gen.path)
         path = os.path.join(gen.path, 'generation.json')
@@ -191,12 +195,17 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     gen = generation(own)
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
+    row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
+    # an open generation above the one the index here is at, which it did not start: anyone who can write the share could have put it there.
+    # A fresh index (no row of ours) has nothing to tell it by and reads it as its history
+    if row and gen.n > row[0] and not gen.cipher and memdb.meta(conn, 'own_started') != str(gen.n):
+        raise ValueError(t('own_gen_unknown', machine=machine, path=gen.path))
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key) if key else None):
-        row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
         if row and row[0] != gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 _restart(conn, machine, gen.n)
+                _set_notes(conn, gen, 0, {})  # nothing in it is ours yet: whatever is there was put in by someone else
         if memdb.meta(conn, 'restart_share') != '1':
             if cipher:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', '1')")  # an index from before the mark learns it here
@@ -318,9 +327,9 @@ def _write(gen, n, lines, machine, key, note=None):
 
 
 def _own_notes(conn, gen):
-    """(base, {number: sha256}) of what this index wrote into generation `gen` of our folder, None when it wrote nothing there yet. Anyone
+    """(base, {number: sha256}) of what this index wrote into generation `gen` of our folder, None when it noted nothing there yet. Anyone
     who can write an open share can put a batch into our folder too: only a batch noted here, or one of the history that was there before
-    this index first wrote (base and below: a new or restored index has nothing else to go by), is ours to take in as ours."""
+    this index first read or wrote it (base and below), is ours to take in as ours."""
     o = json.loads(memdb.meta(conn, 'own_written') or 'null')
     return (o['base'], o['batches']) if isinstance(o, dict) and o.get('gen') == gen.n else None
 
@@ -544,7 +553,12 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
             return  # a folder we cannot list and never took in is no computer to show
         return _refuse(conn, peer, t('generation_unreadable', machine=peer, e='%s: %s' % (type(e).__name__, e)), report)
     names = _batches(gen.path, crypto.EXT[gen.cipher])
-    if not names and not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
+    prior = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (peer,)).fetchone()
+    if own and not gen.cipher and _own_notes(conn, gen) is None:  # a sealed generation is written only by holders of the key
+        # nothing noted for this generation (an index from before the notes, or one that read our folder but never wrote into it): what
+        # this index read there is ours. Only a fresh one (no row of ours) takes what is there now as its history: it has nothing else to go by
+        _set_notes(conn, gen, (prior[1] if prior[0] == gen.n else 0) if prior else max(names, default=0), {})
+    if not names and not prior:
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
     error = _refusal(gen, key, peer, bool(names) and not own)  # our own open history is ours, whatever the key
     if error:
@@ -554,7 +568,7 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
                  "skipped = '[]', error = NULL WHERE gen != excluded.gen", (peer, gen.n))
     last, skipped = conn.execute('SELECT last_batch, skipped FROM peers WHERE machine = ?', (peer,)).fetchone()
     skipped = set(json.loads(skipped))
-    notes = _own_notes(conn, gen) if own and not gen.cipher else None  # a sealed generation is written only by holders of the key
+    notes = _own_notes(conn, gen) if own and not gen.cipher else None
     check = notes and (lambda k, data: k <= notes[0] or notes[1].get(str(k)) == hashlib.sha256(data).hexdigest())
     error, n = None, last + 1
     while now() < deadline:
