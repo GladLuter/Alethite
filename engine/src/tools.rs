@@ -376,8 +376,14 @@ const ENV_PREFIXES: &[&str] = &[
     "DOTNET_",
     "NUGET_",
     "MSBUILD",
-    "VS",
-    "VC",
+    // what the Visual Studio developer prompt sets (VSINSTALLDIR, VSCMD_*, VS170COMNTOOLS, VCINSTALLDIR, VCToolsVersion…), not VSCODE_*
+    "VSINSTALLDIR",
+    "VSCMD",
+    "VS1",
+    "VISUALSTUDIO",
+    "VCINSTALLDIR",
+    "VCTOOLS",
+    "VCIDE",
     "WINDOWSSDK",
     "WINDOWSLIB",
     "UCRT",
@@ -406,6 +412,8 @@ const ENV_DENY: &[&str] = &[
     "CREDENTIAL",
     "COOKIE",
     "PRIVATE",
+    "ASKPASS", // a credential helper's channel (VS Code's git askpass), whatever prefix it hides under
+    "IPC",
 ];
 
 /// Kept for a child: on the allow list and free of credential words; nothing of the session (ANTHROPIC_, CLAUDE).
@@ -767,6 +775,10 @@ mod tests {
             "NUMBER_OF_PROCESSORS",
             "PROCESSOR_ARCHITECTURE",
             "DOTNET_ROOT",
+            "VSCMD_ARG_TGT_ARCH",
+            "VS170COMNTOOLS",
+            "VisualStudioVersion",
+            "VCToolsInstallDir",
         ] {
             assert!(env_kept(k), "{k}");
         }
@@ -779,6 +791,9 @@ mod tests {
             "CARGO_REGISTRY_TOKEN",
             "NUGET_AUTH",
             "MY_API_KEY",
+            "VSCODE_GIT_IPC_HANDLE",
+            "VSCODE_GIT_ASKPASS_MAIN",
+            "VSCODE_IPC_HOOK_CLI",
             "ANTHROPIC_BASE_URL",
             "CLAUDE_CODE_X",
             "KEEP_ME",
