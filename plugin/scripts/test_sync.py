@@ -1053,6 +1053,60 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
         self.assertEqual(self.a.q('SELECT count(*) FROM forgotten WHERE hash = ?', memdb.text_hash(victim)), 0)
 
+    def parser_rebuild_after_a_new_generation(self, plant):
+        """As above, with `plant` the chunk of the i3's text at our place; then encryption on (a new generation: every row read from our
+        folder gets origin NULL, as one of our transcript), a later version that reads that line of ours as other text, and a rebuild. The
+        laptop's outbox after the rebuild, and its texts and the i3's once the sealed generation is read."""
+        self.exchange()
+        ours, victim = 'кэш протух на ноутбуке', 'ёжик в тумане на i3'
+        conv, cls, h, n = self.own_key(self.b, ours)
+        pos = self.b.q('SELECT pos FROM chunks WHERE text = ?', ours)
+        lines = self.b.batch_lines(1)
+        if plant:
+            planted = {'type': 'chunk', 'key': [conv, cls, memdb.text_hash(victim), 0], 'text': victim, 'pos': pos, 'ts': TS, 'kind': 'owner'}
+            with gzip.open(os.path.join(self.share, 'NOTEBOOK', 'batch-%08d.jsonl.gz' % 1), 'wt', encoding='utf-8') as f:
+                f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [lines[0], planted] + lines[1:]))
+        self.b.close()
+        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
+        self.addCleanup(nb.close)
+        shutil.rmtree(nb.projects)
+        shutil.copytree(self.b.projects, nb.projects)
+        self.assertEqual(nb.sync()['errors'], [])
+        nb.index()
+        nb.sync(**SEALED)
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        self.assertEqual(nb.q('SELECT count(*) FROM keys WHERE conv = ? AND origin IS NOT NULL', conv), 0)
+        real = memdb.read_records
+
+        def fixed(*a, **kw):
+            recs, off = real(*a, **kw)
+            return [dict(r, text=r['text'] + ' (v2)') if r['text'] == ours else r for r in recs], off
+
+        with mock.patch.object(memdb, 'read_records', fixed):
+            nb.index(rebuild=True)
+        out = [json.loads(l) for (l,) in nb.conn.execute('SELECT line FROM outbox')]
+        self.assertEqual(nb.sync(**SEALED)['errors'], [])
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        return out, nb.texts(), self.a.texts()
+
+    @needs_sqlcipher
+    def test_a_record_planted_at_our_place_is_no_old_row_of_ours_for_a_fix_of_the_parser_after_a_new_generation_either(self):
+        victim = 'ёжик в тумане на i3'
+        out, _, theirs = self.parser_rebuild_after_a_new_generation(True)
+        self.assertEqual([o['type'] for o in out], ['forget_open'])  # nothing it cannot tell by its text goes as our forget
+        self.assertIn(victim, theirs)  # the i3 keeps its own record
+        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten WHERE hash = ?', memdb.text_hash(victim)), 0)
+
+    @needs_sqlcipher
+    def test_a_fix_of_the_parser_after_a_new_generation_still_takes_our_old_row_off_the_i3(self):
+        out, ours, theirs = self.parser_rebuild_after_a_new_generation(False)
+        h = memdb.text_hash('кэш протух на ноутбуке')
+        self.assertEqual([(o['type'], o['key'][2]) for o in out], [('forget_open', h)])
+        self.assertEqual(('кэш протух на ноутбуке' in ours, 'кэш протух на ноутбуке (v2)' in ours), (False, True))
+        self.assertEqual(('кэш протух на ноутбуке' in theirs, 'кэш протух на ноутбуке (v2)' in theirs), (False, True))
+
     def test_a_laptop_without_vectors_takes_the_model_of_the_i3_and_wipes_nothing(self):
         self.ready(self.a)
         self.b.index()  # the laptop has never embedded

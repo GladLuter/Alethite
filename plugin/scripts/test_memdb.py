@@ -555,14 +555,32 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [old])
         return list(old), [json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')]
 
-    def test_rebuild_after_a_fix_of_the_parser_forgets_the_old_key_of_our_transcript_everywhere(self):
+    def test_rebuild_after_a_fix_of_the_parser_forgets_the_old_key_of_our_transcript_only_as_one_read_in_an_open_share(self):
+        # its text tells nothing, and after a new generation a row read from our open folder has origin NULL too: no forget of ours for it;
+        # the others take only the copies that came from here, which the old row of ours on them is
         old, out = self.parser_fix(None)
-        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget', 'key': old}], set()))
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {tuple(old[1:3])}))
 
     def test_rebuild_forgets_an_old_row_read_from_our_sync_folder_whose_text_it_cannot_tell_only_as_one_read_there(self):
         # anyone who can write an open share could have put that row there, with another computer's text: no forget of ours for it
         old, out = self.parser_fix('THIS-PC')
-        self.assertEqual((out, memdb.history_texts(self.conn)), ([], {tuple(old[1:3])}))
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {tuple(old[1:3])}))
+
+    def test_a_fix_of_the_parser_replaces_the_oldest_row_of_its_place_never_read_from_an_open_share(self):
+        # an older row at our place, read from our open folder (open 1) and of origin NULL as after a new generation: a planted one
+        self.write('P/S.jsonl', [owner_line('старый разбор'), claude_line('ответ')])
+        self.update()
+        *old, pos = self.conn.execute("SELECT k.conv, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.kind = 'owner'").fetchone()
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(0, 'чужой текст', 'S', ?, ?, 'owner')", (pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 0, NULL, 1, 1, 1)",
+                          (memdb.text_hash('чужой текст'),))
+        self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        texts = [r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner' ORDER BY rowid")]
+        self.assertEqual(texts, ['чужой текст', 'новый разбор строки'])
+        self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(old)])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget_open', 'key': old}])
 
     def test_forget_deletes_here_for_good_and_tells_the_others(self):
         self.write('P/S.jsonl', [owner_line('секрет 42'), claude_line('ответ')])
