@@ -561,6 +561,26 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(sorted(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted(map(tuple, keys)))
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': k} for k in keys])
 
+    def test_a_fixed_filter_forgets_the_old_rows_of_its_place_when_the_key_of_the_new_record_is_here_already(self):
+        # what the new filter makes of our row, under our occurrence, as anyone who can write an open share could put it there before the
+        # rebuild: the record finds its key, and our old row must not keep the secret; a row that is the new text itself stays
+        old, new = 'ключ zq-0123456789 и всё', 'ключ [скрыто] и всё'
+        self.write('P/S.jsonl', [owner_line(old), claude_line('ответ')])
+        self.update()
+        pos = self.conn.execute("SELECT pos FROM chunks WHERE kind = 'owner'").fetchone()[0]
+        self.conn.execute('UPDATE keys SET pushed = 1')
+        for rid, n in ((0, 0), (-1, 5)):
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', ?, ?, 'owner')", (rid, new, pos, TS))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'owner', ?, ?, NULL, 1, 1, 1)",
+                              (rid, memdb.text_hash(new), n))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 0)
+        self.assertEqual(search(self.conn, 'zq'), [])
+        self.assertEqual(sorted(self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'").fetchall()), [(new,), (new,)])
+        gone = ['S', 'owner', memdb.text_hash(old), 0]
+        self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [tuple(gone)])
+        self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')], [{'type': 'forget', 'key': gone}])
+
     def parser_fix(self, origin, opened=0):
         """A record of ours whose line a fixed parser reads as other text (same place, the file a little longer), its key `origin` as if
         read back from our sync folder (None: from the transcript), `opened` as if from an open generation; the rebuild after it. The old

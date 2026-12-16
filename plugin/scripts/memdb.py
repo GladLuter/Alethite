@@ -291,8 +291,8 @@ def _records(conn, conv, recs, whole, replace):
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
     added again. `replace`: the same file read again (rebuild); a record that has no key here but stands at the (pos, class) of a row this read
     did not match is that row processed anew (a fix of the secret filter or the parser): its text is replaced in place, its vectors go,
-    and the old key is forgotten here and on the other computers (`_orphan` picks the row, and how far its forget goes). Nothing is ever
-    deleted otherwise."""
+    and the old key is forgotten here and on the other computers (`_orphan` picks the row, and how far its forget goes); a record whose key
+    is here already forgets the rows of its place that the new filter makes into it (`_stale`). Nothing is ever deleted otherwise."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -326,6 +326,10 @@ def _records(conn, conv, recs, whole, replace):
             rid = have[key][0]
             # our transcript makes this very text: a row of it read back from an open share is ours, whoever could have put it there
             conn.execute('UPDATE keys SET open = 0 WHERE id = ? AND open != 0', (rid,))
+            # whoever can write an open share could have put there, before the rebuild, what the new filter makes of our row: an old row of
+            # this place that the new filter turns into this record is still that line, with the very secret the filter now hides
+            for old in _stale(conn, orphans.get((r['pos'], key[0])), text):
+                forget_key(conn, conv, *old)
         elif found:
             rid = found[0][0]
             # the old keys are in the batches already, maybe with the very secret the filter now hides
@@ -371,6 +375,21 @@ def _orphan(conn, rows, text):
     for x in reversed(picks):
         del rows[x[0]]
     return [(x[1], x[2], x[3] or x[4]) for x in picks]
+
+
+def _stale(conn, rows, text):
+    """The keys of `rows` (orphans of one (pos, class); taken out of the list) whose text the new filter makes into `text`, of a record whose
+    key is here already: that line before a fix of the filter, so ours to forget. One that is `text` itself holds nothing more, and its forget
+    would take the text of the record too."""
+    if not rows:
+        return []
+    olds = []
+    for rid, key in list(rows):
+        old = conn.execute('SELECT text FROM chunks WHERE rowid = ?', (rid,)).fetchone()[0]
+        if old != text and redact(old) == text:
+            rows.remove((rid, key))
+            olds.append(key)
+    return olds
 
 
 def set_report(conn, conv, rid):
