@@ -410,7 +410,9 @@ export const en = {
     last ? `the cheap-agent models were last checked on ${last}, ${days} or more days ago. Type /al-agents check to pick the best free model again.` : 'the cheap-agent models were never checked on this computer. Type /al-agents check to pick the best free model.',
   // the owner's yes before the model runs, saves or schedules something (tool.call runs ahead of the permission check)
   runAskYes: 'Yes',
-  runAskChat: 'Yes, and do not ask again in this chat',
+  runAskChatCommand: 'Yes, and do not ask again in this chat for this exact command in this folder',
+  runAskChatAgent: 'Yes, and do not ask again in this chat for this role, service and commands',
+  runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no (or closed the question); nothing was done.',
   bgAsk: (name: string, command: string, cwd: string, more: string) => `The model wants to start a background run "${name}":\n\n${command}\n\nin ${cwd}${more}\n\nIt runs on this computer with your rights. Start it?`,
   bgAskStatus: (file: string) => `\n\nStatus file: ${file}. Alethite reads it: its last line shows above the box, and its last 5 lines go into the chat as quoted data when the run ends.`,

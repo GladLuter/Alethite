@@ -31,6 +31,8 @@ import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
 import { askBlock, fenced, lengthOf, overLong } from './quote'
+import { chatLabel, grantKey } from './grant'
+import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
 
 const snap = atom({ plugin: 'alethite', key: 'snap' } as const, null)
@@ -1482,17 +1484,17 @@ export const register: Register = (on, options) => {
   )
 
   // tool.call runs ahead of the permission check, so what the model asks to run, save or send later as the owner's message needs the owner's
-  // yes here. `kind` names what a "for this chat" answer covers (kept under `allowRun:<chat>`, dropped with the chat's turn record); a
-  // closed dialog, a refused one or a failure says no.
-  const ownerAllows = async ($: EngineInterface, kind: 'bg' | 'scout' | 'coder' | 'lesson' | null, question: string) => {
+  // yes here. `grant` names what a "for this chat" answer covers (grant.ts; kept under `allowRun:<chat>`, dropped with the chat's turn record);
+  // null offers no such answer. A closed dialog, a refused one or a failure says no.
+  const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: string) => {
     const key = `allowRun:${await $.session.id()}`
-    const kept = kind === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
+    const kept = grant === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
     const list = Array.isArray(kept) ? (kept as string[]) : []
-    if (kind !== null && list.includes(kind)) return true
-    const options = kind === null ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, T.runAskChat, T.ruleAskNo]
-    const answer = await $.ui.ask(question, options).catch(() => undefined)
-    if (answer === T.runAskChat && kind !== null) await $.store.set(key, [...list, kind]).catch(() => {})
-    return answer === T.runAskYes || answer === T.runAskChat
+    if (grant !== null && list.includes(grantKey(grant))) return true
+    const forChat = grant === null ? undefined : chatLabel(grant)
+    const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
+    if (grant !== null && answer === forChat) await $.store.set(key, [...list, grantKey(grant)]).catch(() => {})
+    return answer === T.runAskYes || (forChat !== undefined && answer === forChat)
   }
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e) =>
@@ -1504,7 +1506,7 @@ export const register: Register = (on, options) => {
         const cost = ruleCost(await rulesOf($, lessonList), input.fix)
         const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
         if (yes !== T.ruleAskYes) return T.ruleDeclined
-      } else if (input.scope !== 'all' && !(await ownerAllows($, 'lesson', T.lessonAsk(fenced(lessonPreview(input)))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
+      } else if (input.scope !== 'all' && !(await ownerAllows($, { kind: 'lesson' }, T.lessonAsk(fenced(lessonPreview(input)))))) return T.lessonDeclined // a rule with no fix: cg.py refuses it unasked
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       let stale = false // the list could not be re-read: the new rule is missing from it
       try {
@@ -1543,7 +1545,7 @@ export const register: Register = (on, options) => {
     }
     const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
-    if (!(await ownerAllows($, 'bg', q.ask).catch(() => false))) return { deny: T.runDeclined }
+    if (!(await ownerAllows($, { kind: 'bg', command, cwd }, q.ask).catch(() => false))) return { deny: T.runDeclined }
     return served($, 'background_run', async () => {
       let oldQueue: BgQueue | undefined
       if (isChain(old)) oldQueue = await readQueue($, old.chain).catch(() => undefined)
@@ -1667,7 +1669,7 @@ export const register: Register = (on, options) => {
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
     const q = agentQuestion(role, backend, task, commands as string[])
     if ('deny' in q) return q
-    if (!(await ownerAllows($, role, q.ask).catch(() => false))) return { deny: T.runDeclined }
+    if (!(await ownerAllows($, { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => false))) return { deny: T.runDeclined }
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
     const signal = next.signal as AbortSignal | undefined
     const out = await served($, 'cheap_agent', async () => {

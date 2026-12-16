@@ -8,6 +8,7 @@ import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } fr
 import { bgQuestion, progressBar, queueText } from '../hooks/bg'
 import { agentQuestion } from '../hooks/agents'
 import { askBlock, fenced } from '../hooks/quote'
+import { grantKey } from '../hooks/grant'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
 
@@ -1351,7 +1352,7 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   answer = undefined
   expect(await save()).toEqual({ result: T.lessonDeclined })
   expect(ofCg(m, 'lesson-save')).toHaveLength(0)
-  answer = T.runAskChat
+  answer = T.runAskChatLesson
   await save()
   await save()
   expect(ofCg(m, 'lesson-save')).toHaveLength(2)
@@ -3793,6 +3794,8 @@ const QF = `${BG_DIR}/queue.json`
 const jb = (id: number, over: object = {}) => ({ id, name: 'train', command: 'x', cwd: 'C:/w', status_file: null, if_cold: 'show', report: 'end', expected_minutes: null, state: 'done', dir: `${BG_DIR}/${id}`, log: `${BG_DIR}/${id}/log.txt`, started: new Date(NOW - 600_000).toISOString(), ended: new Date(NOW - 60_000).toISOString(), code: 0, error: null, ...over })
 const qs = (jobs: object[], over: object = {}) => JSON.stringify({ rev: 1, closed: false, auto_restarted: false, jobs, ...over })
 const bgCall = ($: any, over: object = {}) => $.tool.call({ tool: 'mcp__alethite__background_run', name: 'train', command: 'python train.py', if_cold: 'show', ...over })
+const BG_QUOTED = `-x "a b" & echo 'привіт' && dir`
+const BG_GRANTS = [['python train.py', 'C:/w'], ['python train.py', 'C:/x'], [BG_QUOTED, 'C:/w']].map(([command, cwd]) => grantKey({ kind: 'bg', command: command!, cwd: cwd! }))
 const bgVerbs = (m: { runs: { argv: string[] }[] }) => m.runs.filter(r => verb(r.argv)[0]!.startsWith('bg-'))
 const norm = (p: string) => p.replace(/\\/g, '/') // the engine may hand paths back with backslashes
 const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files: Record<string, string> = {}, answerUsage: () => unknown = () => ({ value: usage }), init: object = {}) => {
@@ -3810,7 +3813,7 @@ const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files
     return path in fs.files ? { value: fs.files[path] } : { deny: 'ENOENT' }
   })
   const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? ran(JSON.stringify({ alive: fs.alive })) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
-  if (!store.has('allowRun:id')) store.set('allowRun:id', ['bg']) // the owner allowed runs in this chat; the asking itself is tested on its own
+  if (!store.has('allowRun:id')) store.set('allowRun:id', BG_GRANTS) // the owner allowed these commands in this chat; the asking itself is tested on its own
   const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
   return { m, fs, ui: await $.ui.mount(UI) }
 }
@@ -3832,11 +3835,16 @@ test('background_run: the owner sees the command first; No or a closed question 
   expect(await bgCall($)).toEqual({ deny: T.runDeclined })
   expect(bgVerbs(m)).toEqual([])
   expect(asked[0]).toBe((bgQuestion('train', 'python train.py', 'C:/w', undefined, 'show') as { ask: string }).ask)
-  answer = T.runAskChat
+  answer = T.runAskChatCommand
   await bgCall($)
   await bgCall($)
   expect(ofCg(m, 'bg-start')).toHaveLength(2)
   expect(asked).toHaveLength(3)
+  expect(m.store.get('allowRun:id')).toEqual([grantKey({ kind: 'bg', command: 'python train.py', cwd: 'C:/w' })])
+  answer = T.ruleAskNo
+  expect(await bgCall($, { command: 'python train.py --all' })).toEqual({ deny: T.runDeclined }) // another command is asked about: "this chat" covered that one only
+  expect(await bgCall($, { cwd: 'C:/x' })).toEqual({ deny: T.runDeclined }) // and another folder
+  expect(asked).toHaveLength(5)
 })
 
 test('background_run: starts through cg.py, keeps the record, tells the model the log', async ($, on) => {
@@ -3874,7 +3882,7 @@ test('background_run: a refusal of cg.py goes to the model, a toast and /al-heal
 
 test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', async ($, on) => {
   const { m } = await runRig($, on)
-  const command = `-x "a b" & echo 'привіт' && dir`
+  const command = BG_QUOTED
   await bgCall($, { command })
   expect(bgVerbs(m)[0]!.argv).toContain(`--command=${command}`)
 })
@@ -4591,10 +4599,11 @@ test('Details: the Lessons tile does not count a held project lesson (open share
 
 // ---- Task 10: /al-agents, cheap_agent, the band row, the rule
 const AGENTS = { engine: { path: 'C:/e/alethite-engine.exe', source: 'bin', version: '0.1.0' }, ollama: { on: true, url: 'http://localhost:11434', scout: 'qwen3:4b', coder: '' }, openrouter: { on: true, hasKey: true, scout: '', coder: '', today: 12 }, external: false, roles: { scout: true, coder: false }, maxMinutes: 45 }
+const AGENT_GRANTS = [grantKey({ kind: 'scout', backend: 'auto', commands: [] }), grantKey({ kind: 'scout', backend: 'ollama', commands: ['npm test'] })]
 const agentRig = async ($: any, on: any, over: { status?: object; answer?: (a: string[]) => unknown; store?: Map<string, unknown> } = {}) => {
   const status = over.status ?? AGENTS
   const store = over.store ?? new Map<string, unknown>()
-  if (!store.has('allowRun:id')) store.set('allowRun:id', ['scout', 'coder']) // the owner allowed both roles in this chat; the asking is tested on its own
+  if (!store.has('allowRun:id')) store.set('allowRun:id', AGENT_GRANTS) // the owner allowed the calls these tests make in this chat; the asking is tested on its own
   const m = await started($, on, a => over.answer?.(a) ?? (a[0] === 'agents-status' ? ran(JSON.stringify(status)) : a[0] === 'embed' ? embedded() : indexed()), [], () => ({ value: usage }), {}, noTurn, store)
   return m
 }
@@ -4625,11 +4634,14 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
   expect(seen.req).toBeUndefined()
   expect(asked[0]).toBe((agentQuestion('coder', 'auto', 'find the config', ['npm test']) as { ask: string }).ask)
-  answer = T.runAskChat
+  answer = T.runAskChatAgent
   await agentCall($)
   await agentCall($)
   await agentCall($, { role: 'coder' })
   expect(asked).toHaveLength(3) // scout once, then coder again: "this chat" was given for the scout
+  await agentCall($, { role: 'coder', commands: ['npm test'] }) // coder with no commands was allowed for this chat, not with these
+  await agentCall($, { role: 'coder', commands: [] })
+  expect(asked).toHaveLength(4)
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
