@@ -118,8 +118,9 @@ export const chainDone = (q: BgQueue, delivered: readonly number[], isAlive: boo
 export const jobNote = (j: BgJob, now: number) => T.bgNote(nameOf(j), when(j.ended ?? new Date(now).toISOString(), now), codeOf(j), j.log)
 
 // What a new worker's handoff says of a chain: the results ready and not carried by the finish text, the job that runs, how many wait.
+// The status file is the model's path and goes out as the owner's words: without what shows nothing, as the run's name.
 export const chainNote = (q: BgQueue, ready: BgJob[], now: number) => {
-  const running = q.jobs.filter(j => j.state === 'running').map(j => T.bgHandoffNote(nameOf(j), when(j.started ?? new Date(now).toISOString(), now), j.status_file ?? '', j.log))
+  const running = q.jobs.filter(j => j.state === 'running').map(j => T.bgHandoffNote(nameOf(j), when(j.started ?? new Date(now).toISOString(), now), oneLine(j.status_file ?? ''), j.log))
   const waiting = q.jobs.filter(j => j.state === 'waiting').length
   return [...ready.map(j => jobNote(j, now)), ...running, ...(waiting ? [T.bgHandoffWaiting(waiting)] : [])].join(' ')
 }
