@@ -56,8 +56,9 @@ def _status(a):
     out = memdb.status(conn)
     out['sync'] = sync.status(conn, a.machine)
     out['encryption'] = encrypt.status(a.db)
-    # sync goes only through an encrypted folder: with no key that opens here, /al-health says once what to do (shown while a folder is set)
-    out['sync']['notes'] = [] if out['encryption']['key'] == 'ok' else [texts.t('sync_needs_key')]
+    # sync goes only through an encrypted folder: with no key here, /al-health says once what to do (shown while a folder is set). Not
+    # when there is one it cannot read, or an encrypted index without one: the encryption line says to join, and `on` would refuse
+    out['sync']['notes'] = [] if out['encryption']['on'] else [texts.t('sync_needs_key')]
     note = {'pending': 'note_share_pending', 'old': 'note_old_share_kept'}.get(memdb.meta(conn, 'share_unfinished'))  # set by `encrypt`, in the index
     if note:
         out['encryption']['notes'].append(texts.t(note))

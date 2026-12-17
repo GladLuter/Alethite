@@ -377,6 +377,13 @@ class MaintainTest(unittest.TestCase):
         with mock.patch.object(crypto, 'load_key', lambda path: SHARE['key']):
             self.assertEqual(cg._status(args)['sync']['notes'], [])
 
+    def test_a_key_that_cannot_be_read_gets_no_note_to_turn_encryption_on(self):  # the encryption line says to join: `on` would refuse
+        args = SimpleNamespace(db=self.db, projects=self.projects, machine='HOMEPC', cwd=None, where=None)
+        self.run_job()
+        with mock.patch.object(crypto, 'load_key', mock.Mock(side_effect=ValueError(t('key_unreadable')))):
+            st = cg._status(args)
+        self.assertEqual((st['sync']['notes'], st['encryption']['key'], st['encryption']['notes']), ([], 'unreadable', [t('key_unreadable')]))
+
     def test_main_runs_without_streams_as_pythonw_starts_it(self):
         with mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None), Scheduler().patched():
             self.assertEqual(cg.main(['--db', self.db, 'job', 'status']), 0)
