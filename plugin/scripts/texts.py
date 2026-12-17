@@ -117,7 +117,8 @@ EN = {
 
     # encrypt.py: the commands that turn encryption on and off, and the windows they ask in
     'encrypt_unsupported': 'encryption of the index and the sync folder works on Windows only for now',
-    'encrypt_use_join': '{machine} already shares encrypted under a key this computer does not have: do not start another one, enter its recovery code with /al-encrypt join',
+    'encrypt_use_join': '{machine} shares encrypted under another key than this computer, and every computer needs the same key: on each computer that lacks the key you keep, turn encryption off with /al-encrypt off, then enter the recovery code of that key with /al-encrypt join',
+    'new_key_declined': 'no new key was made and nothing was changed: enter the recovery code of the key the sync folder is encrypted with, using /al-encrypt join. If no computer has that key any more and its code is lost, run /al-encrypt on again and answer Yes',
     'encrypt_share_unreachable': 'the sync folder {dir} cannot be reached. A new key is made only when this computer can see whether another one already has a key. Repeat when the folder is back',
     'own_gen_unknown': 'the sync folder of this computer ({machine}) holds an unencrypted generation that the index here did not start: {path}. Anyone who can write the folder could have put it there, so it was not read and nothing was synchronized. If no other copy of this computer\'s index made it, delete that folder by hand',
     'own_plain_forged': 'the sync folder of this computer ({machine}) holds an open generation above an encrypted one: {path}. Anyone who can write the folder could have put it there, so it was not read and nothing was synchronized. Delete that folder by hand',
@@ -140,6 +141,7 @@ EN = {
     'dlg_code_tail': 'Save it in your password manager now. It is shown only once. Without it nothing can be read if this computer or its Windows account is lost, and it is needed to add another computer. Press Copy and paste the code into the password manager before closing. Closing this window clears the clipboard.',
     'dlg_copy': 'Copy',
     'dlg_code_saved': 'Is the recovery code saved? Encryption starts only after you answer Yes.',
+    'dlg_new_key': 'The sync folder holds data encrypted under a key this computer does not have ({machines}). If a computer still has that key, or you have its recovery code, answer No and enter the code with /al-encrypt join instead.\n\nYes makes a new key. What lies in the sync folder under the old key can then no longer be read by this computer or by the others, and each other computer will need /al-encrypt join with the new code. Make a new key?',
     'dlg_ask_code': 'Enter the recovery code. The characters you type are hidden.',
     'dlg_delete_plain': 'An unencrypted copy of the index is lying next to it. Delete it now?\n\n{path}',
     'dlg_delete_old_share': 'The sync folder still holds older data of this computer, from before the change: {n} generation(s). The index on this computer is not touched. Delete the older data from the sync folder now?',
@@ -349,7 +351,8 @@ RU = {
     'index_efs_denied': 'индекс {path} зашифрован EFS, а эта учётная запись Windows не может его открыть (другой пользователь или утерян сертификат): сначала проверьте, что файл не занят другой программой, и повторите; только если не помогло, восстановите сертификат или уберите файл: мод соберёт новый из разговоров на диске и папки синхронизации',
 
     'encrypt_unsupported': 'шифрование индекса и папки синхронизации пока работает только в Windows',
-    'encrypt_use_join': '{machine} уже выкладывает зашифрованное под ключом, которого на этом компьютере нет: не начинайте другой, введите его код восстановления командой /al-encrypt join',
+    'encrypt_use_join': '{machine} выкладывает зашифрованное под другим ключом, чем этот компьютер, а ключ нужен один на всех: на каждом компьютере, где нет ключа, который вы оставляете, выключите шифрование командой /al-encrypt off, затем введите код восстановления этого ключа командой /al-encrypt join',
+    'new_key_declined': 'новый ключ не создан, ничего не изменено: введите код восстановления ключа, которым зашифрована папка синхронизации, командой /al-encrypt join. Если этого ключа больше нет ни на одном компьютере, а его код потерян, выполните /al-encrypt on снова и ответьте «Да»',
     'encrypt_share_unreachable': 'папка синхронизации {dir} недоступна. Новый ключ создаётся только тогда, когда этот компьютер видит, есть ли уже ключ на другом. Повторите, когда папка снова будет доступна',
     'own_gen_unknown': 'в папке синхронизации этого компьютера ({machine}) лежит незашифрованное поколение, которое здешний индекс не начинал: {path}. Его мог подложить любой, кто может писать в папку, поэтому оно не прочитано и ничего не синхронизировалось. Если его не создала другая копия индекса этого компьютера, удалите эту папку вручную',
     'own_plain_forged': 'в папке синхронизации этого компьютера ({machine}) над зашифрованным поколением лежит открытое: {path}. Его мог подложить любой, кто может писать в папку, поэтому оно не прочитано и ничего не синхронизировалось. Удалите эту папку вручную',
@@ -372,6 +375,7 @@ RU = {
     'dlg_code_tail': 'Сохраните его в менеджере паролей прямо сейчас. Он показывается один раз. Без него ничего не прочитать, если пропадёт этот компьютер или его учётная запись Windows, и он нужен, чтобы добавить другой компьютер. Нажмите «Копировать» и вставьте код в менеджер паролей до закрытия окна. Закрытие окна очищает буфер обмена.',
     'dlg_copy': 'Копировать',
     'dlg_code_saved': 'Код восстановления сохранён? Шифрование начнётся только после ответа «Да».',
+    'dlg_new_key': 'В папке синхронизации лежат данные, зашифрованные ключом, которого на этом компьютере нет ({machines}). Если этот ключ ещё есть на каком-то компьютере или у вас есть его код восстановления, ответьте «Нет» и введите код командой /al-encrypt join.\n\n«Да» создаёт новый ключ. То, что лежит в папке синхронизации под старым ключом, после этого не прочтёт ни этот компьютер, ни остальные, и на каждом другом компьютере понадобится /al-encrypt join с новым кодом. Создать новый ключ?',
     'dlg_ask_code': 'Введите код восстановления. Вводимые символы скрыты.',
     'dlg_delete_plain': 'Рядом лежит незашифрованная копия индекса. Удалить её сейчас?\n\n{path}',
     'dlg_delete_old_share': 'В папке синхронизации ещё лежат прежние данные этого компьютера, от времени до изменения: поколений — {n}. Индекс на этом компьютере не затрагивается. Удалить прежние данные из папки синхронизации сейчас?',
@@ -579,7 +583,8 @@ UK = {
     'index_efs_denied': 'індекс {path} зашифрований EFS, а цей обліковий запис Windows не може його відкрити (інший користувач або втрачено сертифікат): спершу перевірте, що файл не зайнятий іншою програмою, і повторіть; лише якщо не допомогло, відновіть сертифікат або приберіть файл: мод збере новий з розмов на диску і теки синхронізації',
 
     'encrypt_unsupported': 'шифрування індексу й теки синхронізації поки працює лише у Windows',
-    'encrypt_use_join': "{machine} уже викладає зашифроване під ключем, якого на цьому комп'ютері немає: не починайте інший, введіть його код відновлення командою /al-encrypt join",
+    'encrypt_use_join': "{machine} викладає зашифроване під іншим ключем, ніж цей комп'ютер, а ключ потрібен один на всіх: на кожному комп'ютері, де немає ключа, який ви залишаєте, вимкніть шифрування командою /al-encrypt off, потім введіть код відновлення цього ключа командою /al-encrypt join",
+    'new_key_declined': "новий ключ не створено, нічого не змінено: введіть код відновлення ключа, яким зашифровано теку синхронізації, командою /al-encrypt join. Якщо цього ключа вже немає на жодному комп'ютері, а його код втрачено, виконайте /al-encrypt on знову і відповідайте «Так»",
     'encrypt_share_unreachable': "тека синхронізації {dir} недоступна. Новий ключ створюється лише тоді, коли цей комп'ютер бачить, чи є вже ключ на іншому. Повторіть, коли тека знову буде доступна",
     'own_gen_unknown': "у теці синхронізації цього комп'ютера ({machine}) лежить незашифроване покоління, якого тутешній індекс не починав: {path}. Його міг підкласти будь-хто, хто може писати в теку, тому його не прочитано й нічого не синхронізувалось. Якщо його не створила інша копія індексу цього комп'ютера, видаліть цю теку вручну",
     'own_plain_forged': "у теці синхронізації цього комп'ютера ({machine}) над зашифрованим поколінням лежить відкрите: {path}. Його міг підкласти будь-хто, хто може писати в теку, тому його не прочитано й нічого не синхронізувалось. Видаліть цю теку вручну",
@@ -602,6 +607,7 @@ UK = {
     'dlg_code_tail': "Збережіть його в менеджері паролів просто зараз. Він показується один раз. Без нього нічого не прочитати, якщо зникне цей комп'ютер або його обліковий запис Windows, і він потрібен, щоб додати інший комп'ютер. Натисніть «Копіювати» і вставте код у менеджер паролів до закриття вікна. Закриття вікна очищає буфер обміну.",
     'dlg_copy': 'Копіювати',
     'dlg_code_saved': 'Код відновлення збережено? Шифрування почнеться лише після відповіді «Так».',
+    'dlg_new_key': "У теці синхронізації лежать дані, зашифровані ключем, якого на цьому комп'ютері немає ({machines}). Якщо цей ключ ще є на якомусь комп'ютері або у вас є його код відновлення, відповідайте «Ні» і введіть код командою /al-encrypt join.\n\n«Так» створює новий ключ. Те, що лежить у теці синхронізації під старим ключем, після цього не прочитає ні цей комп'ютер, ні інші, і на кожному іншому комп'ютері знадобиться /al-encrypt join з новим кодом. Створити новий ключ?",
     'dlg_ask_code': 'Введіть код відновлення. Символи, які ви вводите, приховані.',
     'dlg_delete_plain': 'Поруч лежить незашифрована копія індексу. Видалити її зараз?\n\n{path}',
     'dlg_delete_old_share': "У теці синхронізації ще лежать колишні дані цього комп'ютера, від часу до зміни: поколінь — {n}. Індекс на цьому комп'ютері не зачіпається. Видалити колишні дані з теки синхронізації зараз?",

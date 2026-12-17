@@ -203,16 +203,22 @@ class EncryptTest(unittest.TestCase):
         conn.close()
         self.assertIn(t('dlg_delete_plain', path=backup + '.plain'), ui.asked)
 
-    def test_on_refuses_other_encrypted(self):
+    def test_on_refuses_other_encrypted(self):  # with a key here no second one is made: the one key of all is joined
         self.assertTrue(self.on(self.b)['done'])
         a, ui = self.a, FakeUI()
-        for key in (None, secrets.token_bytes(32)):  # no key here, or another one
-            if key:
-                crypto.save_key(crypto.settings_path(a.db), key)
-            with self.assertRaises(ValueError) as cm:
-                self.on(a, ui)
-            self.assertEqual(str(cm.exception), t('encrypt_use_join', machine='NOTEBOOK'))
+        crypto.save_key(crypto.settings_path(a.db), secrets.token_bytes(32))
+        with self.assertRaises(ValueError) as cm:
+            self.on(a, ui)
+        self.assertEqual(str(cm.exception), t('encrypt_use_join', machine='NOTEBOOK'))
         self.assertEqual((ui.shown, ui.asked, crypto.is_encrypted(a.db), os.path.exists(self.own(a))), ([], [], False, False))
+
+    def test_on_over_another_key_asks_and_with_no_changes_nothing(self):  # NOTEBOOK may still have its key: its code joins
+        self.assertTrue(self.on(self.b)['done'])
+        a, ui = self.a, FakeUI([False])
+        self.assertEqual(self.on(a, ui), {'action': 'on', 'done': False, 'notes': [t('new_key_declined')]})
+        self.assertEqual(ui.asked, [t('dlg_new_key', machines='NOTEBOOK')])
+        self.assertEqual((ui.shown, self.key(a), crypto.is_encrypted(a.db), os.path.exists(self.own(a))), ([], None, False, False))
+        self.assertIsNone(a.conn.execute("SELECT value FROM meta WHERE key = 'old_keys'").fetchone())
 
     def test_on_refuses_key_missing(self):
         a = self.a
@@ -231,13 +237,77 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a, ui)['done'])
         code = ui.shown[0]
         self.reinstall(a)
-        again = FakeUI()
-        with self.assertRaises(ValueError) as cm:
-            self.on(a, again)
-        self.assertEqual(str(cm.exception), t('encrypt_use_join', machine='HOMEPC'))
-        self.assertEqual((again.shown, again.asked, self.key(a), sorted(os.listdir(self.own(a)))), ([], [], None, ['gen-0001']))
+        again = FakeUI([False])
+        self.assertEqual(self.on(a, again)['notes'], [t('new_key_declined')])
+        self.assertEqual((again.shown, again.asked, self.key(a), sorted(os.listdir(self.own(a)))),
+                         ([], [t('dlg_new_key', machines='HOMEPC')], None, ['gen-0001']))
         self.assertTrue(self.join(a, code)['done'])
         self.assertEqual(a.rows(), 2)
+
+    def test_on_after_off_on_every_computer_makes_a_new_key_after_yes(self):
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        old = self.key(a)
+        self.assertTrue(self.join(b, crypto.make_code(old))['done'])
+        for c in (a, b):
+            self.assertTrue(self.cmd(encrypt.off, c, FakeUI())['done'])
+        no = FakeUI([False])
+        self.assertFalse(self.on(a, no)['done'])  # No: nothing changes
+        self.assertEqual((no.shown, self.key(a), crypto.is_encrypted(a.db), sorted(os.listdir(self.own(a)))), ([], None, False, ['gen-0001']))
+        ui = FakeUI()
+        self.assertTrue(self.on(a, ui)['done'])
+        self.assertEqual(ui.asked[:2], [t('dlg_new_key', machines='HOMEPC, NOTEBOOK'), t('dlg_code_saved')])
+        self.assertNotEqual(crypto.fingerprint(self.key(a)), crypto.fingerprint(old))
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])  # its own generation under the old key went after Yes
+        self.assertEqual(encrypt._shared(self.share)['HOMEPC'].fingerprint, crypto.fingerprint(self.key(a)))
+        self.assertTrue(self.on(a, FakeUI())['done'])  # a repeat is not refused for NOTEBOOK, still under the key given up
+        self.assertTrue(self.join(b, ui.shown[0])['done'])  # the other computer joins with the new code
+        self.assertEqual(a.sync(key=self.key(a))['errors'], [])
+        self.assertEqual((a.rows(), b.rows()), (4, 4))
+
+    def lost_key_and_code(self, by_hand):
+        """NOTEBOOK is reinstalled and nobody has the code: `off` on HOMEPC, NOTEBOOK's own folder left as it is or deleted by hand, then `on`
+        on NOTEBOOK. Yes makes a new key, and HOMEPC joins with its code."""
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        self.assertTrue(self.join(b, crypto.make_code(self.key(a)))['done'])
+        self.reinstall(b)
+        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        if by_hand:
+            shutil.rmtree(self.own(b))
+        b.open()
+        b.index()
+        b.embed()
+        ui = FakeUI()
+        r = self.on(b, ui)
+        self.assertTrue(r['done'], r)
+        self.assertEqual(ui.asked[0], t('dlg_new_key', machines='HOMEPC' if by_hand else 'HOMEPC, NOTEBOOK'))
+        self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(b)))
+        self.assertTrue(self.join(a, ui.shown[0])['done'])
+        self.assertEqual(b.sync(key=self.key(b))['errors'], [])
+        self.assertEqual((a.rows(), b.rows()), (4, 4))
+        return sorted(os.listdir(self.own(b)))
+
+    def test_lost_key_and_code_make_a_new_key_after_yes(self):  # its own generation under the old key goes after Yes, unread
+        self.assertEqual(self.lost_key_and_code(False), ['gen-0002'])
+
+    def test_lost_key_and_code_with_the_folder_deleted_by_hand(self):
+        self.assertEqual(self.lost_key_and_code(True), ['gen-0001'])
+
+    def test_a_new_key_cut_before_the_folder_goes_on_over_its_own_old_generation(self):  # a repeat does not ask again, and is not refused
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        self.assertTrue(self.join(b, crypto.make_code(self.key(a)))['done'])
+        self.reinstall(b)
+        b.open()
+        with mock.patch.object(encrypt, '_encrypt', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.on(b, FakeUI())  # killed once the new key is in the settings
+        self.assertIsNotNone(self.key(b))
+        ui = FakeUI()
+        self.assertTrue(self.on(b, ui)['done'])
+        self.assertNotIn(t('dlg_new_key', machines='HOMEPC, NOTEBOOK'), ui.asked)
+        self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0002'])
+        self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(b)))
 
     def test_on_share_unfinished(self):
         a = self.a

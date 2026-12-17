@@ -192,13 +192,19 @@ def _forged(conn, machine_dir, gen, key):
     return bool(key) and any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
 
 
+def old_keys(conn):
+    """The fingerprints of the keys the owner gave up for a new one (`encrypt on` after Yes): what is sealed under them nobody reads any more."""
+    return set(json.loads(memdb.meta(conn, 'old_keys') or '[]'))
+
+
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
     (meta.restart_share), else a new one. `sync` calls this only with a key (the branches for none, meta.share_plain among them, are of
     an index from before sync needed encryption).
     A sealed generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
-    batch, the time cap); nothing starts. One we cannot read (another key, no package) and have not all read is `own_share_unread`. An open
+    batch, the time cap); nothing starts. One we cannot read (another key, no package) and have not all read is `own_share_unread`, unless
+    its key is one the owner gave up for a new one (`old_keys`): then the new generation starts over it unread. An open
     one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
     gen = generation(own)
     if _forged(conn, own, gen, key):
@@ -224,6 +230,8 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     if not unreadable:
         pull(gen)
     elif not gen.cipher:  # our own open history is never read either: the new generation holds what the index here has
+        return start_generation(conn, own, machine, cipher, key)
+    elif gen.fingerprint in old_keys(conn):  # a key the owner gave up for a new one (`encrypt on`): nobody reads it any more
         return start_generation(conn, own, machine, cipher, key)
     row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone()
     if max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0):

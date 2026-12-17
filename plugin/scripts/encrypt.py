@@ -3,6 +3,7 @@ again after any interruption and goes on from where it stopped: first the key, t
 recovery code are in no result, exception or output; the code goes only to the window (`ui.show_code`).
 `ui` is the windows: show_code(code), confirm(text) -> bool, ask_code() -> str | None (None: cancelled)."""
 import contextlib
+import json
 import os
 import secrets
 import time
@@ -325,23 +326,42 @@ def _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, **kw):
 def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """Encryption on: a key (shown once as a recovery code), the index files encrypted by `index_cipher` ('efs': their folders are, and the
     files become plain SQLite with 16 KB pages), the sync folder switched to `cipher`; both go into the settings file beside the key (the
-    background job reads them there) on every run. With the key in the settings already the code is not shown again. `seconds`: how long to
+    background job reads them there) on every run. With the key in the settings already the code is not shown again. With none, and a sync
+    folder already encrypted under a key this computer does not have, the new key is made only after the owner says Yes: the data there
+    under the old key is then lost to every computer, ours included (our own generation under it is left unread, and goes after Yes like
+    any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
     push to the sync folder."""
     _can(db, index_cipher, cipher)
     if index_cipher == 'efs':
         _efs_probe(db)
     settings, key = _key(db)
     machine = machine or sync.machine_name()
-    for peer, gen in _shared(sync_dir).items():  # a computer is encrypted already, this one too after a reinstall: its key is ours to join, not a second one to make
-        if gen.cipher and (key is None or gen.fingerprint != crypto.fingerprint(key)):
-            raise ValueError(t('encrypt_use_join', machine=peer))
-    if key is None:
-        if sync_dir and not os.path.isdir(sync_dir):  # the check above saw nothing: another key may be in there
+    sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
+    if key is not None:
+        # no second key is made here: a computer under another key holds the one key of all, or is to join ours, so it is refused; not under
+        # a key the owner gave up for this one (below): that computer is still to join this key, and our own folder under it sync starts over
+        other = {peer: gen for peer, gen in sealed.items() if gen.fingerprint != crypto.fingerprint(key)}
+        if other and _size(db):
+            with contextlib.closing(memdb.connect(db)) as conn:
+                gone = sync.old_keys(conn)
+            other = {peer: gen for peer, gen in other.items() if gen.fingerprint not in gone}
+        if other:
+            raise ValueError(t('encrypt_use_join', machine=min(other)))
+    else:
+        if sync_dir and not os.path.isdir(sync_dir):  # _shared saw nothing: another key may be in there
             raise ValueError(t('encrypt_share_unreachable', dir=sync_dir))
+        # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
+        # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes
+        if sealed and not ui.confirm(t('dlg_new_key', machines=', '.join(sealed))):
+            return _result('on', [t('new_key_declined')])
         key = secrets.token_bytes(32)
         ui.show_code(crypto.make_code(key))
         if not ui.confirm(t('dlg_code_saved')):
             return _result('on', [t('code_not_saved')])
+        if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
+            with contextlib.closing(memdb.connect(db)) as conn:
+                gone = sorted(sync.old_keys(conn) | {gen.fingerprint for gen in sealed.values()})
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(gone),))
     crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
     notes = []
     _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,

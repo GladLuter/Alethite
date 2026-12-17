@@ -2640,6 +2640,20 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((sum(l['type'] == 'chunk' for l in lines), sum(l['type'] == 'vec' for l in lines)), (2, 2))
         self.assertEqual(b.texts(), sorted(['кэш протух на ноутбуке', 'ответ про кэш']))
 
+    def test_a_fresh_index_starts_over_its_own_history_only_under_the_key_the_owner_gave_up(self):  # encrypt on, after Yes to a new key
+        b, own = self.reinstalled('fresh-given-up')
+        key = secrets.token_bytes(32)
+        with sealing():  # AES-GCM, as the test share, under a key of its own
+            r = b.sync(key=key, cipher='cryptography')  # another key, never given up: the history it cannot read is no reason to drop it
+            self.assertEqual([e['error'] for e in r['errors']], [t('own_share_unread', machine='NOTEBOOK', path=os.path.join(own, 'gen-0001'))])
+            self.assertEqual(sorted(os.listdir(own)), ['gen-0001'])
+            b.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps([crypto.fingerprint(SHARE['key'])]),))
+            self.ready(b)
+            self.assertEqual(b.sync(key=key, cipher='cryptography')['errors'], [])
+            self.assertEqual((cgsync.generation(own).n, cgsync.generation(own).fingerprint), (2, crypto.fingerprint(key)))
+            self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, key, 'cryptography')), 2)  # what the index here has
+            self.assertEqual(cgsync.old_generations(own), [os.path.join(own, 'gen-0001')])
+
     def test_a_new_generation_waits_for_an_own_batch_that_is_broken(self):
         key = secrets.token_bytes(32)
         b, own = self.reinstalled('fresh-broken', key=key)
