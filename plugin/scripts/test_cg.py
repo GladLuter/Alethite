@@ -750,15 +750,18 @@ class CgTest(unittest.TestCase):
         self.assertEqual([e['where'] for e in out['errors']], ['sync'])
         self.assertIn('shareCipher', out['errors'][0]['error'])
 
-    def test_a_settings_file_that_cannot_be_opened_stops_neither_status_nor_sync_of_a_plain_index(self):  # encryption off: all as before stage 5
+    def test_a_settings_file_that_cannot_be_opened_stops_not_status_and_the_sync_says_so(self):
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])
         self.run_cg('index')
-        os.mkdir(crypto.settings_path(self.db))  # a folder cannot be opened: the OSError of every system, as an editor's lock or a refused right
+        path = crypto.settings_path(self.db)
+        os.mkdir(path)  # a folder cannot be opened: the OSError of every system, as an editor's lock or a refused right
         share = self.share_dir()
         code, out = self.run_cg('status')
-        self.assertEqual((code, out['encryption']['key'], out['encryption']['db']), (0, 'unreadable', 'plain'))
+        self.assertEqual((code, out['encryption']['key'], out['encryption']['db'], out['sync']['notes']), (0, 'unreadable', 'plain', []))
         code, out = self.run_cg('sync', '--sync-dir', share, '--machine', 'M')
-        self.assertEqual((code, out['errors'], os.listdir(share)), (0, [{'where': 'sync', 'error': texts.EN['sync_needs_key'], 'needs_key': True}], []))  # no key, so nothing goes out open
+        # the file is the error, not "no key": that would say to run `encrypt on`, which fails on the same file
+        self.assertEqual((code, out['error'].startswith('ValueError: %s: ' % path), os.listdir(share)), (1, True, []))
+        self.assertIsNone(self.run_cg('status')[1]['sync']['last'])  # no run to show with the advice of a missing key
 
     @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
     def test_a_settings_file_that_cannot_be_opened_does_not_open_an_encrypted_index(self):
@@ -791,14 +794,17 @@ class CgTest(unittest.TestCase):
             gc.collect()  # the frames of the raised errors hold the db file and locks on Windows
             self.assertEqual([f for _, _, files in os.walk(share) for f in files], [])  # no open batch, no label: nothing went out
 
-    def test_a_broken_settings_file_stops_no_sync_of_a_plain_index(self):
+    def test_a_broken_settings_file_is_the_error_of_the_sync_of_a_plain_index(self):
         memdb.connect(self.db).close()
         with open(crypto.settings_path(self.db), 'w') as f:
             f.write('{ "syncDir": ')
         share = self.share_dir()
         self.addCleanup(gc.collect)
         a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'sync', '--sync-dir', share, '--machine', 'M'])
-        self.assertEqual((a.fn(a)['errors'], os.listdir(share)), ([{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}], []))  # the sync says why it did nothing
+        with self.assertRaises(ValueError) as cm:
+            a.fn(a)
+        self.assertEqual((str(cm.exception), os.listdir(share)), (t('settings_broken', path=crypto.settings_path(self.db)), []))  # not "no key"
+        self.assertIsNone(self.run_cg('status')[1]['sync']['last'])
 
     @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
     def test_the_cipher_is_the_flags_or_the_settings(self):

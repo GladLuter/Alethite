@@ -167,7 +167,7 @@ def _cipher(s, flag=None, index=False):
 
 def _key(a):
     """The key in the settings file of the index (the home one for an index in its folder), None when there is none. A settings file that cannot be read shows none, as it does to memdb.connect: the
-    index it opened is plain then, and a sync refuses an encrypted share (share_needs_join) rather than write open data into it. The same
+    index it opened is plain then, and with no key the job's sync does nothing (/al-sync says why itself, from `_settings`). The same
     for a file that cannot be opened (an editor holds it, no right to read it): `_settings` lives with that too. Not for an encrypted index:
     it was opened with the key a moment ago, and a file that fails now must not turn its records into an open sync."""
     try:
@@ -371,12 +371,16 @@ def _sync(a):
     import sync
     # a second sync waits its turn within its own time and then takes in only what is still new
     t0 = time.monotonic()
+    # the key lies in the settings file: one that cannot be read is its own error, before anything is opened. As "no key" (`_key`) it would
+    # send the owner to `encrypt on`, which fails on the same file
+    s, broken = _settings(crypto.settings_path(a.db))
+    if broken:
+        raise ValueError(broken)
     conn = memdb.connect(a.db)  # first: it also makes the folder the lock file lies in
     lock = memdb.lock(a.db, 'sync', a.max_seconds)  # noqa: F841 (held until the return)
     if a.skip_batch:
         machine, n = a.skip_batch
         sync.skip_batch(conn, machine, int(n) if n.isdigit() else -1)
-    s = _settings(crypto.settings_path(a.db))[0]
     cipher = _cipher(s, a.share_cipher)
     return sync.sync(conn, a.sync_dir, a.machine, a.model, max(1, a.max_seconds - (time.monotonic() - t0)), _memory_dir(a.memory_dir), a.project_cwd,
                      key=_key(a), cipher=cipher, ask_facts=s.get('askSyncedFacts') is True)
