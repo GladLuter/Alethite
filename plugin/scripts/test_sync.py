@@ -1447,6 +1447,35 @@ class SyncTest(unittest.TestCase):
     def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_resumed_chat_whose_first_transcript_is_gone(self):
         self.assertEqual(self.gone_rebuild(True, resumed=True), (False, False, False))
 
+    def held_rebuild(self, c):
+        """Whoever can write the open share reads our old line in our batch, and puts what the fixed (public) filter makes of it under our
+        conv in C's open folder. The chat is then deleted, the filter fixed, a rebuild, and a forget of the planted key from that folder.
+        Whether the masked line is in the laptop's index as ours, and in the i3's index."""
+        masked = '[скрыто] протух на ноутбуке'
+        self.exchange()
+        key = ['SB', 'owner', memdb.text_hash(masked), 0]
+        self.plant_own(c, [{'type': 'chunk', 'key': key, 'text': masked, 'pos': 1, 'ts': TS, 'kind': 'owner'}])
+        self.b.sync()
+        self.assertIn(masked, self.b.texts())  # the planted row, held
+        os.remove(os.path.join(self.b.projects, 'C--work-proj', 'SB.jsonl'))
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            self.b.index(rebuild=True)
+            self.plant_own(c, [{'type': 'forget', 'key': key}])
+            for _ in range(2):
+                self.b.sync()
+            for _ in range(2):
+                self.a.sync()
+        self.assertNotIn('кэш протух на ноутбуке', self.b.texts() + self.a.texts())
+        ours = self.b.conn.execute('SELECT k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ?', (masked,)).fetchall()
+        return ours, masked in self.a.texts()
+
+    def test_a_masked_copy_of_our_line_planted_in_another_computers_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
+        self.assertEqual(self.held_rebuild(self.a), ([(None, 0)], True))
+
+    def test_a_masked_copy_of_our_line_planted_in_our_own_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
+        self.assertEqual(self.held_rebuild(self.b), ([(None, 0)], True))
+
     PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
 
     def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):

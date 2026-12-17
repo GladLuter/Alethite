@@ -774,11 +774,12 @@ class MemdbTest(unittest.TestCase):
         os.remove(gone)
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
             s = self.update(rebuild=True)
-        self.assertEqual((s['files'], s['rows']), (1, 2))  # R's copy is replaced in place, G's leak masked anew
+        self.assertEqual((s['files'], s['rows']), (1, 3))  # R's copy is replaced in place, G's leaks masked anew
         rows = self.conn.execute("SELECT c.text, c.pos, c.kind, k.n, k.origin, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
                                  "WHERE c.conv = 'G' ORDER BY c.pos, c.rowid").fetchall()
         self.assertEqual(rows, [('ключ [скрыто] старый', pos[0], 'owner', 0, None, 0), ('ответ', pos[1], 'claude', 0, None, 1),
-                                ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),  # the chat holds it already: no second copy
+                                ('ключ [скрыто] дважды', pos[3], 'owner', 1, None, 0),  # no transcript gives it: both lines stay
+                                ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),
                                 ('ключ [скрыто] старый с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record: masked in place
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'R' ORDER BY pos").fetchall(), [('ключ [скрыто] старый',), ('дальше',)])
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'lessons-x'").fetchall(), [(lesson,)])
@@ -788,6 +789,33 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(memdb.meta(self.conn, 'restart_share'), '1')  # they were out in our batches
         self.assertEqual(search(self.conn, 'старый')[0]['conv'], 'G')  # the chat stays in memory
         self.assertEqual(self.update(rebuild=True)['rows'], 0)
+
+    def test_only_a_record_of_ours_a_transcript_gives_in_the_rebuild_keeps_a_rebuild_from_masking_our_row_anew(self):
+        # whoever can write an open share could put what the fixed filter makes of our line under our conv, held or from another computer,
+        # and take it with a forget of their own then; a record of the transcript read in the rebuild is the same line, and holds it
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        tail, kept = 'ключ zq-0123456789 хвост', 'ключ zq-0123456789 есть'
+        self.write('P/S.jsonl', [owner_line('начало'), owner_line(tail), claude_line('ответ')])
+        self.write('P/T.jsonl', [owner_line(kept), claude_line('ответ')])
+        self.update()
+        pos = self.conn.execute('SELECT pos FROM chunks WHERE text = ?', (tail,)).fetchone()[0]
+        masked = 'ключ [скрыто] хвост'
+        for rid, (n, origin) in enumerate([(0, 'HOMEPC'), (1, 'THIS-PC')], 100):
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', 1, ?, 'owner')", (rid, masked, TS))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'owner', ?, ?, ?, 1, 1, 1)",
+                              (rid, memdb.text_hash(masked), n, origin))
+        self.write('P/S.jsonl', [owner_line('начало')])  # both files get shorter: a whole read, and no old line taken by the filter
+        self.write('P/T.jsonl', [owner_line(kept)])
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)  # T's line read anew, S's tail masked anew
+        self.assertEqual(self.conn.execute("SELECT c.pos, k.n, k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ? "
+                                           "AND k.origin IS NULL", (masked,)).fetchall(), [(pos, 2, None, 0)])
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'T' ORDER BY pos").fetchall(),
+                         [('ключ [скрыто] есть',), ('ответ',)])  # the read gave it: no second copy
+        with self.conn:
+            for origin in ('HOMEPC', 'THIS-PC'):
+                memdb.forget_from(self.conn, origin, 'owner', memdb.text_hash(masked))
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'S' ORDER BY pos").fetchall(), [('начало',), (masked,), ('ответ',)])
 
     def test_a_rebuild_never_takes_another_computers_record_of_a_line_of_a_chat_we_share(self):
         # one projects folder on two computers: the other one's record of the line, under the key of its text, came in masked by our

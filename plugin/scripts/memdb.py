@@ -429,18 +429,21 @@ def _drop(conn, conv, old, ours):
     forget_key(conn, conv, *old, push=ours)
 
 
-def _remask(conn):
+def _remask(conn, read=()):
     """A rebuild, once every file is read: a row of ours (origin NULL or meta.machine) whose text the filter now changes holds what the
     filter hides, and no line of a transcript made it in this rebuild (what the filter makes it leaves as it is). It is a line of a chat
     whose transcript is gone (Claude Code deletes old chats, /al-cleanup after a handoff), one that an older or shorter copy of the
     transcript lacks or that a first read of a file did not tie to its record, an old parse, or our line moved by whoever can write an open
     share. Its old key goes as `_drop` takes it (as ours when never read from an open share, else as one read there), and the masked text
-    stays at its place as a record of ours with a new key, as held as the row was (keys.open), unless it is forgotten or the chat holds it
-    already: the chat stays in memory, the secret goes. Not a lesson of ours: its save filters it, and the answer to a held one is kept by
-    its hash. A row of another computer is never forgotten, which would take that computer's own record: it is masked in place, as
-    sweep_imports did once (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it
-    may be a copy of our old line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan
-    runs before the write lock is taken. The number of records added."""
+    stays at its place as a record of ours with a new key, as held as the row was (keys.open), unless it is forgotten or a transcript of
+    the chat read in this rebuild (`read`: its convs) gave it already: the chat stays in memory, the secret goes. Only a row of ours never
+    more held than this one counts for that, and not one this pass made: whoever can write an open share could have put the masked text
+    under our conv, and a forget of their own would take it then; a chat whose transcript is gone keeps every row, each under the first
+    free occurrence of its text. Not a lesson of ours: its save filters it, and the answer to a held one is kept by its hash. A row of
+    another computer is never forgotten, which would take that computer's own record: it is masked in place, as sweep_imports did once
+    (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it may be a copy of our old
+    line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan runs before the write lock
+    is taken. The number of records added."""
     mine = meta(conn, 'machine')
     todo = []
     rows = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text, k.origin IS NULL OR k.origin IS ? FROM keys k '
@@ -453,7 +456,7 @@ def _remask(conn):
             todo.append((rid, conv, (cls, h, n), text, new, own))
     if not todo:
         return 0
-    added = 0
+    added, made = 0, set()
     conn.execute('BEGIN IMMEDIATE')
     try:
         for rid, conv, key, text, new, own in todo:
@@ -470,11 +473,17 @@ def _remask(conn):
             pos, ts, kind, opened = row
             _drop(conn, conv, key, not opened)
             h = text_hash(new)
-            if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ? UNION ALL SELECT 1 FROM keys WHERE conv = ? AND cls = ? AND hash = ?',
-                            (key[0], h, conv, key[0], h)).fetchone():
+            if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (key[0], h)).fetchone():
                 continue
+            have = conn.execute('SELECT id, n, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ?',
+                                (mine, opened, conv, key[0], h)).fetchall()
+            if conv in read and any(held and i not in made for i, _, held in have):
+                continue
+            used = {n for _, n, _ in have}
+            n = next(n for n in range(len(used) + 1) if n not in used)
             conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, new, conv, pos, ts, kind))
-            conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, 0, ?)', (rid, conv, key[0], h, opened))
+            conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, ?, ?)', (rid, conv, key[0], h, n, opened))
+            made.add(rid)
             added += 1
         conn.commit()
     except BaseException:
@@ -532,7 +541,7 @@ def update(conn, projects, rebuild=False, home=None):
     """Index what is new in the transcripts under `projects`; with `rebuild`, re-read every file found there from the start.
     Project keys are made against `home` (this computer's home folder by default).
     A missing or unreadable `projects` raises. Files that could not be read are listed in the result's 'errors' and retried next time."""
-    t0, files, rows, errors = time.perf_counter(), 0, 0, []
+    t0, files, rows, errors, read = time.perf_counter(), 0, 0, [], set()
     top = lp(projects)
 
     def walk_error(e):
@@ -546,9 +555,9 @@ def update(conn, projects, rebuild=False, home=None):
         parent = rel[rel.index('subagents') - 1] if 'subagents' in rel else ''
         for n in names:
             if n.endswith('.jsonl'):
-                path = os.path.join(dp, n)
+                path, conv = os.path.join(dp, n), n[:-len('.jsonl')]
                 try:
-                    added = _file(conn, path, n[:-len('.jsonl')], parent, rebuild, home)
+                    added = _file(conn, path, conv, parent, rebuild, home)
                 except FileNotFoundError:  # vanished between the walk and the open
                     continue
                 except Exception as e:
@@ -556,8 +565,9 @@ def update(conn, projects, rebuild=False, home=None):
                     continue
                 if added is not None:
                     files, rows = files + 1, rows + added
+                    read.add(conv)
     if rebuild:  # what the filter now hides in a row no line made in this rebuild, a chat whose transcript is gone among them
-        rows += _remask(conn)
+        rows += _remask(conn, read)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('last_update', ?)", (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),))
     return {'files': files, 'rows': rows, 'convs': conn.execute('SELECT count(*) FROM convs').fetchone()[0],
             'seconds': time.perf_counter() - t0, 'errors': errors}
