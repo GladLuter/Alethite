@@ -112,7 +112,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-health` | Checks the plugin, the index, the vectors, the memory, the sync and the compression. Warns when the index holds 400,000 vectors or more |
 | `/al-band [off]` | Brings the band back, or hides it in this chat (`off`) |
 | `/al-index [rebuild]` | Updates the index. `rebuild` re-reads everything and adds what is missing |
-| `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it. The other computers forget it too at their next sync. `conv` and `pos` come from the line of a `recall` hit |
+| `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it. The other computers forget it too at their next sync; a text that this computer read back from its own unencrypted subfolder (of an older version) they forget only in the copies that came from this computer. `conv` and `pos` come from the line of a `recall` hit |
 | `/al-sync [skip <computer> <N>]` | Syncs with the other computers now |
 | `/al-stats [days \| share]` | Measures the cost and writes it to Obsidian. `share` prints your numbers before and after Alethite for the report form |
 | `/al-lessons [forget <pos> \| order <n…> \| catalog [category] \| add <n\|id>]` | Lists the lessons of this project and for all projects, deletes one or sets the order of the rules for all projects. Shows the ready lessons of the catalog and adds one |
