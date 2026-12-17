@@ -661,7 +661,7 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((sorted(os.listdir(self.own(a))), ui.asked), (['gen-0001'], []))
         listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
         before = listing()
-        self.assertEqual(a.sync(key=None)['errors'], [{'where': 'sync', 'error': t('sync_needs_key')}])  # and sync stops here
+        self.assertEqual(a.sync(key=None)['errors'], [{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}])  # and sync stops here
         self.assertEqual(listing(), before)
         self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # B still reads what A sealed
         self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []})

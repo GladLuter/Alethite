@@ -2,7 +2,8 @@
 // Everything that touches `$` (runCg, memoryDir, the toasts) lives in register.tsx: the loader follows `$` only inside its own file.
 import { T } from './text'
 
-export type SyncError = { where: string; machine?: string; batch?: number; error: string }
+// needs_key: no key here, so the sync did nothing with the folder (/al-health says so as a note of the folder); absent from an older cg.py
+export type SyncError = { where: string; machine?: string; batch?: number; error: string; needs_key?: boolean }
 export type SyncMemory = { pushed: number; pulled: number; conflicts: number }
 export type SyncResult = {
   machine: string
@@ -60,6 +61,11 @@ export const syncReport = (r: SyncResult) => [
   ...r.warnings.map(T.cgSyncWarning),
   ...r.errors.map(e => T.cgSyncError(e.error)),
 ]
+
+// What a sync at the session start tells as its failure (the status line, the catch-up toast, /al-health's last error): its first error,
+// but not that this computer has no key. /al-health says that already as a note of the folder, on every start it would be news to nobody,
+// and it must not push out the error of an earlier step of the same start (the first cause stays in /al-health).
+export const syncFailure = (r: SyncResult) => r.errors.find(e => !e.needs_key)?.error ?? null
 
 // The /al-health lines of the sync: the folder, what the owner has to do for it to run, the records by computer, how far each computer is,
 // the last run and its errors. A last error that only repeats a note is not said twice.

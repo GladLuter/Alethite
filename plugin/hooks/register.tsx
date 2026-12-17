@@ -25,7 +25,7 @@ import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
-import { skipArgs, syncArgs, syncReport } from './sync'
+import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
@@ -470,8 +470,8 @@ const catchUp = async ($: EngineInterface, python: string, model: string, syncDi
   const isSynced =
     syncDir === '' ||
     (await guarded($, 'sync', async () => {
-      const [first] = (await runSync($, python, syncDir, model, shareCipher)).errors
-      if (first) throw new Error(first.error)
+      const failure = syncFailure(await runSync($, python, syncDir, model, shareCipher))
+      if (failure) throw new Error(failure)
     }))
   const failed = [...(isEmbedded ? [] : ['embed']), ...(isSynced ? [] : ['sync'])]
   return failed.length ? failed.join(', ') : null

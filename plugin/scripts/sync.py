@@ -897,11 +897,15 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
 
 # ---- one sync
 
+class NeedsKey(ValueError):
+    """No key here, so the sync did nothing with the folder: its error carries `needs_key`, for /al-health says it already as a note."""
+
+
 def _need_key(key):
     """Sync goes only through an encrypted folder: with no key nothing of the folder is read, and nothing goes out open for nobody to read
     (a batch there is a leak, and no reader of this version takes it in). The error says how to turn encryption on."""
     if not key:
-        raise ValueError(t('sync_needs_key'))
+        raise NeedsKey(t('sync_needs_key'))
 
 
 def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=None, project_cwd=None, home=None, digest=ollama_digest,
@@ -985,7 +989,8 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
             report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(project_cwd or os.getcwd(), home), gens, key,
                                            report['errors'], ask_facts)
     except Exception as e:
-        report['errors'].append({'where': 'sync', 'error': str(e) if isinstance(e, (OSError, ValueError)) and str(e) else '%s: %s' % (type(e).__name__, e)})
+        report['errors'].append({'where': 'sync', 'error': str(e) if isinstance(e, (OSError, ValueError)) and str(e) else '%s: %s' % (type(e).__name__, e),
+                                 **({'needs_key': True} if isinstance(e, NeedsKey) else {})})
     report['peers'] = {m: last for m, last in conn.execute('SELECT machine, last_batch FROM peers WHERE machine != ? ORDER BY machine', (machine,))}
     report['own_batch'] = (conn.execute('SELECT last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() or (None,))[0]
     report['seconds'] = round(now() - start, 2)

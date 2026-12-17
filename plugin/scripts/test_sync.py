@@ -2456,7 +2456,7 @@ class SyncTest(unittest.TestCase):
         before = listing()
         r = self.a.sync(key=None)
         self.assertEqual((r['errors'], r['pushed'], r['pulled'], r['memory'], r['peers']),
-                         ([{'where': 'sync', 'error': t('sync_needs_key')}], 0, 0, None, {}))
+                         ([{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}], 0, 0, None, {}))
         self.assertEqual((listing(), self.a.rows(), self.a.q('SELECT count(*) FROM keys WHERE pushed = 1')), (before, 2, 0))
 
     def test_the_line_on_turning_encryption_on_is_in_every_language(self):
@@ -2526,7 +2526,7 @@ class SyncTest(unittest.TestCase):
         os.remove(a.db)
         a.open()
         r = a.sync(key=None)
-        self.assertEqual(r['errors'], [{'where': 'sync', 'error': t('sync_needs_key')}])
+        self.assertEqual(r['errors'], [{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}])
         self.assertEqual((listing(), a.rows()), (before, 0))  # nothing written, nothing read
 
     def test_cipher_change(self):
@@ -2549,7 +2549,7 @@ class SyncTest(unittest.TestCase):
         a.say('conv-of-homepc-2', 'после выключения', 'ответ после')
         self.ready(a)
         r = a.sync(key=None)
-        self.assertEqual((r['errors'], r['pushed']), ([{'where': 'sync', 'error': t('sync_needs_key')}], 0))
+        self.assertEqual((r['errors'], r['pushed']), ([{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}], 0))
         self.assertEqual((listing(), cgsync.generation(os.path.join(a.share, 'HOMEPC')).cipher), (before, 'sqlcipher'))  # nothing went out open
         self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # and B still reads what A sealed before
 
@@ -2868,7 +2868,7 @@ class SyncTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
         run = lambda c, *args: json.loads(subprocess.run([sys.executable, CG, '--db', c.db, '--projects', c.projects, '--lang', 'ru', *args],
                                                          capture_output=True, env=env).stdout.decode('utf-8'))
-        needs = [{'where': 'sync', 'error': RU['sync_needs_key']}]
+        needs = [{'where': 'sync', 'error': RU['sync_needs_key'], 'needs_key': True}]
         out = run(self.a, 'sync', '--sync-dir', self.share, '--machine', 'HOMEPC', '--max-seconds', '30')
         self.assertEqual(set(out) >= {'pushed', 'pulled', 'peers', 'skipped_vectors', 'errors', 'memory'}, True)
         self.assertEqual((out['pushed'], out['errors'], os.listdir(self.share)), (0, needs, []))  # no key here: nothing goes out open

@@ -27,6 +27,18 @@ test('health: last error is shown with where and message', () => {
   expect(lines.join('\n')).toContain('recall')
   expect(lines.join('\n')).toContain('boom')
 })
+test('health: with no key the line on turning encryption on comes once, and the error of another step stays the last error', () => {
+  const needs = 'sync works only through an encrypted sync folder, and this computer has no key'
+  const sync = { machine: 'HOMEPC', last: { at: '2026-12-17T10:00:00Z', dir: '\\\\NAS\\cg', pushed: 0, pulled: 0, memory: null, errors: 1, error: needs }, peers: [], origins: {}, notes: [needs] }
+  const h = (lastError: { at: number; where: string; msg: string }, syncDir = '\\\\NAS\\cg') =>
+    healthLines({ version: '2.1.295', index: { sync }, memory: null, root: 'C:/w', embedCmd: '', syncDir, lastError })
+  const count = (lines: string[]) => lines.filter(l => l.includes(needs)).length
+  expect(count(h({ at: 0, where: 'al-sync', msg: needs }))).toBe(1) // /al-sync told it as an error: said once, as the note
+  const embed = h({ at: 0, where: 'embed', msg: 'Ollama is not answering' })
+  expect(count(embed)).toBe(1)
+  expect(embed.join('\n')).toContain('Ollama is not answering')
+  expect(h({ at: 0, where: 'al-sync', msg: needs }, '').join('\n')).toContain(needs) // no folder set, no note: the error is the only line of it
+})
 const cmd = 'python "C:/p/scripts/cg.py" embed --model embeddinggemma --max-seconds 100000'
 const vectors = { model: 'embeddinggemma', with_vectors: 40, total: 100, updated: '2026-10-18T09:00:00Z' }
 test('health: vectors, and the command to finish them while some records have none', () => {

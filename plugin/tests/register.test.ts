@@ -1253,6 +1253,17 @@ test('background: an unavailable folder: the status line, /al-health and one toa
   expect(await recall($)).toEqual({ result: hitLine })
 })
 
+test('background: with no key the sync fails nothing at the start, and the error of the vectors stays the last one', { options: { syncDir: SHARE } }, async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const needs = { where: 'sync', error: 'sync works only through an encrypted sync folder, and this computer has no key', needs_key: true }
+  const m = await started($, on, a => (a[0] === 'sync' ? synced({ pushed: 0, pulled: 0, errors: [needs] }) : a[0] === 'embed' ? failed('Ollama is not answering: x') : indexed()), statuses)
+  await m.clock.advance(3_000)
+  expect(ofCg(m, 'sync')).toHaveLength(1)
+  expect(statuses).not.toContain(T.statusError(needs.error)) // /al-health says it as a note of the folder
+  expect(m.store.get('lastError')).toMatchObject({ where: 'embed' })
+  expect(m.toasts).toEqual([T.toast(T.catchUpFailed('embed'))])
+})
+
 test('/al-health: the folder, the computers, their last batches, the errors', { options: { syncDir: SHARE } }, async ($, on) => {
   const sync = {
     machine: 'HOMEPC',

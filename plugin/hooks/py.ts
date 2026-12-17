@@ -85,6 +85,9 @@ export const healthLines = (h: {
     ...(cleanup ? [cleanupHealth(cleanup)] : []),
     ...(h.syncDir === undefined ? [] : syncHealth(h.syncDir, i.sync)),
     ...(err !== undefined || !('job' in i) ? [] : jobHealth(job)),
-    h.lastError ? T.healthLastError(new Date(h.lastError.at).toLocaleString(T.locale), h.lastError.where, h.lastError.msg) : T.healthNoError,
+    // a last error that is a note shown under the sync folder (no key: /al-sync tells it as an error) is said once, as the note
+    ...(h.lastError && h.syncDir && (i.sync?.notes ?? []).includes(h.lastError.msg)
+      ? []
+      : [h.lastError ? T.healthLastError(new Date(h.lastError.at).toLocaleString(T.locale), h.lastError.where, h.lastError.msg) : T.healthNoError]),
   ]
 }

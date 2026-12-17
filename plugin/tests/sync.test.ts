@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { skipArgs, syncArgs, syncHealth, syncReport } from '../hooks/sync'
+import { skipArgs, syncArgs, syncFailure, syncHealth, syncReport } from '../hooks/sync'
 import type { SyncResult, SyncStatus } from '../hooks/sync'
 import { T } from '../hooks/text'
 
@@ -104,6 +104,14 @@ test('health: with no key the line on turning encryption on comes once, right un
   expect(lines.slice(0, 2)).toEqual([T.healthSync('\\\\NAS\\cg', 'HOMEPC'), needs])
   expect(lines.filter(l => l.includes(needs))).toEqual([needs])
   expect(syncHealth('\\\\NAS\\cg', { ...status, notes: [] })).toEqual(syncHealth('\\\\NAS\\cg', status))
+})
+
+test('a sync at the session start that only says this computer has no key fails nothing: /al-health says it as a note', () => {
+  const run = (errors: SyncResult['errors']) => syncFailure(result({ errors }))
+  expect(run([{ where: 'sync', error: 'no key', needs_key: true }])).toBeNull()
+  expect(run([])).toBeNull()
+  expect(run([{ where: 'pull', machine: 'NOTEBOOK', batch: 3, error: 'broken' }, { where: 'sync', error: 'later' }])).toBe('broken')
+  expect(run([{ where: 'sync', error: 'no folder' }])).toBe('no folder') // an older cg.py marks nothing: told as before
 })
 
 test('health: never synced; nothing known of the index', () => {
