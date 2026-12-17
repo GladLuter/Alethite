@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape
 
 import cg
 import contextlib
+import crypto
 import job
 import memdb
 from test_memdb import claude_line, owner_line
@@ -366,6 +367,15 @@ class MaintainTest(unittest.TestCase):
         self.run_job()
         st = cg._status(SimpleNamespace(db=self.db, projects=self.projects, machine='HOMEPC', cwd=None, where=None))
         self.assertEqual(st['job']['sync']['pushed'], 2)
+
+    def test_with_no_key_the_job_takes_no_sync_step_and_the_status_says_how_to_turn_encryption_on(self):
+        self.key = None
+        out = self.run_job()
+        self.assertEqual((out['index']['rows'], out['sync'], out['errors'], os.listdir(self.share)), (2, None, [], []))  # nothing in the folder, open or not
+        args = SimpleNamespace(db=self.db, projects=self.projects, machine='HOMEPC', cwd=None, where=None)
+        self.assertEqual(cg._status(args)['sync']['notes'], [t('sync_needs_key')])
+        with mock.patch.object(crypto, 'load_key', lambda path: SHARE['key']):
+            self.assertEqual(cg._status(args)['sync']['notes'], [])
 
     def test_main_runs_without_streams_as_pythonw_starts_it(self):
         with mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None), Scheduler().patched():

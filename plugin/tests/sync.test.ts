@@ -97,6 +97,15 @@ test('health: a last run without the memory step tells its error, not a missing 
   expect(lines).not.toContain(T.syncMemoryOff)
 })
 
+test('health: with no key the line on turning encryption on comes once, right under the folder', () => {
+  const needs = 'sync works only through an encrypted sync folder, and this computer has no key'
+  const noKey: SyncStatus = { ...status, notes: [needs], last: { ...status.last!, memory: null, errors: 1, error: needs } }
+  const lines = syncHealth('\\\\NAS\\cg', noKey)
+  expect(lines.slice(0, 2)).toEqual([T.healthSync('\\\\NAS\\cg', 'HOMEPC'), needs])
+  expect(lines.filter(l => l.includes(needs))).toEqual([needs])
+  expect(syncHealth('\\\\NAS\\cg', { ...status, notes: [] })).toEqual(syncHealth('\\\\NAS\\cg', status))
+})
+
 test('health: never synced; nothing known of the index', () => {
   expect(syncHealth('Z:/cg', { machine: 'HOMEPC', last: null, peers: [], origins: {} })).toEqual([T.healthSync('Z:/cg', 'HOMEPC'), T.healthSyncNever])
   expect(syncHealth('Z:/cg', undefined)).toEqual([T.healthSync('Z:/cg', '?')])

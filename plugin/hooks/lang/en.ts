@@ -229,7 +229,7 @@ export const en = {
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers; order <numbers>: the order of the rules; catalog: ready lessons; add <number>: add one of them)',
   cgLessonsHint: '[forget <pos> | order <n…> | catalog [category] | add <n|id>]',
   cgForgetUsage: 'Use: /al-index forget <conv> <pos>, with conv and pos from a recall hit.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget it here? With encryption the other computers forget it too; without it, only those that got it from this computer.`,
+  cgForgetAsk: (text: string, copies: number) => `${text}\n\nOther copies here: ${copies}. It cannot be undone. Forget it here? With encryption on the other computers forget it too; without it nothing is synced, and they keep their copies.`,
   cgForgetYes: 'Yes, forget it',
   cgForgotten: (n: number) => n ? `Forgotten: ${n}.` : 'Nothing was forgotten.',
   cgForgetNone: 'No such record.',
@@ -295,7 +295,7 @@ export const en = {
   encryptWindow: 'look for the Alethite window: it may be behind other windows',
   encryptDone: (action: string): string =>
     action === 'off'
-      ? 'Encryption is off: the index and what this computer puts in the sync folder are open again.'
+      ? 'Encryption is off: the index is open again. Sync between computers works only through an encrypted folder, so it stops on this computer until /al-encrypt join with the recovery code; nothing goes into the sync folder unencrypted.'
       : action === 'join'
         ? 'This computer joined the encryption: it has the key now, and the index and what it puts in the sync folder are encrypted.'
         : 'Encryption is on: the index and what this computer puts in the sync folder are encrypted.',

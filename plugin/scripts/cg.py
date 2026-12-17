@@ -56,6 +56,8 @@ def _status(a):
     out = memdb.status(conn)
     out['sync'] = sync.status(conn, a.machine)
     out['encryption'] = encrypt.status(a.db)
+    # sync goes only through an encrypted folder: with no key that opens here, /al-health says once what to do (shown while a folder is set)
+    out['sync']['notes'] = [] if out['encryption']['key'] == 'ok' else [texts.t('sync_needs_key')]
     note = {'pending': 'note_share_pending', 'old': 'note_old_share_kept'}.get(memdb.meta(conn, 'share_unfinished'))  # set by `encrypt`, in the index
     if note:
         out['encryption']['notes'].append(texts.t(note))
@@ -246,14 +248,15 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
     if sync_dir:
         try:
             key, cipher = _key(a), _cipher(s)  # a key that cannot be read or a cipher that is none fails the sync step only
-            held = memdb.lock(a.db, 'sync', a.sync_seconds)
-            try:
-                r = sync.sync(conn, sync_dir, None, model, a.sync_seconds, digest=digest, key=key, cipher=cipher)
-            finally:
-                held.close()
-            out['sync'] = {'pushed': r['pushed'], 'pulled': r['pulled'], 'errors': len(r['errors'])}
-            if r['errors']:
-                out['errors'].append({'where': 'sync', 'error': r['errors'][0]['error']})
+            if key:  # with none the sync would do nothing with the folder: no step, and /al-health says once how to turn encryption on
+                held = memdb.lock(a.db, 'sync', a.sync_seconds)
+                try:
+                    r = sync.sync(conn, sync_dir, None, model, a.sync_seconds, digest=digest, key=key, cipher=cipher)
+                finally:
+                    held.close()
+                out['sync'] = {'pushed': r['pushed'], 'pulled': r['pulled'], 'errors': len(r['errors'])}
+                if r['errors']:
+                    out['errors'].append({'where': 'sync', 'error': r['errors'][0]['error']})
         except Exception as e:
             fault('sync', e)
     if s.get('deleteOldChats') is True:

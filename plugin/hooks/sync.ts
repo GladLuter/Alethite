@@ -21,6 +21,8 @@ export type SyncStatus = {
   last: { at: string; dir: string; pushed: number; pulled: number; memory: SyncMemory | null; errors: number; error: string | null } | null
   peers: { machine: string; last_batch: number; skipped: number[]; model: string | null; error: string | null }[]
   origins: Record<string, number>
+  // what the owner has to do for the sync to run at all (no key here: sync goes only through an encrypted folder); absent from an older cg.py
+  notes?: string[]
 }
 
 // Values go as `--flag=value`: a folder that starts with `-` must not be read as a flag. No memory folder known, no memory step.
@@ -59,13 +61,16 @@ export const syncReport = (r: SyncResult) => [
   ...r.errors.map(e => T.cgSyncError(e.error)),
 ]
 
-// The /al-health lines of the sync: the folder, the records by computer, how far each computer is, the last run and its errors.
+// The /al-health lines of the sync: the folder, what the owner has to do for it to run, the records by computer, how far each computer is,
+// the last run and its errors. A last error that only repeats a note is not said twice.
 export const syncHealth = (syncDir: string, s: SyncStatus | undefined) => {
   if (!syncDir) return [T.healthSyncOff]
   if (!s) return [T.healthSync(syncDir, '?')]
   const own = s.peers.find(p => p.machine === s.machine)
+  const notes = s.notes ?? []
   return [
     T.healthSync(syncDir, s.machine),
+    ...notes,
     ...(Object.keys(s.origins).length ? [T.healthOrigins(list(Object.entries(s.origins)))] : []),
     ...(own ? [T.healthOwnBatches(s.machine, own.last_batch)] : []),
     ...s.peers
@@ -78,7 +83,7 @@ export const syncHealth = (syncDir: string, s: SyncStatus | undefined) => {
     ...(s.last
       ? [
           T.healthSyncLast(new Date(s.last.at).toLocaleString(T.locale), s.last.pushed, s.last.pulled, s.last.errors),
-          ...(s.last.error ? [T.healthSyncError(s.last.error)] : []),
+          ...(s.last.error && !notes.includes(s.last.error) ? [T.healthSyncError(s.last.error)] : []),
           // the last run may come from another chat or /al-encrypt: without its memory step there is nothing to tell of the memory
           ...(s.last.memory ? [T.syncMemory(s.last.memory)] : []),
         ]
