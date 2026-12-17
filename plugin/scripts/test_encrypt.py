@@ -448,6 +448,21 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
         self.assertEqual((a.sync(key=self.key(a))['errors'], a.rows()), ([], 2))  # its own history is read back
 
+    def test_join_alone_under_the_key_with_a_wrong_code_says_so_and_leaves_the_encrypted_index(self):  # not "the key is wrong" of the index
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        key = self.key(a)
+        a.close()
+        with open(a.db, 'rb') as f:
+            before = f.read()
+        ui = FakeUI(code=crypto.make_code(secrets.token_bytes(32)))
+        with self.assertRaises(ValueError) as cm:  # as the command line calls it
+            encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+        self.assertEqual(str(cm.exception), t('code_other_key'))
+        self.assertEqual((ui.asked, self.key(a)), ([], key))
+        with open(a.db, 'rb') as f:
+            self.assertEqual(f.read(), before)
+
     def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])
