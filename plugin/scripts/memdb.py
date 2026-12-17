@@ -370,8 +370,9 @@ def _olds(conn, have, plan, mine):
     key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
     our line, planted in an open share, must not keep the old line from going. Never a row of a text the read makes: a copy of a record
     under another occurrence holds nothing more, and its forget would take the text of the record too (a forget goes by the text). Nor one
-    that holds such a text under another key: another computer's record of a line of a chat we share (one projects folder), masked by our
-    filter when it came in (sync._import); its forget would take that computer's own record.
+    that holds such a text under another key, or one of another computer that the filter now makes into such a text: another computer's
+    record of a line of a chat we share (one projects folder), masked by our filter when it came in (sync._import), or by an older one;
+    its forget would take that computer's own record.
     - Every orphan of this computer (origin NULL or `mine`) of the class, at any place, whose text the filter now makes into the text of the
       record is that line before a fix of the filter, and ours: whoever can write an open share could have put a copy of our old row there
       under another occurrence, or our own line at another place, and ours would keep the very secret the filter now hides. One of
@@ -396,7 +397,10 @@ def _olds(conn, have, plan, mine):
                                            (rid,)).fetchone()
         if (key[0], text_hash(old)) in texts:  # another computer's record of a line we make too, masked when it came in
             continue
-        row = (rid, key, not opened, origin is None or origin == mine)
+        ours = origin is None or origin == mine
+        if not ours and (key[0], text_hash(redact(old))) in texts:  # the same, masked by an older filter of ours: `_remask` masks it in place
+            continue
+        row = (rid, key, not opened, ours)
         if row[3]:
             by_text.setdefault((key[0], redact(old)), []).append(row)
         by_place.setdefault((pos, key[0]), []).append(row)

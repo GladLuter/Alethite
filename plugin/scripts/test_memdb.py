@@ -837,6 +837,25 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM forgotten').fetchone()[0], 0)
 
+    def test_a_rebuild_never_takes_at_its_place_another_computers_record_of_a_line_of_a_chat_we_share_masked_by_an_older_filter(self):
+        # its record of a new line came in before our copy of the folder had the line, masked by our filter of then; our record of the
+        # line is new in the rebuild after the fix, and the record at its place is that computer's own: masked in place, never forgotten
+        raw = 'ключ zq-0123456789 общий'
+        self.write('P/S.jsonl', [owner_line('начало')])
+        self.update()
+        path = self.write('P/S.jsonl', [owner_line('начало'), owner_line(raw)])
+        pos = memdb.read_records(path)[0][1]['pos']
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(100, ?, 'S', ?, ?, 'owner')", (raw, pos, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(100, 'S', 'owner', ?, 0, 'HOMEPC', 1, 1, 0)",
+                          (memdb.text_hash(raw),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(self.conn.execute("SELECT c.text, k.hash, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.pos = ? ORDER BY k.id",
+                                           (pos,)).fetchall(),
+                         [('ключ [скрыто] общий', memdb.text_hash(raw), 'HOMEPC'), ('ключ [скрыто] общий', memdb.text_hash('ключ [скрыто] общий'), None)])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM forgotten').fetchone()[0], 0)
+
     def test_a_rebuild_masks_in_place_what_the_filter_now_hides_in_a_row_of_another_computer(self):
         # taken in before the fix: a copy of our old line planted in its open folder under another occurrence, its own record of a chat we
         # share, its lesson. Masked here alone: key and origin stay, so its forget still finds the row, and no forget goes out for it

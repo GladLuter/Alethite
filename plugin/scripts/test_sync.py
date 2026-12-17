@@ -1476,6 +1476,39 @@ class SyncTest(unittest.TestCase):
     def test_a_masked_copy_of_our_line_planted_in_our_own_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
         self.assertEqual(self.held_rebuild(self.b), ([(None, 0)], True))
 
+    @needs_sqlcipher
+    def test_a_rebuild_never_takes_at_its_place_the_record_of_a_line_of_a_chat_we_share_off_the_computer_with_the_old_filter(self):
+        # one chat on both computers (one projects folder), encryption on; the i3 still runs the old filter and syncs its record of a new
+        # line before the line reaches the laptop's copy of the folder; the laptop's first rebuild after the fix makes its own record of
+        # the line, and the i3's sealed record at that place is the i3's own
+        line = 'кэш протух в общем чате'
+        self.a.say('SX', 'начало общего чата', 'ответ общий', line, 'ответ второй')
+        src, dst = (os.path.join(c.projects, 'C--work-proj', 'SX.jsonl') for c in (self.a, self.b))
+        with open(src, 'rb') as f:
+            data = f.read()
+        with open(dst, 'wb') as f:
+            f.write(b''.join(data.splitlines(True)[:2]))  # the laptop's copy of the folder lags behind
+        self.a.index()
+        for _ in range(2):
+            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        self.b.index()
+        for _ in range(2):
+            self.b.sync(**SEALED)
+        self.assertEqual(self.b.q("SELECT k.origin FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.text = ?", line), 'HOMEPC')
+        shutil.copyfile(src, dst)  # the line arrives
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            self.b.index(rebuild=True)
+            self.assertEqual([json.loads(l)['key'][0] for (l,) in self.b.conn.execute('SELECT line FROM outbox')], ['SB', 'SB'])  # our chat only
+            self.assertEqual(self.b.conn.execute("SELECT k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = '[скрыто] протух в общем чате' "
+                                                 "ORDER BY k.id").fetchall(), [('HOMEPC',), (None,)])
+            for _ in range(2):
+                self.b.sync(**SEALED)
+        for _ in range(2):
+            self.a.sync(**SEALED)
+        self.assertIn(line, self.a.texts())
+        self.assertNotIn(('SX',), self.a.conn.execute('SELECT DISTINCT conv FROM forgotten').fetchall())
+
     PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
 
     def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):
