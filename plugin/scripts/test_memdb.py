@@ -790,6 +790,18 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(search(self.conn, 'старый')[0]['conv'], 'G')  # the chat stays in memory
         self.assertEqual(self.update(rebuild=True)['rows'], 0)
 
+    def test_two_lines_of_one_masked_text_an_older_copy_of_the_chat_lacks_both_stay_after_a_rebuild(self):
+        # the chat is read in the rebuild, but the copy lacks both lines: the record made for the first one is no line of the transcript
+        raw = 'ключ zq-0123456789 дважды'
+        self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ'), owner_line(raw), claude_line('ещё'), owner_line(raw)])
+        self.update()
+        pos = [p for (p,) in self.conn.execute('SELECT pos FROM chunks WHERE text = ? ORDER BY pos', (raw,))]
+        self.write('P/S.jsonl', [owner_line('начало'), claude_line('ответ')])
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)
+        self.assertEqual(self.conn.execute("SELECT c.pos, k.n, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = 'ключ [скрыто] дважды' "
+                                           "ORDER BY c.pos").fetchall(), [(pos[0], 0, None), (pos[1], 1, None)])
+
     def test_only_a_record_of_ours_a_transcript_gives_in_the_rebuild_keeps_a_rebuild_from_masking_our_row_anew(self):
         # whoever can write an open share could put what the fixed filter makes of our line under our conv, held or from another computer,
         # and take it with a forget of their own then; a record of the transcript read in the rebuild is the same line, and holds it
