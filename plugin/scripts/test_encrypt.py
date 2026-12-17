@@ -354,6 +354,39 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
         self.assertEqual(files(), before)
 
+    def test_join_refuses_an_own_generation_under_another_key_planted_above_one_of_the_code(self):  # Yes would give up what the code reads
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        code = crypto.make_code(self.key(a))
+        self.assertTrue(self.join(b, code)['done'])
+        self.reinstall(b)
+        os.remove(os.path.join(b.projects, 'C--work-proj', 'conv-b.jsonl'))  # its own history is then only in its folder of the share
+        real = os.path.join(self.own(b), 'gen-0001')
+        planted = os.path.join(self.own(b), 'gen-0002')  # by anyone who can write the share: no key, a made-up fingerprint
+        shutil.copytree(real, planted)
+        with open(os.path.join(planted, 'generation.json'), 'w') as f:
+            json.dump({'format': cgsync.FORMAT, 'gen': 2, 'cipher': 'sqlcipher', 'fingerprint': 'de' * 8}, f)
+
+        def files():
+            out = {}
+            for d, _, fs in os.walk(self.root):
+                for f in fs:
+                    with open(os.path.join(d, f), 'rb') as h:
+                        out[os.path.relpath(os.path.join(d, f), self.root)] = h.read()
+            return out
+        before = files()
+        ui = FakeUI(code=code)
+        with self.assertRaises(ValueError) as cm:  # called as the command line calls it: `cmd` would open an index after it
+            encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+        self.assertEqual(str(cm.exception), t('own_other_key_planted', path=planted))
+        self.assertEqual((ui.asked, self.key(b), files()), ([], None, before))  # no question, nothing written, no index made
+        shutil.rmtree(planted)  # by hand, as the refusal says
+        again = FakeUI()
+        self.assertTrue(self.join(b, code, again)['done'])
+        self.assertNotIn(t('dlg_own_other_key', path=real), again.asked)
+        self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0001'])
+        self.assertEqual((b.rows(), a.sync(key=self.key(a))['errors'], a.rows()), (4, [], 4))  # its own history is read back
+
     def test_a_new_key_cut_before_the_folder_goes_on_over_its_own_old_generation(self):  # a repeat does not ask again, and is not refused
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])

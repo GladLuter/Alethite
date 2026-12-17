@@ -416,15 +416,21 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
 def _own_other_key(db, sync_dir, machine, key):
     """Our own current generation when it is sealed under another key than `key`, not one given up already, and the index here has not
     read all of it: the sync under `key` would stop on it (`own_share_unread`). Else None. The index is only read: an encrypted one through
-    `key` (it was checked to open), none at all has read nothing."""
+    `key` (it was checked to open), none at all has read nothing. Below it a generation of ours under `key` that the index has not read all
+    of is refused: the label above it is then most likely put there by anyone who can write the share, and Yes would give up what this code
+    reads back."""
     gen = _shared(sync_dir).get(machine)
     if not gen or not gen.cipher or gen.fingerprint == crypto.fingerprint(key):
         return None
-    if not _size(db):
-        return gen if sync.own_unread(None, gen, machine) else None
-    conn = crypto.open_db(db, key, page=crypto.INDEX_PAGE) if crypto.is_encrypted(db) else memdb.connect(db)
-    with contextlib.closing(conn):
-        return gen if gen.fingerprint not in sync.old_keys(conn) and sync.own_unread(conn, gen, machine) else None
+    conn = None
+    if _size(db):
+        conn = crypto.open_db(db, key, page=crypto.INDEX_PAGE) if crypto.is_encrypted(db) else memdb.connect(db)
+    with contextlib.closing(conn) if conn else contextlib.nullcontext():
+        if (conn and gen.fingerprint in sync.old_keys(conn)) or not sync.own_unread(conn, gen, machine):
+            return None
+        if sync.own_unread_below(conn, os.path.dirname(gen.path), gen, machine, crypto.fingerprint(key)):
+            raise ValueError(t('own_other_key_planted', path=gen.path))
+    return gen
 
 
 def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):

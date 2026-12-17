@@ -203,6 +203,13 @@ def own_unread(conn, gen, machine):
     return max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0)
 
 
+def own_unread_below(conn, machine_dir, gen, machine, fingerprint):
+    """Whether our folder holds, below its current generation `gen`, a sealed one under the key of `fingerprint` that the index here (`conn`;
+    None: there is none) has not read all of."""
+    return any(g and g.fingerprint == fingerprint and own_unread(conn, g, machine)
+               for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+
+
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
     (meta.restart_share), else a new one. `sync` calls this only with a key (the branches for none, meta.share_plain among them, are of
