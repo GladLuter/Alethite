@@ -118,9 +118,10 @@ class EncryptTest(unittest.TestCase):
         crypto.save_key(crypto.settings_path(c.db), None)
 
     def assert_own_history_left(self, c, res, code):
-        """`res` of an `off` that could not read the own encrypted generation: nothing was deleted, and the recovery code brings it all back."""
+        """`res` of an `off` while the index here does not hold the own encrypted generation: the folder is not touched, and the recovery
+        code brings it all back."""
         path = os.path.join(self.own(c), 'gen-0001')
-        self.assertEqual((res['done'], res['notes']), (False, [t('note_share_pending'), t('own_share_unread', machine=c.name, path=path)]))
+        self.assertEqual((res['done'], res['notes']), (True, []))
         self.assertEqual(sorted(os.listdir(self.own(c))), ['gen-0001'])
         self.assertIn('batch-00000001.sqlcipher', os.listdir(path))
         self.assertTrue(self.join(c, code)['done'])
@@ -274,6 +275,17 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(str(cm.exception), t('encrypt_share_unreachable', dir=nowhere))
         self.assertEqual((ui.shown, ui.asked, self.key(a), crypto.is_encrypted(a.db)), ([], [], None, False))
         self.assertTrue(self.on(a)['done'])  # once the folder is back
+
+    def test_on_is_not_held_by_a_broken_batch_of_the_own_open_history(self):  # it is never read: the new generation holds what the index here has
+        a = self.a
+        self.open_history(a)
+        with open(os.path.join(self.own(a), 'batch-00000002.jsonl.gz'), 'wb') as f:
+            f.write(b'garbage')
+        ui = FakeUI()
+        res = self.on(a, ui)
+        self.assertEqual((res['done'], res['notes'], len(ui.asked)), (True, [], 3))  # the code, the open copy, the old data of the folder
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
+        self.assertEqual(sum(l['type'] == 'chunk' for l in a.batch_lines(1, self.key(a))), 2)
 
     def test_on_share_blocked_by_an_own_batch_that_is_broken(self):  # a sealed one is read to its end before a new generation starts
         a = self.a
@@ -443,6 +455,16 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])
         self.assertEqual((self.flag(a), sorted(os.listdir(self.own(a)))), (None, ['gen-0001']))
 
+    def test_off_leaves_the_share_and_what_an_on_left_unfinished_is_no_more_to_finish(self):
+        a = self.a
+        self.open_history(a)
+        self.assertEqual(self.on(a, seconds=0)['notes'], [t('note_share_pending')])
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
+        before = listing()
+        ui = FakeUI()
+        res = self.cmd(encrypt.off, a, ui)
+        self.assertEqual((res['done'], res['notes'], ui.asked, self.flag(a), listing()), (True, [], [], None, before))
+
     def test_delete_needs_nothing_newer_than_python_3_8(self):  # the project documents 3.8
         d = os.path.join(self.root, 'folder')
         os.makedirs(os.path.join(d, 'sub'))
@@ -565,21 +587,23 @@ class EncryptTest(unittest.TestCase):
         plain.close()
         self.assertFalse(os.path.exists(a.db + '.cg-new'))
         gen = cgsync.generation(self.own(a))
-        self.assertEqual((gen.n, gen.cipher, gen.fingerprint), (2, None, None))  # open again, and the encrypted one before it is gone
-        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])
-        self.assertEqual(sorted(os.listdir(gen.path)), ['batch-00000001.jsonl.gz', 'generation.json'])
-        self.assertEqual(ui.asked, [t('dlg_delete_old_share', n=1)])
-        self.assertEqual(b.sync(key=key)['errors'], [{'where': 'pull', 'machine': 'HOMEPC', 'error': t('peer_plain', machine='HOMEPC')}])
+        self.assertEqual((gen.n, gen.cipher, gen.fingerprint), (1, 'sqlcipher', crypto.fingerprint(key)))  # the folder is left as it was: nothing goes out open
+        self.assertEqual((sorted(os.listdir(self.own(a))), ui.asked), (['gen-0001'], []))
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
+        before = listing()
+        self.assertEqual(a.sync(key=None)['errors'], [{'where': 'sync', 'error': t('sync_needs_key')}])  # and sync stops here
+        self.assertEqual(listing(), before)
+        self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # B still reads what A sealed
         self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []})
 
-    def test_off_keeps_the_old_share_when_told_to(self):
+    def test_off_keeps_the_old_share_when_told_to(self):  # the owner kept the open data at `on`: `off` deletes nothing of it either
         a = self.a
-        self.assertTrue(self.on(a)['done'])
-        res = self.cmd(encrypt.off, a, FakeUI([False]))
-        self.assertEqual((res['done'], res['notes'], self.flag(a)), (False, [t('note_old_share_kept')], 'old'))
-        self.assertTrue(os.path.isdir(os.path.join(self.own(a), 'gen-0001')))
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])  # the repeat finds nothing to switch and asks again
-        self.assertEqual((sorted(os.listdir(self.own(a))), self.flag(a)), (['gen-0002'], None))
+        self.open_history(a)
+        res = self.on(a, FakeUI([True, True, False]))
+        self.assertEqual((res['notes'], self.flag(a)), ([t('note_old_share_kept')], 'old'))
+        ui = FakeUI()
+        self.assertTrue(self.cmd(encrypt.off, a, ui)['done'])
+        self.assertEqual((ui.asked, sorted(os.listdir(self.own(a))), self.flag(a)), ([], ['batch-00000001.jsonl.gz', 'gen-0001'], None))
 
     def test_off_refuses_when_the_key_is_gone(self):
         a = self.a
@@ -907,33 +931,15 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((res['done'], self.key(a)), (True, None))
         for p in self.efs_paths(a, folder, backup, handoff):
             self.assertFalse(crypto.efs_on(p), p)
-        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []})
+        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'none', 'key': 'missing', 'notes': []})
 
-    def flagged(self, db):
-        """meta.share_plain of the index file at `db` as it is on the disk now; None when there is no such file, table or flag."""
-        if not os.path.exists(db):
-            return None
-        with contextlib.closing(sqlite3.connect(db)) as conn:
-            try:
-                return (conn.execute("SELECT value FROM meta WHERE key = 'share_plain'").fetchone() or (None,))[0]
-            except sqlite3.OperationalError:
-                return None
-
-    def test_off_with_no_index_sets_the_flag_before_the_key_goes(self):  # with no key and no flag a sync refuses to leave the encrypted folder
+    def test_off_with_no_index_makes_none(self):  # sync stops with the key: nothing is left to flag for it, and an index made now would hold nothing
         for c, share, how in ((self.a, self.alone(self.a), self.efs), (self.b, self.alone(self.b), self.on)):
             self.assertTrue(how(c, share=share)['done'])
             c.close()
             os.remove(c.db)
-            seen, real = [], crypto.save_key
-
-            def save(settings, key, *args, real=real, seen=seen, db=c.db):
-                if key is None:
-                    seen.append(self.flagged(db))
-                return real(settings, key, *args)
-
-            with mock.patch.object(crypto, 'save_key', save):
-                res = encrypt.off(c.db, None, c.name, FakeUI(), memory_dir=c.memory, project_cwd=c.cwd)
-            self.assertEqual((res['done'], self.key(c), seen, self.flagged(c.db)), (True, None, ['1'], '1'), c.name)
+            res = encrypt.off(c.db, None, c.name, FakeUI(), memory_dir=c.memory, project_cwd=c.cwd)
+            self.assertEqual((res['done'], self.key(c), os.path.exists(c.db)), (True, None, False), c.name)
             self.assertEqual([crypto.efs_on(p) for p in (os.path.dirname(c.db), c.db)], [False, False], c.name)
 
     def test_efs_a_folder_that_cannot_be_listed_is_told_and_nothing_is_converted(self):

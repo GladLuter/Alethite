@@ -758,7 +758,7 @@ class CgTest(unittest.TestCase):
         code, out = self.run_cg('status')
         self.assertEqual((code, out['encryption']['key'], out['encryption']['db']), (0, 'unreadable', 'plain'))
         code, out = self.run_cg('sync', '--sync-dir', share, '--machine', 'M')
-        self.assertEqual((code, out['errors']), (0, []))
+        self.assertEqual((code, out['errors'], os.listdir(share)), (0, [{'where': 'sync', 'error': texts.EN['sync_needs_key']}], []))  # no key, so nothing goes out open
 
     @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
     def test_a_settings_file_that_cannot_be_opened_does_not_open_an_encrypted_index(self):
@@ -798,7 +798,7 @@ class CgTest(unittest.TestCase):
         share = self.share_dir()
         self.addCleanup(gc.collect)
         a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'sync', '--sync-dir', share, '--machine', 'M'])
-        self.assertEqual(a.fn(a)['errors'], [])
+        self.assertEqual((a.fn(a)['errors'], os.listdir(share)), ([{'where': 'sync', 'error': t('sync_needs_key')}], []))  # the sync says why it did nothing
 
     @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
     def test_the_cipher_is_the_flags_or_the_settings(self):

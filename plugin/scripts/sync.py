@@ -194,11 +194,12 @@ def _forged(conn, machine_dir, gen, key):
 
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
-    (meta.restart_share), else a new one (`cipher` and `key` both None for an open one). With no key we do not leave an encrypted share by
-    ourselves: only `encrypt off` does, by meta.share_plain.
-    A generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
+    (meta.restart_share), else a new one. `sync` calls this only with a key (the branches for none, meta.share_plain among them, are of
+    an index from before sync needed encryption).
+    A sealed generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
-    batch, the time cap); nothing starts. One we cannot read (no key, another key, no package) and have not all read is `own_share_unread`."""
+    batch, the time cap); nothing starts. One we cannot read (another key, no package) and have not all read is `own_share_unread`. An open
+    one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
     gen = generation(own)
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
@@ -219,9 +220,11 @@ def _own_generation(conn, own, machine, cipher, key, pull):
             return gen
     if not key and gen.cipher and memdb.meta(conn, 'share_plain') != '1':
         raise ValueError(t('share_needs_join', machine=machine))
-    unreadable = _refusal(gen, key, machine, False)
-    if not unreadable:  # our own open history is ours to read, key or none
+    unreadable = _refusal(gen, key, machine)
+    if not unreadable:
         pull(gen)
+    elif not gen.cipher:  # our own open history is never read either: the new generation holds what the index here has
+        return start_generation(conn, own, machine, cipher, key)
     row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone()
     if max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0):
         if unreadable:
@@ -546,12 +549,13 @@ def _refuse(conn, peer, error, report):
     report['errors'].append({'where': 'pull', 'machine': peer, 'error': error})
 
 
-def _refusal(gen, key, peer, strict):
-    """Why we do not read the current generation of `peer` at all, in words for the owner, else None: with `strict` (another computer's
-    generation that has batches) an encrypted computer takes nothing open, and a generation is read only with the key it was written
-    under and, for SQLCipher, with its package here."""
+def _refusal(gen, key, peer):
+    """Why we do not read the current generation of `peer` at all, in words for the owner, else None. The one gate of what is read from the
+    share, batches and facts alike: sync goes only through an encrypted folder, so an open generation (of another computer or our own) is
+    never read, for anyone who can write the folder could have written it, and nothing turns that off. A sealed one is read only with the
+    key it was written under and, for SQLCipher, with its package here."""
     if not gen.cipher:
-        return t('peer_plain', machine=peer) if key and strict else None
+        return t('peer_plain', machine=peer)
     if not key:
         return t('peer_needs_key', machine=peer)
     if gen.fingerprint != crypto.fingerprint(key):
@@ -579,6 +583,11 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         return _refuse(conn, peer, t('generation_unreadable', machine=peer, e='%s: %s' % (type(e).__name__, e)), report)
     names = _batches(gen.path, crypto.EXT[gen.cipher])
     prior = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (peer,)).fetchone()
+    error = _refusal(gen, key, peer)
+    if error and not gen.cipher:  # never read, and nothing of it is marked here; named when another computer still writes it
+        if names and not own:
+            _refuse(conn, peer, error, report)
+        return
     if own and not gen.cipher and _own_notes(conn, gen) is None:  # a sealed generation is written only by holders of the key
         # nothing noted for this generation (an index from before the notes, or one that read our folder but never wrote into it): what
         # this index read there is ours. Only a fresh one (no row of ours) takes what is there now as its history: it has nothing else to go by
@@ -586,7 +595,6 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         _set_notes(conn, gen, (prior[1] if prior[0] == gen.n else 0) if prior else max(names, default=0), {})
     if not names and not prior:
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
-    error = _refusal(gen, key, peer, bool(names) and not own)  # our own open history is ours, whatever the key
     if error:
         return _refuse(conn, peer, error, report)
     # a generation not read yet is read from its first batch, and the marks of the one before mean nothing in it
@@ -812,7 +820,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         if new:
             _write_facts(gens[machine], machine, key, secret, new)
     out['pushed'] = len(new)
-    read_of = {peer: read(gens[peer], peer) or {} for peer in peers if peer in gens and not _refusal(gens[peer], secret, peer, True)}
+    read_of = {peer: read(gens[peer], peer) or {} for peer in peers if peer in gens and not _refusal(gens[peer], secret, peer)}
     added = []
     conn.execute('BEGIN IMMEDIATE')  # the share is read; from here only the index and the memory folder
     with conn:
@@ -873,11 +881,19 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
 
 # ---- one sync
 
+def _need_key(key):
+    """Sync goes only through an encrypted folder: with no key nothing of the folder is read, and nothing goes out open for nobody to read
+    (a batch there is a leak, and no reader of this version takes it in). The error says how to turn encryption on."""
+    if not key:
+        raise ValueError(t('sync_needs_key'))
+
+
 def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=None, project_cwd=None, home=None, digest=ollama_digest,
          now=time.monotonic, key=None, cipher='sqlcipher', ask_facts=False):
     """Push our batches, take in those of the other computers, then the memory facts of the current project. Nothing here stops the local
-    index: an unavailable folder or a broken batch is an entry in 'errors', and the next sync goes on from where this one stopped. With a
-    `key` the batches are sealed by `cipher`, and a generation of another cipher or key, or an open one, is not read (`_refusal`)."""
+    index: an unavailable folder or a broken batch is an entry in 'errors', and the next sync goes on from where this one stopped. Only an
+    encrypted folder is synced: with no `key` nothing is read or written there (the error says how to turn encryption on), with one the
+    batches are sealed by `cipher`, and a generation of another cipher or key, or an open one, is not read (`_refusal`)."""
     start = now()
     deadline = start + max_seconds
     machine = machine or machine_name()
@@ -916,6 +932,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                 if not key and memdb.meta(conn, 'own_sealed') != '1':
                     conn.execute("UPDATE keys SET open = 1 WHERE origin IS NOT NULL AND cls != 'lesson' AND open = 0")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES('record_backfill', '1')")
+        _need_key(key)
         try:
             peers = sorted(d for d in os.listdir(sync_dir) if d != machine and _real(os.path.join(sync_dir, d), True))
         except OSError as e:

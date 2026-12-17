@@ -29,7 +29,7 @@ import vectors
 from memdb import connect, update
 from test_memdb import LEAK, TS, claude_line, owner_line, search
 from test_vectors import fake
-from texts import t
+from texts import RU, TABLES, t
 from transcripts import project_key
 from vectors import MODEL, embed_pending, hybrid_search, pack, search_many
 
@@ -2434,6 +2434,37 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((a.rows(), b.rows()), (2, 4))  # A never took B's records; B keeps what came before
         self.assertEqual(self.peer_row(b, 'HOMEPC'), (0, 1, '[]', t('peer_needs_key', machine='HOMEPC')))  # and nothing is reset
 
+    def test_an_older_computer_that_still_shares_open_is_named_once_and_nothing_of_it_is_deleted(self):
+        a, b = self.pair('older-peer')
+        a.old = b.old = True
+        a.sync(), b.sync()
+        a.old = False  # A is updated and joins the test share; B still runs the older version
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(os.path.join(b.share, 'NOTEBOOK')))
+        before = listing()
+        a.sync()
+        r = a.sync()
+        self.assertEqual([e for e in r['errors'] if e.get('machine') == 'NOTEBOOK'], [{'where': 'pull', 'machine': 'NOTEBOOK', 'error': t('peer_plain', machine='NOTEBOOK')}])
+        st = cgsync.status(a.conn, 'HOMEPC')
+        self.assertEqual([p['error'] for p in st['peers'] if p['machine'] == 'NOTEBOOK'], [t('peer_plain', machine='NOTEBOOK')])  # for /al-health
+        self.assertIn('/al-encrypt join', t('peer_plain', machine='NOTEBOOK'))  # what to do there
+        self.assertEqual((listing(), a.rows()), (before, 2))
+
+    def test_no_key_reads_and_writes_nothing_in_the_folder(self):
+        self.ready(self.a, self.b)
+        self.assertEqual(self.b.sync()['errors'], [])  # B shares sealed
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
+        before = listing()
+        r = self.a.sync(key=None)
+        self.assertEqual((r['errors'], r['pushed'], r['pulled'], r['memory'], r['peers']),
+                         ([{'where': 'sync', 'error': t('sync_needs_key')}], 0, 0, None, {}))
+        self.assertEqual((listing(), self.a.rows(), self.a.q('SELECT count(*) FROM keys WHERE pushed = 1')), (before, 2, 0))
+
+    def test_the_line_on_turning_encryption_on_is_in_every_language(self):
+        for lang in TABLES:
+            with self.subTest(lang=lang):
+                line = TABLES[lang]['sync_needs_key']
+                self.assertTrue('/al-encrypt on' in line and '/al-encrypt join' in line, line)
+
     def test_join_converges(self):
         a, b, key, _, _ = self.plain_meets_key()
         b.old = False  # B is updated too
@@ -2488,14 +2519,14 @@ class SyncTest(unittest.TestCase):
 
     def test_needs_join_after_reinstall(self):
         a, b = self.pair('reinstall')
-        a.sync(key=secrets.token_bytes(32))
+        a.sync()
         listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(a.share))
         before = listing()
         a.close()
         os.remove(a.db)
         a.open()
         r = a.sync(key=None)
-        self.assertEqual(r['errors'], [{'where': 'sync', 'error': t('share_needs_join', machine='HOMEPC')}])
+        self.assertEqual(r['errors'], [{'where': 'sync', 'error': t('sync_needs_key')}])
         self.assertEqual((listing(), a.rows()), (before, 0))  # nothing written, nothing read
 
     def test_cipher_change(self):
@@ -2507,16 +2538,20 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.gen_dir(a, 2))), ['batch-00000001.aesgcm', 'generation.json'])
         self.assertEqual((b.sync(key=key)['errors'], b.rows(), self.peer_row(b, 'HOMEPC')), ([], rows, (2, 1, '[]', None)))
 
-    def test_plain_after_off(self):
+    def test_plain_after_off(self):  # sync goes only through an encrypted folder: after `encrypt off` it stops
         a, b = self.pair('off')
-        a.sync(key=secrets.token_bytes(32))
-        a.conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")
-        self.assertEqual(a.sync(key=None)['errors'], [])
-        self.assertEqual(cgsync.generation(os.path.join(a.share, 'HOMEPC')), cgsync.Gen(2, self.gen_dir(a, 2), None, None))
-        self.assertEqual(sorted(os.listdir(self.gen_dir(a, 2))), ['batch-00000001.jsonl.gz', 'generation.json'])
-        self.assertEqual(sum(l['type'] == 'chunk' for l in self.gen_lines(a, 2)), 2)
-        self.assertIsNone(memdb.meta(a.conn, 'share_plain'))
-        self.assertEqual((b.sync(key=None)['errors'], b.rows()), ([], 4))  # and a computer with no key reads it again
+        key = secrets.token_bytes(32)
+        a.sync(key=key)
+        b.sync(key=key)
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(a.share))
+        before = listing()
+        a.conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")  # as an `encrypt off` of before left it
+        a.say('conv-of-homepc-2', 'после выключения', 'ответ после')
+        self.ready(a)
+        r = a.sync(key=None)
+        self.assertEqual((r['errors'], r['pushed']), ([{'where': 'sync', 'error': t('sync_needs_key')}], 0))
+        self.assertEqual((listing(), cgsync.generation(os.path.join(a.share, 'HOMEPC')).cipher), (before, 'sqlcipher'))  # nothing went out open
+        self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # and B still reads what A sealed before
 
     def test_a_sqlcipher_generation_that_cannot_be_opened_is_an_error_of_that_computer_only(self):
         a, b = self.pair('package')
@@ -2595,15 +2630,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.peer_row(b, 'NOTEBOOK')[:2], (1, 1))  # the same generation, read as ours
         self.assertEqual((b.sync()['pushed'], cgsync.generation(own).n), (0, 1))  # and nothing of it goes out again
 
-    def test_a_fresh_index_with_a_key_brings_its_own_history_into_the_new_generation(self):
-        b, own = self.reinstalled('fresh-key', key=None)
-        key = secrets.token_bytes(32)
-        self.assertEqual(b.rows(), 0)
-        self.assertEqual(b.sync(key=key)['errors'], [])
-        self.assertEqual(b.texts(), sorted(['кэш протух на ноутбуке', 'ответ про кэш']))
-        lines = self.sealed_lines(b, 1, key)
+    def test_a_fresh_index_takes_nothing_from_its_own_open_history(self):  # anyone who can write the folder could have written it
+        b, own = self.reinstalled('fresh-open', key=None)
+        self.assertEqual((b.sync()['errors'], b.rows()), ([], 0))
+        self.assertEqual((cgsync.generation(own).n, cgsync.generation(own).cipher, b.batches()), (1, 'cryptography', []))
+        self.ready(b)  # the index is made again from the transcripts here, and that goes out sealed
+        self.assertEqual(b.sync()['errors'], [])
+        lines = b.batch_lines(1)
         self.assertEqual((sum(l['type'] == 'chunk' for l in lines), sum(l['type'] == 'vec' for l in lines)), (2, 2))
-        self.assertEqual(cgsync.generation(own).cipher, 'sqlcipher')
+        self.assertEqual(b.texts(), sorted(['кэш протух на ноутбуке', 'ответ про кэш']))
 
     def test_a_new_generation_waits_for_an_own_batch_that_is_broken(self):
         key = secrets.token_bytes(32)
@@ -2819,19 +2854,22 @@ class SyncTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
         run = lambda c, *args: json.loads(subprocess.run([sys.executable, CG, '--db', c.db, '--projects', c.projects, '--lang', 'ru', *args],
                                                          capture_output=True, env=env).stdout.decode('utf-8'))
+        needs = [{'where': 'sync', 'error': RU['sync_needs_key']}]
         out = run(self.a, 'sync', '--sync-dir', self.share, '--machine', 'HOMEPC', '--max-seconds', '30')
         self.assertEqual(set(out) >= {'pushed', 'pulled', 'peers', 'skipped_vectors', 'errors', 'memory'}, True)
-        self.assertEqual((out['pushed'], out['errors']), (2, []))
+        self.assertEqual((out['pushed'], out['errors'], os.listdir(self.share)), (0, needs, []))  # no key here: nothing goes out open
+        self.a.sync()
+        self.assertEqual(self.b.sync()['pulled'], 2)  # the same two through the encrypted folder
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--memory-dir', self.b.memory, '--project-cwd', self.b.cwd)
-        self.assertEqual((out['pulled'], out['peers'], out['memory']), (2, {'HOMEPC': 1}, {'pushed': 0, 'pulled': 0, 'conflicts': 0}))
+        self.assertEqual((out['pulled'], out['peers'], out['memory'], out['errors']), (0, {'HOMEPC': 1}, None, needs))
         out = run(self.b, 'sync', '--sync-dir', os.path.join(self.root, 'off'), '--machine', 'NOTEBOOK')
-        self.assertIn('папка синхронизации недоступна', out['errors'][0]['error'])
+        self.assertEqual(out['errors'], needs)  # the folder is not even looked at
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '7')
         self.assertIn('HOMEPC ждёт на пачке 2, а не 7', out['error'])  # a typo skips nothing
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '2')
-        self.assertEqual(out['errors'], [])
+        self.assertEqual(out['errors'], needs)
         st = run(self.b, 'status', '--machine', 'NOTEBOOK')['sync']
-        self.assertEqual(([p['skipped'] for p in st['peers'] if p['machine'] == 'HOMEPC'], st['last']['errors']), ([[2]], 0))
+        self.assertEqual(([p['skipped'] for p in st['peers'] if p['machine'] == 'HOMEPC'], st['last']['errors']), ([[2]], 1))
         self.assertEqual(run(self.b, 'sync', '--sync-dir', self.share, '--skip-batch', 'HOMEPC', 'x')['error'].split(':')[0], 'ValueError')
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
         self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos)), {'forgotten': 1})

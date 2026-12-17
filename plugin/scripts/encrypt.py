@@ -384,8 +384,10 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
 
 def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """Encryption off: the index files open again (the encrypted ones are replaced, no copy is kept), EFS taken off the folders that hold it
-    and what lies in them, the key gone from the settings, our folder in the sync folder open again. The flag in the index that lets the sync
-    leave an encrypted folder is set before the key goes (with no index, an open one is made to hold it)."""
+    and what lies in them, the key gone from the settings. The sync folder is left as it is: sync goes only through an encrypted folder, so
+    it stops here until a `join` with the recovery code, and nothing of ours goes out open (the other computers keep reading what we sealed).
+    What an `on` left unfinished there is no more to finish. The sync arguments are those of `on` and `join`, which the command line passes
+    to all three."""
     settings, key = _key(db)
     for path in _files(db):
         _remove(path + '.cg-new')  # of a run that died: a plain copy of the encrypted index
@@ -393,20 +395,12 @@ def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=Non
             _convert(path, key, None)
     if any(map(crypto.efs_on, _efs_dirs(db) + _files(db))):  # no walk through folders and files that EFS does not hold
         _efs_all(db, crypto.efs_decrypt, False)
-    if key and not _size(db):  # no index to flag: an open one is made, else the connect below would make one under the key, and under EFS again
-        os.makedirs(os.path.dirname(db), exist_ok=True)
-        with contextlib.closing(crypto.plain_db(db)) as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)')
-    machine = machine or sync.machine_name()
-    notes = []
-    with contextlib.closing(memdb.connect(db)) as conn:
-        conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")
-        if key:
-            crypto.save_key(settings, None)
-        if sync_dir:
-            _share(conn, sync_dir, machine, None, None, ui, notes, model=model, memory_dir=memory_dir, project_cwd=project_cwd, max_seconds=seconds,
-                   ask_facts=ask_facts)
-    return _result('off', notes)
+    if key:
+        crypto.save_key(settings, None)
+    if _size(db):  # no index, nothing to clear; one is not made for it (with the key gone it would be an open one for nothing)
+        with contextlib.closing(memdb.connect(db)) as conn:
+            _flag(conn, None)
+    return _result('off', [])
 
 
 def status(db):
