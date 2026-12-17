@@ -30,6 +30,7 @@ FORMAT = 1
 BATCH_FILE = 32 * 2 ** 20  # the largest batch file read; a real one is a few MiB
 FACT_BYTES, FACTS_MAX, MEMORY_FILE = 2 ** 20, 1000, 16 * 2 ** 20  # the most read of one fact, facts of a project, a sealed memory file
 BATCH_BYTES = 8 * 2 ** 20  # of lines in one batch, about; the first push of a whole history is a few dozen batches
+OPEN_TRIES = 8  # generations below ours a join reads one batch of to prove one (`own_unread_below`)
 # the one spelling of a number, `%04d`: gen-00001 or a Unicode digit cannot alias another folder; not gen-0000, generation 0 is the folder itself
 _GEN = re.compile(r'gen-(?!0000)([0-9]{4}|[1-9][0-9]{4,8})')
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]|^\.{1,2}$|[. ]$')
@@ -206,10 +207,21 @@ def own_unread(conn, gen, machine):
 def own_unread_below(conn, machine_dir, gen, machine, key):
     """Whether our folder holds, below its current generation `gen`, a sealed one under `key` that the index here (`conn`; None: there is
     none) has not read all of. A label is anyone's to write, the fingerprint of a key too: such a generation counts only once its first
-    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make."""
+    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make. Oldest first, and at most OPEN_TRIES
+    batches read (up to BATCH_FILE each): labels anyone can write must not hold a join long, and past them nothing is proven, which only
+    leaves the question of `join` as it was."""
     fingerprint = crypto.fingerprint(key)
-    return any(g and g.fingerprint == fingerprint and own_unread(conn, g, machine) and _opened(g, machine, key)
-               for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+    tries = 0
+    for n, p in sorted(_gens(machine_dir).items()):
+        g = _label(p, n) if n < gen.n else None
+        if not (g and g.fingerprint == fingerprint and own_unread(conn, g, machine)):
+            continue
+        if tries == OPEN_TRIES:
+            return False
+        tries += 1
+        if _opened(g, machine, key):
+            return True
+    return False
 
 
 def _opened(gen, machine, key):

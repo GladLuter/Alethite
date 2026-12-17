@@ -474,6 +474,27 @@ class EncryptTest(unittest.TestCase):
             with self.assertRaises(PermissionError):  # raised: join stops before it writes, rather than take the batch as broken
                 cgsync._opened(gen, a.name, key)
 
+    def test_generations_below_are_tried_oldest_first_and_only_so_many(self):  # labels anyone can write must not hold a join long
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        key, real = self.key(a), os.path.join(self.own(a), 'gen-0001')
+        for n in range(2, cgsync.OPEN_TRIES + 4):  # under the fingerprint of the key, with a batch that does not open
+            path = os.path.join(self.own(a), 'gen-%04d' % n)
+            os.makedirs(path)
+            with open(os.path.join(path, 'generation.json'), 'w') as f:
+                json.dump({'format': cgsync.FORMAT, 'gen': n, 'cipher': 'sqlcipher', 'fingerprint': crypto.fingerprint(key)}, f)
+            with open(os.path.join(path, 'batch-00000001.sqlcipher'), 'wb') as f:
+                f.write(os.urandom(4096))
+        with open(os.path.join(path, 'generation.json'), 'w') as f:  # the newest under another key
+            json.dump({'format': cgsync.FORMAT, 'gen': n, 'cipher': 'sqlcipher', 'fingerprint': 'de' * 8}, f)
+        top = cgsync._label(path, n)
+        for kept, proven, tries in ((True, True, 1), (False, False, cgsync.OPEN_TRIES)):
+            if not kept:
+                shutil.rmtree(real)
+            with mock.patch.object(cgsync, '_opened', wraps=cgsync._opened) as opened:
+                self.assertEqual(cgsync.own_unread_below(None, self.own(a), top, a.name, key), proven)
+            self.assertEqual(opened.call_count, tries)
+
     def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])
