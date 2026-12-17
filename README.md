@@ -149,7 +149,7 @@ The file `%USERPROFILE%\.claude\alethite\settings.json` is one per computer. The
 | `shareCipher` | How the sync folder is encrypted (`/al-encrypt on` writes it). `"cryptography"` is the AES-GCM built into Windows | `"sqlcipher"` (also `"cryptography"`) |
 | `indexDir` | The index folder (written by `/al-index-dir`, do not edit by hand) | no key |
 | `projectAliases` | Old folders whose memory a project folder also sees: `{"C:\\work\\new": ["C:\\work\\old"]}` | no key |
-| `askSyncedFacts` | `true`: memory facts from an encrypted computer also wait for your yes in the same window, as those an older version took in from an unencrypted folder | no key (`false`) |
+| `askSyncedFacts` | `true`: memory facts from an encrypted computer also wait for your yes, in the same window as the rules and lessons an older version took in from an unencrypted folder | no key (`false`) |
 
 The file may hold only the keys you change:
 
@@ -169,7 +169,7 @@ The file may hold only the keys you change:
 
 Sync between computers needs it: until you run `/al-encrypt on`, the index stays as it is and the sync does nothing with the folder. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
 
-Nothing unencrypted is ever read from the sync folder, this computer's own subfolder included. Rules, lessons and memory facts that an older version took in from an unencrypted folder stay held back (the model does not see them) until you say yes in one dialog. The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came through an unencrypted folder: from another computer, or read back from this computer's own subfolder, where anyone who can write the folder could have put it too. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
+Nothing unencrypted is ever read from the sync folder, this computer's own subfolder included. Rules and lessons that an older version took in from an unencrypted folder stay held back (the model does not see them) until you say yes in one dialog. The dialog lists what came and from which computer; No is final. Memory facts that an older version held back from an unencrypted folder are no longer asked about: they lie only in that folder, which is not read, so no answer could bring them in. They come again once that computer shares encrypted (after `/al-encrypt join` there). With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came through an unencrypted folder: from another computer, or read back from this computer's own subfolder, where anyone who can write the folder could have put it too. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
 
 The index and the sync folder each have their own cipher:
 

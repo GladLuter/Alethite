@@ -3088,29 +3088,56 @@ class HeldTest(OwnFolderForgeTest):
         self.addCleanup(self.b.close)
         self.a.trust = self.b.trust = False
 
+    def held_open(self, c):
+        """The facts an older version held from an open share, as its dialog listed them (this version lists none of them)."""
+        return [(k, o['peer'], o['name']) for k, v in c.conn.execute(
+            "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'") for o in (json.loads(v),)]
+
     @old_version
     def test_fact_of_another_computer_waits_for_yes(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
         r = self.b.sync()
         self.assertEqual((r['errors'], r['memory']['pulled'], os.listdir(self.b.memory)), ([], 0, []))
-        facts = cgsync.held_facts(self.b.conn)
-        self.assertEqual([(f['peer'], f['name']) for f in facts], [('HOMEPC', 'f.md')])
+        facts = self.held_open(self.b)
+        self.assertEqual([f[1:] for f in facts], [('HOMEPC', 'f.md')])
         self.b.sync()
-        self.assertEqual(len(cgsync.held_facts(self.b.conn)), 1)  # one entry, however often it is seen
-        cgsync.decide_facts(self.b.conn, [facts[0]['id']], True)
+        self.assertEqual(len(self.held_open(self.b)), 1)  # one entry, however often it is seen
+        cgsync.decide_facts(self.b.conn, [facts[0][0]], True)
         self.assertEqual(self.b.sync()['memory']['pulled'], 1)
         self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
-        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+        self.assertEqual(self.held_open(self.b), [])
 
     @old_version
     def test_declined_fact_stays_out_and_is_not_asked_again(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
         self.b.sync()
-        cgsync.decide_facts(self.b.conn, [f['id'] for f in cgsync.held_facts(self.b.conn)], False)
+        cgsync.decide_facts(self.b.conn, [f[0] for f in self.held_open(self.b)], False)
         self.b.sync()
-        self.assertEqual((os.listdir(self.b.memory), cgsync.held_facts(self.b.conn)), ([], []))
+        self.assertEqual((os.listdir(self.b.memory), self.held_open(self.b)), ([], []))
+
+    def held_by_an_older_version(self):
+        """HOMEPC's fact, held on NOTEBOOK by an older version from the open share of both."""
+        self.a.fact('f.md', 'body')
+        self.a.old = self.b.old = True
+        self.a.sync(key=None)
+        self.b.sync(key=None)
+        self.a.old = self.b.old = False
+        self.assertEqual([f[1:] for f in self.held_open(self.b)], [('HOMEPC', 'f.md')])
+
+    def test_a_fact_an_older_version_held_from_an_open_share_is_not_asked_about(self):  # no yes could place it: open ones are not read
+        self.held_by_an_older_version()
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
+        r = self.b.sync()  # HOMEPC is still an older version
+        self.assertEqual([e['error'] for e in r['errors']], [t('peer_plain', machine='HOMEPC')])
+        self.assertEqual((self.held_open(self.b), os.listdir(self.b.memory)), ([], []))  # and the entry is gone at a sync with the key
+
+    def test_a_fact_an_older_version_held_comes_once_the_other_computer_shares_sealed(self):
+        self.held_by_an_older_version()
+        self.assertEqual(self.a.sync()['errors'], [])  # HOMEPC updated: its facts go out sealed
+        self.assertEqual((self.b.sync()['errors'], sorted(os.listdir(self.b.memory))), ([], ['MEMORY.md', 'f.md']))
+        self.assertEqual((cgsync.held_facts(self.b.conn), self.held_open(self.b)), ([], []))
 
     @old_version
     def test_lesson_of_another_computer_is_marked_open(self):
@@ -3178,7 +3205,7 @@ class HeldTest(OwnFolderForgeTest):
         self.a.fact('f.md', 'body')
         self.a.sync()
         self.b.sync()
-        ids = [f['id'] for f in cgsync.held_facts(self.b.conn)]
+        ids = [f[0] for f in self.held_open(self.b)]
         cgsync.decide_facts(self.b.conn, ids, True)
         cgsync.decide_facts(self.b.conn, ids, False)
         self.assertEqual(self.b.sync()['memory']['pulled'], 1)
@@ -3231,6 +3258,12 @@ class AskSyncedFactsTest(unittest.TestCase):
         self.assertEqual([(f['peer'], f['name'], f['sealed']) for f in facts], [('HOMEPC', 'f.md', True)])  # the dialog does not call it unencrypted
         cgsync.decide_facts(self.b.conn, [facts[0]['id']], True)
         self.assertEqual(self.run_memory(True)['pulled'], 1)
+
+    def test_a_held_fact_placed_since_is_not_asked_about(self):  # the setting turned off again: it came, and its question is over
+        self.run_memory(True)
+        self.assertEqual(len(cgsync.held_facts(self.b.conn)), 1)
+        self.assertEqual(self.run_memory(False)['pulled'], 1)
+        self.assertEqual(cgsync.held_facts(self.b.conn), [])
 
 
 class ShareSizeTest(unittest.TestCase):

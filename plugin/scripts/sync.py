@@ -770,10 +770,14 @@ def _accepted(conn, project, peer, name, h, data, sealed=False):
 
 
 def held_facts(conn):
-    """The facts that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line', 'sealed'}]; `sealed`: from an encrypted
-    generation (held only with askSyncedFacts), so the dialog does not call the folder unencrypted."""
-    return [{'id': k, **{f: o[f] for f in ('project', 'peer', 'name', 'line')}, 'sealed': o.get('sealed') is True} for k, v in conn.execute(
-        "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'") for o in (json.loads(v),)]
+    """The facts that wait for the owner's yes: [{'id', 'project', 'peer', 'name', 'line', 'sealed'}]. Only those of an encrypted generation
+    (held with askSyncedFacts): one an older version held from an open generation can never be placed now (open ones are not read), and
+    `sync_memory` drops it. Not one whose version is in the memory folder already (it came again otherwise, or sealed). `sealed` stays for
+    the dialog, which does not call the folder unencrypted for these."""
+    placed = {_fact_id(*r) for r in conn.execute('SELECT project, source, src_name, hash FROM mem_files')}
+    return [{'id': k, **{f: o[f] for f in ('project', 'peer', 'name', 'line')}, 'sealed': True} for k, v in conn.execute(
+        "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'")
+        for o in (json.loads(v),) if o.get('sealed') is True and k not in placed]
 
 
 def decide_facts(conn, ids, yes):
@@ -832,6 +836,10 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
     added = []
     conn.execute('BEGIN IMMEDIATE')  # the share is read; from here only the index and the memory folder
     with conn:
+        # facts an older version held from an open generation: no answer can place them (open ones are not read), so nobody is asked
+        # about them; one that the other computer now shares sealed comes as any other
+        conn.execute("DELETE FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held' "
+                     "AND json_extract(value, '$.sealed') IS NOT 1")
         for peer in read_of:
             theirs = read_of[peer]
             for name in sorted(theirs):
