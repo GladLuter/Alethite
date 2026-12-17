@@ -137,7 +137,8 @@ def _settings(path):
     except crypto.SettingsBroken as e:  # its message names the path already
         return {}, str(e)
     except (ValueError, OSError) as e:  # a file that cannot be decoded, or one that an editor holds or the owner may not read
-        return {}, '%s: %s' % (path, e)
+        # an OSError names the file in its own words too: without its strerror the path would be said twice
+        return {}, '%s: %s' % (path, e.strerror if isinstance(e, OSError) and e.strerror else e)
 
 
 def _aliases(a):

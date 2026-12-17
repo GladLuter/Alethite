@@ -760,7 +760,7 @@ class CgTest(unittest.TestCase):
         self.assertEqual((code, out['encryption']['key'], out['encryption']['db'], out['sync']['notes']), (0, 'unreadable', 'plain', []))
         code, out = self.run_cg('sync', '--sync-dir', share, '--machine', 'M')
         # the file is the error, not "no key": that would say to run `encrypt on`, which fails on the same file
-        self.assertEqual((code, out['error'].startswith('ValueError: %s: ' % path), os.listdir(share)), (1, True, []))
+        self.assertEqual((code, out['error'].startswith('ValueError: %s: ' % path), out['error'].count(path), os.listdir(share)), (1, True, 1, []))
         self.assertIsNone(self.run_cg('status')[1]['sync']['last'])  # no run to show with the advice of a missing key
 
     @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
