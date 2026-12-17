@@ -1032,6 +1032,7 @@ export const register: Register = (on, options) => {
   apply(options)
   let homeDir: string | undefined
   let settingsFile: string | undefined
+  let isSettingsUnread = false // the start could not read the settings file: cg.py's sync stops on the same file
   let isVectorToasted = false // the owner hears of a missing vector search once per load of the mod, not on every recall
   let isIndexToasted = false // likewise of unreadable transcripts a search came across
   let isCatchUpToasted = false // likewise a failed background catch-up: the status line shows it for 30 s only
@@ -1065,6 +1066,7 @@ export const register: Register = (on, options) => {
     isInfoNoted = false // once per load of the mod
     // first, so the language and every other setting of the file hold before anything is drawn or said; a reload reads it again
     homeDir = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+    isSettingsUnread = false
     if (homeDir !== undefined) {
       settingsFile = settingsPath(homeDir) // the name for a failure below
       try {
@@ -1081,6 +1083,7 @@ export const register: Register = (on, options) => {
           }
         } else await $.fs.write(settingsFile, `${JSON.stringify(options, null, 2)}\n`)
       } catch (err) {
+        isSettingsUnread = true
         await fail($, 'settings', `${settingsFile}: ${message(err)}`)
       }
     }
@@ -1110,7 +1113,9 @@ export const register: Register = (on, options) => {
       $.clock.after(
         3_000,
         () =>
-          void catchUp($, python, embedModel, syncDir, shareCipher).then(async failed => {
+          // with the file unread the sync is not run: its error would be a second toast of the cause just told, and would take the place of
+          // an error of the vectors in /al-health. /al-sync still runs it and tells its error
+          void catchUp($, python, embedModel, isSettingsUnread ? '' : syncDir, shareCipher).then(async failed => {
             if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
             if (failed) isCatchUpToasted = true
             lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
