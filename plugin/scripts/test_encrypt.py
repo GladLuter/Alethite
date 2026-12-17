@@ -395,12 +395,20 @@ class EncryptTest(unittest.TestCase):
                     with open(os.path.join(d, f), 'rb') as h:
                         out[os.path.relpath(os.path.join(d, f), self.root)] = h.read()
             return out
-        before = files()
-        ui = FakeUI(code=code)
-        with self.assertRaises(ValueError) as cm:  # called as the command line calls it: `cmd` would open an index after it
-            encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
-        self.assertEqual(str(cm.exception), t('own_other_key_planted', path=planted))
-        self.assertEqual((ui.asked, self.key(b), files()), ([], None, before))  # no question, nothing written, no index made
+        # a file anyone can add to the genuine generation proves nothing either way: batch 0 nobody reads, a later batch that does not
+        # open leaves batch 1, which does
+        for junk in (None, 'batch-00000000.sqlcipher', 'batch-%08d.sqlcipher' % (max(cgsync._batches(real, crypto.EXT['sqlcipher'])) + 1)):
+            if junk:
+                with open(os.path.join(real, junk), 'wb') as f:
+                    f.write(os.urandom(4096))
+            before = files()
+            ui = FakeUI(code=code)
+            with self.assertRaises(ValueError) as cm:  # called as the command line calls it: `cmd` would open an index after it
+                encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+            self.assertEqual(str(cm.exception), t('own_other_key_planted', path=planted), junk)
+            self.assertEqual((ui.asked, self.key(b), files()), ([], None, before))  # no question, nothing written, no index made
+            if junk:
+                os.remove(os.path.join(real, junk))
         shutil.rmtree(planted)  # by hand, as the refusal says
         again = FakeUI()
         self.assertTrue(self.join(b, code, again)['done'])

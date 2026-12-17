@@ -214,8 +214,9 @@ def own_unread_below(conn, machine_dir, gen, machine, key):
 
 def _opened(gen, machine, key):
     """Whether the first batch in sealed generation `gen` of `machine` opens with `key` as it is read in `_pull`: under the place it is in
-    (the aad and the header). None there, or one that does not open, proves nothing; a share that hiccups is raised, no verdict."""
-    names = _batches(gen.path, crypto.EXT[gen.cipher])
+    (the aad and the header). None there, or one that does not open, proves nothing; a share that hiccups is raised, no verdict. Batch 0
+    is not one: `_pull` reads from 1, and a file of that name anyone can add would hide batch 1 from this."""
+    names = {n: name for n, name in _batches(gen.path, crypto.EXT[gen.cipher]).items() if n >= 1}
     if not names:
         return False
     n = min(names)
