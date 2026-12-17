@@ -351,8 +351,9 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
         if sync_dir and not os.path.isdir(sync_dir):  # _shared saw nothing: another key may be in there
             raise ValueError(t('encrypt_share_unreachable', dir=sync_dir))
         # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
-        # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes
-        if sealed and not ui.confirm(t('dlg_new_key', machines=', '.join(sealed))):
+        # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
+        # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
+        if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
             return _result('on', [t('new_key_declined')])
         key = secrets.token_bytes(32)
         ui.show_code(crypto.make_code(key))

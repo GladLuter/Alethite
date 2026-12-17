@@ -218,7 +218,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(self.b)['done'])
         a, ui = self.a, FakeUI([False])
         self.assertEqual(self.on(a, ui), {'action': 'on', 'done': False, 'notes': [t('new_key_declined')]})
-        self.assertEqual(ui.asked, [t('dlg_new_key', machines='NOTEBOOK')])
+        self.assertEqual(ui.asked, [t('dlg_new_key', n=1)])
         self.assertEqual((ui.shown, self.key(a), crypto.is_encrypted(a.db), os.path.exists(self.own(a))), ([], None, False, False))
         self.assertIsNone(a.conn.execute("SELECT value FROM meta WHERE key = 'old_keys'").fetchone())
 
@@ -242,7 +242,7 @@ class EncryptTest(unittest.TestCase):
         again = FakeUI([False])
         self.assertEqual(self.on(a, again)['notes'], [t('new_key_declined')])
         self.assertEqual((again.shown, again.asked, self.key(a), sorted(os.listdir(self.own(a)))),
-                         ([], [t('dlg_new_key', machines='HOMEPC')], None, ['gen-0001']))
+                         ([], [t('dlg_new_key', n=1)], None, ['gen-0001']))
         self.assertTrue(self.join(a, code)['done'])
         self.assertEqual(a.rows(), 2)
 
@@ -258,7 +258,7 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((no.shown, self.key(a), crypto.is_encrypted(a.db), sorted(os.listdir(self.own(a)))), ([], None, False, ['gen-0001']))
         ui = FakeUI()
         self.assertTrue(self.on(a, ui)['done'])
-        self.assertEqual(ui.asked[:2], [t('dlg_new_key', machines='HOMEPC, NOTEBOOK'), t('dlg_code_saved')])
+        self.assertEqual(ui.asked[:2], [t('dlg_new_key', n=2), t('dlg_code_saved')])
         self.assertNotEqual(crypto.fingerprint(self.key(a)), crypto.fingerprint(old))
         self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])  # its own generation under the old key went after Yes
         self.assertEqual(encrypt._shared(self.share)['HOMEPC'].fingerprint, crypto.fingerprint(self.key(a)))
@@ -283,7 +283,7 @@ class EncryptTest(unittest.TestCase):
         ui = FakeUI()
         r = self.on(b, ui)
         self.assertTrue(r['done'], r)
-        self.assertEqual(ui.asked[0], t('dlg_new_key', machines='HOMEPC' if by_hand else 'HOMEPC, NOTEBOOK'))
+        self.assertEqual(ui.asked[0], t('dlg_new_key', n=1 if by_hand else 2))
         self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(b)))
         ja = FakeUI()
         self.assertTrue(self.join(a, ui.shown[0], ja)['done'])
@@ -365,7 +365,7 @@ class EncryptTest(unittest.TestCase):
         self.assertIsNotNone(self.key(b))
         ui = FakeUI()
         self.assertTrue(self.on(b, ui)['done'])
-        self.assertNotIn(t('dlg_new_key', machines='HOMEPC, NOTEBOOK'), ui.asked)
+        self.assertNotIn(t('dlg_new_key', n=2), ui.asked)
         self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0002'])
         self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(b)))
 
