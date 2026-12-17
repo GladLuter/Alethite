@@ -81,10 +81,10 @@ The block holds only numbers and dates. The install day is the first call of Ale
 | 📝 **Short memory** | One short rule for Claude: write decisions down at once, save an understood error as a lesson, check memory before proposing. A toast shows each saved fact. | |
 | 🔎 **Long memory** | Every past conversation of every project, subagents included, in a local SQLite index with vectors from a local Ollama model. Claude searches it with `recall`, by words and by meaning, and `recall_more` reads the records around a hit. Both search the chat's project, and `scope: all` is needed for every project. Secrets are hidden before indexing. Nothing that got into the index is ever lost, and tool errors are indexed too. | `/al-index` |
 | 🎓 **Lessons** | An understood error is saved as a lesson and comes back only where it fits. A command that holds a lesson's trigger is stopped once with it, and at most 2 lessons come per message. No fitting lesson, zero tokens. A lesson can also be for all projects (`scope: all`). That kind is the exception: all of them sit in the system prompt of every chat and cost those tokens in every project (read from the cache). You choose their order with `/al-lessons order`. A new rule or a new order takes effect from the next chat or after `/compact`. Ready lessons to pick from are in the [catalog](CATALOG.md). | `/al-lessons` |
-| 🔄 **Sync between computers** | A shared folder on a network drive carries the index, the vectors and the memory facts. Text from the other computer passes the same secret filter. A rule for all projects that arrives from there starts to work on this computer only after your Yes. Without sync everything works locally. | `/al-sync` |
+| 🔄 **Sync between computers** | A shared folder on a network drive carries the index, the vectors and the memory facts. Text from the other computer passes the same secret filter. A rule for all projects that arrives from there starts to work on this computer only after your Yes. Sync goes only through an encrypted folder (`/al-encrypt`, Windows only). Without sync everything works locally. | `/al-sync` |
 | 🗜️ **Memory compression** | What the plugin hands to the model is squeezed mechanically, in four levels. Code, paths and negations are never touched. | `/al-stats` |
 | ⏱️ **Background job** | A Task Scheduler task keeps the index, the vectors and the sync fresh with no chat open. Windows only. | `/al-job` |
-| 🔐 **Encryption** | Optional. Encrypts the index on disk and everything your computer puts in the sync folder. Windows only. | `/al-encrypt` |
+| 🔐 **Encryption** | Needed for sync, optional on one computer. Encrypts the index on disk and everything your computer puts in the sync folder. Windows only. | `/al-encrypt` |
 | 🌍 **Languages** | English, Russian, Ukrainian: the interface, the texts for the model and the handoff. | |
 
 ---
@@ -112,7 +112,7 @@ Restart the app and type `/al-health` in a new chat to check it. The plugin buil
 | `/al-health` | Checks the plugin, the index, the vectors, the memory, the sync and the compression. Warns when the index holds 400,000 vectors or more |
 | `/al-band [off]` | Brings the band back, or hides it in this chat (`off`) |
 | `/al-index [rebuild]` | Updates the index. `rebuild` re-reads everything and adds what is missing |
-| `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it. With encryption the other computers forget it too; without it, only if they got it from this one. `conv` and `pos` come from the line of a `recall` hit |
+| `/al-index forget <conv> <pos>` | Shows the record and asks whether to forget it. The other computers forget it too at their next sync. `conv` and `pos` come from the line of a `recall` hit |
 | `/al-sync [skip <computer> <N>]` | Syncs with the other computers now |
 | `/al-stats [days \| share]` | Measures the cost and writes it to Obsidian. `share` prints your numbers before and after Alethite for the report form |
 | `/al-lessons [forget <pos> \| order <n…> \| catalog [category] \| add <n\|id>]` | Lists the lessons of this project and for all projects, deletes one or sets the order of the rules for all projects. Shows the ready lessons of the catalog and adds one |
@@ -149,7 +149,7 @@ The file `%USERPROFILE%\.claude\alethite\settings.json` is one per computer. The
 | `shareCipher` | How the sync folder is encrypted (`/al-encrypt on` writes it). `"cryptography"` is the AES-GCM built into Windows | `"sqlcipher"` (also `"cryptography"`) |
 | `indexDir` | The index folder (written by `/al-index-dir`, do not edit by hand) | no key |
 | `projectAliases` | Old folders whose memory a project folder also sees: `{"C:\\work\\new": ["C:\\work\\old"]}` | no key |
-| `askSyncedFacts` | `true`: memory facts from an encrypted computer also wait for your yes in the same window, as from an unencrypted folder | no key (`false`) |
+| `askSyncedFacts` | `true`: memory facts from an encrypted computer also wait for your yes in the same window, as those an older version took in from an unencrypted folder | no key (`false`) |
 
 The file may hold only the keys you change:
 
@@ -167,9 +167,9 @@ The file may hold only the keys you change:
 
 <br>
 
-Until you run `/al-encrypt on`, nothing changes for you. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
+Sync between computers needs it: until you run `/al-encrypt on`, the index stays as it is and the sync does nothing with the folder. The key sits in `settings.json`, protected by Windows. The recovery code is shown once, in a window. Put it in a password manager. A second computer joins with `/al-encrypt join`.
 
-Without encryption, rules, lessons and memory facts that come from the sync folder are held back (the model does not see them) until you say yes in one dialog (this includes what the first `/al-encrypt on` reads from your own unencrypted history). The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came through an unencrypted folder: from another computer, or read back from this computer's own subfolder, where anyone who can write the folder could have put it too. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
+Nothing unencrypted is ever read from the sync folder, this computer's own subfolder included. Rules, lessons and memory facts that an older version took in from an unencrypted folder stay held back (the model does not see them) until you say yes in one dialog. The dialog lists what came and from which computer; No is final. With encryption, memory facts of the other computers come in without a question; set `askSyncedFacts` to `true` to be asked about them too. Recall marks a record that came through an unencrypted folder: from another computer, or read back from this computer's own subfolder, where anyone who can write the folder could have put it too. A vector from the folder that is not a proper unit vector is left out, and this computer embeds that record itself.
 
 The index and the sync folder each have their own cipher:
 

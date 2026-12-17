@@ -190,21 +190,26 @@ Lessons work by themselves. Claude saves an understood error with `lesson_save`.
 
 You only need this if you use Alethite on more than one PC.
 
+**Sync needs encryption.** It goes only through an encrypted sync folder: a computer without the key neither reads the folder nor writes to it, and `/al-sync`, `/al-health` and the start of a session say so in one line. Encryption is Windows only (see "Encryption"). Set it up in this order: the folder (steps 1 and 2), then `/al-encrypt on` on one computer and `/al-encrypt join` with its recovery code on each other one (step 3). Update Alethite on every computer first: an older version still writes into the folder unencrypted, and this one takes nothing from it.
+
 Each computer puts its new conversations, vectors and auto-memory facts into a shared folder and takes the other's from there. It puts them out in batches: one batch is one upload of new records from one computer.
 - It writes only into its own subfolder (`<folder>\<computer name>\`), so the index is not damaged even when both computers work at the same time.
 - Without the network folder everything works as before. The sync catches up when the folder is reachable again.
 
 1. **Create the folder** on the network drive, once, for example `\\NAS\share\alethite`. The plugin does not create it itself: if the drive is not connected, it shows an error instead of writing to the local disk.
 2. **On each computer**, set it in the settings file `%USERPROFILE%\.claude\alethite\settings.json`: `"syncDir": "\\\\NAS\\share\\alethite"`, then `/reload-plugins`. Backslashes in JSON are doubled.
-3. **The first exchange.** The whole history is tens of megabytes. The plugin syncs for at most 60 seconds at a time and goes on at the next run, but the first time is easier from a terminal. Run it on the first computer, then on the second:
+3. **Turn encryption on:** `/al-encrypt on` on the first computer, then `/al-encrypt join` with its recovery code on the second (see "Encryption", steps 1 to 4). Each of them puts its own subfolder out encrypted.
+4. **The first exchange.** The whole history is tens of megabytes. The plugin syncs for at most 60 seconds at a time and goes on at the next run, but the first time is easier from a terminal. Run it on the first computer, then on the second:
    ```powershell
    python C:\_git\Alethite\plugin\scripts\cg.py sync --sync-dir \\NAS\share\alethite --max-seconds 3600
    ```
    Then once more on the first computer, to take in the second one's history. The vectors travel with the records: the other computer's need not be computed again if both use the same embedding model.
-4. **From then on by itself:** at the start of a session, after the index and the vectors. By hand: `/al-sync`. The answer says how much was pushed and taken in, and any errors.
-5. **Check:** `recall` on the second computer finds a conversation from the first, and `/al-health` shows both computers and the numbers of their last batches.
+5. **From then on by itself:** at the start of a session, after the index and the vectors. By hand: `/al-sync`. The answer says how much was pushed and taken in, and any errors.
+6. **Check:** `recall` on the second computer finds a conversation from the first, and `/al-health` shows both computers and the numbers of their last batches.
 
 What else to know:
+- **A folder that already holds unencrypted data** (from an older version of Alethite) is never read again, this computer's own subfolder included: anyone who can write to the folder could have put it there. `/al-encrypt on` starts the encrypted generation from what the index here holds and deletes this computer's old unencrypted data after Yes. Nothing of another computer is deleted. A computer that still writes unencrypted is named in `/al-health` and in `/al-sync`: update Alethite on it and run `/al-encrypt join` there.
+- **A new index** (after a reinstall) takes its history back only from this computer's encrypted generation, once `/al-encrypt join` has the key here again. If the folder holds only an unencrypted history of this computer, nothing is taken from it, and the index is built again from the conversations on disk.
 - **Short memory** is synced for the project of the current chat.
   - Facts created on this computer go to the shared folder.
   - The other computer's facts are copied into the auto-memory folder when they are not there, and a pointer line is added to `MEMORY.md`.
@@ -222,7 +227,7 @@ Repairs, only when something went wrong:
   `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it. Apart from that and the old text a rebuild forgets after a fix of the secret filter or the parser, nothing ever leaves the index, also not when Claude Code rewrites or deletes transcripts.
   The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later.
   If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
-  Without encryption a forget reaches the other computer only for the records it got from this one: a forget read from an unencrypted sync folder never removes that computer's own records, because anyone who can write to the folder could have written it. Forget such a record on the computer it came from, or turn encryption on. A batch in this computer's own subfolder that its index did not write counts the same way: it removes nothing of this computer's own. A new index (after a reinstall, or the temporary one while the index folder is away) has nothing to tell such a batch by: it takes what is already in that subfolder as its own history, forgets included, so that a forgotten text does not come back from the transcripts. Those forgets stay in that index, and a new generation (encryption turned on included) sends them again only as forgets read from an unencrypted folder: every other computer, one that was off until then too, removes only the records it got from this one, so a forget planted in that subfolder never removes another computer's own records. A text the index had already forgotten before (your forget in it, or the main index's) stays a full forget. The temporary index never passes such forgets on to the main index, which read that subfolder itself. Update Alethite on both computers before a new generation starts: an older version skips such forgets and never reads them again.
+  Records, rules and forgets that an older version took in from an unencrypted sync folder stay in the index as they were taken: `recall` marks such a record, and a forget that came that way removed only the records that came from the computer that sent it, never another computer's own.
 
 ### Memory compression
 
@@ -242,13 +247,13 @@ The plugin compresses what it puts into the model's context itself: the results 
 
 ### Encryption
 
-Optional, and Windows only. On Windows Pro, Enterprise or Education (Settings, System, About shows the edition) the simplest pair is `efs` for the index and `cryptography` for the sync folder, as in the example in step 1. That pair needs no extra package.
+Windows only. Sync between computers needs it; one computer alone can do without. On Windows Pro, Enterprise or Education (Settings, System, About shows the edition) the simplest pair is `efs` for the index and `cryptography` for the sync folder, as in the example in step 1. That pair needs no extra package.
 
-Two terms. A batch is one upload of new records from one computer. A generation is one full copy of a computer's subfolder in one cipher (`gen-0001`, `gen-0002` and so on). Turning encryption on or off, or changing the cipher, starts a new one.
+Two terms. A batch is one upload of new records from one computer. A generation is one full copy of a computer's subfolder in one cipher (`gen-0001`, `gen-0002` and so on). Turning encryption on, or changing the cipher, starts a new one.
 
 The index (with its backup `index.before-stage2.db`, if there is one) and everything a computer puts in the sync folder are encrypted. In the folder anyone can read the computer's name, the batch numbers, their count and sizes. The label of a generation (`gen-0001\generation.json`) also names the cipher, the key's fingerprint and the date. The fingerprint does not give the key away.
 - The key sits in `settings.json`, protected by Windows (DPAPI). On another computer or under another Windows account the file gives no key.
-- Until you run `/al-encrypt on`, nothing changes for you.
+- Until you run `/al-encrypt on`, the index stays as it is, and the sync does nothing with the folder.
 
 **The ciphers.** The index and the sync folder are encrypted each in its own way, and each computer chooses them itself:
 - The index, key `indexCipher`:
@@ -279,17 +284,17 @@ The index (with its backup `index.before-stage2.db`, if there is one) and everyt
    - The question "Is the recovery code saved?" defaults to No. Encryption starts only after Yes.
    - The index and its backup are encrypted. With `sqlcipher` the unencrypted copies (`index.db.plain`) are deleted only after Yes. After No they stay, and `/al-encrypt on` asks again.
    - With `efs` the plugin folder and the index folder go under the encryption of Windows, and a SQLCipher index becomes an ordinary database under EFS with 16 KB pages. There is never an unencrypted copy outside EFS, so there is no question about `index.db.plain`.
-   - The sync folder: the computer puts its own subfolder out again, in the cipher you chose. The older data there (unencrypted or in another cipher) is deleted only after Yes, and only once the new data is fully out.
-4. **The second computer:** `git pull` in the clone (without a clone, the plugin update from "Updating"), its own ciphers in `settings.json` (step 1), `/reload-plugins`, `/al-encrypt join`. The recovery code is entered in a window with hidden input. One key serves all computers, so `on` on the second one refuses and points to `join`.
+   - The sync folder: the computer puts its own subfolder out again, in the cipher you chose. Its own unencrypted history there is not read back: the new generation holds what the index here has. The older data there (unencrypted or in another cipher) is deleted only after Yes, and only once the new data is fully out.
+4. **The second computer:** `git pull` in the clone (without a clone, the plugin update from "Updating"), its own ciphers in `settings.json` (step 1), `/reload-plugins`, `/al-encrypt join`. The recovery code is entered in a window with hidden input. One key serves all computers, so `on` on the second one refuses and points to `join`. Until a computer is updated and has joined, the others take nothing from it.
    - If you change the cipher of the folder on the first computer (for example, SQLCipher to AES-GCM), join the second one only after that. Otherwise it will see a SQLCipher generation, which it cannot open under Smart App Control.
 5. **Check:** `/al-health` on both computers says, for example, "Encryption: on (index: EFS, sync folder: AES-GCM)". If something is unfinished, the lines under it say what to repeat. `/al-encrypt status` shows the state alone.
 
 What else to know:
 - **Commands:** `/al-encrypt on | join | off | status`. With no argument it runs `status`.
-  - `off` decrypts the index (with EFS it takes the Windows encryption off both folders), puts this computer's subfolder out unencrypted again, and removes the key from `settings.json`. Turn it off on each computer. A new `on` makes a new key, and the other computers join again.
+  - `off` decrypts the index (with EFS it takes the Windows encryption off both folders) and removes the key from `settings.json`. The sync folder is left as it is, and the sync stops on this computer: nothing goes into the folder unencrypted, and the other computers keep reading what this one encrypted. To sync again, `/al-encrypt join` with the recovery code. A new `on` after `off` on every computer makes a new key, and the other computers join again.
   - If the key is lost (another Windows account, a reinstall): `/al-encrypt join` with the recovery code.
   - If both the key and the code are lost, this computer can no longer read what it encrypted. Turn encryption off (`off`) on the other computers and delete this computer's folder in the sync folder by hand, and its encrypted `index.db` too if one is left (the plugin builds a new one from the conversations on disk). Then turn encryption on again: `on` on one computer, `join` with the new code on the others.
-- **Until the second computer has joined**, the first takes nothing from it, and `/al-health` names it: "run `join` on it". Its history is not lost: after `join` it puts it out encrypted.
+- **Until the second computer has joined**, the first takes nothing from it, and `/al-health` names it: "run `join` on it". Its history is not lost: after `join` it puts what its index holds out encrypted.
 - **The time limit.** One run is limited to about 10 minutes (the limit of the desktop app). A big first push may not fit, and the reply says it is not finished. Repeat `/al-encrypt on` (or `join`): it goes on from where it stopped, and every step is safe to repeat. The background job also pushes the rest, but the older unencrypted data in the folder is deleted only by repeating the command, after Yes.
 - **The ciphers** are the keys `indexCipher` (`sqlcipher`, the default, or `efs`) and `shareCipher` (`sqlcipher`, the default, or `cryptography`, which is AES-GCM) in `settings.json`. `/al-encrypt on` and `join` write them into the file themselves, and the file wins over `/config`. Change them later in the file, then `/reload-plugins` and `/al-encrypt on`. A computer reads the others' data in any cipher it can open itself: SQLCipher only when `sqlcipher3` is installed.
 - **Speed.** On the encrypted index `recall` is about 0.08 s slower (24.7 thousand vectors), and the gap grows with the number of vectors. One search over 25.3 thousand vectors takes 290 ms with SQLCipher and 170 ms with EFS.
