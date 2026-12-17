@@ -336,6 +336,7 @@ class EncryptTest(unittest.TestCase):
     def test_a_second_reinstalled_computer_answering_no_at_join_changes_nothing(self):
         b = self.b
         code = self.both_reinstalled()
+        b.conn.execute("DELETE FROM meta WHERE key = 'forget_sweep'")  # as an index of an older version: it is only read, not brought up to date
         b.close()
 
         def files():
@@ -346,9 +347,8 @@ class EncryptTest(unittest.TestCase):
                         out[os.path.relpath(os.path.join(d, f), self.root)] = h.read()
             return out
         before = files()
-        ui = FakeUI([False])
-        r = self.join(b, code, ui)
-        b.close()
+        ui = FakeUI([False], code=code)
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
         path = os.path.join(self.own(b), 'gen-0001')
         self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
         self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
