@@ -203,11 +203,29 @@ def own_unread(conn, gen, machine):
     return max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0)
 
 
-def own_unread_below(conn, machine_dir, gen, machine, fingerprint):
-    """Whether our folder holds, below its current generation `gen`, a sealed one under the key of `fingerprint` that the index here (`conn`;
-    None: there is none) has not read all of."""
-    return any(g and g.fingerprint == fingerprint and own_unread(conn, g, machine)
+def own_unread_below(conn, machine_dir, gen, machine, key):
+    """Whether our folder holds, below its current generation `gen`, a sealed one under `key` that the index here (`conn`; None: there is
+    none) has not read all of. A label is anyone's to write, the fingerprint of a key too: such a generation counts only once its first
+    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make."""
+    fingerprint = crypto.fingerprint(key)
+    return any(g and g.fingerprint == fingerprint and own_unread(conn, g, machine) and _opened(g, machine, key)
                for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+
+
+def _opened(gen, machine, key):
+    """Whether the first batch in sealed generation `gen` of `machine` opens with `key` as it is read in `_pull`: under the place it is in
+    (the aad and the header). None there, or one that does not open, proves nothing; a share that hiccups is raised, no verdict."""
+    names = _batches(gen.path, crypto.EXT[gen.cipher])
+    if not names:
+        return False
+    n = min(names)
+    try:
+        _lines(_read(os.path.join(gen.path, names[n]), BATCH_FILE), machine, gen, n, key)
+    except Exception as e:
+        if _passing(e):
+            raise
+        return False
+    return True
 
 
 def _own_generation(conn, own, machine, cipher, key, pull):
@@ -423,6 +441,18 @@ def _sound(vec):
 WROTE, HISTORY = 'wrote', 'history'  # what `_import` is told of a batch of our open folder
 
 
+def _lines(data, peer, gen, n, key):
+    """The lines and the header of batch `n` (its bytes `data`) of generation `gen` of `peer`, opened where it lies: a sealed one only with
+    the key and the aad of that place, and the header must name the same. Raises on anything else."""
+    lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
+    head = json.loads(lines[0])
+    # a batch of before stage 5 has no `gen`: it is generation 0
+    if not (isinstance(head, dict) and head.get('type') == 'header' and head.get('machine') == peer and head.get('batch') == n
+            and head.get('gen', 0) == gen.n):
+        raise ValueError(t('batch_header', machine=peer, n=n))
+    return lines, head
+
+
 def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=None):
     """Take in one batch of generation `gen` in one transaction: a record, a vector or a forget that is here already changes nothing. Raises
     on anything broken, and then nothing of the batch is kept. `own`: of our folder; `check(n, data)`: whether a batch of our open folder is
@@ -439,12 +469,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report, check=Non
     verdict = WROTE if check is None else check(n, data)
     mine = own and bool(verdict)
     heard = []  # forgets of HISTORY
-    lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
-    head = json.loads(lines[0])
-    # a batch of before stage 5 has no `gen`: it is generation 0
-    if not (isinstance(head, dict) and head.get('type') == 'header' and head.get('machine') == peer and head.get('batch') == n
-            and head.get('gen', 0) == gen.n):
-        raise ValueError(t('batch_header', machine=peer, n=n))
+    lines, head = _lines(data, peer, gen, n, key)
     counts = {'chunks': 0, 'forgets': 0}
     skipped, unsound = set(), set()
     conn.execute('BEGIN IMMEDIATE')

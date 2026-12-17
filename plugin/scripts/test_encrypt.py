@@ -387,6 +387,48 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0001'])
         self.assertEqual((b.rows(), a.sync(key=self.key(a))['errors'], a.rows()), (4, [], 4))  # its own history is read back
 
+    def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        self.assertTrue(self.join(b, crypto.make_code(self.key(a)))['done'])
+        real = os.path.join(self.own(b), 'gen-0002')  # its genuine one under the old key, as after an earlier new generation
+        os.rename(os.path.join(self.own(b), 'gen-0001'), real)
+        with open(os.path.join(real, 'generation.json')) as f:
+            label = json.load(f)
+        with open(os.path.join(real, 'generation.json'), 'w') as f:
+            json.dump(dict(label, gen=2), f)
+        for c in (a, b):  # then both reinstalled with the code lost: HOMEPC makes a new key after Yes
+            self.reinstall(c)
+            c.open()
+            c.index()
+            c.embed()
+        ui = FakeUI()
+        self.assertTrue(self.on(a, ui)['done'])
+        code, theirs = ui.shown[0], cgsync.generation(self.own(a)).path
+        b.close()
+        planted = os.path.join(self.own(b), 'gen-0001')  # by anyone who can write the share, under the fingerprint of HOMEPC's label
+        for batches in ('garbage', 'copied'):
+            shutil.rmtree(planted, ignore_errors=True)
+            os.makedirs(planted)
+            with open(os.path.join(planted, 'generation.json'), 'w') as f:
+                json.dump({'format': cgsync.FORMAT, 'gen': 1, 'cipher': 'sqlcipher', 'fingerprint': crypto.fingerprint(self.key(a))}, f)
+            if batches == 'garbage':
+                with open(os.path.join(planted, 'batch-00000001.sqlcipher'), 'wb') as f:
+                    f.write(os.urandom(4096))
+            else:  # HOMEPC's own batches open with the key, but not as NOTEBOOK's
+                for name in os.listdir(theirs):
+                    if name.startswith('batch-'):
+                        shutil.copy(os.path.join(theirs, name), planted)
+            ui = FakeUI([False], code=code)
+            r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+            self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=real)]})
+            self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=real)], None))  # no refusal: the question, as before
+        ui = FakeUI()
+        self.assertTrue(self.join(b, code, ui)['done'])  # Yes: a new generation over both, which go after Yes
+        self.assertEqual(ui.asked[0], t('dlg_own_other_key', path=real))
+        self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0003'])
+        self.assertEqual((b.sync(key=self.key(b))['errors'], a.sync(key=self.key(a))['errors'], b.rows(), a.rows()), ([], [], 4, 4))
+
     def test_a_new_key_cut_before_the_folder_goes_on_over_its_own_old_generation(self):  # a repeat does not ask again, and is not refused
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])

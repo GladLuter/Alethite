@@ -417,8 +417,8 @@ def _own_other_key(db, sync_dir, machine, key):
     """Our own current generation when it is sealed under another key than `key`, not one given up already, and the index here has not
     read all of it: the sync under `key` would stop on it (`own_share_unread`). Else None. The index is only read: an encrypted one through
     `key` (it was checked to open), a plain one as it is, with no schema or migration of memdb.connect (No leaves it as it was), none at all
-    has read nothing. Below it a generation of ours under `key` that the index has not read all of is refused: the label above it is then
-    most likely put there by anyone who can write the share, and Yes would give up what this code reads back."""
+    has read nothing. Below it a generation of ours under `key`, proven by its first batch, that the index has not read all of is refused:
+    the label above it is then most likely put there by anyone who can write the share, and Yes would give up what this code reads."""
     gen = _shared(sync_dir).get(machine)
     if not gen or not gen.cipher or gen.fingerprint == crypto.fingerprint(key):
         return None
@@ -440,7 +440,7 @@ def _own_unread_gen(conn, gen, machine, key):
     """`gen` (ours, under another key than `key`) when it is not given up and the index (`conn`; None: there is none) has not read all of it."""
     if (conn and gen.fingerprint in sync.old_keys(conn)) or not sync.own_unread(conn, gen, machine):
         return None
-    if sync.own_unread_below(conn, os.path.dirname(gen.path), gen, machine, crypto.fingerprint(key)):
+    if sync.own_unread_below(conn, os.path.dirname(gen.path), gen, machine, key):
         raise ValueError(t('own_other_key_planted', path=gen.path))
     return gen
 
