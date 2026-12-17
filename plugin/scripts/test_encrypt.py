@@ -103,6 +103,14 @@ class EncryptTest(unittest.TestCase):
     def flag(self, c):
         return (c.conn.execute("SELECT value FROM meta WHERE key = 'share_unfinished'").fetchone() or (None,))[0]
 
+    def open_history(self, c):
+        """C's records in its own folder, open (generation 0), as a version from before sync needed encryption wrote them."""
+        c.old = True
+        try:
+            self.assertEqual(c.sync()['errors'], [])
+        finally:
+            c.old = False
+
     def reinstall(self, c):
         """Windows installed anew: the index and the key of `c` are gone, its own history in the sync folder is not."""
         c.close()
@@ -121,7 +129,7 @@ class EncryptTest(unittest.TestCase):
     # on
     def test_on(self):
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])  # an open history in the share first
+        self.open_history(a)  # an open history in the share first
         before = self.counts(a.conn)
         self.assertTrue(all(before.values()))
         ui, out, err = FakeUI(), io.StringIO(), io.StringIO()
@@ -232,7 +240,7 @@ class EncryptTest(unittest.TestCase):
 
     def test_on_share_unfinished(self):
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])
+        self.open_history(a)
         ui = FakeUI()
         res = self.on(a, ui, seconds=0)  # the new generation starts, nothing of it goes out
         self.assertEqual((res['done'], res['notes']), (False, [t('note_share_pending')]))
@@ -267,19 +275,17 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((ui.shown, ui.asked, self.key(a), crypto.is_encrypted(a.db)), ([], [], None, False))
         self.assertTrue(self.on(a)['done'])  # once the folder is back
 
-    def test_on_share_blocked_by_an_own_batch_that_is_broken(self):
+    def test_on_share_blocked_by_an_own_batch_that_is_broken(self):  # a sealed one is read to its end before a new generation starts
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])
-        with open(os.path.join(self.own(a), 'batch-00000002.jsonl.gz'), 'wb') as f:
+        self.assertTrue(self.on(a)['done'])
+        with open(os.path.join(self.own(a), 'gen-0001', 'batch-00000002.sqlcipher'), 'wb') as f:
             f.write(b'garbage')
         ui = FakeUI()
-        res = self.on(a, ui)  # our own history is read back before a new generation: it cannot be, so none starts
+        res = self.cmd(encrypt.on, a, ui, 'cryptography')  # another cipher: a new generation, once ours is all in the index here
         self.assertFalse(res['done'])
         self.assertEqual(res['notes'][0], t('note_share_pending'))
         self.assertTrue(res['notes'][1].startswith('batch 2 is broken'), res['notes'])
-        self.assertEqual((self.flag(a), cgsync.generation(self.own(a)).n), ('pending', 0))
-        self.assertEqual(len(ui.asked), 2)
-        self.assertTrue(os.path.exists(os.path.join(self.own(a), 'batch-00000001.jsonl.gz')))
+        self.assertEqual((self.flag(a), cgsync.generation(self.own(a)).n, ui.asked), ('pending', 1, []))
 
     def test_on_interrupted_swap(self):
         a = self.a
@@ -407,20 +413,20 @@ class EncryptTest(unittest.TestCase):
 
     def test_old_share_dialog_counts_generations(self):
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])
+        self.open_history(a)
         a.say('conv-a2', 'третье сообщение', 'ответ на третье')
         a.index()
-        self.assertEqual(a.sync()['errors'], [])  # two batches of generation 0 lie in the folder itself
+        self.open_history(a)  # two batches of generation 0 lie in the folder itself
         res = self.on(a, FakeUI([True, True, False]))  # the code, the open copy, and the old data of the folder stays
         self.assertEqual(res['notes'], [t('note_old_share_kept')])
         ui = FakeUI()
-        self.assertTrue(self.cmd(encrypt.off, a, ui)['done'])
+        self.assertTrue(self.cmd(encrypt.on, a, ui, 'cryptography')['done'])  # another cipher: a new generation, and gen-0001 is old too
         self.assertEqual(ui.asked, [t('dlg_delete_old_share', n=2)])  # generation 0 with its two batches, and gen-0001: three paths
         self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])
 
     def test_flag_stays_when_the_cleanup_fails_midway(self):
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])
+        self.open_history(a)
         with mock.patch.object(cgsync, 'delete', side_effect=OSError('boom')), self.assertRaises(OSError):
             self.on(a)
         self.assertEqual(self.flag(a), 'old')
@@ -430,12 +436,12 @@ class EncryptTest(unittest.TestCase):
 
     def test_flag_is_set_before_the_sync(self):
         a = self.a
-        self.assertTrue(self.on(a)['done'])
-        with mock.patch.object(cgsync, 'generation', side_effect=OSError('hiccup')), self.assertRaises(OSError):
-            self.cmd(encrypt.off, a, FakeUI())  # the folder cannot be looked at after the sync
+        self.open_history(a)
+        with mock.patch.object(cgsync, 'sync', side_effect=OSError('hiccup')), self.assertRaises(OSError):
+            self.on(a)  # the sync of the folder fails as a whole
         self.assertEqual(self.flag(a), 'pending')
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
-        self.assertEqual((self.flag(a), sorted(os.listdir(self.own(a)))), (None, ['gen-0002']))
+        self.assertTrue(self.on(a)['done'])
+        self.assertEqual((self.flag(a), sorted(os.listdir(self.own(a)))), (None, ['gen-0001']))
 
     def test_delete_needs_nothing_newer_than_python_3_8(self):  # the project documents 3.8
         d = os.path.join(self.root, 'folder')
@@ -446,7 +452,7 @@ class EncryptTest(unittest.TestCase):
 
     def test_on_old_share_is_cleaned_without_following_links(self):
         a = self.a
-        self.assertEqual(a.sync()['errors'], [])
+        self.open_history(a)
         target = os.path.join(self.root, 'precious')
         os.makedirs(target)
         with open(os.path.join(target, 'keep.txt'), 'w') as f:

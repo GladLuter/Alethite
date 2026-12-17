@@ -29,6 +29,7 @@ import vectors
 from test_encrypt import FakeUI
 from test_job import Scheduler
 from test_memdb import LEAK
+from test_sync import SHARE, sealing
 from test_texts import use_lang
 from texts import t
 from transcripts import project_key
@@ -481,7 +482,9 @@ class CgTest(unittest.TestCase):
         ends = threading.Timer(0.6, first.close)
         self.addCleanup(ends.cancel)
         self.addCleanup(first.close)
-        a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'sync', '--sync-dir', share, '--machine', 'M', '--max-seconds', '10'])
+        self.keyed()
+        a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'sync', '--sync-dir', share, '--machine', 'M', '--max-seconds', '10',
+                                     '--share-cipher', SHARE['cipher']])
         t0 = time.monotonic()  # in this process: a child's start-up could take longer than the lock is held
         ends.start()
         out = a.fn(a)
@@ -502,6 +505,14 @@ class CgTest(unittest.TestCase):
         err.flush()
         text = out.buffer.getvalue().decode('utf-8')
         return code, json.loads(text), text + err.buffer.getvalue().decode('utf-8')
+
+    def keyed(self):
+        """The settings hold the key of the test share for the rest of the test: sync goes only through an encrypted folder (DPAPI, which
+        holds the key on Windows, is stood in for by the key itself, and AES-GCM off Windows as in test_sync)."""
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(cg, '_key', lambda a: SHARE['key']))
+        stack.enter_context(sealing())
 
     def share_dir(self, name='share'):
         path = os.path.join(self.tmp, name)
@@ -1119,7 +1130,8 @@ class CgTest(unittest.TestCase):
 
     def test_the_job_on_an_index_in_its_folder_reads_the_settings_in_the_home(self):
         far, share = os.path.join(self.tmp, 'far'), self.share_dir()
-        self.home_dir(indexDir=far, syncDir=share, language='uk')
+        self.home_dir(indexDir=far, syncDir=share, language='uk', shareCipher=SHARE['cipher'])
+        self.keyed()
         crypto.INDEX_DIRS.add(crypto.norm(far))
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])
         a = cg._parser().parse_args(['--db', os.path.join(far, 'index.db'), '--projects', self.projects, 'maintain'])
@@ -1143,7 +1155,8 @@ class CgTest(unittest.TestCase):
     def test_a_temporary_index_is_merged_before_the_command_and_the_answer_says_so_once(self):
         far, home = self.temporary_index()
         share = self.share_dir()
-        code, out, _ = self.main_home('sync', '--sync-dir', share, '--machine', 'M', '--max-seconds', '5')  # takes the lock a merge holds meanwhile
+        self.keyed()
+        code, out, _ = self.main_home('sync', '--sync-dir', share, '--machine', 'M', '--max-seconds', '5', '--share-cipher', SHARE['cipher'])  # takes the lock a merge holds meanwhile
         self.assertEqual((code, out['errors'], out['pushed'], out['index_notice']), (0, [], 2, t('index_merged', dir=far, home=home, n=2)))
         self.assertEqual([os.path.exists(os.path.join(home, n)) for n in ('index.db', indexdir.MARK)], [False, False])
         code, out, _ = self.main_home('status')

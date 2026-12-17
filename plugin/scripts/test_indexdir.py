@@ -19,7 +19,7 @@ import texts
 from indexdir import MARK, MIN_FREE, Where, absorb, merge_back, resolve
 from test_encrypt import FakeUI
 from test_memdb import claude_line, owner_line
-from test_sync import Computer
+from test_sync import SHARE, Computer, sealing
 from test_texts import use_lang
 from test_vectors import fake
 from texts import t
@@ -1644,13 +1644,16 @@ class OwnBatchTest(unittest.TestCase):
         root, share = d.name, os.path.join(d.name, 'share')
         os.makedirs(share)
         digest = lambda m: None
+        stack = contextlib.ExitStack()  # sync goes only through an encrypted folder: the test share's, as Computer.sync takes it
+        self.addCleanup(stack.close)
+        stack.enter_context(sealing())
         c = Computer(root, share, 'HOMEPC')  # the standard folder: its index is the temporary one
         self.addCleanup(c.close)
         far = os.path.join(root, 'far', 'index.db')
         c.say('conv-a', 'first question', 'first answer')
         d1 = memdb.connect(far, home=c.home)  # the index in its folder, before the disk went away: it put out batch 1
         memdb.update(d1, c.projects, home=c.home)
-        self.assertEqual(cgsync.sync(d1, share, c.name, MODEL, 60, None, c.cwd, c.home, digest=digest)['own_batch'], 1)
+        self.assertEqual(cgsync.sync(d1, share, c.name, MODEL, 60, None, c.cwd, c.home, digest=digest, **SHARE)['own_batch'], 1)
         d1.close()
         c.say('conv-a', 'second question', 'second answer', mode='ab')  # the disk is away: the standard folder reads, takes batch 1 as its own, puts out batch 2
         c.index()
@@ -1666,7 +1669,7 @@ class OwnBatchTest(unittest.TestCase):
         self.assertEqual(d2.execute('SELECT last_batch FROM peers WHERE machine = ?', (c.name,)).fetchone(), (2,))
         c.say('conv-a', 'third question', 'third answer', mode='ab')
         self.assertEqual(memdb.update(d2, c.projects, home=c.home)['rows'], 2)  # the new lines only
-        out = cgsync.sync(d2, share, c.name, MODEL, 60, None, c.cwd, c.home, digest=digest)
+        out = cgsync.sync(d2, share, c.name, MODEL, 60, None, c.cwd, c.home, digest=digest, **SHARE)
         self.assertEqual((out['errors'], out['pushed'], out['pulled'], out['own_batch']), ([], 2, 0, 3))
         rows = d2.execute('SELECT text FROM chunks').fetchall()
         self.assertEqual((len(rows), len(set(rows))), (6, 6))

@@ -12,6 +12,7 @@ import memdb
 import sync as cgsync
 from memdb import connect
 from test_memdb import search
+from test_sync import SHARE, sealing
 from test_texts import use_lang
 from test_vectors import fake, never
 from texts import t
@@ -203,14 +204,15 @@ class LessonsTest(unittest.TestCase):
         self.addCleanup(other.close)
         out = lessons.save(self.conn, A, RATE)
         embed_pending(self.conn, embed_fn=fake)
-        for conn, name in ((self.conn, 'HOMEPC'), (other, 'NOTEBOOK')):
-            self.assertEqual(cgsync.sync(conn, share, name, digest=lambda m: None)['errors'], [])
-        there = lessons.listing(other, [A])
-        self.assertEqual([l['trigger'] for l in there], ['gh api /repos'])
-        self.assertEqual(there[0]['from'], 'HOMEPC')
-        self.assertEqual(memdb.forget(self.conn, out['conv'], out['pos']), 1)
-        cgsync.sync(self.conn, share, 'HOMEPC', digest=lambda m: None)
-        cgsync.sync(other, share, 'NOTEBOOK', digest=lambda m: None)
+        with sealing():  # sync goes only through an encrypted folder: the test share's
+            for conn, name in ((self.conn, 'HOMEPC'), (other, 'NOTEBOOK')):
+                self.assertEqual(cgsync.sync(conn, share, name, digest=lambda m: None, **SHARE)['errors'], [])
+            there = lessons.listing(other, [A])
+            self.assertEqual([l['trigger'] for l in there], ['gh api /repos'])
+            self.assertEqual(there[0]['from'], 'HOMEPC')
+            self.assertEqual(memdb.forget(self.conn, out['conv'], out['pos']), 1)
+            cgsync.sync(self.conn, share, 'HOMEPC', digest=lambda m: None, **SHARE)
+            cgsync.sync(other, share, 'NOTEBOOK', digest=lambda m: None, **SHARE)
         self.assertEqual(lessons.listing(other, [A]), [])
 
     def test_a_lesson_read_back_from_this_computers_own_folder_is_not_from_another(self):

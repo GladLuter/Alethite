@@ -13,9 +13,11 @@ from unittest import mock
 from xml.sax.saxutils import escape
 
 import cg
+import contextlib
 import job
 import memdb
 from test_memdb import claude_line, owner_line
+from test_sync import SHARE, sealing
 from test_texts import use_lang
 from test_vectors import fake
 from texts import t
@@ -260,9 +262,18 @@ class MaintainTest(unittest.TestCase):
             f.write('\n'.join(json.dumps(o, ensure_ascii=False) for o in (owner_line('ёжик в тумане'), claude_line('ответ про ёжика'))) + '\n')
         self.settings = os.path.join(d.name, 'cacheguard', 'settings.json')
         self.write_settings({'syncDir': '"%s"' % self.share, 'embedModel': 'embeddinggemma', 'language': 'uk'})
+        # the key of the test share in the settings: sync goes only through an encrypted folder (DPAPI, which holds the key on Windows, is
+        # stood in for by the key itself, and AES-GCM off Windows as in test_sync)
+        self.key = SHARE['key']
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(cg, '_key', lambda a: self.key))
+        stack.enter_context(sealing())
 
     def write_settings(self, s, raw=None):
         os.makedirs(os.path.dirname(self.settings), exist_ok=True)
+        if s is not None:
+            s = dict({'shareCipher': SHARE['cipher']}, **s)
         with open(self.settings, 'w', encoding='utf-8-sig') as f:  # a BOM, as PowerShell writes it
             f.write(raw if raw is not None else json.dumps(s))
 
@@ -277,7 +288,7 @@ class MaintainTest(unittest.TestCase):
         out = self.run_job()
         self.assertEqual((out['index'], out['embed'], out['sync'], out['errors']),
                          ({'rows': 2, 'errors': 0}, {'done': 2, 'pending': 0, 'errors': 0}, {'pushed': 2, 'pulled': 0, 'errors': 0}, []))
-        self.assertTrue(os.path.exists(os.path.join(self.share, 'HOMEPC', 'batch-00000001.jsonl.gz')))  # the quotes of "Copy as path" went
+        self.assertTrue(os.path.exists(os.path.join(self.share, 'HOMEPC', 'gen-0001', 'batch-00000001.aesgcm')))  # the quotes of "Copy as path" went
         conn = memdb.connect(self.db)
         self.addCleanup(conn.close)
         self.assertEqual(json.loads(memdb.meta(conn, 'job_last'))['sync']['pushed'], 2)  # kept for /al-health

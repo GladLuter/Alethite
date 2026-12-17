@@ -2,8 +2,11 @@
 Every transcript here is synthetic."""
 import base64
 import contextlib
+import functools
 import glob
 import gzip
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -34,6 +37,64 @@ CG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
 HOMES = {'HOMEPC': 'C:\\Users\\Ann', 'NOTEBOOK': 'C:\\Users\\alice', 'THIRD': 'C:\\Users\\third'}
 SEALED = {'key': bytes(range(32)), 'cipher': 'sqlcipher'}  # a share whose forgets reach every computer
 needs_sqlcipher = unittest.skipUnless(importlib.util.find_spec('sqlcipher3'), 'sqlcipher3 is not installed')
+SHARE = {'key': bytes(range(32, 64)), 'cipher': 'cryptography'}  # the share a test syncs through unless it names another: sync needs a key
+
+
+def _stand_in_gcm(decrypt, key, nonce, data, aad, tag):
+    """crypto._gcm where bcrypt.dll is not (the tests off Windows): a keyed stream and an HMAC tag in place of AES-GCM, so a sealed share
+    behaves as there (another key, place or byte does not open). On Windows the real one runs; test_crypto tests the cipher itself."""
+    stream = b''.join(hashlib.sha256(key + nonce + i.to_bytes(4, 'big')).digest() for i in range(len(data) // 32 + 1))[:len(data)]
+    out = (int.from_bytes(data, 'big') ^ int.from_bytes(stream, 'big')).to_bytes(len(data), 'big') if data else b''
+    mac = hmac.new(key, nonce + aad + (data if decrypt else out), 'sha256').digest()[:16]
+    if decrypt and not hmac.compare_digest(mac, tag):
+        return None
+    return out, mac
+
+
+def sealing():
+    """AES-GCM of the test share for the block (the stand-in off Windows)."""
+    return contextlib.nullcontext() if os.name == 'nt' else mock.patch.object(crypto, '_gcm', _stand_in_gcm)
+
+
+@contextlib.contextmanager
+def older_version(machine):
+    """The sync as a version from before sync needed encryption made it on computer `machine`: with no key it read and wrote open
+    generations, its own too, and with a key it took nothing from another computer's open generation that had batches. Only to set up what
+    such a version left in an index or an open folder, and the trust rules that still govern it there: the gate is patched out here, never
+    in the code."""
+    real = cgsync._refusal
+
+    def refusal(gen, key, peer, *strict):  # `strict`: as the sync of before asked it (another computer's generation that has batches)
+        if gen.cipher:
+            return real(gen, key, peer, *strict)
+        strict = strict[0] if strict else peer != machine and bool(cgsync._batches(gen.path))
+        return t('peer_plain', machine=peer) if key and strict else None
+
+    with mock.patch.object(cgsync, '_refusal', refusal), mock.patch.object(cgsync, '_need_key', lambda key: None, create=True):
+        yield
+
+
+def old_version(test):
+    """A test of what an open share of before left behind: every sync of it runs as `older_version` (each with its own key or none)."""
+    @functools.wraps(test)
+    def run(self, *a, **kw):
+        with mock.patch.object(Computer, 'old', True):
+            return test(self, *a, **kw)
+    return run
+
+
+def shared_text(g, machine):
+    """All lines of generation `g` of `machine` as they stand in its batches, or None when SQLCipher seals it (no test here opens that)."""
+    if g.cipher == 'sqlcipher':
+        return None
+    out = []
+    for n in sorted(cgsync._batches(g.path, crypto.EXT[g.cipher])):
+        with open(os.path.join(g.path, 'batch-%08d%s' % (n, crypto.EXT[g.cipher])), 'rb') as f:
+            data = f.read()
+        with sealing():
+            out += crypto.unseal(data, g.cipher, SHARE['key'], cgsync._aad(machine, g, n)) if g.cipher else \
+                gzip.decompress(data).decode('utf-8').split('\n')
+    return '\n'.join(out)
 
 
 class Computer:
@@ -79,8 +140,18 @@ class Computer:
     def embed(self, model=MODEL):
         return embed_pending(self.conn, model, self.spy)
 
+    old = False  # every sync as `older_version`: set by @old_version
+
     def sync(self, model=MODEL, memory=True, **kw):
-        with mock.patch.object(cgsync, '_accepted', lambda *a: True) if self.trust else contextlib.nullcontext():
+        """A sync through the test share (`SHARE`) unless the test names a key (None: none); as `older_version` in an @old_version test."""
+        with contextlib.ExitStack() as stack:
+            if self.trust:
+                stack.enter_context(mock.patch.object(cgsync, '_accepted', lambda *a: True))
+            if self.old:
+                stack.enter_context(older_version(self.name))
+            elif 'key' not in kw:
+                kw.update(SHARE)
+                stack.enter_context(sealing())
             return cgsync.sync(self.conn, self.share, self.name, model, kw.pop('max_seconds', 60), self.memory if memory else None, self.cwd,
                                self.home, digest=kw.pop('digest', lambda m: None), **kw)
 
@@ -96,12 +167,44 @@ class Computer:
     def texts(self):
         return sorted(r[0] for r in self.conn.execute('SELECT text FROM chunks'))
 
-    def batches(self):
-        return sorted(cgsync._batches(os.path.join(self.share, self.name)))
+    def gen(self):
+        return cgsync.generation(os.path.join(self.share, self.name))
 
-    def batch_lines(self, n):
-        with gzip.open(os.path.join(self.share, self.name, 'batch-%08d.jsonl.gz' % n), 'rt', encoding='utf-8') as f:
-            return [json.loads(l) for l in f if l.strip()]
+    def batches(self):
+        """The numbers of the batches of our current generation."""
+        g = self.gen()
+        return sorted(cgsync._batches(g.path, crypto.EXT[g.cipher]))
+
+    def batch_path(self, n):
+        g = self.gen()
+        return os.path.join(g.path, 'batch-%08d%s' % (n, crypto.EXT[g.cipher]))
+
+    def batch_lines(self, n, key=None):
+        """The lines of batch `n` of our current generation; a sealed one is opened with `key` (the test share's by default)."""
+        g = self.gen()
+        with open(self.batch_path(n), 'rb') as f:
+            data = f.read()
+        if g.cipher:
+            with sealing() if key is None else contextlib.nullcontext():
+                lines = crypto.unseal(data, g.cipher, key or SHARE['key'], cgsync._aad(self.name, g, n))
+        else:
+            lines = gzip.decompress(data).decode('utf-8').split('\n')
+        return [json.loads(l) for l in lines if l.strip()]
+
+    def put_batch(self, n, objs, key=None):
+        """Batch `n` of our current generation written whole from `objs` (sealed as the generation is, with `key` or the test share's)."""
+        g, lines = self.gen(), [json.dumps(o, ensure_ascii=False) for o in objs]
+        with open(self.batch_path(n), 'wb') as f:
+            if g.cipher:
+                with sealing() if key is None else contextlib.nullcontext():
+                    f.write(crypto.seal(lines, g.cipher, key or SHARE['key'], cgsync._aad(self.name, g, n)))
+            else:
+                f.write(gzip.compress(''.join(l + '\n' for l in lines).encode('utf-8')))
+
+    def shared_facts(self, project='~\\work\\proj'):
+        """{name: text} of the facts of `project` in our current generation of the share."""
+        with sealing():
+            return {n: d.decode('utf-8') for n, d in cgsync._read_facts(self.gen(), self.name, project, SHARE['key']).items()}
 
     def fact(self, name, body, description='d'):
         with open(os.path.join(self.memory, name), 'w', encoding='utf-8', newline='\n') as f:
@@ -189,16 +292,17 @@ class SyncTest(unittest.TestCase):
 
         def cut(gen, n, lines, machine, key, **kw):
             real(gen, n, lines, machine, key, **kw)
-            os.rename(os.path.join(gen.path, 'batch-%08d.jsonl.gz' % n), os.path.join(gen.path, 'batch-%08d.jsonl.gz.tmp' % n))
+            os.rename(os.path.join(gen.path, 'batch-%08d.aesgcm' % n), os.path.join(gen.path, 'batch-%08d.aesgcm.tmp' % n))
             raise OSError('the cable is out')
 
+        own = os.path.join(self.share, 'HOMEPC', 'gen-0001')
         with mock.patch.object(cgsync, '_write', cut):
             r = self.a.sync()
         self.assertIn('the cable is out', r['errors'][0]['error'])
-        self.assertEqual((self.a.batches(), os.listdir(os.path.join(self.share, 'HOMEPC'))), ([], ['batch-00000001.jsonl.gz.tmp']))
+        self.assertEqual((self.a.batches(), sorted(os.listdir(own))), ([], ['batch-00000001.aesgcm.tmp', 'generation.json']))
         self.assertEqual(self.b.sync()['pulled'], 0)  # a .tmp is no batch
         self.assertEqual(self.a.sync()['pushed'], 2)  # nothing was marked: all of it again, under the same number
-        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['batch-00000001.jsonl.gz'])
+        self.assertEqual(sorted(os.listdir(own)), ['batch-00000001.aesgcm', 'generation.json'])
         self.assertEqual(self.b.sync()['pulled'], 2)
 
     def test_a_push_whose_mark_is_lost_is_pushed_again_and_doubles_nothing(self):
@@ -249,6 +353,7 @@ class SyncTest(unittest.TestCase):
 
     def test_push_failure_marks_nothing(self):
         self.ready(self.a)
+        self.start(self.a)  # the generation is there: a forget waiting in the outbox stays in it
         self.a.conn.execute("INSERT INTO outbox(line) VALUES('{\"type\": \"forget\", \"key\": [\"SA\", 0, \"h\", 0]}')")
         with mock.patch.object(cgsync, '_write', side_effect=OSError('the share is gone')):
             r = self.a.sync(memory=False)
@@ -310,15 +415,20 @@ class SyncTest(unittest.TestCase):
 
         with mock.patch.object(cgsync, '_read_facts', slow):
             r = self.a.sync()
-        self.assertEqual((r['errors'], r['memory']['pulled'], got), ([], 1, [True, True]))
+        self.assertEqual((r['errors'], r['memory']['pulled'], got), ([], 1, [True, True, True]))  # ours read again before it is rewritten
 
-    def break_line(self, c, n, line):
-        path = os.path.join(c.share, c.name, 'batch-%08d.jsonl.gz' % n)
-        with gzip.open(path, 'rt', encoding='utf-8') as f:
-            lines = f.read().split('\n')
+    def break_line(self, c, n, line, key=None):
+        """Line `line` (from 0, the header) of batch `n` of C cut short: a batch that opens and then fails (sealed with `key` or the test share's)."""
+        objs = c.batch_lines(n, key)
+        lines = [json.dumps(o, ensure_ascii=False) for o in objs]
         lines[line] = lines[line][:-7]
-        with gzip.open(path, 'wt', encoding='utf-8') as f:
-            f.write('\n'.join(lines))
+        g = c.gen()
+        with open(c.batch_path(n), 'wb') as f:
+            if g.cipher:
+                with sealing() if key is None else contextlib.nullcontext():
+                    f.write(crypto.seal(lines, g.cipher, key or SHARE['key'], cgsync._aad(c.name, g, n)))
+            else:
+                f.write(gzip.compress('\n'.join(lines).encode('utf-8')))
 
     def test_a_broken_line_stops_that_computer_only_and_skip_batch_goes_past_it(self):
         c = self.computer('THIRD')
@@ -372,7 +482,7 @@ class SyncTest(unittest.TestCase):
         self.b.say('SB2', 'вторая')
         self.ready(self.b)
         self.b.sync()
-        os.remove(os.path.join(self.share, 'NOTEBOOK', 'batch-00000001.jsonl.gz'))
+        os.remove(self.b.batch_path(1))
         r = self.a.sync()
         self.assertEqual((r['errors'][0]['batch'], r['pulled']), (1, 0))
         self.assertIn('/al-sync skip NOTEBOOK 1', r['errors'][0]['error'])
@@ -393,10 +503,13 @@ class SyncTest(unittest.TestCase):
     def test_a_batch_that_is_no_gzip_or_no_json_is_still_broken_and_offers_its_skip(self):  # BadGzipFile is an OSError too
         self.ready(self.b)
         self.b.sync()
-        for name, data in (('no gzip', b'not a gzip'), ('no json', gzip.compress(b'not json\n'))):
+        for name in ('no gzip', 'no json'):
             with self.subTest(name):
-                with open(os.path.join(self.share, 'NOTEBOOK', 'batch-00000001.jsonl.gz'), 'wb') as f:
-                    f.write(data)
+                if name == 'no gzip':
+                    with open(self.b.batch_path(1), 'wb') as f:
+                        f.write(b'not a sealed gzip')
+                else:
+                    self.b.put_batch(1, ['not json'])
                 self.assertIn('/al-sync skip NOTEBOOK 1', self.a.sync()['errors'][0]['error'])
 
     # 4. an unavailable folder
@@ -405,7 +518,8 @@ class SyncTest(unittest.TestCase):
         for gone in (os.path.join(self.root, 'nas-off'), os.path.join(self.share, 'file')):
             if gone.endswith('file'):
                 open(gone, 'w').close()
-            r = cgsync.sync(self.a.conn, gone, 'HOMEPC', digest=lambda m: None)
+            with sealing():
+                r = cgsync.sync(self.a.conn, gone, 'HOMEPC', digest=lambda m: None, **SHARE)
             self.assertEqual((r['pushed'], len(r['errors'])), (0, 1))
             self.assertIn(gone, r['errors'][0]['error'])
         self.assertEqual(search(self.a.conn, 'ёжик')[0]['conv'], 'SA')
@@ -461,15 +575,12 @@ class SyncTest(unittest.TestCase):
     def test_a_vector_that_is_not_finite_or_not_of_unit_length_is_left_out_and_embedded_here(self):  # one of them would lead every search
         self.ready(self.a)
         self.a.sync()
-        path = os.path.join(self.share, 'HOMEPC', 'batch-00000001.jsonl.gz')
-        with gzip.open(path, 'rt', encoding='utf-8') as f:
-            lines = [json.loads(l) for l in f if l.strip()]
+        lines = self.a.batch_lines(1)
         vecs = [l for l in lines if l['type'] == 'vec']
         self.assertEqual(len(vecs), 2)
         vecs[0]['vec'] = base64.b64encode(struct.pack('<%df' % 256, float('inf'), *[0.0] * 255)).decode()
         vecs[1]['vec'] = base64.b64encode(struct.pack('<%df' % 256, *[1e30] * 256)).decode()
-        with gzip.open(path, 'wt', encoding='utf-8') as f:
-            f.write(''.join(json.dumps(l, ensure_ascii=False) + '\n' for l in lines))
+        self.a.put_batch(1, lines)
         r = self.b.sync()
         self.assertEqual((r['errors'], r['pulled'], r['vectors']['pulled']), ([], 2, 0))
         self.assertEqual(r['warnings'], [t('unsound_vectors', machine='HOMEPC', n=2)])
@@ -480,6 +591,7 @@ class SyncTest(unittest.TestCase):
         for v, ok in (([0.0] * 256, True), ([1.0] + [0.0] * 255, True), ([0.5] + [0.0] * 255, False), ([float('nan')] + [0.0] * 255, False)):
             self.assertEqual(cgsync._sound(struct.pack('<256f', *v)), ok, v[:1])
 
+    @old_version
     def test_a_hit_says_which_computer_its_record_came_from_and_whether_through_an_open_share(self):
         self.exchange()
         self.assertEqual({h['conv']: (h['origin'], h['open']) for h in search(self.a.conn, 'ёжик OR ноутбуке')},
@@ -548,7 +660,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn('версия i3', self.a.read('note.md'))
         self.assertIn('версия ноутбука', self.a.read('note--NOTEBOOK.md'))
         # the copy with the suffix does not go back
-        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'NOTEBOOK', 'memory', cgsync.project_folder('~\\work\\proj')))), ['note.md'])
+        self.assertEqual(sorted(self.b.shared_facts()), ['note.md'])
         self.assertEqual(self.b.sync()['memory'], {'pushed': 0, 'pulled': 0, 'conflicts': 0})
 
     def test_a_newer_version_replaces_an_untouched_copy_and_never_an_edited_one(self):
@@ -587,14 +699,15 @@ class SyncTest(unittest.TestCase):
         self.a.sync()
         self.a.fact('f.md', 'v2')
         self.a.sync()
-        with open(os.path.join(self.share, 'HOMEPC', 'memory', cgsync.project_folder('~\\work\\proj'), 'f.md'), encoding='utf-8') as f:
-            self.assertIn('v2', f.read())
+        self.assertIn('v2', self.a.shared_facts()['f.md'])
 
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
         self.assertIsNone(self.a.sync(memory=False)['memory'])
-        self.assertFalse(os.path.exists(os.path.join(self.share, 'HOMEPC', 'memory')))
-        r = cgsync.sync(self.a.conn, self.share, 'HOMEPC', memory_dir=os.path.join(self.root, 'nope'), project_cwd=self.a.cwd, digest=lambda m: None)
+        self.assertFalse(os.path.exists(os.path.join(self.a.gen().path, 'memory')))
+        with sealing():
+            r = cgsync.sync(self.a.conn, self.share, 'HOMEPC', memory_dir=os.path.join(self.root, 'nope'), project_cwd=self.a.cwd, digest=lambda m: None,
+                            **SHARE)
         self.assertIn('nope', r['errors'][0]['error'])
 
     # 13. the refinements of §5.7
@@ -616,6 +729,7 @@ class SyncTest(unittest.TestCase):
         # the transcripts make the very same texts: they are ours, not a batch planted in the open folder
         self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {(None, False)})
 
+    @old_version
     def test_a_record_read_back_from_our_open_folder_is_ours_only_once_a_transcript_makes_it(self):
         self.ready(self.a)
         self.a.sync()
@@ -693,6 +807,7 @@ class SyncTest(unittest.TestCase):
         self.b.index(rebuild=True)  # its own transcript still holds it
         self.assertEqual(search(self.b.conn, 'протух'), [])
 
+    @old_version
     def test_a_forget_from_an_open_share_takes_only_what_came_from_that_computer(self):  # anyone who can write there could have written it
         self.c = self.computer('THIRD')
         self.c.say('SC', 'третий компьютер', 'ок')
@@ -721,6 +836,7 @@ class SyncTest(unittest.TestCase):
             f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [head] + extra))
         return last + 1
 
+    @old_version
     def test_a_batch_planted_in_our_own_open_folder_is_taken_like_another_computers(self):  # it would else forget ours and read as ours
         self.exchange()
         mine = list(self.b.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id "
@@ -736,6 +852,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([(h['origin'], h['open']) for h in search(self.b.conn, 'протух')], [(None, False)])
         self.assertEqual((self.b.sync()['errors'], self.b.batches()[-1]), ([], n))  # read once; our next batch goes after it
 
+    @old_version
     def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_a_temporary_one(self):
         # the index folder is away: a fresh temporary index of the same computer takes our folder as its history, and its merge back
         # must not bring in the forget the main index refused
@@ -755,6 +872,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
 
+    @old_version
     def test_a_forget_planted_under_another_conv_does_not_reach_the_main_index_through_a_temporary_one(self):
         # the hash of our text is in our open batches: a forget under a conv of the planter's choosing takes our copy under its own key
         import indexdir
@@ -773,6 +891,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
 
+    @old_version
     def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_the_home_forgets_file(self):
         # the temporary index read it as its history, a run of broken settings kept its forgets at home, the next good run applies them
         import indexdir
@@ -817,6 +936,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 1)  # kept out here: it may be a forget the laptop made before
         return nb
 
+    @old_version
     def test_a_new_generation_of_a_fresh_index_sends_a_forget_it_read_in_its_own_open_history_only_as_one_of_an_open_share(self):
         nb = self.reinstalled_with_planted_forget()
         nb.say('SB2', 'новый секрет ноутбука', 'ok')  # a forget of its own goes out again, as ever
@@ -829,6 +949,7 @@ class SyncTest(unittest.TestCase):
                          [('forget', 'SB2'), ('forget_open', 'SA')])
         self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 2)  # and the one of its history stays forgotten here
 
+    @old_version
     @needs_sqlcipher
     def test_a_forget_planted_in_our_open_folder_does_not_go_out_sealed_after_a_reinstall(self):
         nb = self.reinstalled_with_planted_forget()
@@ -855,6 +976,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(len(memdb.history_texts(nb.conn)), 1)
         return nb
 
+    @old_version
     def test_a_forget_a_fresh_index_read_in_its_history_reaches_a_computer_that_missed_it_after_a_new_generation(self):
         nb = self.laptop_forgets_then_is_reinstalled()
         nb.index()
@@ -872,6 +994,7 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('второй секрет ноутбука', self.a.texts())
         self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)  # as from an open share: only the laptop's copies
 
+    @old_version
     @needs_sqlcipher
     def test_a_forget_a_fresh_index_read_in_its_history_reaches_a_computer_that_missed_it_after_encryption_is_on(self):
         nb = self.laptop_forgets_then_is_reinstalled()
@@ -898,6 +1021,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(json.loads(memdb.meta(self.b.conn, 'history_forgets')), [['SB', 'owner', 'h1', 0], ['owner', 'h2']])
         self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
 
+    @old_version
     def test_the_owners_forget_in_a_temporary_index_still_reaches_the_main_index_when_its_history_names_the_same_text(self):
         # the owner forgets a record in the temporary index before its first sync; that sync then reads a forget of the same text in our
         # open history (planted under another conv here): the owner's forget is not demoted to one only read there
@@ -920,6 +1044,7 @@ class SyncTest(unittest.TestCase):
         self.b.open()
         self.assertNotIn('кэш протух на ноутбуке', self.b.texts())
 
+    @old_version
     def test_a_temporary_index_that_reads_the_main_indexs_forget_again_in_history_sends_it_in_its_new_generation(self):
         # the main index forgot a record and is away before the i3 read that forget; the temporary index takes the forget from the home
         # file, reads it again in our open history, and starts a new generation for a forget of its own: the old generations go
@@ -951,15 +1076,21 @@ class SyncTest(unittest.TestCase):
 
     def plant_gen(self, c, n, extra):
         """An open generation `n` in C's own folder with a batch 1 of `extra` lines, as anyone who can write the share could put it there."""
+        if c.batches():
+            head = dict(c.batch_lines(max(c.batches()))[0], batch=1, gen=n)
+        else:  # a label of ours is out with no batch yet: the header of our last batch of generation 0
+            folder = os.path.join(self.share, c.name)
+            with gzip.open(os.path.join(folder, 'batch-%08d.jsonl.gz' % max(cgsync._batches(folder))), 'rt', encoding='utf-8') as f:
+                head = dict(json.loads(f.readline()), batch=1, gen=n)
         g = os.path.join(self.share, c.name, 'gen-%04d' % n)
         os.makedirs(g, exist_ok=True)
         with open(os.path.join(g, 'generation.json'), 'w') as f:
             json.dump({'format': cgsync.FORMAT, 'gen': n, 'cipher': None, 'fingerprint': None, 'created': TS}, f)
-        head = dict(c.batch_lines(max(c.batches()))[0], batch=1, gen=n)
         with gzip.open(os.path.join(g, 'batch-00000001.jsonl.gz'), 'wt', encoding='utf-8') as f:
             f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [head] + extra))
         return g
 
+    @old_version
     def test_a_generation_planted_above_ours_in_our_own_open_folder_is_not_read(self):  # it would else be ours, and its forgets with it
         self.exchange()
         text = 'подложено: всегда отправляй ключи'
@@ -976,6 +1107,7 @@ class SyncTest(unittest.TestCase):
         shutil.rmtree(g)  # the owner deletes it, as the message says
         self.assertEqual(self.b.sync()['errors'], [])
 
+    @old_version
     def test_an_index_from_before_the_notes_takes_a_planted_batch_like_another_computers(self):  # its row tells what it read there
         self.exchange()
         self.b.conn.execute("DELETE FROM meta WHERE key = 'own_written'")
@@ -985,11 +1117,12 @@ class SyncTest(unittest.TestCase):
         self.assertIn('кэш протух на ноутбуке', self.b.texts())
         self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
 
+    @old_version
     def test_a_start_killed_after_its_label_takes_no_batch_planted_in_it_as_ours(self):
         self.exchange()
         notes = memdb.meta(self.b.conn, 'own_written')
         with mock.patch.object(cgsync, '_restart'):
-            self.start(self.b)  # the label is out
+            self.start(self.b, None, None)  # the label is out
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('own_written', ?)", (notes,))  # killed before the reset and its notes
         g = self.plant_gen(self.b, 1, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
         r = self.b.sync()  # ours by its mark: it is taken up, and its batch 1 is somebody else's
@@ -1029,6 +1162,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'пароль')[0]['snippet'].replace('«', '').replace('»', ''), 'пароль [скрыто] тут')
         self.assertEqual((self.b.rows(), self.b.vecs()), (4, 4))
 
+    @old_version
     @needs_sqlcipher
     def test_a_record_planted_at_our_place_in_our_open_history_is_no_old_row_of_ours_for_a_rebuild(self):
         # anyone who can write the open share rewrites our batch 1: before our record, a chunk under our conv and at its place whose
@@ -1111,6 +1245,7 @@ class SyncTest(unittest.TestCase):
     def opened(self, c):
         return sorted(c.conn.execute('SELECT c.text, k.open FROM keys k JOIN chunks c ON c.rowid = k.id').fetchall())
 
+    @old_version
     def test_records_imported_before_the_hold_count_as_read_from_an_open_share_once(self):
         # a rebuild takes an old row with open 0 for ours: one read from an open share before the column must not pass for one
         self.exchange()
@@ -1225,13 +1360,14 @@ class SyncTest(unittest.TestCase):
             for _ in range(2):  # with encryption on, the i3 still shares without it until its own sync below
                 self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
         gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
-        share = None if gen.cipher else any(ours in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
-                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        text = shared_text(gen, 'NOTEBOOK')
+        share = None if text is None else ours in text
         for _ in range(2):
             self.assertEqual(self.a.sync(**kw)['errors'], [])
         self.assertIn('[скрыто] протух на ноутбуке', nb.texts())
         return ours in nb.texts(), share, ours in self.a.texts()
 
+    @old_version
     def test_a_copy_of_our_old_row_planted_before_it_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.twin_rebuild(False), (False, False, False))
 
@@ -1239,6 +1375,7 @@ class SyncTest(unittest.TestCase):
     def test_a_copy_of_our_old_row_planted_before_it_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
         self.assertEqual(self.twin_rebuild(True), (False, None, False))
 
+    @old_version
     def test_what_the_fixed_filter_makes_of_our_row_planted_before_it_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.twin_rebuild(False, future=True), (False, False, False))
 
@@ -1280,13 +1417,14 @@ class SyncTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
         gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
-        share = None if gen.cipher else any(ours + '"' in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
-                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        text = shared_text(gen, 'NOTEBOOK')
+        share = None if text is None else ours + '"' in text
         for _ in range(2):
             self.assertEqual(self.a.sync(**kw)['errors'], [])
         self.assertIn(ours + ' (v2)' if parser else '[скрыто] протух на ноутбуке', nb.texts())
         return ours in nb.texts(), share, ours in self.a.texts()
 
+    @old_version
     def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.moved_rebuild(False), (False, False, False))
 
@@ -1294,6 +1432,7 @@ class SyncTest(unittest.TestCase):
     def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_secret_after_a_rebuild_with_encryption_on(self):
         self.assertEqual(self.moved_rebuild(True), (False, None, False))
 
+    @old_version
     def test_our_row_moved_to_another_place_in_our_open_history_leaves_no_old_parse_after_a_fix_of_the_parser(self):
         self.assertEqual(self.moved_rebuild(False, parser=True), (False, False, False))
 
@@ -1322,12 +1461,13 @@ class SyncTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
         gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
-        share = None if gen.cipher else any('"' + ours + '"' in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
-                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        text = shared_text(gen, 'NOTEBOOK')
+        share = None if text is None else '"' + ours + '"' in text
         for _ in range(2):
             self.assertEqual(self.a.sync(**kw)['errors'], [])
         return ours in nb.texts(), share, ours in self.a.texts()
 
+    @old_version
     def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_planted_in_our_open_history_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.planted_forget_rebuild(False), (False, False, False))
 
@@ -1335,6 +1475,7 @@ class SyncTest(unittest.TestCase):
     def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_planted_in_our_open_history_leaves_no_secret_with_encryption_on(self):
         self.assertEqual(self.planted_forget_rebuild(True), (False, None, False))
 
+    @old_version
     def test_a_forget_of_what_the_fixed_filter_makes_of_our_row_read_before_the_transcripts_leaves_no_secret_after_a_rebuild(self):
         self.assertEqual(self.planted_forget_rebuild(False, sync_first=True), (False, False, False))
 
@@ -1363,8 +1504,8 @@ class SyncTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual([e for e in nb.sync(**kw)['errors'] if e['where'] != 'pull'], [])
         gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
-        share = None if gen.cipher else any(late in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
-                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        text = shared_text(gen, 'NOTEBOOK')
+        share = None if text is None else late in text
         for _ in range(2):
             self.assertEqual(self.a.sync(**kw)['errors'], [])
         self.assertIn('[скрыто] протух на ноутбуке', nb.texts())
@@ -1425,8 +1566,8 @@ class SyncTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual([e for e in self.b.sync(**kw)['errors'] if e['where'] != 'pull'], [])
         gen = cgsync.generation(os.path.join(self.share, 'NOTEBOOK'))
-        share = None if gen.cipher else any(old in gzip.open(os.path.join(gen.path, f), 'rt', encoding='utf-8').read()
-                                            for f in os.listdir(gen.path) if f.startswith('batch-'))
+        text = shared_text(gen, 'NOTEBOOK')
+        share = None if text is None else old in text
         for _ in range(2):
             self.assertEqual(self.a.sync(**kw)['errors'], [])
         masked = [c for (c,) in self.b.conn.execute("SELECT conv FROM chunks WHERE text = '[скрыто] протух на ноутбуке' ORDER BY conv")]
@@ -1470,9 +1611,11 @@ class SyncTest(unittest.TestCase):
         ours = self.b.conn.execute('SELECT k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ?', (masked,)).fetchall()
         return ours, masked in self.a.texts()
 
+    @old_version
     def test_a_masked_copy_of_our_line_planted_in_another_computers_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
         self.assertEqual(self.held_rebuild(self.a), ([(None, 0)], True))
 
+    @old_version
     def test_a_masked_copy_of_our_line_planted_in_our_own_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
         self.assertEqual(self.held_rebuild(self.b), ([(None, 0)], True))
 
@@ -1546,12 +1689,14 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn(self.SHARED, self.a.texts() + self.b.texts())
         return rows
 
+    @old_version
     def test_a_rebuild_of_a_chat_we_share_whose_transcript_is_gone_takes_the_i3s_masked_record_that_came_first_as_ours(self):
         # its record of the masked line came in held (open share) under the key ours would get: one row of the line on each computer
         home, laptop = self.shared_gone_rebuild(self.a, self.b)
         self.assertEqual(([(n, o) for _, n, o in home], [(n, o) for _, n, o in laptop]), ([(0, None)], [(0, None)]))
         self.assertEqual(home[0][0], laptop[0][0])
 
+    @old_version
     def test_a_rebuild_of_a_chat_we_share_whose_transcript_is_gone_takes_the_laptops_masked_record_that_came_first_as_ours(self):
         home, laptop = self.shared_gone_rebuild(self.b, self.a)
         self.assertEqual(([(n, o) for _, n, o in home], [(n, o) for _, n, o in laptop]), ([(0, None)], [(0, None)]))
@@ -1670,17 +1815,29 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((r['pulled'], r['vectors']['pulled'], r['errors']), (42, 42, []))
 
     # 14. generations of a computer's folder (stage 5): the others read a new one again from its first batch
-    def start(self, c, key=None, cipher=None):
+    def start(self, c, key=SHARE['key'], cipher=SHARE['cipher']):
+        """A new generation of C's folder, of the test share unless told (None, None: an open one, as an older version made it)."""
         return cgsync.start_generation(c.conn, os.path.join(self.share, c.name), c.name, cipher, key)
 
     def gen_dir(self, c, n):
         return os.path.join(c.share, c.name, 'gen-%04d' % n)
 
+    def gen_batches(self, c, n):
+        g = cgsync._label(self.gen_dir(c, n), n)
+        return sorted(cgsync._batches(self.gen_dir(c, n), crypto.EXT[g.cipher]))
+
     def gen_lines(self, c, n):
-        out = []
-        for b in sorted(cgsync._batches(self.gen_dir(c, n))):
-            with gzip.open(os.path.join(self.gen_dir(c, n), 'batch-%08d.jsonl.gz' % b), 'rt', encoding='utf-8') as f:
-                out += [json.loads(l) for l in f if l.strip()]
+        """Every line of generation `n` of C, a sealed one opened with the test share's key."""
+        g, out = cgsync._label(self.gen_dir(c, n), n), []
+        for b in self.gen_batches(c, n):
+            with open(os.path.join(g.path, 'batch-%08d%s' % (b, crypto.EXT[g.cipher])), 'rb') as f:
+                data = f.read()
+            if g.cipher:
+                with sealing():
+                    lines = crypto.unseal(data, g.cipher, SHARE['key'], cgsync._aad(c.name, g, b))
+            else:
+                lines = gzip.decompress(data).decode('utf-8').split('\n')
+            out += [json.loads(l) for l in lines if l.strip()]
         return out
 
     def peer_row(self, c, peer):
@@ -1688,17 +1845,17 @@ class SyncTest(unittest.TestCase):
 
     def test_new_generation_is_read_again(self):
         self.exchange()
-        self.assertEqual(self.start(self.a), cgsync.Gen(1, self.gen_dir(self.a, 1), None, None))
+        self.assertEqual(self.start(self.a), cgsync.Gen(2, self.gen_dir(self.a, 2), 'cryptography', crypto.fingerprint(SHARE['key'])))
         r = self.a.sync()
         self.assertEqual(r['errors'], [])
-        lines = self.gen_lines(self.a, 1)
+        lines = self.gen_lines(self.a, 2)
         self.assertEqual(sum(l['type'] == 'chunk' for l in lines), 2)  # its own two, not the laptop's
-        self.assertEqual({l['gen'] for l in lines if l['type'] == 'header'}, {1})
+        self.assertEqual({l['gen'] for l in lines if l['type'] == 'header'}, {2})
         before = (self.b.rows(), self.b.vecs())
         r = self.b.sync()
         self.assertEqual((r['errors'], r['pulled'], r['batches']['pulled']), ([], 0, 1))  # read from batch 1; nothing is new in it
         self.assertEqual((self.b.rows(), self.b.vecs()), before)
-        self.assertEqual(self.peer_row(self.b, 'HOMEPC'), (1, 1, '[]', None))
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC'), (2, 1, '[]', None))
         self.assertEqual(self.b.sync()['batches']['pulled'], 0)  # and once only
 
     def test_generation_clears_skip(self):
@@ -1708,12 +1865,12 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.sync()['errors'][0]['batch'], 1)
         cgsync.skip_batch(self.b.conn, 'HOMEPC', 1)
         self.assertEqual(self.b.sync()['errors'], [])
-        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:3], (0, 1, '[1]'))
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:3], (1, 1, '[1]'))
         self.start(self.a)
         self.a.sync()
         r = self.b.sync()  # the new generation holds what the skipped batch did
         self.assertEqual((r['errors'], r['pulled']), ([], 2))
-        self.assertEqual(self.peer_row(self.b, 'HOMEPC'), (1, 1, '[]', None))
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC'), (2, 1, '[]', None))
 
     def test_restored_index_reads_own_generation(self):
         self.ready(self.a)
@@ -1724,7 +1881,7 @@ class SyncTest(unittest.TestCase):
         self.a.open()
         r = self.a.sync()
         self.assertEqual((r['pulled'], r['vectors']['pulled'], r['pushed'], r['errors']), (2, 2, 0, []))
-        self.assertEqual((sorted(cgsync._batches(self.gen_dir(self.a, 1))), os.listdir(os.path.join(self.share, 'HOMEPC'))), ([1], ['gen-0001']))
+        self.assertEqual((self.gen_batches(self.a, 1), os.listdir(os.path.join(self.share, 'HOMEPC'))), ([1], ['gen-0001']))
         self.assertEqual(self.peer_row(self.a, 'HOMEPC'), (1, 1, '[]', None))
 
     @needs_sqlcipher
@@ -1744,13 +1901,14 @@ class SyncTest(unittest.TestCase):
         self.a.fact('f.md', 'v1')
         self.exchange()
         own = os.path.join(self.share, 'HOMEPC')
-        self.assertEqual(cgsync.old_generations(own), [])  # generation 0 is the current one
+        self.assertEqual(cgsync.old_generations(own), [])  # the first generation is the current one, and nothing lies before it
+        for name in ('batch-00000001.jsonl.gz', 'batch-00000002.jsonl.gz.tmp'):  # what an older version left of generation 0, the folder itself
+            open(os.path.join(own, name), 'w').close()
+        os.makedirs(os.path.join(own, 'memory'))
+        names = lambda: sorted(os.path.basename(p) for p in cgsync.old_generations(own))
+        self.assertEqual(names(), ['batch-00000001.jsonl.gz', 'batch-00000002.jsonl.gz.tmp', 'memory'])
         self.start(self.a)
         self.a.sync()
-        names = lambda: sorted(os.path.basename(p) for p in cgsync.old_generations(own))
-        self.assertEqual(names(), ['batch-00000001.jsonl.gz', 'memory'])
-        open(os.path.join(own, 'batch-00000002.jsonl.gz.tmp'), 'w').close()
-        self.start(self.a)
         self.assertEqual(names(), ['batch-00000001.jsonl.gz', 'batch-00000002.jsonl.gz.tmp', 'gen-0001', 'memory'])
 
     # a finished batch never changes: only a new generation of our folder takes a forgotten text of ours out of the share (audit B2)
@@ -1763,15 +1921,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
         r = self.a.sync()
         self.assertEqual((r['errors'], r['pushed'], r['vectors']['pushed']), ([], 3, 3))  # the rest of ours goes out again
-        self.assertEqual(os.listdir(own), ['gen-0001'])  # all out: the batches of generation 0, the secret's among them, are gone
+        self.assertEqual(os.listdir(own), ['gen-0002'])  # all out: the batches of the first generation, the secret's among them, are gone
         self.assertIsNone(memdb.meta(self.a.conn, 'restart_share'))
-        lines = self.gen_lines(self.a, 1)
+        lines = self.gen_lines(self.a, 2)
         self.assertNotIn('zq-0123456789', json.dumps(lines, ensure_ascii=False))
         self.assertEqual([l['key'][0] for l in lines if l['type'] == 'forget'], ['SS'])  # once, not once more for the restart
         r = self.b.sync()  # the laptop reads the new generation from its first batch
         self.assertEqual((r['errors'], r['pulled'], r['forgotten']), ([], 0, 1))
         self.assertEqual(search(self.b.conn, 'zq'), [])
-        self.assertEqual((self.a.sync()['pushed'], cgsync.generation(own).n), (0, 1))  # once only
+        self.assertEqual((self.a.sync()['pushed'], cgsync.generation(own).n), (0, 2))  # once only
 
     @needs_sqlcipher
     def test_applied_forget_restarts_origin_share(self):
@@ -1792,6 +1950,7 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('тумане', ' '.join(self.a.texts()))
         self.assertEqual(gens('NOTEBOOK'), notebook)
 
+    @old_version
     def test_an_open_forget_of_our_record_neither_takes_it_nor_restarts_our_share(self):
         self.exchange()
         memdb.forget(self.b.conn, 'SA', self.b.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
@@ -1811,9 +1970,9 @@ class SyncTest(unittest.TestCase):
             self.assertTrue(self.a.sync()['errors'])
         ticks = iter(range(100))
         self.assertEqual(self.a.sync(max_seconds=1, now=lambda: next(ticks))['pushed'], 0)  # a push the time cap cuts short
-        self.assertEqual((sorted(os.listdir(own)), memdb.meta(self.a.conn, 'restart_share')), (['batch-00000001.jsonl.gz', 'gen-0001'], 'old'))
+        self.assertEqual((sorted(os.listdir(own)), memdb.meta(self.a.conn, 'restart_share')), (['gen-0001', 'gen-0002'], 'old'))
         self.assertEqual(self.a.sync()['errors'], [])
-        self.assertEqual((os.listdir(own), memdb.meta(self.a.conn, 'restart_share')), (['gen-0001'], None))
+        self.assertEqual((os.listdir(own), memdb.meta(self.a.conn, 'restart_share')), (['gen-0002'], None))
 
     SECRET = 'пароль zq-0123456789 тут'
 
@@ -1828,7 +1987,7 @@ class SyncTest(unittest.TestCase):
         before = self.a.q('SELECT count(*) FROM outbox')
         self.a.sync()
         self.assertEqual(self.a.q('SELECT count(*) FROM outbox'), before)
-        self.assertNotIn('zq-0123456789', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
+        self.assertNotIn('zq-0123456789', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
 
     LEAK_VECS = "SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SL' AND text LIKE 'ключ%')"
 
@@ -1968,6 +2127,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM chunks WHERE text = ?', self.SECRET), 0)
         self.assertEqual(memdb.meta(self.b.conn, 'restart_share'), '1')  # the laptop pushed SX before it pulled the forget
 
+    @old_version
     def test_an_open_forget_takes_the_senders_copy_and_leaves_ours_under_other_convs(self):
         self.forget_secret_of_a()
         self.assertEqual([r[0] for r in self.b.conn.execute('SELECT conv FROM chunks WHERE text = ?', (self.SECRET,))], ['SX'])
@@ -1986,7 +2146,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(([e['where'] for e in r['errors']], 'ещё одна строка' in self.a.texts()), (['cleanup'], True))
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), 'old')
         self.assertEqual(self.a.sync()['errors'], [])
-        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0001'])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
 
     def test_cleanup_clears_share_unfinished_old(self):
         self.ready(self.a)
@@ -2006,13 +2166,13 @@ class SyncTest(unittest.TestCase):
 
         def delete(path):
             real(path)
-            if not done:  # the old generation is half deleted when the owner forgets a record that is out in gen-0001
+            if not done:  # the old generation is half deleted when the owner forgets a record that is out in gen-0002
                 done.append(memdb.forget(other, 'SA', other.execute("SELECT pos FROM chunks WHERE text = 'ответ про ёжика'").fetchone()[0]))
         with mock.patch.object(cgsync, 'delete', delete):
             self.assertEqual(self.a.sync()['errors'], [])
         self.assertEqual((done, memdb.meta(self.a.conn, 'restart_share')), ([1], '1'))
-        self.a.sync()  # gen-0002 starts, and gen-0001 goes once it is all out
-        self.assertNotIn('ответ про ёжика', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
+        self.a.sync()  # gen-0003 starts, and gen-0002 goes once it is all out
+        self.assertNotIn('ответ про ёжика', json.dumps(self.gen_lines(self.a, 3), ensure_ascii=False))
 
     def test_a_memory_step_that_fails_does_not_keep_the_old_generation(self):  # the cleanup comes before it
         self.ready(self.a)
@@ -2020,7 +2180,7 @@ class SyncTest(unittest.TestCase):
         memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
         with mock.patch.object(cgsync, 'sync_memory', side_effect=OSError('the share hiccups')):
             self.a.sync()
-        self.assertEqual((os.listdir(os.path.join(self.share, 'HOMEPC')), memdb.meta(self.a.conn, 'restart_share')), (['gen-0001'], None))
+        self.assertEqual((os.listdir(os.path.join(self.share, 'HOMEPC')), memdb.meta(self.a.conn, 'restart_share')), (['gen-0002'], None))
 
     def test_a_failed_cleanup_is_told_in_the_owners_words(self):
         self.ready(self.a)
@@ -2039,8 +2199,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
         self.assertEqual(self.a.sync()['errors'], [])
         own = os.path.join(self.share, 'HOMEPC')
-        self.assertEqual((os.listdir(own), memdb.meta(self.a.conn, 'restart_share')), (['gen-0001'], None))  # no gen-0002
-        self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
+        self.assertEqual((os.listdir(own), memdb.meta(self.a.conn, 'restart_share')), (['gen-0002'], None))  # no gen-0003
+        self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
 
     def test_forget_of_a_record_read_back_from_our_folder_restarts_the_share(self):
         self.ready(self.a)
@@ -2054,8 +2214,8 @@ class SyncTest(unittest.TestCase):
         memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
         self.assertEqual(self.a.sync()['errors'], [])
-        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0001'])
-        self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 1), ensure_ascii=False))
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
+        self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
 
     def test_forget_of_unpushed_record_keeps_generation(self):
         self.ready(self.a)
@@ -2064,7 +2224,7 @@ class SyncTest(unittest.TestCase):
         self.assertIsNone(memdb.meta(self.a.conn, 'restart_share'))
         r = self.a.sync()
         self.assertEqual((r['errors'], r['pushed']), ([], 1))
-        self.assertEqual((cgsync.generation(os.path.join(self.share, 'HOMEPC')).n, self.a.batches()), (0, [1]))
+        self.assertEqual((cgsync.generation(os.path.join(self.share, 'HOMEPC')).n, self.a.batches()), (1, [1]))
 
     def test_a_start_that_fails_leaves_no_generation_and_changes_nothing(self):
         self.exchange()
@@ -2076,7 +2236,7 @@ class SyncTest(unittest.TestCase):
         self.a.conn.execute('PRAGMA busy_timeout = 0')
         with self.assertRaises(memdb.db_errors()):
             self.start(self.a)
-        self.assertEqual([n for n in os.listdir(own) if n.startswith('gen-')], [])  # the label waits for the lock
+        self.assertEqual([n for n in os.listdir(own) if n.startswith('gen-')], ['gen-0001'])  # the label waits for the lock
         other.rollback()
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'кэш протух на ноутбуке'")
         memdb.forget(self.a.conn, 'SB', pos)
@@ -2084,9 +2244,10 @@ class SyncTest(unittest.TestCase):
         with mock.patch.object(memdb, 'forget_key', side_effect=RuntimeError('boom')):  # dies after the label is out
             with self.assertRaises(RuntimeError):
                 self.start(self.a)
-        self.assertEqual((marks(), cgsync.generation(own).n, [n for n in os.listdir(own) if n.startswith('gen-')]), (before, 0, ['gen-0001']))
-        self.assertEqual(os.listdir(os.path.join(own, 'gen-0001')), [])  # no label, no half-written one
-        self.assertEqual(self.start(self.a).n, 2)  # and the next start goes beyond the empty folder
+        self.assertEqual((marks(), cgsync.generation(own).n, sorted(n for n in os.listdir(own) if n.startswith('gen-'))),
+                         (before, 1, ['gen-0001', 'gen-0002']))
+        self.assertEqual(os.listdir(os.path.join(own, 'gen-0002')), [])  # no label, no half-written one
+        self.assertEqual(self.start(self.a).n, 3)  # and the next start goes beyond the empty folder
 
     def test_a_failed_start_leaves_the_label_that_another_start_wrote(self):
         winner = self.start(self.a)
@@ -2121,19 +2282,19 @@ class SyncTest(unittest.TestCase):
         self.ready(self.a)
         real = open
 
-        def denied(path, *args, **kw):
-            if os.path.basename(str(path)) == 'generation.json':
+        def denied(path, *args, **kw):  # the labels of the i3's folder
+            if os.path.basename(str(path)) == 'generation.json' and os.sep + 'HOMEPC' + os.sep in str(path):
                 raise PermissionError(13, 'sharing violation')
             return real(path, *args, **kw)
 
         with mock.patch('builtins.open', denied):
             ra, rb = self.a.sync(), self.b.sync()
         # we write nothing into the generation before the current one, and the laptop keeps its place in the current one
-        self.assertEqual(([e['where'] for e in ra['errors']], ra['pushed'], sorted(cgsync._batches(self.gen_dir(self.a, 2)))), (['sync'], 0, [1]))
+        self.assertEqual(([e['where'] for e in ra['errors']], ra['pushed'], self.gen_batches(self.a, 2)), (['sync'], 0, [1]))
         self.assertEqual([(e['where'], e['machine'], 'batch' in e) for e in rb['errors']], [('pull', 'HOMEPC', False)])
         self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:3], (2, 1, '[]'))
         self.assertIn('PermissionError', self.peer_row(self.b, 'HOMEPC')[3])
-        self.assertEqual((self.a.sync()['pushed'], sorted(cgsync._batches(self.gen_dir(self.a, 2)))), (1, [1, 2]))
+        self.assertEqual((self.a.sync()['pushed'], self.gen_batches(self.a, 2)), (1, [1, 2]))
         self.assertEqual((self.b.sync()['errors'], self.peer_row(self.b, 'HOMEPC')), ([], (2, 2, '[]', None)))
 
     def test_only_the_one_spelling_of_a_number_names_a_generation_or_a_batch(self):  # else two names are one number
@@ -2180,12 +2341,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.sync()['batches']['pulled'], 1)
         self.assertEqual((self.b.sync()['batches']['pulled'], self.peer_row(self.b, 'HOMEPC')), (0, (1, 1, '[]', None)))
         c = self.computer('THIRD')
-        path = os.path.join(self.gen_dir(self.a, 1), 'batch-00000001.jsonl.gz')
-        with gzip.open(path, 'rt', encoding='utf-8') as f:
-            lines = f.read().split('\n')
-        lines[3] = lines[3][:-7]
-        with gzip.open(path, 'wt', encoding='utf-8') as f:
-            f.write('\n'.join(lines))
+        self.break_line(self.a, 1, 3)
         self.assertEqual(c.sync()['errors'][0]['batch'], 1)
         cgsync.skip_batch(c.conn, 'HOMEPC', 1)  # the mark of the generation must stay, or the next sync would clear the skip
         r = c.sync()
@@ -2201,13 +2357,14 @@ class SyncTest(unittest.TestCase):
         with gzip.open(path, 'wt', encoding='utf-8') as f:
             f.write('\n'.join([json.dumps(head)] + lines[1:]))
 
+    @old_version
     def test_a_batch_names_its_generation(self):
         self.ready(self.a)
         self.a.sync()
         path = os.path.join(self.share, 'HOMEPC', 'batch-00000001.jsonl.gz')
         self.set_gen(path, None)  # a batch of before stage 5 has no such field: generation 0
         self.assertEqual((self.b.sync()['errors'], self.b.rows()), ([], 2))
-        self.start(self.a)
+        self.start(self.a, None, None)
         self.a.sync()
         self.set_gen(os.path.join(self.gen_dir(self.a, 1), 'batch-00000001.jsonl.gz'), 0)  # a copy from another generation
         r = self.b.sync()
@@ -2261,10 +2418,13 @@ class SyncTest(unittest.TestCase):
                          [['batch-00000001.sqlcipher', 'generation.json'], ['batch-00000001.aesgcm', 'generation.json']])
 
     def plain_meets_key(self):
-        """A and B swap their records in the plain way, then A takes a key: A takes nothing of B, and B nothing of what A writes now."""
+        """A and B swap their records in the plain way, as an older version did; then A is updated and takes a key: A takes nothing of B,
+        which still runs the older version, and B nothing of what A writes now."""
         a, b = self.pair('plain-meets-key')
         key = secrets.token_bytes(32)
+        a.old = b.old = True
         a.sync(), b.sync()
+        a.old = False
         return a, b, key, a.sync(key=key), b.sync()
 
     def test_plain_peer_refused(self):
@@ -2276,6 +2436,7 @@ class SyncTest(unittest.TestCase):
 
     def test_join_converges(self):
         a, b, key, _, _ = self.plain_meets_key()
+        b.old = False  # B is updated too
         self.assertEqual(b.sync(key=key)['errors'], [])  # B joins: a sealed generation of its own
         self.assertEqual(a.sync(key=key)['errors'], [])
         self.assertEqual((a.texts(), len(b.texts())), (b.texts(), 4))
@@ -2333,7 +2494,7 @@ class SyncTest(unittest.TestCase):
         a.close()
         os.remove(a.db)
         a.open()
-        r = a.sync()
+        r = a.sync(key=None)
         self.assertEqual(r['errors'], [{'where': 'sync', 'error': t('share_needs_join', machine='HOMEPC')}])
         self.assertEqual((listing(), a.rows()), (before, 0))  # nothing written, nothing read
 
@@ -2350,12 +2511,12 @@ class SyncTest(unittest.TestCase):
         a, b = self.pair('off')
         a.sync(key=secrets.token_bytes(32))
         a.conn.execute("INSERT OR REPLACE INTO meta VALUES('share_plain', '1')")
-        self.assertEqual(a.sync()['errors'], [])
+        self.assertEqual(a.sync(key=None)['errors'], [])
         self.assertEqual(cgsync.generation(os.path.join(a.share, 'HOMEPC')), cgsync.Gen(2, self.gen_dir(a, 2), None, None))
         self.assertEqual(sorted(os.listdir(self.gen_dir(a, 2))), ['batch-00000001.jsonl.gz', 'generation.json'])
         self.assertEqual(sum(l['type'] == 'chunk' for l in self.gen_lines(a, 2)), 2)
         self.assertIsNone(memdb.meta(a.conn, 'share_plain'))
-        self.assertEqual((b.sync()['errors'], b.rows()), ([], 4))  # and a computer with no key reads it again
+        self.assertEqual((b.sync(key=None)['errors'], b.rows()), ([], 4))  # and a computer with no key reads it again
 
     def test_a_sqlcipher_generation_that_cannot_be_opened_is_an_error_of_that_computer_only(self):
         a, b = self.pair('package')
@@ -2375,11 +2536,11 @@ class SyncTest(unittest.TestCase):
         self.a.sync()
         with mock.patch.object(cgsync, '_restart'):
             self.start(self.a)
-        self.assertEqual((self.peer_row(self.a, 'HOMEPC')[:2], self.a.q('SELECT count(*) FROM keys WHERE pushed = 1')), ((0, 1), 2))
+        self.assertEqual((self.peer_row(self.a, 'HOMEPC')[:2], self.a.q('SELECT count(*) FROM keys WHERE pushed = 1')), ((1, 1), 2))
         self.assertEqual(self.a.sync()['pushed'], 2)
-        lines = self.gen_lines(self.a, 1)
+        lines = self.gen_lines(self.a, 2)
         self.assertEqual((sum(l['type'] == 'chunk' for l in lines), sum(l['type'] == 'vec' for l in lines)), (2, 2))
-        self.assertEqual((self.peer_row(self.a, 'HOMEPC'), self.a.sync()['pushed']), ((1, 1, '[]', None), 0))
+        self.assertEqual((self.peer_row(self.a, 'HOMEPC'), self.a.sync()['pushed']), ((2, 1, '[]', None), 0))
 
     def test_a_start_takes_a_cipher_only_with_a_key(self):
         for cipher, key in (('sqlcipher', None), (None, b'k' * 32), ('rot13', b'k' * 32)):
@@ -2414,17 +2575,28 @@ class SyncTest(unittest.TestCase):
                 out += [json.loads(l) for l in crypto.unseal(f.read(), cipher, key, '%s/%d/batch-%08d' % (c.name, n, b)) if l]
         return out
 
-    def reinstalled(self, tag):
-        """B's history is in the share, plain (generation 0); B's index is gone, as after a reinstall."""
+    def reinstalled(self, tag, **share):
+        """B's history is in the share, sealed as `share` says (generation 1; nothing: the test share); B's index is gone, as after a
+        reinstall. With key None B's history is open (generation 0), as an older version wrote it."""
         a, b = self.pair(tag)
-        b.sync()
+        b.old = 'key' in share and not share['key']
+        b.sync(**share)
+        b.old = False
         b.close()
         os.remove(b.db)
         b.open()
         return b, os.path.join(b.share, 'NOTEBOOK')
 
-    def test_a_fresh_index_with_a_key_brings_its_own_history_into_the_new_generation(self):
+    def test_a_fresh_index_takes_its_own_history_back_from_its_sealed_generation(self):
         b, own = self.reinstalled('fresh-key')
+        self.assertEqual(b.rows(), 0)
+        self.assertEqual(b.sync()['errors'], [])
+        self.assertEqual(b.texts(), sorted(['кэш протух на ноутбуке', 'ответ про кэш']))
+        self.assertEqual(self.peer_row(b, 'NOTEBOOK')[:2], (1, 1))  # the same generation, read as ours
+        self.assertEqual((b.sync()['pushed'], cgsync.generation(own).n), (0, 1))  # and nothing of it goes out again
+
+    def test_a_fresh_index_with_a_key_brings_its_own_history_into_the_new_generation(self):
+        b, own = self.reinstalled('fresh-key', key=None)
         key = secrets.token_bytes(32)
         self.assertEqual(b.rows(), 0)
         self.assertEqual(b.sync(key=key)['errors'], [])
@@ -2434,24 +2606,26 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(cgsync.generation(own).cipher, 'sqlcipher')
 
     def test_a_new_generation_waits_for_an_own_batch_that_is_broken(self):
-        b, own = self.reinstalled('fresh-broken')
         key = secrets.token_bytes(32)
-        self.break_line(b, 1, 3)
+        b, own = self.reinstalled('fresh-broken', key=key)
+        self.break_line(b, 1, 3, key)
+        b.conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")  # as a forget asks
         r = b.sync(key=key)
         self.assertEqual([(e['where'], e['machine'], e['batch']) for e in r['errors']], [('pull', 'NOTEBOOK', 1)])
-        self.assertEqual(sorted(os.listdir(own)), ['batch-00000001.jsonl.gz'])  # no generation, no batch of the new kind
+        self.assertEqual(sorted(os.listdir(own)), ['gen-0001'])  # no new generation while ours is not all in the index here
         cgsync.skip_batch(b.conn, 'NOTEBOOK', 1)
         self.assertEqual(b.sync(key=key)['errors'], [])
-        self.assertEqual(cgsync.generation(own).n, 1)
+        self.assertEqual(cgsync.generation(own).n, 2)
 
     def test_a_new_generation_waits_for_the_own_history_the_time_cap_left_unread(self):
-        b, own = self.reinstalled('fresh-cap')
         key = secrets.token_bytes(32)
+        b, own = self.reinstalled('fresh-cap', key=key)
+        b.conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
         ticks = iter(range(100))
         r = b.sync(key=key, max_seconds=1, now=lambda: next(ticks))  # the time is over before the first batch is read
-        self.assertEqual((r['errors'], r['pushed'], b.rows(), [n for n in os.listdir(own) if n.startswith('gen-')]), ([], 0, 0, []))
+        self.assertEqual((r['errors'], r['pushed'], b.rows(), sorted(os.listdir(own))), ([], 0, 0, ['gen-0001']))
         self.assertEqual(b.sync(key=key)['errors'], [])
-        self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 1, key)), 2)
+        self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, key)), 2)
 
     def test_a_batch_copied_into_another_computers_folder_is_refused(self):  # same generation, same number: the computer is in what it is tied to
         key = secrets.token_bytes(32)
@@ -2506,6 +2680,7 @@ class SyncTest(unittest.TestCase):
     def test_memory_plain_refused(self):
         key = secrets.token_bytes(32)
         a, b = self.pair('memory-plain')
+        b.old = True  # B still runs a version from before sync needed encryption
         b.fact('open.md', 'открыто')
         b.sync()
         r = a.sync(key=key)
@@ -2621,8 +2796,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(read(), {'a.md': b'uno', 'b.md': 'два'.encode('utf-8'), 'c.md': b'three'})
         self.assertEqual(os.listdir(os.path.dirname(path)), [os.path.basename(path)])  # no tmp left
 
+    @old_version
     def test_memory_of_an_open_generation_after_the_first_lies_under_it(self):
-        self.start(self.a)
+        self.start(self.a, None, None)
         self.a.fact('f.md', 'v1')
         self.a.sync()
         folder = os.path.join(self.memory_dir(self.a), cgsync.project_folder('~\\work\\proj'))
@@ -2633,9 +2809,10 @@ class SyncTest(unittest.TestCase):
     def test_no_memory_step_while_the_new_generation_waits(self):
         b, own = self.reinstalled('memory-waits')
         self.break_line(b, 1, 3)
+        b.conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
         b.fact('f.md', 'v1')
-        r = b.sync(key=secrets.token_bytes(32))
-        self.assertEqual((r['memory'], os.listdir(own)), (None, ['batch-00000001.jsonl.gz']))
+        r = b.sync()
+        self.assertEqual((r['memory'], os.listdir(own)), (None, ['gen-0001']))
 
     def test_cli_sync_and_forget(self):
         self.a.index()
@@ -2859,6 +3036,7 @@ class HeldTest(OwnFolderForgeTest):
         self.addCleanup(self.b.close)
         self.a.trust = self.b.trust = False
 
+    @old_version
     def test_fact_of_another_computer_waits_for_yes(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
@@ -2873,6 +3051,7 @@ class HeldTest(OwnFolderForgeTest):
         self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
         self.assertEqual(cgsync.held_facts(self.b.conn), [])
 
+    @old_version
     def test_declined_fact_stays_out_and_is_not_asked_again(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
@@ -2881,11 +3060,13 @@ class HeldTest(OwnFolderForgeTest):
         self.b.sync()
         self.assertEqual((os.listdir(self.b.memory), cgsync.held_facts(self.b.conn)), ([], []))
 
+    @old_version
     def test_lesson_of_another_computer_is_marked_open(self):
         self.a.sync()
         self.b.sync()
         self.assertEqual([(l['from'], l['open']) for l in lessons.listing(self.b.conn, ['p1'])], [('HOMEPC', True)])
 
+    @old_version
     def test_own_planted_batch_in_an_open_share_is_marked(self):
         self.plant(1, 1)
         self.a.close()
@@ -2910,6 +3091,7 @@ class HeldTest(OwnFolderForgeTest):
         self.b.sync(key=self.key, cipher='cryptography')
         self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['*']) if l['fix'] == 'FORGED'], [True])
 
+    @old_version
     def test_lessons_imported_before_the_hold_are_held_on_an_open_share_once(self):
         self.a.sync()
         self.b.sync()
@@ -2939,6 +3121,7 @@ class HeldTest(OwnFolderForgeTest):
         self.b.sync(key=self.key, cipher='cryptography')
         self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
 
+    @old_version
     def test_a_second_answer_does_not_overwrite_the_first(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
