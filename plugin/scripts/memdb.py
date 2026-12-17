@@ -440,10 +440,14 @@ def _remask(conn, read=()):
     transcript lacks or that a first read of a file did not tie to its record, an old parse, or our line moved by whoever can write an open
     share. Its old key goes as `_drop` takes it (as ours when never read from an open share, else as one read there), and the masked text
     stays at its place as a record of ours with a new key, as held as the row was (keys.open), unless it is forgotten or a transcript of
-    the chat read in this rebuild (`read`: its convs) gave it already: the chat stays in memory, the secret goes. Only a row of ours never
-    more held than this one counts for that, and not one this pass made: whoever can write an open share could have put the masked text
-    under our conv, and a forget of their own would take it then; a chat whose transcript is gone keeps every row, each under the first
-    free occurrence of its text. Not a lesson of ours: its save filters it, and the answer to a held one is kept by its hash. A row of
+    the chat read in this rebuild (`read`: its convs) gave it already: the chat stays in memory, the secret goes. A row of the text never
+    read from an open share counts for that whoever wrote it (a sealed one of another computer is its record of the same line, and `_ours`
+    keeps it so), and a row of ours never more held than this one, but not one this pass made or took. Any other row of the text is held:
+    whoever can write an open share could have put the masked text under our conv, and a forget of their own would take it then. So the
+    first such row this pass has not made or taken becomes the record instead, as `_ours` takes one (origin NULL, our place, time, kind
+    and hold, its vectors gone): where another computer's record of a line of a chat we share came first, its key is the one ours would
+    get, and no second record of the line stays here or goes out. In a chat whose transcript is gone no row counts: every row of ours
+    stays, as the held row it takes or under the first free occurrence of its text. Not a lesson of ours: its save filters it, and the answer to a held one is kept by its hash. A row of
     another computer is never forgotten, which would take that computer's own record: it is masked in place, as sweep_imports did once
     (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it may be a copy of our old
     line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan runs before the write lock
@@ -479,11 +483,19 @@ def _remask(conn, read=()):
             h = text_hash(new)
             if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (key[0], h)).fetchone():
                 continue
-            have = conn.execute('SELECT id, n, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ?',
-                                (mine, opened, conv, key[0], h)).fetchall()
-            if conv in read and any(held and i not in made for i, _, held in have):
+            have = conn.execute('SELECT id, n, open, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ? '
+                                'ORDER BY n', (mine, opened, conv, key[0], h)).fetchall()
+            if conv in read and any((not held or ok) and i not in made for i, _, held, ok in have):
                 continue
-            used = {n for _, n, _ in have}
+            took = next((i for i, _, held, ok in have if held and not ok and i not in made), None)
+            if took is not None:  # its text is ours: no second record of the line, and no forget of whoever put it there takes it
+                conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (new, pos, ts, kind, took))
+                conn.execute('DELETE FROM vecs WHERE chunk = ?', (took,))
+                conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0, open = ? WHERE id = ?', (opened, took))
+                made.add(took)
+                added += 1
+                continue
+            used = {n for _, n, _, _ in have}
             n = next(n for n in range(len(used) + 1) if n not in used)
             conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, new, conv, pos, ts, kind))
             conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, ?, ?)', (rid, conv, key[0], h, n, opened))

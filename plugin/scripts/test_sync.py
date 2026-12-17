@@ -1509,7 +1509,83 @@ class SyncTest(unittest.TestCase):
         self.assertIn(line, self.a.texts())
         self.assertNotIn(('SX',), self.a.conn.execute('SELECT DISTINCT conv FROM forgotten').fetchall())
 
-    PASSED = 'token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
+    SHARED, SHARED_MASKED = 'кэш протух в общем чате', '[скрыто] протух в общем чате'  # 'кэш' stands for a secret the old filter missed
+
+    def shared_rows(self):
+        """The rows of the masked line of the shared chat on each computer: (pos, n, origin)."""
+        return [c.conn.execute('SELECT c.pos, k.n, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ? ORDER BY k.n',
+                               (self.SHARED_MASKED,)).fetchall() for c in (self.a, self.b)]
+
+    def shared_gone_rebuild(self, first, second):
+        """One chat on both computers (one projects folder: both copies of it go together), open share; both indexed the line with the
+        old filter. The chat is deleted, `first` updates, rebuilds and syncs, and `second` does the same later."""
+        src, dst = (os.path.join(c.projects, 'C--work-proj', 'SX.jsonl') for c in (self.a, self.b))
+        self.a.say('SX', 'начало общего чата', 'ответ общий', self.SHARED, 'ответ второй')
+        shutil.copyfile(src, dst)
+        self.a.index()
+        self.b.index()
+        for c in (self.a, self.b, self.a, self.b):
+            self.assertEqual(c.sync()['errors'], [])
+        os.remove(src)
+        os.remove(dst)
+        real = memdb.redact
+        with mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]')):
+            first.index(rebuild=True)
+            for c in (first, second):
+                c.sync()
+            second.index(rebuild=True)
+            for c in (second, first, second, first):
+                c.sync()
+            rows = self.shared_rows()
+            for c in (self.a, self.b):  # nothing more to do
+                self.assertEqual(c.index(rebuild=True)['rows'], 0)
+            for c in (self.a, self.b, self.a, self.b):
+                c.sync()
+        self.assertEqual(self.shared_rows(), rows)
+        self.assertEqual([c.q('SELECT count(*) FROM outbox') for c in (self.a, self.b)], [0, 0])
+        self.assertNotIn(self.SHARED, self.a.texts() + self.b.texts())
+        return rows
+
+    def test_a_rebuild_of_a_chat_we_share_whose_transcript_is_gone_takes_the_i3s_masked_record_that_came_first_as_ours(self):
+        # its record of the masked line came in held (open share) under the key ours would get: one row of the line on each computer
+        home, laptop = self.shared_gone_rebuild(self.a, self.b)
+        self.assertEqual(([(n, o) for _, n, o in home], [(n, o) for _, n, o in laptop]), ([(0, None)], [(0, None)]))
+        self.assertEqual(home[0][0], laptop[0][0])
+
+    def test_a_rebuild_of_a_chat_we_share_whose_transcript_is_gone_takes_the_laptops_masked_record_that_came_first_as_ours(self):
+        home, laptop = self.shared_gone_rebuild(self.b, self.a)
+        self.assertEqual(([(n, o) for _, n, o in home], [(n, o) for _, n, o in laptop]), ([(0, None)], [(0, None)]))
+        self.assertEqual(home[0][0], laptop[0][0])
+
+    @needs_sqlcipher
+    def test_a_sealed_record_of_another_computer_a_rebuild_reads_in_a_shorter_copy_of_a_chat_we_share_holds_its_masked_line(self):
+        # the i3 already runs the fixed filter and sent its sealed record of the masked line; the laptop's copy of the chat gets shorter
+        # (an older copy) with the line still in it, and its rebuild ties the read to the i3's record: no second record of ours
+        src, dst = (os.path.join(c.projects, 'C--work-proj', 'SX.jsonl') for c in (self.a, self.b))
+        self.a.say('SX', 'начало общего чата', 'ответ общий', self.SHARED, 'ответ второй', 'ещё', 'ответ третий')
+        shutil.copyfile(src, dst)
+        real = memdb.redact
+        fixed = mock.patch.object(memdb, 'redact', lambda s: real(s).replace('кэш', '[скрыто]'))
+        with fixed:
+            self.a.index()
+            for _ in range(2):
+                self.assertEqual(self.a.sync(**SEALED)['errors'], [])
+        self.b.index()
+        for _ in range(2):
+            self.assertEqual(self.b.sync(**SEALED)['errors'], [])
+        with open(dst, 'rb') as f:
+            lines = f.read().splitlines(True)
+        with open(dst, 'wb') as f:
+            f.write(b''.join(lines[:4]))
+        with fixed:
+            self.b.index(rebuild=True)
+            for c in (self.b, self.a, self.b, self.a):
+                c.sync(**SEALED)
+        home, laptop = self.shared_rows()
+        self.assertEqual(([(n, o) for _, n, o in home], [(n, o) for _, n, o in laptop]), ([(0, None)], [(0, 'HOMEPC')]))
+        self.assertNotIn(self.SHARED, self.a.texts() + self.b.texts())
+
+    PASSED ='token=abc pass: all green'  # one pass of the filter leaves `pass: all` for the next: after the value it follows no word
 
     def test_a_rebuild_with_no_fix_keeps_a_row_of_ours_the_filter_made_when_the_transcript_gets_shorter(self):
         self.b.say('SB', 'кэш протух на ноутбуке', 'ответ про кэш', self.PASSED)

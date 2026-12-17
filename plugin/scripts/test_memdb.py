@@ -802,9 +802,35 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT c.pos, k.n, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = 'ключ [скрыто] дважды' "
                                            "ORDER BY c.pos").fetchall(), [(pos[0], 0, None), (pos[1], 1, None)])
 
+    def gone_rows(self, rows):
+        """Rows (rowid, text, pos, n, origin, open) of chat G, whose transcript is gone, a rebuild after a fix of the filter, and the
+        rows of what it makes of 'ключ zq-0123456789': (rowid, pos, n, origin, open)."""
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        for rid, text, pos, n, origin, opened in rows:
+            self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'G', ?, ?, 'owner')", (rid, text, pos, TS))
+            self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'G', 'owner', ?, ?, ?, 1, 1, ?)",
+                              (rid, memdb.text_hash(text), n, origin, opened))
+        self.write('P/S.jsonl', [owner_line('начало')])
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.update(rebuild=True)
+        return self.conn.execute("SELECT k.id, c.pos, k.n, k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = 'ключ [скрыто]' "
+                                 "ORDER BY c.pos").fetchall()
+
+    def test_a_held_row_of_ours_of_a_chat_whose_transcript_is_gone_is_no_row_for_a_row_of_ours_as_held_to_take(self):
+        # both came from our open history: two lines of one masked text, and both stay
+        self.assertEqual(self.gone_rows([(100, 'ключ [скрыто]', 10, 0, 'THIS-PC', 1), (101, 'ключ zq-0123456789', 20, 0, 'THIS-PC', 1)]),
+                         [(100, 10, 0, 'THIS-PC', 1), (101, 20, 1, None, 1)])
+
+    def test_a_held_row_a_rebuild_took_as_ours_is_taken_for_no_other_row_of_ours(self):
+        # the first row of ours (from our open history) takes another computer's held record; the second makes one of its own
+        self.assertEqual(self.gone_rows([(100, 'ключ zq-0123456789', 10, 0, 'THIS-PC', 1), (101, 'ключ zq-0123456789', 20, 1, None, 0),
+                                         (102, 'ключ [скрыто]', 30, 0, 'HOMEPC', 1)]),
+                         [(102, 10, 0, None, 1), (101, 20, 1, None, 0)])
+
     def test_only_a_record_of_ours_a_transcript_gives_in_the_rebuild_keeps_a_rebuild_from_masking_our_row_anew(self):
         # whoever can write an open share could put what the fixed filter makes of our line under our conv, held or from another computer,
-        # and take it with a forget of their own then; a record of the transcript read in the rebuild is the same line, and holds it
+        # and take it with a forget of their own then; such a row does not hold the line, it is taken as ours (one, the first of its text);
+        # a record of the transcript read in the rebuild is the same line, and holds it
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
         tail, kept = 'ключ zq-0123456789 хвост', 'ключ zq-0123456789 есть'
         self.write('P/S.jsonl', [owner_line('начало'), owner_line(tail), claude_line('ответ')])
@@ -816,12 +842,14 @@ class MemdbTest(unittest.TestCase):
             self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, 'S', 1, ?, 'owner')", (rid, masked, TS))
             self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(?, 'S', 'owner', ?, ?, ?, 1, 1, 1)",
                               (rid, memdb.text_hash(masked), n, origin))
+            self.conn.execute("INSERT INTO vecs VALUES(?, 0, 'S', X'01')", (rid,))
         self.write('P/S.jsonl', [owner_line('начало')])  # both files get shorter: a whole read, and no old line taken by the filter
         self.write('P/T.jsonl', [owner_line(kept)])
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
             self.assertEqual(self.update(rebuild=True)['rows'], 2)  # T's line read anew, S's tail masked anew
-        self.assertEqual(self.conn.execute("SELECT c.pos, k.n, k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ? "
-                                           "AND k.origin IS NULL", (masked,)).fetchall(), [(pos, 2, None, 0)])
+        self.assertEqual(self.conn.execute("SELECT k.id, c.pos, k.n, k.origin, k.open, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
+                                           "WHERE c.text = ? ORDER BY k.n", (masked,)).fetchall(), [(100, pos, 0, None, 0, 0), (101, 1, 1, 'THIS-PC', 1, 1)])
+        self.assertEqual(self.conn.execute('SELECT chunk FROM vecs WHERE chunk >= 100').fetchall(), [(101,)])  # whoever put it there made them
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'T' ORDER BY pos").fetchall(),
                          [('ключ [скрыто] есть',), ('ответ',)])  # the read gave it: no second copy
         with self.conn:
