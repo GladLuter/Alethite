@@ -354,6 +354,27 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
         self.assertEqual(files(), before)
 
+    def test_an_index_of_an_older_version_has_read_nothing_of_the_own_folder_at_join(self):  # it lacks peers.gen: no error, the question
+        a, b = self.a, self.b
+        code = self.both_reinstalled()
+        b.conn.execute('ALTER TABLE peers RENAME TO peers_new')  # peers as before the column gen
+        b.conn.execute("CREATE TABLE peers(machine TEXT PRIMARY KEY, last_batch INTEGER NOT NULL DEFAULT 0, skipped TEXT NOT NULL DEFAULT '[]', "
+                       "model TEXT, digest TEXT, error TEXT)")
+        b.conn.execute('INSERT INTO peers SELECT machine, last_batch, skipped, model, digest, error FROM peers_new')
+        b.conn.execute('DROP TABLE peers_new')
+        b.close()
+        with open(b.db, 'rb') as f:
+            before = f.read()
+        ui = FakeUI([False], code=code)
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
+        path = os.path.join(self.own(b), 'gen-0001')
+        self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
+        self.assertEqual(ui.asked, [t('dlg_own_other_key', path=path)])
+        with open(b.db, 'rb') as f:
+            self.assertEqual(f.read(), before)  # only read
+        self.assertTrue(self.join(b, code)['done'])  # Yes brings it up to date as the sync opens it
+        self.assertEqual((b.sync(key=self.key(b))['errors'], a.sync(key=self.key(a))['errors'], b.rows(), a.rows()), ([], [], 4, 4))
+
     def test_join_refuses_an_own_generation_under_another_key_planted_above_one_of_the_code(self):  # Yes would give up what the code reads
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])
