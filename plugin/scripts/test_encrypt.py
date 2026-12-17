@@ -463,6 +463,17 @@ class EncryptTest(unittest.TestCase):
         with open(a.db, 'rb') as f:
             self.assertEqual(f.read(), before)
 
+    def test_a_generation_is_proven_only_by_a_batch_that_opens_there_and_a_share_that_hiccups_is_no_verdict(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        key, gen = self.key(a), cgsync.generation(self.own(a))
+        self.assertTrue(cgsync._opened(gen, a.name, key))
+        self.assertFalse(cgsync._opened(gen, a.name, secrets.token_bytes(32)))
+        self.assertFalse(cgsync._opened(gen, 'NOTEBOOK', key))  # HOMEPC's batch opens with the key, but not as NOTEBOOK's
+        with mock.patch.object(cgsync, '_read', side_effect=PermissionError(13, 'denied')):
+            with self.assertRaises(PermissionError):  # raised: join stops before it writes, rather than take the batch as broken
+                cgsync._opened(gen, a.name, key)
+
     def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])
