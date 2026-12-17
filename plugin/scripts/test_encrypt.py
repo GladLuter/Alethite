@@ -387,6 +387,38 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0001'])
         self.assertEqual((b.rows(), a.sync(key=self.key(a))['errors'], a.rows()), (4, [], 4))  # its own history is read back
 
+    def test_join_alone_under_the_key_refuses_a_planted_newest_generation_over_one_the_code_opens(self):  # not "check the code"
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        code = crypto.make_code(self.key(a))
+        self.reinstall(a)
+        os.remove(os.path.join(a.projects, 'C--work-proj', 'conv-a.jsonl'))  # its history is then only in its folder of the share
+        planted = os.path.join(self.own(a), 'gen-0002')  # no key, a made-up fingerprint: the only label the code is checked against
+        shutil.copytree(os.path.join(self.own(a), 'gen-0001'), planted)
+        with open(os.path.join(planted, 'generation.json'), 'w') as f:
+            json.dump({'format': cgsync.FORMAT, 'gen': 2, 'cipher': 'sqlcipher', 'fingerprint': 'de' * 8}, f)
+
+        def files():
+            out = {}
+            for d, _, fs in os.walk(self.root):
+                for f in fs:
+                    with open(os.path.join(d, f), 'rb') as h:
+                        out[os.path.relpath(os.path.join(d, f), self.root)] = h.read()
+            return out
+        before = files()
+        for other, text in ((crypto.make_code(secrets.token_bytes(32)), t('code_other_key')),
+                            (code, t('own_other_key_planted', path=planted))):
+            ui = FakeUI(code=other)
+            with self.assertRaises(ValueError) as cm:  # as the command line calls it: `cmd` would open an index after it
+                encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+            self.assertEqual(str(cm.exception), text)
+            self.assertEqual((ui.asked, self.key(a), files()), ([], None, before))  # no question, nothing written, no index made
+        shutil.rmtree(planted)  # by hand, as the refusal says
+        again = FakeUI()
+        self.assertTrue(self.join(a, code, again)['done'])
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
+        self.assertEqual((a.sync(key=self.key(a))['errors'], a.rows()), ([], 2))  # its own history is read back
+
     def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
         a, b = self.a, self.b
         self.assertTrue(self.on(a)['done'])

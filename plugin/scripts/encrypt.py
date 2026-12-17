@@ -384,8 +384,14 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
         return {'action': 'join', 'done': False, 'notes': []}
     key = crypto.parse_code(code)
     settings = crypto.settings_path(db)
-    fingerprints = {g.fingerprint for g in _shared(sync_dir).values() if g.cipher}
+    machine = machine or sync.machine_name()
+    shared = _shared(sync_dir)
+    fingerprints = {g.fingerprint for g in shared.values() if g.cipher}
     if fingerprints and crypto.fingerprint(key) not in fingerprints:  # first: a stale code is wrong, whatever key this computer has
+        # unless this computer is alone under a key and its newest label lies over a generation of its own the code opens: anyone who
+        # can write the share could have put that label there, and only the code was checked against it
+        if not any(g.cipher for d, g in shared.items() if d != machine) and _opens(db, key):
+            _own_other_key(db, sync_dir, machine, key)
         raise ValueError(t('code_other_key'))
     try:
         have = crypto.load_key(settings)
@@ -399,7 +405,6 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
         crypto.open_db(db, key, page=crypto.INDEX_PAGE).close()
     elif not fingerprints:
         raise ValueError(t('code_unverifiable'))
-    machine = machine or sync.machine_name()
     gone = _own_other_key(db, sync_dir, machine, key)
     if gone and not ui.confirm(t('dlg_own_other_key', path=gone.path)):
         return {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=gone.path)]}
@@ -411,6 +416,16 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
              project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
     return _result('join', notes)
+
+
+def _opens(db, key):
+    """Whether the index here is none, an open one, or an encrypted one `key` opens."""
+    try:
+        if crypto.is_encrypted(db):
+            crypto.open_db(db, key, page=crypto.INDEX_PAGE).close()
+    except ValueError:  # another key, no package, or an index EFS holds for another user
+        return False
+    return True
 
 
 def _own_other_key(db, sync_dir, machine, key):
