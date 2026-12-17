@@ -79,8 +79,10 @@ class EncryptTest(unittest.TestCase):
     def on(self, c, ui=None, **kw):
         return self.cmd(encrypt.on, c, ui or FakeUI(), 'sqlcipher', **kw)
 
-    def join(self, c, code, **kw):
-        return self.cmd(encrypt.join, c, FakeUI(code=code), 'sqlcipher', **kw)
+    def join(self, c, code, ui=None, **kw):
+        ui = ui or FakeUI()
+        ui.code = code
+        return self.cmd(encrypt.join, c, ui, 'sqlcipher', **kw)
 
     def key(self, c):
         return crypto.load_key(crypto.settings_path(c.db))
@@ -283,7 +285,9 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(r['done'], r)
         self.assertEqual(ui.asked[0], t('dlg_new_key', machines='HOMEPC' if by_hand else 'HOMEPC, NOTEBOOK'))
         self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(b)))
-        self.assertTrue(self.join(a, ui.shown[0])['done'])
+        ja = FakeUI()
+        self.assertTrue(self.join(a, ui.shown[0], ja)['done'])
+        self.assertNotIn(t('dlg_own_other_key', path=os.path.join(self.own(a), 'gen-0001')), ja.asked)  # its index holds all of its own: no question
         self.assertEqual(b.sync(key=self.key(b))['errors'], [])
         self.assertEqual((a.rows(), b.rows()), (4, 4))
         return sorted(os.listdir(self.own(b)))
@@ -293,6 +297,62 @@ class EncryptTest(unittest.TestCase):
 
     def test_lost_key_and_code_with_the_folder_deleted_by_hand(self):
         self.assertEqual(self.lost_key_and_code(True), ['gen-0001'])
+
+    def both_reinstalled(self):
+        """HOMEPC and NOTEBOOK both reinstalled and the code lost: HOMEPC makes a new key after Yes. Its code, for NOTEBOOK to join."""
+        a, b = self.a, self.b
+        self.assertTrue(self.on(a)['done'])
+        self.assertTrue(self.join(b, crypto.make_code(self.key(a)))['done'])
+        for c in (a, b):
+            self.reinstall(c)
+            c.open()
+            c.index()
+            c.embed()
+        ui = FakeUI()
+        self.assertTrue(self.on(a, ui)['done'])
+        return ui.shown[0]
+
+    def test_a_second_reinstalled_computer_joins_the_new_key_after_yes(self):  # its own folder under the old key goes, not by hand
+        a, b = self.a, self.b
+        code = self.both_reinstalled()
+        old = encrypt._shared(self.share)['NOTEBOOK'].fingerprint
+        before_a = sorted(os.listdir(self.own(a)))
+        ui = FakeUI()
+        r = self.join(b, code, ui)
+        self.assertEqual((r['done'], r['notes']), (True, []))
+        self.assertEqual(ui.asked, [t('dlg_own_other_key', path=os.path.join(self.own(b), 'gen-0001')), t('dlg_delete_plain', path=b.db + '.plain'),
+                                    t('dlg_delete_old_share', n=1)])
+        self.assertEqual(sorted(os.listdir(self.own(b))), ['gen-0002'])
+        self.assertEqual(encrypt._shared(self.share)['NOTEBOOK'].fingerprint, crypto.fingerprint(self.key(a)))
+        self.assertIn(old, cgsync.old_keys(b.conn))
+        self.assertEqual(sorted(os.listdir(self.own(a))), before_a)  # the other computer's folder is not touched
+        self.assertEqual(a.sync(key=self.key(a))['errors'], [])
+        self.assertEqual(b.sync(key=self.key(b))['errors'], [])
+        self.assertEqual((a.rows(), b.rows()), (4, 4))
+        again = FakeUI()
+        self.assertTrue(self.join(b, code, again)['done'])  # a repeat does not ask again
+        self.assertEqual(again.asked, [])
+
+    def test_a_second_reinstalled_computer_answering_no_at_join_changes_nothing(self):
+        b = self.b
+        code = self.both_reinstalled()
+        b.close()
+
+        def files():
+            out = {}
+            for d, _, fs in os.walk(self.root):
+                for f in fs:
+                    with open(os.path.join(d, f), 'rb') as h:
+                        out[os.path.relpath(os.path.join(d, f), self.root)] = h.read()
+            return out
+        before = files()
+        ui = FakeUI([False])
+        r = self.join(b, code, ui)
+        b.close()
+        path = os.path.join(self.own(b), 'gen-0001')
+        self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
+        self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
+        self.assertEqual(files(), before)
 
     def test_a_new_key_cut_before_the_folder_goes_on_over_its_own_old_generation(self):  # a repeat does not ask again, and is not refused
         a, b = self.a, self.b

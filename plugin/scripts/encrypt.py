@@ -371,7 +371,10 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
 
 def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
     """The key of another computer entered from its recovery code, after it was checked against what it must open (the encrypted data in the
-    sync folder, the encrypted index here), then the same as `on`. Also the way back when the key here was lost."""
+    sync folder, the encrypted index here), then the same as `on`. Also the way back when the key here was lost. Our own generation sealed
+    under another key, which the index here has not all read (it was made anew), would stop every sync here: after the owner says Yes that
+    key is given up for ours as `on` gives one up (`meta.old_keys`), so a new generation starts over it unread and the old one goes after
+    Yes like any older one. Only our own folder is so: another computer's under another key is never given up here."""
     _can(db, index_cipher, cipher)
     if index_cipher == 'efs':
         _efs_probe(db)
@@ -395,11 +398,32 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
         crypto.open_db(db, key, page=crypto.INDEX_PAGE).close()
     elif not fingerprints:
         raise ValueError(t('code_unverifiable'))
+    machine = machine or sync.machine_name()
+    gone = _own_other_key(db, sync_dir, machine, key)
+    if gone and not ui.confirm(t('dlg_own_other_key', path=gone.path)):
+        return {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=gone.path)]}
     crypto.save_key(settings, key, cipher, index_cipher)
+    if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
+        with contextlib.closing(memdb.connect(db)) as conn:
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(sorted(sync.old_keys(conn) | {gone.fingerprint})),))
     notes = []
-    _encrypt(db, sync_dir, cipher, machine or sync.machine_name(), ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
+    _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
              project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
     return _result('join', notes)
+
+
+def _own_other_key(db, sync_dir, machine, key):
+    """Our own current generation when it is sealed under another key than `key`, not one given up already, and the index here has not
+    read all of it: the sync under `key` would stop on it (`own_share_unread`). Else None. The index is only read: an encrypted one through
+    `key` (it was checked to open), none at all has read nothing."""
+    gen = _shared(sync_dir).get(machine)
+    if not gen or not gen.cipher or gen.fingerprint == crypto.fingerprint(key):
+        return None
+    if not _size(db):
+        return gen if sync.own_unread(None, gen, machine) else None
+    conn = crypto.open_db(db, key, page=crypto.INDEX_PAGE) if crypto.is_encrypted(db) else memdb.connect(db)
+    with contextlib.closing(conn):
+        return gen if gen.fingerprint not in sync.old_keys(conn) and sync.own_unread(conn, gen, machine) else None
 
 
 def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):

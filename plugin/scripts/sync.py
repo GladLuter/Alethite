@@ -197,6 +197,12 @@ def old_keys(conn):
     return set(json.loads(memdb.meta(conn, 'old_keys') or '[]'))
 
 
+def own_unread(conn, gen, machine):
+    """Whether the index here (`conn`; None: there is none) has not read all the batches of our sealed generation `gen`."""
+    row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() if conn else None
+    return max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0)
+
+
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
     (meta.restart_share), else a new one. `sync` calls this only with a key (the branches for none, meta.share_plain among them, are of
@@ -231,10 +237,9 @@ def _own_generation(conn, own, machine, cipher, key, pull):
         pull(gen)
     elif not gen.cipher:  # our own open history is never read either: the new generation holds what the index here has
         return start_generation(conn, own, machine, cipher, key)
-    elif gen.fingerprint in old_keys(conn):  # a key the owner gave up for a new one (`encrypt on`): nobody reads it any more
+    elif gen.fingerprint in old_keys(conn):  # a key the owner gave up for a new one (`encrypt on` or `join`): nobody reads it any more
         return start_generation(conn, own, machine, cipher, key)
-    row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone()
-    if max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0):
+    if own_unread(conn, gen, machine):
         if unreadable:
             raise ValueError(t('own_share_unread', machine=machine, path=gen.path))
         return None
