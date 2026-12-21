@@ -13,7 +13,7 @@ const PRICES: Row[] = [
   ['opus-5-5', 8, 0.2], ['opus-5', 10, 0.5], ['opus-4-8', 10, 0.5], ['opus-4-7', 10, 0.5], ['opus-4-6', 10, 0.5], ['opus-4-5', 10, 0.5],
   ['sonnet-5-5', 4, 0.1], SONNET5, ['sonnet-4-6', 6, 0.3], ['sonnet-4-5', 6, 0.3],
   ['haiku-5-5', 0.2, 0.01], ['haiku-4-5', 2, 0.1],
-  ['fable-5-1', 20, 0.25], ['fable-5', 20, 1],
+  ['fable-5-2', 16, 0.2], ['mythos-5-2', 16, 0.2], ['fable-5-1', 20, 0.25], ['mythos-5-1', 20, 0.25], ['fable-5', 20, 1],
 ]
 const HAIKU55_LONG: Row = ['haiku-5-5', 1, 0.05] // haiku-5-5 with a context over 100k
 

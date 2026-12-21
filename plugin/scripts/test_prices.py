@@ -36,6 +36,16 @@ class PricesTest(unittest.TestCase):
                 self.assertEqual(first(rows, model, sonnet5)[1:], first(audit, model, audit_default)[1:])
         self.assertEqual(haiku_long[1:], (cc_token_audit.HAIKU55_LONG[2], cc_token_audit.HAIKU55_LONG[3]))
 
+    def test_fable_and_mythos_5_2_and_5_1_have_their_own_price(self):
+        # 'fable-5' would otherwise catch claude-fable-5-2 and price its cache reads at $1 instead of $0.20
+        rows, sonnet5, _ = guard_prices()
+        audit = [(k, p) for k, p in cc_token_audit.PRICES]
+        for model, read, full in (('claude-fable-5-2', .2, (8, 10, 16, .2, 40)), ('claude-mythos-5-2', .2, (8, 10, 16, .2, 40)),
+                                  ('claude-fable-5-1', .25, (10, 12.5, 20, .25, 50)), ('claude-mythos-5-1', .25, (10, 12.5, 20, .25, 50))):
+            with self.subTest(model=model):
+                self.assertEqual(first(rows, model, sonnet5)[2], read)
+                self.assertEqual(next(p for k, p in audit if k in model), full)
+
 
 if __name__ == '__main__':
     unittest.main()
