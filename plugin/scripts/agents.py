@@ -32,7 +32,7 @@ DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
-RESERVE = 10  # requests a check leaves for the day's real work
+RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
 CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
 ROLES, BACKENDS = ('scout', 'coder'), ('auto', 'ollama', 'openrouter')
@@ -603,7 +603,7 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
             return {'ok': False, 'error': str(e)}
     job = {'usageFile': os.path.join(home, 'agents-usage.json')}
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
-        # the task set's requests are counted before it starts: the daily free limit minus today's count minus what the day's work needs
+        # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
         job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
