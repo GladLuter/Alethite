@@ -1,35 +1,40 @@
 name: engine
 
 # Builds alethite-engine.exe when the engine branch moves and engine/ changed, attests where it was built, and adds
-# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine). plugin/engine.json then pins that sum (roadmap 30).
+# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine). plugin/engine.json
+# then pins that sum (roadmap 30). Two jobs: build runs dependencies' build scripts and macros with read-only rights and no OIDC
+# token; publish holds the write and signing rights and runs no repository or dependency code.
 on:
   push:
     branches: [engine]
     paths: ['engine/**']
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     defaults:
       run:
         shell: pwsh
         working-directory: engine
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: version
+        id: version
         run: |
           $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
           if ($LASTEXITCODE -ne 0 -or $v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Write-Output "::error::Could not read a plain x.y.z version from engine/Cargo.toml (got '$v')."; exit 1 }
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "version=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - name: not built yet
-        env:  # the token only where gh runs: cargo test and build run dependencies' build scripts and macros
+        env:  # a read-only token, and only in this step: cargo below runs dependencies' build scripts and macros
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -45,18 +50,45 @@ jobs:
       - name: build
         run: |
           cargo build --release --locked
-      - name: name and sha256
+      - name: name
         run: |
-          $exe = "target/release/alethite-engine-$env:VERSION.exe"
-          Copy-Item target/release/alethite-engine.exe $exe
+          Copy-Item target/release/alethite-engine.exe "target/release/alethite-engine-$env:VERSION.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine
+          path: engine/target/release/alethite-engine-${{ env.VERSION }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: engine
+          path: dist
+      - name: sha256
+        run: |
+          if ($env:VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Write-Output "::error::The build job gave no plain x.y.z version (got '$env:VERSION')."; exit 1 }
+          $exe = "dist/alethite-engine-$env:VERSION.exe"
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content -NoNewline -Encoding ascii "$exe.sha256"
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: engine/target/release/alethite-engine-${{ env.VERSION }}.exe
+          subject-path: dist/alethite-engine-${{ env.VERSION }}.exe
       - name: upload
-        env:  # the token only where gh runs: cargo test and build run dependencies' build scripts and macros
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release upload engine-bin "target/release/alethite-engine-$env:VERSION.exe" "target/release/alethite-engine-$env:VERSION.exe.sha256"
+          gh release upload engine-bin "dist/alethite-engine-$env:VERSION.exe" "dist/alethite-engine-$env:VERSION.exe.sha256"
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::Upload to release 'engine-bin' failed. Nothing was replaced (no --clobber)."; exit 1 }
