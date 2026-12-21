@@ -331,8 +331,9 @@ fn write_refusal(inside: &Path) -> Option<&'static str> {
 }
 
 /// Files that the project's CLAUDE.md files import with `@path` (relative to the importing file, up to 5 hops), as upper-case
-/// paths below the root: Claude Code loads them as memory too. shortcut: only the root's CLAUDE.md files are read and
-/// absolute or `~` imports are not followed; extend when a project is seen to import from a nested CLAUDE.md.
+/// paths below the root, each also as the canonical path it resolves to: Claude Code loads them as memory too.
+/// shortcut: only the root's CLAUDE.md files are read and absolute or `~` imports are not followed; extend when a project is
+/// seen to import from a nested CLAUDE.md.
 pub fn memory_imports(root: &Path) -> Vec<String> {
     use std::io::Read;
     let mut found: Vec<String> = Vec::new();
@@ -364,6 +365,15 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
             let p = parts.join("/");
             if !parts.is_empty() && !found.contains(&p) && found.len() < 100 {
                 found.push(p.clone());
+                // a write target is compared in its canonical form, so a link or 8.3 name in the import must match it
+                if let Some(real) = resolve(root, &p)
+                    .ok()
+                    .and_then(|r| r.strip_prefix(root).ok().map(upper_rel))
+                {
+                    if !found.contains(&real) {
+                        found.push(real);
+                    }
+                }
                 todo.push((p, hop + 1));
             }
         }
@@ -1046,6 +1056,29 @@ mod tests {
             "also @deep.md"
         );
         assert!(write_atomic(&root, "docs/other.md", b"z").is_ok());
+    }
+    #[test]
+    fn a_file_imported_through_a_link_is_not_written_by_its_real_path() {
+        let d = crate::testutil::tmp("fence-imports-link");
+        std::fs::create_dir_all(d.0.join("docs")).unwrap();
+        std::fs::write(d.0.join("docs/rules.md"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(d.0.join("link"))
+            .arg(d.0.join("docs"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return eprintln!("skip junction: mklink /J failed");
+        }
+        std::fs::write(d.0.join("CLAUDE.md"), "@link/rules.md").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        assert!(write_atomic(&root, "docs/rules.md", b"y").is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.0.join("docs/rules.md")).unwrap(),
+            "x"
+        );
     }
     #[test]
     fn unc_and_device_refused_before_any_file_call() {
