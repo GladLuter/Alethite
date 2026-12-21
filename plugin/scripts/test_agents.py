@@ -680,7 +680,7 @@ class FetchTest(Base):
 
     def test_the_one_engine_release_address_is_fetched_into_the_sum_folder_under_the_fixed_name(self):  # roadmap 30
         data = b'MZ' + b'v' * 1000
-        url = 'https://github.com/GladLuter/Alethite/releases/download/engine/alethite-engine-0.14.0.exe'
+        url = 'https://github.com/GladLuter/Alethite/releases/download/engine-bin/alethite-engine-0.14.0.exe'
         self.assertFalse(agents.odd_url(url))
         plug = self.plugin(data, url=url)
         seen = []

@@ -1,7 +1,7 @@
 name: engine
 
 # Builds alethite-engine.exe when the engine branch moves and engine/ changed, attests where it was built, and adds
-# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine". plugin/engine.json then pins that sum (roadmap 30).
+# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine). plugin/engine.json then pins that sum (roadmap 30).
 on:
   push:
     branches: [engine]
@@ -33,9 +33,9 @@ jobs:
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: not built yet
         run: |
-          $names = gh release view engine --json assets --jq '.assets[].name'
-          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Release 'engine' was not found (or GitHub did not answer). It is created once by hand, see the roadmap 30 report."; exit 1 }
-          if ($names -contains "alethite-engine-$env:VERSION.exe") { Write-Output "::error::alethite-engine-$env:VERSION.exe is already in release 'engine'. A release file is never replaced: raise the version in engine/Cargo.toml."; exit 1 }
+          $names = gh release view engine-bin --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Release 'engine-bin' was not found (or GitHub did not answer). It is created once by hand, see the roadmap 30 report."; exit 1 }
+          if ($names -contains "alethite-engine-$env:VERSION.exe") { Write-Output "::error::alethite-engine-$env:VERSION.exe is already in release 'engine-bin'. A release file is never replaced: raise the version in engine/Cargo.toml."; exit 1 }
       - name: fmt
         run: |
           cargo fmt --check
@@ -55,5 +55,5 @@ jobs:
           subject-path: engine/target/release/alethite-engine-${{ env.VERSION }}.exe
       - name: upload
         run: |
-          gh release upload engine "target/release/alethite-engine-$env:VERSION.exe" "target/release/alethite-engine-$env:VERSION.exe.sha256"
-          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Upload to release 'engine' failed. Nothing was replaced (no --clobber)."; exit 1 }
+          gh release upload engine-bin "target/release/alethite-engine-$env:VERSION.exe" "target/release/alethite-engine-$env:VERSION.exe.sha256"
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Upload to release 'engine-bin' failed. Nothing was replaced (no --clobber)."; exit 1 }
