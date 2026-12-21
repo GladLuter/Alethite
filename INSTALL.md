@@ -356,7 +356,7 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 - `[×]` stops the watching. It does not stop the process.
 - Warm cache: the mod sends a message as yours with the exit code, the end time, the last status lines and the log path, and the agent goes on. If the agent is busy, the mod waits for the end of its turn. Your draft in the box is never touched.
 - Cold cache and "show": the row shows the result (code, time), and your next message carries a one-line note about it. Cold cache and "New worker": a New worker starts with the run's result as its first message. A spent limit counts as cold, and the New worker then waits for After reset.
-- One run per chat, and only from the main chat (not from subagents). If you start a New worker by hand while the run goes, the run moves to the new chat and the handoff names it.
+- Only the main chat starts a run (not subagents). A second run while the first is going joins this chat's queue: `/al-bg` shows it, `/al-bg order` changes the order, `/al-bg remove` takes a waiting run out. If you start a New worker by hand while the run goes, the run moves to the new chat and the handoff names it.
 - Records and run folders older than 7 days are removed. Windows only.
 
 ### Lean agent types
