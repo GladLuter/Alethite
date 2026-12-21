@@ -414,7 +414,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     if (!jobs.length) continue
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
-    const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
+    const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.catalogShown?.includes(j.id)) ? 'new_worker' : 'show'
     const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
@@ -1073,28 +1073,57 @@ const grantNow = ($: EngineInterface, key: string, grant: string) =>
       if (!list.includes(grant)) await $.store.set(key, [...list, grant])
     }))
 
-// The /al-lessons catalog helpers sit at the top level, as the mod validator requires of every function that takes $; the register's state
-// they read comes in as `c`, and addFromCatalog hands back the lesson list it re-read.
-type CatalogCtx = { python: string; embedModel: string; shown: Map<string, CatalogEntry[]> }
+// Roadmap 25: one chat's index run after its turn. At the top level, as the mod validator requires of a function that takes $; its state
+// (the chats running now, what the owner already heard) lives in register and comes in as `t`.
+type TurnIndex = { running: Set<string>; isNoted: boolean; isErrorsShown: boolean }
+const indexTurn = async ($: EngineInterface, python: string, t: TurnIndex) => {
+  const id = await $.session.id()
+  if (t.running.has(id)) return
+  t.running.add(id)
+  try {
+    const errors = turnIndexErrors(await runCg($, python, turnIndexArgs(id), 60_000)) // {busy: true} is no error: the next turn catches up
+    if (errors.length && !t.isErrorsShown) {
+      t.isErrorsShown = true
+      await indexErrors($, 'index', errors, false)
+    }
+  } catch (err) {
+    // silent but kept for /al-health, once: a missing Python is said by the band's own refresh, and a background run must not toast each turn
+    if (!t.isNoted) {
+      t.isNoted = true
+      await noteError($, 'index', err)
+    }
+  } finally {
+    t.running.delete(id)
+  }
+}
+
+// The /al-lessons helpers sit at the top level, as the mod validator requires of every function that takes $: the register's state they read
+// comes in as `c`, and the ones that re-read the lesson list hand it back.
+type LessonsCtx = {
+  python: string
+  embedModel: string
+  catalogShown: Map<string, CatalogEntry[]>
+  suggestShown: Map<string, { groups: SuggestGroup[]; all: boolean }>
+}
 
 // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
 // withMeaning (roadmap 23): also the chats close in meaning, from the Ollama vectors; only the list asks, as it costs one call to Ollama.
-const catalogOf = async ($: EngineInterface, c: CatalogCtx, withMeaning = false) => {
+const catalogOf = async ($: EngineInterface, c: LessonsCtx, withMeaning = false) => {
   const r = await runCg($, c.python, ['catalog-match', ...(withMeaning ? ['--model', c.embedModel] : [])])
   return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null, fuzzyError: (r.fuzzy_error as string | null) ?? null }
 }
 
-const showCatalog = async ($: EngineInterface, c: CatalogCtx, category: string | null) => {
+const showCatalog = async ($: EngineInterface, c: LessonsCtx, category: string | null) => {
   const { entries, countsError, fuzzyError } = await catalogOf($, c, true)
   const list = catalogList(entries, category)
   if (!list) return T.catalogBadCategory(CATALOG_CATEGORIES.join(', '))
-  c.shown.set(await $.session.id(), list)
+  c.catalogShown.set(await $.session.id(), list)
   return formatCatalog(list, language(), countsError, fuzzyError)
 }
 
 // /al-lessons catalog why: the records of this computer closest to one catalog record, so the owner sees what the count rests on.
-const catalogWhy = async ($: EngineInterface, c: CatalogCtx, ref: number | string) => {
-  const id = typeof ref === 'number' ? c.shown.get(await $.session.id())?.[ref - 1]?.id : ref
+const catalogWhy = async ($: EngineInterface, c: LessonsCtx, ref: number | string) => {
+  const id = typeof ref === 'number' ? c.catalogShown.get(await $.session.id())?.[ref - 1]?.id : ref
   if (!id) return T.catalogShowAgain
   const r = await runCg($, c.python, ['catalog-why', '--id', id, '--model', c.embedModel])
   return formatWhy(id, r.hits as WhyHit[], r.state as string)
@@ -1118,10 +1147,10 @@ const afterSave = async ($: EngineInterface, python: string, old: Lesson[], isNe
 }
 
 // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
-const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
+const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
   let entry: CatalogEntry | undefined
   if (typeof ref === 'number') {
-    entry = c.shown.get(await $.session.id())?.[ref - 1]
+    entry = c.catalogShown.get(await $.session.id())?.[ref - 1]
     if (!entry) return { text: T.catalogShowAgain, lessons }
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
@@ -1135,6 +1164,41 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   if (!r.new && !(r.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return { text: T.catalogKnown(id, r.pos as number), lessons }
   const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
   return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
+}
+
+// /al-lessons suggest: the groups of repeated errors with no lesson (cg.py lessons-suggest); a pick goes to the agent of this chat as the
+// owner's message, at once only when the owner typed the command, else after a Yes (another plugin or the SDK must not start the agent).
+const suggestCmd = async ($: EngineInterface, c: LessonsCtx, origin: unknown, s: NonNullable<ReturnType<typeof suggestArg>>) => {
+  const id = await $.session.id()
+  if (s.verb === 'suggest') {
+    const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
+    const groups = r.groups as SuggestGroup[]
+    c.suggestShown.set(id, { groups, all: s.all })
+    return formatSuggest(groups, s.all)
+  }
+  const shown = c.suggestShown.get(id)
+  const g = shown?.groups[s.n - 1]
+  if (!shown || !g) return T.suggestShowAgain
+  if (s.verb === 'no') {
+    await runCg($, c.python, ['lessons-suggest-no', '--key', g.key])
+    return T.suggestDismissed
+  }
+  const text = suggestPrompt(g, shown.all)
+  if (!typedByOwner(origin)) {
+    const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
+    if (yes !== T.suggestAskYes) return T.suggestDeclined
+  }
+  const r = await $.prompt.submit({ text, asUser: true })
+  return r.drop === undefined ? T.suggestSent : T.suggestNotSent(r.drop)
+}
+
+// /al-lessons share: one lesson as a block for the catalog form; cg.py prints none that holds a path, a project, this computer or a person.
+// A rule of the other computer not accepted here keeps its text hidden, as in the list. Hands back the lesson list it re-read.
+const shareLesson = async ($: EngineInterface, python: string, pos: number) => {
+  const lessons = await lessonsOf($, python)
+  const lesson = lessons.find(l => l.pos === pos)
+  if (lesson && (await heldKeys($, lessons)).has(lessonKey(lesson))) return { text: T.lessonShareHeld, lessons }
+  return { text: formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult), lessons }
 }
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
@@ -1193,31 +1257,9 @@ export const register: Register = (on, options) => {
   const reviewSaid = new Set<string>() // chats told since their count was last under the limit; in memory only, a reload may say it once more
   let isPonytailOff = false // the last hint said ponytail is not installed: stop asking
   let isLessonsNoted = false // a lesson search that fails on every message is kept for /al-health once, not on each
-  // Roadmap 25: the chats whose index run after a turn is still going (one at a time per chat: a skipped turn loses nothing, the offset waits),
-  // and what the owner already heard of it in this load of the mod (each turn would say it again otherwise).
-  const turnIndexing = new Set<string>()
-  let isTurnIndexNoted = false
-  let isTurnIndexErrorsShown = false
-  const indexTurn = async ($: EngineInterface) => {
-    const id = await $.session.id()
-    if (turnIndexing.has(id)) return
-    turnIndexing.add(id)
-    try {
-      const errors = turnIndexErrors(await runCg($, python, turnIndexArgs(id), 60_000)) // {busy: true} is no error: the next turn catches up
-      if (errors.length && !isTurnIndexErrorsShown) {
-        isTurnIndexErrorsShown = true
-        await indexErrors($, 'index', errors, false)
-      }
-    } catch (err) {
-      // silent but kept for /al-health, once: a missing Python is said by the band's own refresh, and a background run must not toast each turn
-      if (!isTurnIndexNoted) {
-        isTurnIndexNoted = true
-        await noteError($, 'index', err)
-      }
-    } finally {
-      turnIndexing.delete(id)
-    }
-  }
+  // Roadmap 25: the chats whose index run after a turn is still going (one at a time per chat: a skipped turn loses nothing, the offset
+  // waits), and what the owner already heard of it in this load of the mod (each turn would say it again otherwise).
+  const turnIndex: TurnIndex = { running: new Set<string>(), isNoted: false, isErrorsShown: false }
 
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
@@ -1489,7 +1531,7 @@ export const register: Register = (on, options) => {
     }
     // roadmap 25: the main agent's turn, an interrupted one too (the owner's message is in the file already); a subagent's file is taken by the
     // next turn of the main agent. Never awaited: the reply is out, nobody waits for the index. An index that cannot be used is told elsewhere.
-    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($)
+    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($, python, turnIndex)
     // a subagent's turn or one that cost nothing (interrupted, API error) does not move the cache clock
     if (e.agentId === undefined && e.usage !== undefined) {
       await guarded($, 'turn.complete', async () => {
@@ -1999,47 +2041,14 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // /al-lessons suggest: the groups of repeated errors with no lesson (cg.py lessons-suggest); a pick goes to the agent of this chat as the
-  // owner's message, at once only when the owner typed the command, else after a Yes (another plugin or the SDK must not start the agent).
-  const suggestCmd = async ($: EngineInterface, origin: unknown, s: NonNullable<ReturnType<typeof suggestArg>>) => {
-    const id = await $.session.id()
-    if (s.verb === 'suggest') {
-      const r = await runCg($, python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
-      const groups = r.groups as SuggestGroup[]
-      suggestShown.set(id, { groups, all: s.all })
-      return formatSuggest(groups, s.all)
-    }
-    const shown = suggestShown.get(id)
-    const g = shown?.groups[s.n - 1]
-    if (!shown || !g) return T.suggestShowAgain
-    if (s.verb === 'no') {
-      await runCg($, python, ['lessons-suggest-no', '--key', g.key])
-      return T.suggestDismissed
-    }
-    const text = suggestPrompt(g, shown.all)
-    if ((origin as { kind?: string } | undefined)?.kind !== 'composer') {
-      const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
-      if (yes !== T.suggestAskYes) return T.suggestDeclined
-    }
-    const r = await $.prompt.submit({ text, asUser: true })
-    return r.drop === undefined ? T.suggestSent : T.suggestNotSent(r.drop)
-  }
-
-  // /al-lessons share: one lesson as a block for the catalog form; cg.py prints none that holds a path, a project, this computer or a person.
-  // A rule of the other computer not accepted here keeps its text hidden, as in the list.
-  const shareLesson = async ($: EngineInterface, pos: number) => {
-    lessonList = await lessonsOf($, python)
-    const lesson = lessonList.find(l => l.pos === pos)
-    if (lesson && (await heldKeys($, lessonList)).has(lessonKey(lesson))) return T.lessonShareHeld
-    return formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult)
-  }
-
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
     const share = lessonShareArg(e.args)
     if (share === null) return { text: T.cgLessonsUsage }
     if (share !== undefined) {
       try {
-        return { text: await shareLesson($, share) }
+        const shared = await shareLesson($, python, share)
+        lessonList = shared.lessons
+        return { text: shared.text }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }
@@ -2049,7 +2058,7 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        return { text: await suggestCmd($, e.origin, sug) }
+        return { text: await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e.origin, sug) }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }
@@ -2057,7 +2066,7 @@ export const register: Register = (on, options) => {
     if (cat === null) return { text: T.cgLessonsUsage }
     if (cat) {
       try {
-        const c = { python, embedModel, shown: catalogShown }
+        const c = { python, embedModel, catalogShown, suggestShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
         if (cat.verb === 'why') return { text: await catalogWhy($, c, cat.ref) }
         const before = lessonList
