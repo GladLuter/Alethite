@@ -190,7 +190,7 @@ Lessons work by themselves. Claude saves an understood error with `lesson_save`.
 
 You only need this if you use Alethite on more than one PC.
 
-**Sync needs encryption.** It goes only through an encrypted sync folder: a computer without the key neither reads the folder nor writes to it, and `/al-sync`, `/al-health` and the start of a session say so in one line. Encryption is Windows only (see "Encryption"). Set it up in this order: the folder (steps 1 and 2), then `/al-encrypt on` on one computer and `/al-encrypt join` with its recovery code on each other one (step 3). Update Alethite on every computer first: an older version still writes into the folder unencrypted, and this one takes nothing from it.
+**Sync needs encryption.** It goes only through an encrypted sync folder: a computer without the key neither reads the folder nor writes to it, and `/al-sync`, `/al-health` and the start of a session say so in one line. Encryption is Windows only (see "Encryption"). Update Alethite on every computer first: an older version still writes into the folder unencrypted, and this one takes nothing from it.
 
 Each computer puts its new conversations, vectors and auto-memory facts into a shared folder and takes the other's from there. It puts them out in batches: one batch is one upload of new records from one computer.
 - It writes only into its own subfolder (`<folder>\<computer name>\`), so the index is not damaged even when both computers work at the same time.
