@@ -70,6 +70,8 @@ const fromOf = (r: { origin?: string | null; open?: boolean }) => {
 export const formatHits = (hits: Hit[], query: string, scope: string) =>
   hits.length === 0
     ? T.noHits(query, scope)
-    : hits.map(h => `[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}] ${fromOf(h)}${h.snippet.replace(/\s+/g, ' ')}`).join('\n')
+    : hits.map(h => `${oneLine(`[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}]`)} ${fromOf(h)}${h.snippet.replace(/\s+/g, ' ')}`).join('\n') // conv and kind come from the share as well
 
-export const formatRows = (rows: Row[]) => (rows.length === 0 ? T.noRows : rows.map(r => `[${day(r.ts)} ${r.kind} pos=${r.pos}] ${fromOf(r)}${r.text}`).join('\n\n'))
+// A record of another computer is one line: a line break in its text would start a record without the mark of where it came from.
+export const formatRows = (rows: Row[]) =>
+  rows.length === 0 ? T.noRows : rows.map(r => `${oneLine(`[${day(r.ts)} ${r.kind} pos=${r.pos}]`)} ${fromOf(r)}${r.origin ? oneLine(r.text) : r.text}`).join('\n\n')
