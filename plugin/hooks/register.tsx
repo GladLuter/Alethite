@@ -1076,6 +1076,23 @@ const showCatalog = async ($: EngineInterface, c: CatalogCtx, category: string |
   return formatCatalog(list, language(), countsError)
 }
 
+// After lesson_save or /al-lessons add: the list read again, and for a new rule the rules noted and the windows told. `stale`: the read failed,
+// the new rule is missing from the list.
+const afterSave = async ($: EngineInterface, python: string, old: Lesson[], isNewRule: boolean) => {
+  let list = old
+  let stale = false
+  try {
+    list = await lessonsOf($, python)
+  } catch {
+    stale = true
+  }
+  if (isNewRule) {
+    if (!stale) await noteRules($, list)
+    await rulesChanged($)
+  }
+  return { list, stale }
+}
+
 // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
 const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
   let entry: CatalogEntry | undefined
@@ -1089,17 +1106,9 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
-  let stale = false // as in lesson_save: the list could not be re-read, the new rule is missing from it
-  try {
-    lessons = await lessonsOf($, c.python)
-  } catch {
-    stale = true
-  }
+  const { list, stale } = await afterSave($, c.python, lessons, Boolean(r.new) && r.scope === 'all')
+  lessons = list
   if (!r.new) return { text: T.catalogKnown(id, r.pos as number), lessons }
-  if (r.scope === 'all') {
-    if (!stale) await noteRules($, lessons)
-    await rulesChanged($)
-  }
   const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
   return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
 }
@@ -1705,16 +1714,10 @@ export const register: Register = (on, options) => {
       } // a rule with no fix: cg.py refuses it unasked
       if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
-      let stale = false // the list could not be re-read: the new rule is missing from it
-      try {
-        lessonList = await lessonsOf($, python)
-      } catch {
-        stale = true
-      }
+      const { list, stale } = await afterSave($, python, lessonList, Boolean(r.new) && input.scope === 'all')
+      lessonList = list
       if (!r.new) return T.lessonKnown
       if (input.scope === 'all') {
-        if (!stale) await noteRules($, lessonList)
-        await rulesChanged($)
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
         return T.lessonSaved(String(r.text), g)
