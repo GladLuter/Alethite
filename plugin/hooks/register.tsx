@@ -1197,7 +1197,7 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, origin: unknown, s:
 const shareLesson = async ($: EngineInterface, python: string, pos: number) => {
   const lessons = await lessonsOf($, python)
   const lesson = lessons.find(l => l.pos === pos)
-  if (lesson && (await heldKeys($, lessons)).has(lessonKey(lesson))) return { text: T.lessonShareHeld, lessons }
+  if (lesson && (await heldLessons($, lessons)).includes(lesson)) return { text: T.lessonShareHeld, lessons }
   return { text: formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult), lessons }
 }
 
