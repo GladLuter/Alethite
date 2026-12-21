@@ -63,7 +63,8 @@ def older_version(machine):
     generations, its own too, and with a key it took nothing from another computer's open generation that had batches. Only to set up what
     such a version left in an index or an open folder, and the trust rules that still govern it there: the gate is patched out here, never
     in the code."""
-    real, real_own = cgsync._refusal, cgsync._own_generation
+    real, real_own, real_write = cgsync._refusal, cgsync._own_generation, cgsync._write
+    real_read_facts, real_write_facts = cgsync._read_facts, cgsync._write_facts
 
     def refusal(gen, key, peer, *strict):  # `strict`: as the sync of before asked it (another computer's generation that has batches)
         if gen.cipher:
@@ -93,9 +94,35 @@ def older_version(machine):
         pull(gen)
         return None if cgsync.own_unread(conn, gen, name) else cgsync.start_generation(conn, own, name, None, None)
 
+    def write(gen, n, lines, name, key):  # an open batch was gzip
+        if gen.cipher:
+            return real_write(gen, n, lines, name, key)
+        with open(os.path.join(gen.path, 'batch-%08d%s' % (n, crypto.EXT[None])), 'xb') as f:
+            f.write(gzip.compress(''.join(l + '\n' for l in lines).encode('utf-8'), mtime=0))
+
+    def read_facts(gen, name, project, secret):  # open facts were a file each, in a folder of the project
+        if gen.cipher:
+            return real_read_facts(gen, name, project, secret)
+        folder = os.path.join(gen.path, 'memory', project_folder(project))
+        return {n: cgsync._read(os.path.join(folder, n)) for n in cgsync._facts(folder)}
+
+    def write_facts(gen, name, project, secret, facts):
+        if gen.cipher:
+            return real_write_facts(gen, name, project, secret, facts)
+        folder = os.path.join(gen.path, 'memory', project_folder(project))
+        os.makedirs(folder, exist_ok=True)
+        for n, data in facts.items():
+            crypto.atomic_write(os.path.join(folder, n), data)
+
     with mock.patch.object(cgsync, '_refusal', refusal), mock.patch.object(cgsync, '_need_key', lambda key: None, create=True), \
-            mock.patch.object(cgsync, '_own_generation', own_generation):
+            mock.patch.object(cgsync, '_own_generation', own_generation), mock.patch.object(cgsync, '_write', write), \
+            mock.patch.object(cgsync, '_read_facts', read_facts), mock.patch.object(cgsync, '_write_facts', write_facts):
         yield
+
+
+def project_folder(key):
+    """The folder of a project's facts in an open generation, as a version from before sync needed encryption named it."""
+    return (re.sub(r'[^0-9A-Za-z]+', '-', key).strip('-')[-60:] or 'home') + '-' + hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]
 
 
 def old_version(test):
@@ -2680,16 +2707,6 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(read(), {'a.md': b'uno', 'b.md': 'два'.encode('utf-8'), 'c.md': b'three'})
         self.assertEqual(os.listdir(os.path.dirname(path)), [os.path.basename(path)])  # no tmp left
 
-    @old_version
-    def test_memory_of_an_open_generation_after_the_first_lies_under_it(self):
-        self.start(self.a, None, None)
-        self.a.fact('f.md', 'v1')
-        self.a.sync()
-        folder = os.path.join(self.memory_dir(self.a), cgsync.project_folder('~\\work\\proj'))
-        self.assertEqual(os.listdir(folder), ['f.md'])
-        self.assertFalse(os.path.exists(os.path.join(self.share, 'HOMEPC', 'memory')))
-        self.assertEqual(self.b.sync()['memory'], {'pushed': 0, 'pulled': 1, 'conflicts': 0})
-
     def test_no_memory_step_while_the_new_generation_waits(self):
         b, own = self.reinstalled('memory-waits')
         self.break_line(b, 1, 3)
@@ -2760,16 +2777,9 @@ class ShareLinksTest(unittest.TestCase):
 
     def test_memory_junction_is_not_written(self):
         self.junction(os.path.join(self.mdir, 'memory'), self.out)
-        with self.assertRaises(ValueError):
-            cgsync._write_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None, {'a.md': b'x'})
+        with self.assertRaises(ValueError), sealing():
+            cgsync._write_facts(cgsync.Gen(1, self.mdir, 'cryptography', None), 'HOMEPC', 'proj', bytes(32), {'a.md': b'x'})
         self.assertEqual(os.listdir(self.out), [])
-
-    def test_project_folder_junction_is_not_read(self):
-        with open(os.path.join(self.out, 'private.md'), 'w') as f:
-            f.write('PRIVATE')
-        os.makedirs(os.path.join(self.mdir, 'memory'))
-        self.junction(os.path.join(self.mdir, 'memory', cgsync.project_folder('proj')), self.out)
-        self.assertEqual(cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None), {})
 
     def test_own_machine_folder_junction(self):
         os.rmdir(self.mdir)
@@ -2810,12 +2820,13 @@ class ShareLinksTest(unittest.TestCase):
         victim = os.path.join(self.out, 'victim')
         with open(victim, 'w') as f:
             f.write('KEEP')
-        tmp = os.path.join(self.mdir, 'batch-00000001.jsonl.gz.tmp')
+        tmp = os.path.join(self.mdir, 'batch-00000001.aesgcm.tmp')
         os.link(victim, tmp)  # a hard link shares what a symlink points to, and needs no privilege
-        cgsync._write(cgsync.Gen(0, self.mdir, None, None), 1, ['{}'], 'HOMEPC', None)
+        with sealing():
+            cgsync._write(cgsync.Gen(1, self.mdir, 'cryptography', None), 1, ['{}'], 'HOMEPC', bytes(32))
         with open(victim) as f:
             self.assertEqual(f.read(), 'KEEP')
-        self.assertEqual(cgsync._batches(self.mdir), {1: 'batch-00000001.jsonl.gz'})
+        self.assertEqual(cgsync._batches(self.mdir, '.aesgcm'), {1: 'batch-00000001.aesgcm'})
 
 
 class OwnFolderForgeTest(unittest.TestCase):
@@ -2929,37 +2940,38 @@ class HeldTest(OwnFolderForgeTest):
         return [(k, o['peer'], o['name']) for k, v in c.conn.execute(
             "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'fact:%' AND json_extract(value, '$.state') = 'held'") for o in (json.loads(v),)]
 
-    @old_version
-    def test_fact_of_another_computer_waits_for_yes(self):
+    def test_fact_of_another_computer_waits_for_yes(self):  # askSyncedFacts
         self.a.fact('f.md', 'body')
         self.a.sync()
-        r = self.b.sync()
+        r = self.b.sync(ask_facts=True)
         self.assertEqual((r['errors'], r['memory']['pulled'], os.listdir(self.b.memory)), ([], 0, []))
         facts = self.held_open(self.b)
         self.assertEqual([f[1:] for f in facts], [('HOMEPC', 'f.md')])
-        self.b.sync()
+        self.b.sync(ask_facts=True)
         self.assertEqual(len(self.held_open(self.b)), 1)  # one entry, however often it is seen
         cgsync.decide_facts(self.b.conn, [facts[0][0]], True)
-        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+        self.assertEqual(self.b.sync(ask_facts=True)['memory']['pulled'], 1)
         self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
         self.assertEqual(self.held_open(self.b), [])
 
-    @old_version
     def test_declined_fact_stays_out_and_is_not_asked_again(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
-        self.b.sync()
+        self.b.sync(ask_facts=True)
         cgsync.decide_facts(self.b.conn, [f[0] for f in self.held_open(self.b)], False)
-        self.b.sync()
+        self.b.sync(ask_facts=True)
         self.assertEqual((os.listdir(self.b.memory), self.held_open(self.b)), ([], []))
 
     def held_by_an_older_version(self):
-        """HOMEPC's fact, held on NOTEBOOK by an older version from the open share of both."""
+        """HOMEPC's fact, held on NOTEBOOK by an older version from the open share of both: its entry as that version wrote it."""
         self.a.fact('f.md', 'body')
-        self.a.old = self.b.old = True
-        self.a.sync(key=None)
-        self.b.sync(key=None)
-        self.a.old = self.b.old = False
+        with mock.patch.object(self.a, 'old', True):  # shared open
+            self.a.sync(key=None)
+        with open(os.path.join(self.a.memory, 'f.md'), 'rb') as f:
+            data = f.read()
+        project = project_key(self.b.cwd, self.b.home)
+        o = {'state': 'held', 'project': project, 'peer': 'HOMEPC', 'name': 'f.md', 'line': cgsync._pointer('f.md', data), 'sealed': False}
+        self.b.conn.execute('INSERT INTO meta VALUES(?, ?)', ('fact:' + cgsync._fact_id(project, 'HOMEPC', 'f.md', cgsync._hash(data)), json.dumps(o)))
         self.assertEqual([f[1:] for f in self.held_open(self.b)], [('HOMEPC', 'f.md')])
 
     def test_a_fact_an_older_version_held_from_an_open_share_is_not_asked_about(self):  # no yes could place it: open ones are not read
@@ -3038,15 +3050,14 @@ class HeldTest(OwnFolderForgeTest):
         self.b.sync(key=self.key, cipher='cryptography')
         self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['p1'])], [False])
 
-    @old_version
     def test_a_second_answer_does_not_overwrite_the_first(self):
         self.a.fact('f.md', 'body')
         self.a.sync()
-        self.b.sync()
+        self.b.sync(ask_facts=True)
         ids = [f[0] for f in self.held_open(self.b)]
         cgsync.decide_facts(self.b.conn, ids, True)
         cgsync.decide_facts(self.b.conn, ids, False)
-        self.assertEqual(self.b.sync()['memory']['pulled'], 1)
+        self.assertEqual(self.b.sync(ask_facts=True)['memory']['pulled'], 1)
 
     def test_a_fact_the_owner_deleted_is_not_asked_about_again_when_it_changes(self):
         self.a.fact('f.md', 'body')
@@ -3127,22 +3138,6 @@ class ShareSizeTest(unittest.TestCase):
             cgsync._import(a.conn, path, 'HOMEPC', cgsync.Gen(0, self.mdir, None, None), 1, False, None, MODEL, lambda m: None, {})
         self.assertIn('too big', str(cm.exception))
         self.assertLess(tracemalloc.get_traced_memory()[1], 160 * 2 ** 20)
-
-    def test_big_fact_and_many_facts(self):
-        folder = os.path.join(self.mdir, 'memory', cgsync.project_folder('proj'))
-        os.makedirs(folder)
-        with open(os.path.join(folder, 'big.md'), 'wb') as f:
-            f.write(bytes(2 ** 20 + 1))
-        with self.assertRaises(ValueError) as cm:
-            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
-        self.assertIn('too big', str(cm.exception))
-        os.remove(os.path.join(folder, 'big.md'))
-        for i in range(1001):
-            with open(os.path.join(folder, 'f%04d.md' % i), 'wb'):
-                pass
-        with self.assertRaises(ValueError) as cm:
-            cgsync._read_facts(cgsync.Gen(0, self.mdir, None, None), 'HOMEPC', 'proj', None)
-        self.assertIn('too big', str(cm.exception))
 
     def test_batch_of_wide_characters_round_trips(self):
         # a batch counts characters, not bytes: 8 Mi of 3-byte characters is 24 MiB unpacked

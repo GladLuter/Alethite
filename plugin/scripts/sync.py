@@ -9,7 +9,6 @@ import contextlib
 import datetime
 import gzip
 import hashlib
-import io
 import json
 import os
 import re
@@ -353,14 +352,7 @@ def _write(gen, n, lines, machine, key):
     tmp = final + '.tmp'
     with contextlib.suppress(FileNotFoundError):  # a planted name must not be written through: 'xb' below refuses whatever is left
         os.remove(tmp)
-    if gen.cipher:  # by the generation, never by what came back: no gzip of plain lines under a sealed name
-        data = crypto.seal(lines, gen.cipher, key, _aad(machine, gen, n))
-    else:
-        buf = io.BytesIO()
-        with gzip.GzipFile(filename='', fileobj=buf, mode='wb', mtime=0) as gz:
-            for line in lines:
-                gz.write(line.encode('utf-8') + b'\n')
-        data = buf.getvalue()
+    data = crypto.seal(lines, gen.cipher, key, _aad(machine, gen, n))  # we write only into a sealed generation (`_own_generation`)
     with open(tmp, 'xb') as raw:
         raw.write(data)
         raw.flush()
@@ -657,11 +649,6 @@ def _read(path, limit=FACT_BYTES):
     return data
 
 
-def project_folder(key):
-    """A folder name for a project key: readable, and unique by the hash at its end."""
-    return (re.sub(r'[^0-9A-Za-z]+', '-', key).strip('-')[-60:] or 'home') + '-' + hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]
-
-
 def _facts(folder):
     try:
         return sorted(n for n in os.listdir(folder) if n.endswith('.md') and n.lower() != 'memory.md' and _real(os.path.join(folder, n), False))
@@ -677,15 +664,9 @@ def _memory_file(gen, machine, project, secret):
 
 
 def _read_facts(gen, machine, project, secret):
-    """{name: bytes} of the facts `machine` shares for `project` in generation `gen`: a file per fact in an open one, a single sealed file in
-    an encrypted one. The share is untrusted: a sealed file that is not what it says, or holds a name that is no fact file (one that leads
-    out of the memory folder, MEMORY.md), is a ValueError and none of it is used."""
-    if not gen.cipher:
-        folder = os.path.join(gen.path, 'memory', project_folder(project))
-        names = [] if _linked(folder) else _facts(folder)
-        if len(names) > FACTS_MAX:
-            raise ValueError(t('batch_too_big'))
-        return {n: _read(os.path.join(folder, n)) for n in names}
+    """{name: bytes} of the facts `machine` shares for `project` in sealed generation `gen`, from its single sealed file. The share is
+    untrusted: a file that is not what it says, or holds a name that is no fact file (one that leads out of the memory folder, MEMORY.md),
+    is a ValueError and none of it is used."""
     path, aad = _memory_file(gen, machine, project, secret)
     try:
         data = _read(path, MEMORY_FILE)
@@ -708,21 +689,13 @@ def _read_facts(gen, machine, project, secret):
 
 
 def _linked(folder):
-    """Whether the project `folder` of a computer's open memory, or its `memory` folder, is a link: it is not read, and `_write_facts` refuses it."""
+    """Whether the `memory` folder of a generation, or the generation's folder, is a link: `_write_facts` refuses it."""
     return any(os.path.lexists(p) and not _real(p, True) for p in (os.path.dirname(folder), folder))
 
 
 def _write_facts(gen, machine, project, secret, facts):
-    """Add `facts` ({name: bytes}) to those of `machine` for `project` in `gen`; the others stay. An encrypted generation has one file: it is
-    read, extended and put back whole (tmp + replace), and only when that changes it."""
-    if not gen.cipher:
-        folder = os.path.join(gen.path, 'memory', project_folder(project))
-        if _linked(folder):
-            raise ValueError(t('share_link', path=folder))
-        os.makedirs(folder, exist_ok=True)
-        for name, data in facts.items():
-            crypto.atomic_write(os.path.join(folder, name), data)
-        return
+    """Add `facts` ({name: bytes}) to those of `machine` for `project` in sealed generation `gen`; the others stay. Its one file is read,
+    extended and put back whole (tmp + replace), and only when that changes it."""
     have = _read_facts(gen, machine, project, secret)
     merged = {**have, **facts}
     if merged == have:
@@ -748,12 +721,12 @@ def _fact_id(project, peer, name, h):
     return hashlib.sha1('\0'.join((project, peer, name, h)).encode('utf-8')).hexdigest()
 
 
-def _accepted(conn, project, peer, name, h, data, sealed=False):
-    """Whether the owner said yes to this version of a fact (from an open generation, or any with askSyncedFacts); one not asked about yet is noted as held."""
+def _accepted(conn, project, peer, name, h, data):
+    """Whether the owner said yes to this version of a fact (askSyncedFacts); one not asked about yet is noted as held."""
     k = 'fact:' + _fact_id(project, peer, name, h)
     row = conn.execute('SELECT value FROM meta WHERE key = ?', (k,)).fetchone()
     if not row:
-        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300], 'sealed': sealed}
+        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300], 'sealed': True}
         conn.execute('INSERT INTO meta VALUES(?, ?)', (k, json.dumps(o, ensure_ascii=False)))
     return bool(row) and json.loads(row[0])['state'] == 'yes'
 
@@ -783,7 +756,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
     `key` is the project's; `gens` holds the current generation of this computer and of each of `peers`, `secret` the encryption key or None.
     A computer whose generation we may not read (`_refusal`) is passed over, its batch pull told why; a memory file that cannot be read is an
     entry in `errors`, and none of its facts come in (ours is then not written over). `ask_all` (settings.askSyncedFacts): a fact from an
-    encrypted generation waits for the owner's yes too, so a second computer that someone took over cannot write the first one's memory."""
+    encrypted generation waits for the owner's yes, so a second computer that someone took over cannot write the first one's memory."""
     if not os.path.isdir(memory_dir):
         raise FileNotFoundError(t('memory_dir_missing', dir=memory_dir))
     errors = [] if errors is None else errors
@@ -837,8 +810,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 if any(r[0] == peer and r[1] == name and r[2] == h for r in taken.values()):
                     continue  # this version came in already, wherever it went since
 
-                def held():  # from an open generation (any, with ask_all): waits in the share for the owner's yes; asked only for what would be written
-                    return (ask_all or not gens[peer].cipher) and not _accepted(conn, key, peer, name, h, data, bool(gens[peer].cipher))
+                def held():  # with ask_all: waits in the share for the owner's yes; asked only for what would be written
+                    return ask_all and not _accepted(conn, key, peer, name, h, data)
 
                 def place(local):
                     path, rec = os.path.join(memory_dir, local), taken.get(local)
