@@ -11,7 +11,6 @@ import gzip
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -411,10 +410,7 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
 def _sound(vec):
     """A vector as vectors.pack makes it: finite numbers of unit length, or all zeros. Another one (inf, NaN, 1e30) from a share would put
     its record first in every vector search."""
-    v = struct.unpack('<%df' % DIMS, vec)
-    if not all(map(math.isfinite, v)):
-        return False
-    n = math.fsum(x * x for x in v)
+    n = sum(x * x for x in struct.unpack('<%df' % DIMS, vec))  # inf or NaN anywhere makes it inf or NaN, which neither test below passes
     return n == 0 or abs(n - 1) < 1e-3
 
 

@@ -588,7 +588,9 @@ class SyncTest(unittest.TestCase):
         self.b.embed()
         self.assertEqual(self.b.q("SELECT count(*) FROM vecs WHERE chunk IN (SELECT rowid FROM chunks WHERE conv = 'SA')"), 2)
         self.assertTrue(any('ёжик' in x for x in self.b.embedded))
-        for v, ok in (([0.0] * 256, True), ([1.0] + [0.0] * 255, True), ([0.5] + [0.0] * 255, False), ([float('nan')] + [0.0] * 255, False)):
+        for v, ok in (([0.0] * 256, True), ([1.0] + [0.0] * 255, True), ([0.5] + [0.0] * 255, False), ([float('nan')] + [0.0] * 255, False),
+                      ([1.0, float('-inf')] + [0.0] * 254, False), ([float('nan'), 1.0] + [0.0] * 254, False), ([3e38] + [0.0] * 255, False),
+                      ([0.0625] * 256, True)):
             self.assertEqual(cgsync._sound(struct.pack('<256f', *v)), ok, v[:1])
 
     @old_version
