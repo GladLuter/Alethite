@@ -523,11 +523,6 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// The handle's final path must be inside the root and not secret.
-fn check_final(root: &Path, f: &std::fs::File) -> Result<(), String> {
-    inside_root(root, &final_path(f))
-}
-
 fn inside_root(root: &Path, fin: &Path) -> Result<(), String> {
     match fin.strip_prefix(root) {
         Ok(inside) if !secret_in(inside) => Ok(()),
@@ -549,7 +544,7 @@ fn writable_final(root: &Path, fin: &Path) -> Result<(), String> {
 pub fn open(root: &Path, rel: &str) -> Result<std::fs::File, String> {
     let real = resolve(root, rel)?;
     let f = std::fs::File::open(&real).map_err(|e| format!("cannot read: {e}"))?;
-    check_final(root, &f)?;
+    inside_root(root, &final_path(&f))?;
     Ok(f)
 }
 

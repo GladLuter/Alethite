@@ -32,8 +32,7 @@ impl Deadline {
     }
     /// A deadline `secs` from now, but never past this one (a part of the budget ends with the whole at the latest).
     pub fn part(&self, secs: u64) -> Deadline {
-        let own = std::time::Instant::now() + std::time::Duration::from_secs(secs.min(86_400));
-        Deadline(own.min(self.0))
+        Deadline(Deadline::new(secs).0.min(self.0))
     }
     pub fn expired(&self) -> bool {
         self.left() < MIN_LEFT
