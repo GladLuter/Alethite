@@ -6,7 +6,7 @@ It needs Python 3.8 or later. Ollama is optional, for the vector search.
 
 Install in Claude Code 2.1.295 or later: `/plugin install alethite --marketplace GladLuter/Alethite`
 
-Everything stays on your computers. The only network calls go to your local Ollama, to your sync folder and, for `/al-stats`, to your Obsidian MCP server. If you turn on cheap agents, calls to your Ollama, to OpenRouter and a download of `alethite-engine.exe` from GitHub are added. A Task Scheduler task keeps the index fresh when no chat is open.
+Your index and conversations stay on your computers. The only network calls go to your local Ollama, to your sync folder and, for `/al-stats`, to your Obsidian MCP server. If you turn on cheap agents, calls to your Ollama, to OpenRouter and a download of `alethite-engine.exe` from GitHub are added. With external AI on in a project, the task and the project files the agent read go to OpenRouter and the model's provider. A Task Scheduler task keeps the index fresh when no chat is open.
 
 ## What it runs, reads and sends
 
