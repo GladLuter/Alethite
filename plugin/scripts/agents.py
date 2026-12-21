@@ -299,12 +299,25 @@ def last_check(home):
         return None
 
 
+def _later(reason):
+    """A model the engine skipped for want of budget, time or the daily limit, or as busy: the next check tests it. A project it could not write: no."""
+    return reason.startswith(('not tested: the', 'not finished:', 'busy')) and reason != 'not tested: the task project could not be written'
+
+
 def save_check(home, rep, today=None):
     """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
     tested = [{k: t.get(k) for k in ('model', 'score', 'of', 'seconds')} for t in orr.get('tested') or [] if isinstance(t, dict)]
-    untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('not tested: the request budget')]
-    rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': recommendations(rep), 'openrouter': {'tested': tested, 'untested': untested}}
+    untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    picks = recommendations(rep)
+    if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
+        # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
+        d = last_check(home) or {}
+        old = d.get('openrouter') if isinstance(d.get('openrouter'), dict) else {}
+        untested = old.get('untested') if isinstance(old.get('untested'), list) else []
+        was = (d.get('recommend') or {}).get('openrouter') if isinstance(d.get('recommend'), dict) else None
+        picks['openrouter'] = was if isinstance(was, dict) else picks['openrouter']
+    rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': picks, 'openrouter': {'tested': tested, 'untested': untested}}
     try:
         crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec, ensure_ascii=False).encode('utf-8'))
     except OSError:
@@ -312,7 +325,7 @@ def save_check(home, rep, today=None):
 
 
 def prefer(home):
-    """The models the next check tests first: the last picks (a recheck refreshes them), then those the request budget left untested last time,
+    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time,
     so checks on a 50-a-day limit go through the whole free list over the days instead of testing the same first models again."""
     d = last_check(home) or {}
     picks = ((d.get('recommend') or {}).get('openrouter') or {}).values() if isinstance(d.get('recommend'), dict) else []

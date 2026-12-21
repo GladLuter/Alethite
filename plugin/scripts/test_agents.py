@@ -414,9 +414,21 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
         self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
-        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4}], 'untested': ['e/f:free', 'g/h:free']})
-        # the last picks first (a recheck refreshes them), then what the budget left untested, no repeats
-        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'e/f:free', 'g/h:free'])
+        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
+        # the last picks first (a recheck refreshes them), then what the budget or a 429 left untested, no repeats
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])
+
+    def test_models_left_for_time_or_the_daily_limit_wait_too_and_a_check_that_found_nothing_keeps_the_queue(self):
+        skipped = [{'model': m, 'reason': r} for m, r in (('t/a:free', 'not tested: the check time is spent'), ('t/b:free', 'not tested: the daily limit is spent'),
+                                                          ('t/c:free', 'not finished: the check time is spent'), ('t/d:free', 'not finished: the daily limit is spent'),
+                                                          ('t/e:free', 'not tested: the task project could not be written'), ('t/f:free', 'something new'))]
+        agents.save_check(self.home, {'openrouter': {'tested': [], 'skipped': skipped, 'recommend': {'scout': 'p/q:free', 'coder': ''}}})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['t/a:free', 't/b:free', 't/c:free', 't/d:free'])
+        agents.save_check(self.home, {'hardware': {}, 'openrouter': {'ok': False, 'error': 'no network'}})  # the catalog did not open
+        agents.save_check(self.home, {'hardware': {}})  # OpenRouter off
+        last = agents.last_check(self.home)
+        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
+        self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
