@@ -14,19 +14,7 @@ pub(crate) fn call(
         Some(b) => agent.post(&url).timeout(t).send_string(&b.to_string()),
         None => agent.get(&url).timeout(t).call(),
     };
-    match r {
-        Ok(r) if r.status() >= 300 => Err(format!(
-            "{path}: HTTP {} (redirects are not followed)",
-            r.status()
-        )),
-        Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| e.to_string())?)
-            .map_err(|e| format!("{path}: {e}")),
-        Err(ureq::Error::Status(c, r)) => Err(format!(
-            "{path}: HTTP {c}{}",
-            crate::chat::error_body(r, None)
-        )),
-        Err(e) => Err(format!("{path}: {e}")),
-    }
+    crate::chat::json_answer(r, path, None)
 }
 
 pub fn version(base: &str, d: &Deadline) -> Result<String, String> {

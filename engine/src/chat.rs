@@ -45,6 +45,25 @@ pub(crate) fn error_body(r: ureq::Response, key: Option<&str>) -> String {
     error_text(&String::from_utf8_lossy(&b), key)
 }
 
+/// An answer as JSON, or an error that starts with `what`: a status of 300 or more (redirects are not followed) with the
+/// server's reason, a failed request, a body that is no JSON. `key` as in `error_body`.
+pub(crate) fn json_answer(
+    r: Result<ureq::Response, ureq::Error>,
+    what: &str,
+    key: Option<&str>,
+) -> Result<Value, String> {
+    match r {
+        Ok(r) if r.status() >= 300 => Err(format!(
+            "{what} HTTP {} (redirects are not followed)",
+            r.status()
+        )),
+        Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| format!("{what}: {e}"))?)
+            .map_err(|e| format!("{what}: {e}")),
+        Err(ureq::Error::Status(c, r)) => Err(format!("{what} HTTP {c}{}", error_body(r, key))),
+        Err(e) => Err(format!("{what} failed: {e}")),
+    }
+}
+
 fn error_text(body: &str, key: Option<&str>) -> String {
     let body = match key.filter(|k| !k.is_empty()) {
         Some(k) => body.replace(k, "***"),
@@ -150,28 +169,18 @@ fn send(
     if let Some(k) = key {
         req = req.set("Authorization", &format!("Bearer {k}"));
     }
-    let resp = req.send_string(&body.to_string()).map_err(|e| match e {
-        ureq::Error::Status(429, r) => {
+    let v = match req.send_string(&body.to_string()) {
+        Err(ureq::Error::Status(429, r)) => {
             let wait = r.header("Retry-After").and_then(|s| s.trim().parse().ok());
             let mut text = String::new();
             let _ = std::io::Read::read_to_string(
                 &mut std::io::Read::take(r.into_reader(), 4096),
                 &mut text,
             );
-            Fail::Limited(text, wait)
+            return Err(Fail::Limited(text, wait));
         }
-        ureq::Error::Status(c, r) => Fail::Other(format!("chat HTTP {c}{}", error_body(r, key))),
-        e => Fail::Other(format!("chat failed: {e}")),
-    })?;
-    if resp.status() >= 300 {
-        return Err(Fail::Other(format!(
-            "chat HTTP {} (redirects are not followed)",
-            resp.status()
-        )));
-    }
-    let v: Value =
-        serde_json::from_str(&resp.into_string().map_err(|e| Fail::Other(e.to_string()))?)
-            .map_err(|e| Fail::Other(e.to_string()))?;
+        r => json_answer(r, "chat", key).map_err(Fail::Other)?,
+    };
     let m = match api {
         Api::OpenAi { .. } => v["choices"][0]["message"]
             .as_object()
