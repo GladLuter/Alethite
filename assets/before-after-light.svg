@@ -41,7 +41,7 @@
 <text x="32" y="478" font-size="52" font-weight="600" fill="#0b0b0b">&#8722;25%</text>
 <text x="32" y="504" font-size="14" fill="#52514e">cost of one subagent run</text>
 <text x="32" y="524" font-size="13" fill="#898781">start 5&#215; smaller:</text>
-<text x="32" y="540" font-size="13" fill="#898781">median 13k tokens, general-purpose 64k</text>
+<text x="32" y="540" font-size="13" fill="#898781">median 12k tokens, general-purpose 64k</text>
 <line x1="300" y1="428" x2="300" y2="545" stroke="#e1e0d9"/>
 <text x="360" y="440" font-size="14" fill="#0b0b0b">Start's share of subagent spend</text>
 <line x1="417.6" y1="466" x2="461.76" y2="466" stroke="#c3c2b7" stroke-width="2"/>
