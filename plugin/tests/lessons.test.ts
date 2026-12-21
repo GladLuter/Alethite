@@ -193,3 +193,9 @@ test('a held rule is shown with its fix first: a fix past the cut would go into 
   expect(heldPreview(rule)).toStartWith('PLANTED fix | Action: ')
   expect(heldPreview({ ...rule, global: false, fix: null })).toStartWith('Action: ')
 })
+
+test('a held lesson is shown as far as recall_more lets the model read it: 1500 code points, memdb.expand (review 0.14 re-audit 1 TS #2)', () => {
+  const held = { ...lesson(1, null), text: 'x'.repeat(1500) }
+  expect(heldPreview(held)).toBe('x'.repeat(1500))
+  expect(heldPreview({ ...held, text: 'x'.repeat(1501) })).toBe(`${'x'.repeat(1500)}…(1501)`)
+})

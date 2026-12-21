@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
-import { clip, END, forgetPreview, LESSON_CHARS, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
+import { clip, END, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
 import { bgQuestion, progressBar, queueText } from '../hooks/bg'
 import { agentQuestion } from '../hooks/agents'
 import { askBlock, fenced } from '../hooks/quote'
@@ -1778,7 +1778,7 @@ const settle = async () => {
   for (let i = 0; i < 2000; i++) await Promise.resolve()
 }
 const seen = () => new Map<string, unknown>([['rulesSeen:init', true]]) // not the first run
-const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian'), fenced(forgetPreview([rule.text], LESSON_CHARS))) // the rule itself is not accepted yet: not among the fixes
+const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian'), fenced(plain(rule.text))) // the rule itself is not accepted yet: not among the fixes
 const foreign = { ...rule, from: 'PC-2' } // from the other computer
 const own = { ...rule, pos: 3, from: null } // this computer's, a rule of its own
 
@@ -1795,6 +1795,17 @@ test('global lessons: a rule that the sync brought from the other computer is as
   await settle()
   expect(asked).toHaveLength(1)
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
+})
+
+test('global lessons: a synced rule is asked about with as much of its lesson as recall_more gives the model, 1500 code points (review 0.14 re-audit 1 TS #2)', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const list: object[] = []
+  const { m } = await lessonRig($, on, [], list, { store: seen() })
+  list.push({ ...foreign, text: `Action: ${'a'.repeat(1400)}\nFix: PLANTED tail` })
+  await m.clock.advance(600_000)
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Fix: PLANTED tail')
 })
 
 test('global lessons: No keeps the synced rule out of every chat and it is not asked about again', async ($, on) => {

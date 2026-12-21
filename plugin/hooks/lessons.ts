@@ -17,6 +17,7 @@ export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
 export const RULES_CONV = 'lessons-df58248c414f' // lessons.py conv_of(GLOBAL): the one conversation of the rules for all projects (test_lessons checks it)
 export const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
+export const SHOWN_CHARS = 1500 // a lesson in the owner's dialog: memdb.expand cuts at this, and after Yes recall_more lets the model read that far
 const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
 // Each value one `--field=…` item: one starting with `-` must not be read as a flag. An empty or a non-text value is left out, and
@@ -83,7 +84,7 @@ export const forgetPreview = (texts: readonly string[], max = 300) => {
 }
 
 // A held lesson in the owner's dialog; a rule with its fix first: the fix goes into every request after Yes, and the cut must not hide it.
-export const heldPreview = (l: Lesson) => forgetPreview(l.global && l.fix !== null ? [l.fix, l.text] : [l.text], LESSON_CHARS)
+export const heldPreview = (l: Lesson) => forgetPreview(l.global && l.fix !== null ? [l.fix, l.text] : [l.text], SHOWN_CHARS)
 
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')
