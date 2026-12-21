@@ -199,10 +199,10 @@ export const en = {
       : `Lesson saved:\n${text}`,
   lessonKnown: 'This lesson is saved already.',
   lessonSaveFailed: (msg: string) => `The lesson was not saved: ${msg}`,
-  ruleAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). It takes effect from the next chat or after /compact. Save it for all projects on all your computers?`,
+  ruleAsk: (text: string, c: { rule: number; total: number }, lesson: string) => `${text}\n\nThe whole lesson as it is saved (the model reads it when a search finds it or its trigger stops a command):\n${lesson}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). It takes effect from the next chat or after /compact. Save it for all projects on all your computers?`,
   ruleAskYes: 'Yes, save it',
   ruleAskNo: 'No',
-  ruleSyncAsk: (text: string, c: { rule: number; total: number }) => `${text}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). Apply it in the chats of this computer (from the next chat or after /compact)?`,
+  ruleSyncAsk: (text: string, c: { rule: number; total: number }, lesson: string) => `${text}\n\nThe lesson as it came (the model reads it when a search finds it or its trigger stops a command):\n${lesson}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). Apply it in the chats of this computer (from the next chat or after /compact)?`,
   ruleSyncYes: 'Yes, apply it',
   heldYes: 'Yes, accept all listed',
   heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>

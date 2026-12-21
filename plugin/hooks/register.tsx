@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -546,7 +546,7 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
     if ((await $.store.get(key)) !== undefined) return // another chat answered already
     const fix = l.fix ?? l.text
     const cost = ruleCost(await rulesOf($, list), fix) // the asked rule is not accepted yet: not among them
-    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined)
+    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost, fenced(forgetPreview([l.text], LESSON_CHARS))), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined) // the whole lesson: the model reads more than the fix
     if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), answer === T.ruleSyncYes && (await rulesChanged($)))
   } catch {}
 }
@@ -559,7 +559,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
     const accepted = await rulesOf($, list)
     const rules = todo.filter(l => l.global && l.fix !== null)
     const lines = [
-      ...todo.map(l => (l.global && l.fix !== null ? T.heldLine('rule', l.from, forgetPreview([l.fix]), ruleCost(accepted, l.fix).rule) : T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text], LESSON_CHARS)))),
+      ...todo.map(l => T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text], LESSON_CHARS), l.global && l.fix !== null ? ruleCost(accepted, l.fix).rule : undefined)), // a rule too by its whole lesson, which the model reads
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
@@ -620,6 +620,9 @@ const orderOf = async ($: EngineInterface, onFail?: () => void) => {
   return Array.isArray(saved) && saved.every(n => typeof n === 'number') ? (saved as number[]) : []
 }
 const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => orderedRules(await usable($, list, onFail), await orderOf($, onFail)).map(l => l.fix!)
+// The owner's yes to a new rule for all projects: its line in every request and its price, and `lesson`, the whole text the model reads of it.
+const ruleYes = async ($: EngineInterface, list: readonly Lesson[], fix: string, lesson: string) =>
+  (await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)) === T.ruleAskYes
 
 // The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
 const forgetFrom = async ($: EngineInterface, python: string, args: string[]) => {
@@ -1083,8 +1086,7 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   } else entry = (await catalogOf($, c.python)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
-    const yes = await $.ui.ask(T.ruleAsk(ruleLine(entry!.fix!), ruleCost(await rulesOf($, lessons), entry!.fix!)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
-    if (yes !== T.ruleAskYes) return { text: T.ruleDeclined, lessons }
+    if (!(await ruleYes($, lessons, entry!.fix!, fenced(forgetPreview([entry!.text], LESSON_CHARS))))) return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
@@ -1703,9 +1705,7 @@ export const register: Register = (on, options) => {
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
-        const cost = ruleCost(await rulesOf($, lessonList), input.fix)
-        const yes = await $.ui.ask(T.ruleAsk(ruleLine(input.fix), cost), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
-        if (yes !== T.ruleAskYes) return T.ruleDeclined
+        if (!(await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))))) return T.ruleDeclined // the whole lesson, as for one of the project
       } else if (input.scope !== 'all') {
         // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
         const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
@@ -2095,7 +2095,7 @@ export const register: Register = (on, options) => {
       lesson = undefined
     }
     // between the marks: a denial the engine records as an error result must not enter the index as the lesson's text a second time (transcripts.py)
-    return lesson === undefined ? next(e) : { deny: [START, T.lessonGate(plain(lesson.text), lesson.global), END].join('\n') }
+    return lesson === undefined ? next(e) : { deny: [START, T.lessonGate(clip(plain(lesson.text)), lesson.global), END].join('\n') }
   })
 
   // A message to a subagent that finished long ago, so that its cache has gone cold, is stopped once with the price of the rewrite; the same

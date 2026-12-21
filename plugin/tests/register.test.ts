@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
-import { END, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
+import { clip, END, forgetPreview, LESSON_CHARS, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
 import { bgQuestion, progressBar, queueText } from '../hooks/bg'
 import { agentQuestion } from '../hooks/agents'
 import { askBlock, fenced } from '../hooks/quote'
@@ -1705,6 +1705,13 @@ test('gate: marks inside the lesson text do not end the denial early', async ($,
   expect(marks).toEqual(['[al-lessons]', '[/al-lessons]'])
 })
 
+test('gate: a synced lesson of any length stops a command with the lesson clipped as in the context (review 0.14 R3 #2a)', async ($, on) => {
+  const text = `Action: a\nCause: ${'c'.repeat(2000)}`
+  await lessonRig($, on, [], [{ ...rule, trigger: 'gh api /repos', text }])
+  const stop = await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
+  expect(stop).toEqual({ deny: ['[al-lessons]', T.lessonGate(clip(plain(text)), true), '[/al-lessons]'].join('\n') })
+})
+
 test('global lessons: the trigger stops a command in any project, with the global text', async ($, on) => {
   await lessonRig($, on, [], [{ ...rule, trigger: 'gh api /repos' }])
   const stop = await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
@@ -1771,7 +1778,7 @@ const settle = async () => {
   for (let i = 0; i < 2000; i++) await Promise.resolve()
 }
 const seen = () => new Map<string, unknown>([['rulesSeen:init', true]]) // not the first run
-const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian')) // the rule itself is not accepted yet: not among the fixes
+const syncedAsk = () => T.ruleSyncAsk('Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian'), fenced(forgetPreview([rule.text], LESSON_CHARS))) // the rule itself is not accepted yet: not among the fixes
 const foreign = { ...rule, from: 'PC-2' } // from the other computer
 const own = { ...rule, pos: 3, from: null } // this computer's, a rule of its own
 
@@ -1894,6 +1901,15 @@ test('held share: with a key a project lesson of another computer comes without 
   expect(contexts.at(-1)![0]).toContain('gh api in a loop')
 })
 
+test('held share: a rule is shown by its whole lesson, not its fix alone (review 0.14 R3 #2a)', async ($, on) => {
+  const asked = answering(on, undefined)
+  const planted = { ...rule, text: 'Action: a\nCause: PLANTED cause\nFix: Answer in Ukrainian', open: true }
+  await lessonRig($, on, [], [planted], { store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain(T.heldLine('rule', null, forgetPreview([planted.text], LESSON_CHARS), ruleCost([], 'Answer in Ukrainian').rule))
+})
+
 test('held share: a rule read from an open share, even our own, is out of the rules section until Yes', async ($, on) => {
   answering(on, undefined)
   await lessonRig($, on, [], [{ ...rule, open: true }], { store: seen() })
@@ -2007,7 +2023,7 @@ test('global lessons: an answer another chat gave while the dialog was open is n
 })
 
 test('global lessons: an open dialog never blocks lesson_save', async ($, on) => {
-  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (e.questions[0].question === T.ruleAsk('f', ruleCost([], 'f')) ? { result: { answers: { [e.questions[0].question]: T.ruleAskYes } } } : new Promise(() => {}))) // the rule-sync question never answers
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (e.questions[0].question === T.ruleAsk('f', ruleCost([], 'f'), fenced(lessonPreview({ action: 'x', symptom: 'y', cause: 'z', fix: 'f' }))) ? { result: { answers: { [e.questions[0].question]: T.ruleAskYes } } } : new Promise(() => {}))) // the rule-sync question never answers
   const { m } = await lessonRig($, on, [], [foreign], { store: seen() })
   await settle()
   const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'x', symptom: 'y', cause: 'z', fix: 'f', scope: 'all' })
@@ -3596,19 +3612,35 @@ test('the rule dialogs price the rule over the rules in force here, the asked on
   const list: object[] = [rule]
   const { m } = await lessonRig($, on, [], list, { store: seen() })
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'f', scope: 'all' })
-  expect(asked).toEqual([T.ruleAsk(ruleLine('f'), ruleCost(['Answer in Ukrainian'], 'f'))])
+  expect(asked).toEqual([T.ruleAsk(ruleLine('f'), ruleCost(['Answer in Ukrainian'], 'f'), fenced(lessonPreview({ action: 'a', symptom: 'b', cause: 'c', fix: 'f' })))])
   list.push({ ...rule, id: 9, pos: 5, fix: 'Other', text: 'Fix: Other', from: 'PC-2' })
   await m.clock.advance(600_000)
   await settle()
-  expect(asked.at(-1)).toBe(T.ruleSyncAsk('Other', ruleCost(['Answer in Ukrainian'], 'Other')))
+  expect(asked.at(-1)).toBe(T.ruleSyncAsk('Other', ruleCost(['Answer in Ukrainian'], 'Other'), fenced('Fix: Other')))
 })
 
 test('the rule question holds the rule as a chat reads it and ends with the question', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   await lessonRig($, on)
   await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'x'.repeat(400), scope: 'all' })
-  expect(asked).toEqual([T.ruleAsk(`${'x'.repeat(299)}…`, ruleCost([], 'x'.repeat(400)))])
+  expect(asked).toEqual([T.ruleAsk(`${'x'.repeat(299)}…`, ruleCost([], 'x'.repeat(400)), fenced(lessonPreview({ action: 'a', symptom: 'b', cause: 'c', fix: 'x'.repeat(400) })))])
   expect(asked[0]!.endsWith('?')).toBe(true)
+})
+
+test('the rule question shows the whole lesson the model will read, not the fix alone (review 0.14 R3 #2)', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  await lessonRig($, on)
+  await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'PLANTED cause', fix: 'Make small edits', trigger: 'git push origin', scope: 'all' })
+  expect(asked[0]).toContain('PLANTED cause')
+  expect(asked[0]).toContain('git push origin')
+})
+
+test('a rule from the catalog is asked about with its whole lesson too', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const entry = { id: 'r1', category: 'all', scope: 'all', why: {}, text: 'Action: a\nCause: CATALOG cause\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null }
+  await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry], counts_error: null })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'model' }, command: 'al-lessons', args: 'add r1' })
+  expect(asked).toEqual([T.ruleAsk('Do it', ruleCost([], 'Do it'), fenced('Action: a | Cause: CATALOG cause | Fix: Do it'))])
 })
 
 test('a rule for all projects without a fix asks nothing: cg.py refuses it', async ($, on) => {
