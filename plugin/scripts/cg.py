@@ -340,7 +340,7 @@ def _savings(a):
     finally:
         if conn:
             conn.close()
-    return savings.savings(a.projects, _session(a.session), convs, os.path.join(os.path.dirname(crypto.settings_path(a.db)), 'savings-cache.json'), gone)
+    return savings.savings(a.projects, _session(a.session), convs, _savings_cache(a), gone)
 
 
 def _agent_age(a):
@@ -552,16 +552,27 @@ def _day(s):  # argparse reports a ValueError from a type function as a bad argu
     return datetime.date.fromisoformat(s).isoformat()
 
 
-def _stats(a):
-    import cleanup, stats, sync
-    errors = []
+def _savings_cache(a):  # one place, so /al-stats, /al-stats share and the savings line read one cache
+    return os.path.join(_agents_home(a), 'savings-cache.json')
+
+
+def _stats_inputs(a):
+    """The index and the removed chats it knows, for _stats and _stats_share."""
+    import cleanup
     conn = memdb.connect(a.db)
     try:
         gone = cleanup.gone(conn)
     except Exception:  # no removed chats known: the chats on the disk still count
         gone = None
+    return conn, gone
+
+
+def _stats(a):
+    import cleanup, stats, sync
+    errors = []
+    conn, gone = _stats_inputs(a)
     m = stats.metrics(a.projects, conn, a.since, a.until, errors, a.machine or sync.machine_name(), cleanup.saved_chains(conn), gone,
-                      os.path.join(os.path.dirname(crypto.settings_path(a.db)), 'savings-cache.json'))
+                      _savings_cache(a))
     return {'metrics': m, 'note': stats.note_markdown(m, a.host, a.today, json.loads(a.limits), a.rule_chars, a.memory_tokens, a.compression),
             'errors': errors}
 
@@ -570,11 +581,7 @@ def _stats_share(a):
     """/al-stats share: the same figures as /al-stats for `days` before the install day and the last `days` days, as one block for the form."""
     import cleanup, share, stats, sync
     errors = []
-    conn = memdb.connect(a.db)
-    try:
-        gone = cleanup.gone(conn)
-    except Exception:  # as in _stats
-        gone = None
+    conn, gone = _stats_inputs(a)
     saved = cleanup.saved_chains(conn)
     installed = a.installed or share.install_day(a.projects, saved)
     if installed is None:
@@ -582,8 +589,7 @@ def _stats_share(a):
     before_w, after_w = share.windows(installed, a.today, a.days)
     if after_w is None:
         raise ValueError(texts.t('share_too_soon', day=installed))
-    cache = os.path.join(os.path.dirname(crypto.settings_path(a.db)), 'savings-cache.json')
-    m = [stats.metrics(a.projects, conn, w[0].isoformat(), w[1].isoformat(), errors, a.machine or sync.machine_name(), saved, gone, cache)
+    m = [stats.metrics(a.projects, conn, w[0].isoformat(), w[1].isoformat(), errors, a.machine or sync.machine_name(), saved, gone, _savings_cache(a))
          for w in (before_w, after_w)]
     return {'block': share.block(share.version(), before_w, after_w, *m), 'installed': installed, 'errors': errors}
 
