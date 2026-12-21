@@ -22,7 +22,7 @@ import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
 import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
-import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, recallArgs } from './recall'
+import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
@@ -1601,7 +1601,6 @@ export const register: Register = (on, options) => {
       // what Python leaves out before the limit, so that a held lesson takes no place of a hit: the held keys of the list, the keys of
       // lessons judged only after a search, and single records of an open share still held (by rowid, text and conv: a copy of ours stays)
       const keys = new Set<string>()
-      let r!: Awaited<ReturnType<typeof runCg>>
       let seenHits!: { list: Lesson[]; shown: Hit[] }
       let vector = 'ok'
       for (let run = 1; ; run++) {
@@ -1609,34 +1608,32 @@ export const register: Register = (on, options) => {
         const listed: string[] = []
         // a held lesson of an open share in the list goes by its record as well: a copy of ours at that key is no held lesson
         for (const l of await heldLessons($, kept))
-          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash) && fitHide([`${l.id}:${l.hash}:${l.conv}`]).length)
-            listed.push(`${l.id}:${l.hash}:${l.conv}`)
-          else keys.add(lessonKey(l)) // a row that cannot be named, or argv would drop, goes by its key, as before
+          if (l.open === true && isPassable(rowOf(l), ROW_FORM)) listed.push(rowOf(l))
+          else keys.add(lessonKey(l)) // a row that cannot be named goes by its key, as before
         const remembered: string[] = []
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
-          else remembered.push(`${id}:${l.hash}:${l.conv}`)
+          else remembered.push(rowOf({ ...l, id }))
         // once each, the remembered last: the newest end, which argv keeps, holds the rows a re-run is for
         const rows = [...new Set([...listed, ...remembered].reverse())].reverse()
         // a re-run does not read the transcripts again, and after a first run without vectors it does not wait on Ollama again
         const again = run === 1 ? [] : ['--no-update', ...(vector === 'ok' ? [] : ['--words-only'])]
         // what reaches Python (fitHide cuts): a held hit that was not passed must still give its place back
         const passedKeys = new Set(fitHide([...keys]))
-        const passedRows = new Set(fitHide(rows))
-        let next: typeof r
+        const passedRows = new Set(fitHide(rows, ROW_FORM))
+        let r
         try {
-          next = await runCg($, python, [...recallArgs(input, root, embedModel, compression, [...keys], rows), ...again])
+          r = await runCg($, python, [...recallArgs(input, root, embedModel, compression, [...keys], rows), ...again])
         } catch (err) {
           if (run === 1) throw err
           break // a re-run that fails leaves the result of the run before, held lessons already out
         }
-        r = next
         if (vector === 'ok' && r.vector !== 'ok') vector = String(r.vector) // the first cause; the runs after it search the words only
         for (const g of (r.gone as string[] | undefined) ?? []) {
           // no longer that record: it hides nothing (only the entry of that very row, text and conv: a stale list row names another)
           const id = Number(g.split(':')[0])
           const l = openHeld.get(id)
-          if (l && `${id}:${l.hash}:${l.conv}` === g) openHeld.delete(id)
+          if (l && rowOf({ ...l, id }) === g) openHeld.delete(id)
         }
         // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
         if (!isIndexToasted && (r.errors as IndexError[]).length) {
@@ -1648,28 +1645,24 @@ export const register: Register = (on, options) => {
         if (seenHits.list !== kept) lessonList = seenHits.list // a re-read: one that came meanwhile from elsewhere is not put back to an older list
         // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it,
         // three runs at most (each one may bring the next such lesson); an open one is remembered, so the next search leaves it out at once
+        // one argv drops anyway is no reason to search again
         let isMore = false
-        const isPassable = (v: string) => fitHide([v]).length === 1 // one argv drops anyway is no reason to search again
-        for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)))
-          if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
-            const row = `${h.id}:${h.hash}:${h.conv}`
-            if (!isPassable(row)) {
-              if (!passedKeys.has(lessonKey(h)) && isPassable(lessonKey(h))) {
-                keys.delete(lessonKey(h))
-                keys.add(lessonKey(h)) // a row argv would drop goes by its key, at the newest end
-                isMore = true
-              }
-            } else if (!passedRows.has(row)) {
-              openHeld.delete(h.id!) // to the newest end, which argv keeps
-              openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
+        for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h))) {
+          const row = h.open === true ? rowOf(h) : undefined
+          if (row !== undefined && isPassable(row, ROW_FORM)) {
+            if (!passedRows.has(row)) {
+              const id = Number(h.id)
+              openHeld.delete(id) // to the newest end, which argv keeps
+              openHeld.set(id, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
               if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes
               isMore = true
             }
           } else if (!passedKeys.has(lessonKey(h)) && isPassable(lessonKey(h))) {
             keys.delete(lessonKey(h))
-            keys.add(lessonKey(h))
+            keys.add(lessonKey(h)) // a row that cannot be named goes by its key, at the newest end
             isMore = true
           }
+        }
         if (!isMore || run === 3) break
       }
       const hits = formatHits(seenHits.shown, input.query, input.scope ?? 'project')

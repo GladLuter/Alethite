@@ -9,12 +9,23 @@ test('args: a limit outside the schema is brought into 1..20', () =>
   expect([0, -1, 99, 2.7, Number.NaN].map(limit => recallArgs({ query: 'q', limit }, 'C:\\w', 'm', 'off')[5])).toEqual(['8', '1', '20', '2', '8']))
 test('args: held lessons go last, one item each, so they take no place of the limit', () =>
   expect(recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['lessons-1:3', 'c:d:4']).slice(-2)).toEqual(['--hide=lessons-1:3', '--hide=c:d:4']))
-test('args: held records by rowid after the keys; a value with a NUL or over 300 characters is not passed, HIDE_MAX of each at most', () => {
-  const args = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['a:1', 'b\0:2', `${'x'.repeat(301)}:3`], ['77:ab12:c:d'])
+test('args: held records by rowid after the keys; a value with a NUL or a conv over 40 characters is not passed, HIDE_MAX of each at most', () => {
+  const args = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['a:1', 'b\0:2', `${'x'.repeat(41)}:3`], ['77:ab12:c:d', `78:ab12:${'x'.repeat(41)}`])
   expect(args.slice(-2)).toEqual(['--hide=a:1', '--hide-row=77:ab12:c:d'])
   const many = Array.from({ length: HIDE_MAX + 5 }, (_, i) => `c:${i}`)
   const kept = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', many).filter(a => a.startsWith('--hide='))
   expect([kept.length, kept.at(-1), kept[0]]).toEqual([HIDE_MAX, `--hide=c:${HIDE_MAX + 4}`, '--hide=c:5']) // the newest stay: a re-run is for them
+})
+test('args: only what cg.py takes goes into argv, one bad value would fail the whole search (review 0.14 R3 #3)', () => {
+  const hide = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['c:-1', ':5', 'c:1.5', 'c:', `c:${'1'.repeat(21)}`], ['5:ab:', '-1:ab:c', '1.5:ab:c', '5:xyz:c', '5::c', `5:${'a'.repeat(41)}:c`, 'undefined:ab:c'])
+  expect(hide.filter(a => a.startsWith('--hide'))).toEqual([])
+})
+test('args: HIDE_MAX of the longest keys and rows that pass stay far below the 32767 characters of a Windows command line', () => {
+  const keys = Array.from({ length: HIDE_MAX }, () => `${'k'.repeat(40)}:${'9'.repeat(20)}`)
+  const rows = Array.from({ length: HIDE_MAX }, () => `${'9'.repeat(20)}:${'a'.repeat(40)}:${'k'.repeat(40)}`)
+  const hides = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', keys, rows).filter(a => a.startsWith('--hide'))
+  expect(hides).toHaveLength(2 * HIDE_MAX)
+  expect(hides.join(' ').length).toBeLessThan(20_000)
 })
 test('args: query that looks like a flag', () => expect(recallArgs({ query: '--no-verify' }, 'C:\\w', 'm', 'off')[1]).toBe('--query=--no-verify'))
 test('args: other wordings, each one item; no strings, blanks, repeats and the query itself left out, three at most', () => {

@@ -16,11 +16,15 @@ const alsoOf = (input: { query: string; also?: unknown }) =>
 
 // The query is one `--query=…` item: one starting with `-` would otherwise be read as a flag. `compression`: the level of the setting.
 // `hide`: lessonKey of the lessons the mod holds back, `rows`: `rowid:hash:conv` of single records it holds back (a lesson of an open share),
-// left out by Python before the merge and the limit, so they take no place of the hits. Values of the index go into argv: one with a NUL or
-// over 300 characters is not passed (the mod still hides it after the search), and the last HIDE_MAX of each (the newest, the ones a
-// re-run is for) keep a Windows command line short.
-export const HIDE_MAX = 200
-export const fitHide = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(-HIDE_MAX)
+// left out by Python before the merge and the limit, so they take no place of the hits. Values of the index go into argv: one cg.py would
+// refuse (which fails the whole search) or with a conv over 40 characters (a lesson's is 20) is not passed, the mod still hides it after the
+// search; the last HIDE_MAX of each (the newest, the ones a re-run is for) keep a Windows command line short.
+export const HIDE_MAX = 100
+export const KEY_FORM = /^[^\0]{1,40}:\d{1,20}$/ // cg.py _hidden: conv:pos
+export const ROW_FORM = /^\d{1,20}:[0-9a-f]{1,40}:[^\0]{1,40}$/ // cg.py _hidden_row: rowid:hash:conv, the hash a sha1
+export const rowOf = (x: { id?: unknown; hash?: unknown; conv: string }) => `${x.id}:${x.hash}:${x.conv}`
+export const isPassable = (k: string, form = KEY_FORM) => form.test(k)
+export const fitHide = (ks: readonly string[], form = KEY_FORM) => ks.filter(k => isPassable(k, form)).slice(-HIDE_MAX)
 export const recallArgs = (
   input: { query: string; also?: unknown; scope?: string; limit?: number },
   cwd: string,
@@ -40,7 +44,7 @@ export const recallArgs = (
   '--compress',
   compression,
   ...fitHide(hide).map(k => `--hide=${k}`),
-  ...fitHide(rows).map(k => `--hide-row=${k}`),
+  ...fitHide(rows, ROW_FORM).map(k => `--hide-row=${k}`),
 ]
 
 // recall_more takes the scope its recall had: this project by default, `all` for every project.
