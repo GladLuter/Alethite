@@ -45,3 +45,9 @@ test('projectAliases in the file is not reported', () => {
   expect(r.options).toEqual({ ...options, language: 'ru' })
   expect(r.bad).toEqual([])
 })
+
+test('askSyncedFacts in the file (cg.py reads it: synced memory facts wait for a yes) is not reported (review 0.14 R5 #2)', () => {
+  const r = withFile(options, '{"language": "ru", "askSyncedFacts": true}')
+  expect(r.options).toEqual({ ...options, language: 'ru' })
+  expect(r.bad).toEqual([])
+})
