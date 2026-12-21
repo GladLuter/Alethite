@@ -192,14 +192,14 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
 }
 
 /// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
-fn read_capped(r: impl Read, cap: u64) -> Result<String, String> {
+fn read_capped(r: impl Read, cap: u64, path: &str) -> Result<String, String> {
     let mut text = String::new();
     r.take(cap + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read as text: {e}"))?;
     if text.len() as u64 > cap {
         return Err(format!(
-            "refused: {{path}} is too large to edit (over {cap} bytes)"
+            "refused: {path} is too large to edit (over {cap} bytes)"
         ));
     }
     Ok(text)
@@ -230,7 +230,7 @@ fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
     let mut f = fence::open(&ctx.root, path)?;
-    let text = read_capped(&mut f, MAX_TEXT_FILE).map_err(|e| e.replace("{path}", path))?;
+    let text = read_capped(&mut f, MAX_TEXT_FILE, path)?;
     let (old, new) = &line_ends(&text, old, new);
     let n = if old.is_empty() {
         0
@@ -1068,10 +1068,10 @@ mod tests {
     }
     #[test]
     fn read_capped_stops_at_the_cap() {
-        assert_eq!(read_capped(&b"abc"[..], 3).unwrap(), "abc");
-        assert!(read_capped(&b"abcd"[..], 3)
+        assert_eq!(read_capped(&b"abc"[..], 3, "a.txt").unwrap(), "abc");
+        assert!(read_capped(&b"abcd"[..], 3, "a.txt")
             .unwrap_err()
-            .contains("too large"));
+            .contains("a.txt is too large"));
     }
     use crate::testutil::{tmp, Tmp};
     fn ctx(d: &Tmp, chars: usize, secs: u64, max_entries: usize) -> Ctx {
