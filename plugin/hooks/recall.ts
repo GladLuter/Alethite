@@ -1,6 +1,6 @@
 // Pure side of the memory tools: the cg.py command line for a search and the text the model reads back.
 // Everything that touches `$` (tool registration, runCg, the index timer) lives in register.tsx: the loader follows `$` only inside its own file.
-import { cut, oneLine } from './quote'
+import { cut, linesOf, oneLine } from './quote'
 import { T } from './text'
 
 // origin: the computer a record came from, null for ours; open: it came through an unencrypted share (of a lesson: held until the owner's yes). hash: of a lesson.
@@ -73,7 +73,7 @@ const fromOf = (r: { origin?: string | null; open?: boolean }) => {
 export const formatHits = (hits: Hit[], query: string, scope: string) =>
   hits.length === 0
     ? T.noHits(query, scope)
-    : hits.map(h => `${oneLine(`[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}]`)} ${fromOf(h)}${h.snippet.replace(/\s+/g, ' ')}`).join('\n') // conv and kind come from the share as well
+    : hits.map(h => `${oneLine(`[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}]`)} ${fromOf(h)}${linesOf(h.snippet).join(' ').replace(/\s+/g, ' ')}`).join('\n') // conv and kind come from the share as well; \s misses U+0085 and U+001C-U+001E
 
 // A record of another computer is one line: a line break in its text would start a record without the mark of where it came from.
 export const formatRows = (rows: Row[]) =>
