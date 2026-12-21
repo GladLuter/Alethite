@@ -440,7 +440,7 @@ Alethite поставляет шесть типов агентов. Каждый
 
 ### Что мод запускает, читает и отправляет
 
-- **`alethite-engine.exe`** запускает только `cg.py`, только на Windows. Его собирает GitHub Actions. Происхождение проверяется так: `gh attestation verify alethite-engine.exe -R GladLuter/Alethite`.
+- **`alethite-engine.exe`** запускает только `cg.py`, только на Windows. Его собирает GitHub Actions. Скачанный файл лежит в `%USERPROFILE%\.claude\alethite\bin\<sha256>\alethite-engine.exe`. Происхождение проверяется так: `gh attestation verify <путь к файлу> -R GladLuter/Alethite`.
 - **Скачивание.** Первый `/al-agents check` на компьютере берёт exe, если локальной сборки нет, по адресу из `plugin/engine.json` и сверяет sha256. Если сумма не сошлась или скачивание оборвалось, файл удаляется, остальной мод работает дальше. Сначала берётся локальная сборка `engine/target/release/alethite-engine.exe`, если вы работаете из клона.
 - **Запросы:** к Ollama по заданному адресу и к OpenRouter, только когда вы это включили.
 - **Читает** агент только файлы проекта, без секретных имён. Эти файлы и текст задания уходят на внешний ИИ, когда он разрешён.
