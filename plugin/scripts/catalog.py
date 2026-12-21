@@ -46,9 +46,7 @@ def text_of(e):
 
 def tokens(e):
     """Its price as the chat counts it: ruleTokens for a rule, the `- ` line of lessonContext for a project lesson. lessons.test.ts pins the same prices."""
-    if e['scope'] == 'all':
-        return tokens_of(len('- ' + _clip(_plain(e['fix']), RULE_CHARS)))
-    return tokens_of(len('- ' + _clip(_plain(text_of(e)), LESSON_CHARS)))
+    return tokens_of(len('- ' + _clip(_plain(text_of(e)), RULE_CHARS if e['scope'] == 'all' else LESSON_CHARS)))
 
 
 def _check(e, seen):
