@@ -38,6 +38,7 @@ HOMES = {'HOMEPC': 'C:\\Users\\Ann', 'NOTEBOOK': 'C:\\Users\\alice', 'THIRD': 'C
 SEALED = {'key': bytes(range(32)), 'cipher': 'sqlcipher'}  # a share whose forgets reach every computer
 needs_sqlcipher = unittest.skipUnless(importlib.util.find_spec('sqlcipher3'), 'sqlcipher3 is not installed')
 SHARE = {'key': bytes(range(32, 64)), 'cipher': 'cryptography'}  # the share a test syncs through unless it names another: sync needs a key
+OLD_NEEDS_KEY = 'an older version with no key waits for the sealed folder of %s'  # what `older_version` says of one it cannot read
 
 
 def _stand_in_gcm(decrypt, key, nonce, data, aad, tag):
@@ -62,15 +63,38 @@ def older_version(machine):
     generations, its own too, and with a key it took nothing from another computer's open generation that had batches. Only to set up what
     such a version left in an index or an open folder, and the trust rules that still govern it there: the gate is patched out here, never
     in the code."""
-    real = cgsync._refusal
+    real, real_own = cgsync._refusal, cgsync._own_generation
 
     def refusal(gen, key, peer, *strict):  # `strict`: as the sync of before asked it (another computer's generation that has batches)
         if gen.cipher:
-            return real(gen, key, peer, *strict)
+            return real(gen, key, peer, *strict) if key else OLD_NEEDS_KEY % peer
         strict = strict[0] if strict else peer != machine and bool(cgsync._batches(gen.path))
         return t('peer_plain', machine=peer) if key and strict else None
 
-    with mock.patch.object(cgsync, '_refusal', refusal), mock.patch.object(cgsync, '_need_key', lambda key: None, create=True):
+    def own_generation(conn, own, name, cipher, key, pull):  # with no key: its open generation is the one to write into, read back as ours
+        if key:
+            return real_own(conn, own, name, cipher, key, pull)
+        gen = cgsync.generation(own)
+        if cgsync._forged(conn, own, gen, key):
+            raise ValueError(t('own_plain_forged', machine=name, path=gen.path))
+        if gen.cipher and memdb.meta(conn, 'share_plain') != '1':
+            raise ValueError(OLD_NEEDS_KEY % name)
+        if gen.cipher:  # encryption turned off there: the sealed generation stays unread, an open one starts once it is all read
+            if cgsync.own_unread(conn, gen, name):
+                raise ValueError(t('own_share_unread', machine=name, path=gen.path))
+            return cgsync.start_generation(conn, own, name, None, None)
+        row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (name,)).fetchone()
+        if row and row[0] != gen.n:  # a start killed after its label, before its reset
+            conn.execute('BEGIN IMMEDIATE')
+            with conn:
+                cgsync._restart(conn, name, gen.n)
+        if memdb.meta(conn, 'restart_share') != '1':
+            return gen
+        pull(gen)
+        return None if cgsync.own_unread(conn, gen, name) else cgsync.start_generation(conn, own, name, None, None)
+
+    with mock.patch.object(cgsync, '_refusal', refusal), mock.patch.object(cgsync, '_need_key', lambda key: None, create=True), \
+            mock.patch.object(cgsync, '_own_generation', own_generation):
         yield
 
 
@@ -2241,9 +2265,9 @@ class SyncTest(unittest.TestCase):
     def test_plain_peer_refused(self):
         a, b, key, ra, rb = self.plain_meets_key()
         self.assertEqual(ra['errors'], [{'where': 'pull', 'machine': 'NOTEBOOK', 'error': t('peer_plain', machine='NOTEBOOK')}])
-        self.assertEqual(rb['errors'], [{'where': 'pull', 'machine': 'HOMEPC', 'error': t('peer_needs_key', machine='HOMEPC')}])
+        self.assertEqual(rb['errors'], [{'where': 'pull', 'machine': 'HOMEPC', 'error': OLD_NEEDS_KEY % 'HOMEPC'}])
         self.assertEqual((a.rows(), b.rows()), (2, 4))  # A never took B's records; B keeps what came before
-        self.assertEqual(self.peer_row(b, 'HOMEPC'), (0, 1, '[]', t('peer_needs_key', machine='HOMEPC')))  # and nothing is reset
+        self.assertEqual(self.peer_row(b, 'HOMEPC'), (0, 1, '[]', OLD_NEEDS_KEY % 'HOMEPC'))  # and nothing is reset
 
     def test_an_older_computer_that_still_shares_open_is_named_once_and_nothing_of_it_is_deleted(self):
         a, b = self.pair('older-peer')

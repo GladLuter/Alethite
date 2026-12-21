@@ -184,7 +184,7 @@ def _forged(conn, machine_dir, gen, key):
     mark = memdb.meta(conn, 'own_sealed')
     if mark is not None:  # the mark holds with no key too: a lost key must not make a planted open generation ours
         return mark == '1' and bool(gen.n or _batches(gen.path))  # a new, empty folder of ours (a moved share) is no forgery
-    return bool(key) and any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
+    return any(g and g.cipher for n, p in _gens(machine_dir).items() if n < gen.n for g in [_label(p, n)])
 
 
 def old_keys(conn):
@@ -237,8 +237,7 @@ def _opened(gen, machine, key):
 
 def _own_generation(conn, own, machine, cipher, key, pull):
     """The generation of our folder we write into: the current one when it is of our (cipher, key) and holds no forgotten text of ours
-    (meta.restart_share), else a new one. `sync` calls this only with a key (the branches for none, meta.share_plain among them, are of
-    an index from before sync needed encryption).
+    (meta.restart_share), else a new one. `sync` calls this only with a key.
     A sealed generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
     batch, the time cap); nothing starts. One we cannot read (another key, no package) and have not all read is `own_share_unread`, unless
@@ -248,17 +247,14 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
-    if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key) if key else None):
+    if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key)):
         if row and row[0] != gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 _restart(conn, machine, gen.n)
         if memdb.meta(conn, 'restart_share') != '1':
-            if cipher:
-                conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', '1')")  # an index from before the mark learns it here
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', '1')")  # an index from before the mark learns it here
             return gen
-    if not key and gen.cipher and memdb.meta(conn, 'share_plain') != '1':
-        raise ValueError(t('share_needs_join', machine=machine))
     unreadable = _refusal(gen, key, machine)
     if not unreadable:
         pull(gen)
@@ -566,8 +562,6 @@ def _refusal(gen, key, peer):
     key it was written under and, for SQLCipher, with its package here."""
     if not gen.cipher:
         return t('peer_plain', machine=peer)
-    if not key:
-        return t('peer_needs_key', machine=peer)
     if gen.fingerprint != crypto.fingerprint(key):
         return t('peer_other_key', machine=peer)
     try:
@@ -959,7 +953,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
         # first what is new in our own folder: of a new or restored index our records and their vectors come back, a batch of ours whose
         # mark was lost is marked now, and nothing that is out already goes out again
         pull = lambda g: _pull(conn, own, machine, True, key, model, digest_once, deadline, now, report, g)
-        gen = _own_generation(conn, own, machine, cipher if key else None, key, pull)  # the one we write into, looked at once for pull and push
+        gen = _own_generation(conn, own, machine, cipher, key, pull)  # the one we write into, looked at once for pull and push
         if gen:
             pull(gen)
             _push(conn, gen, machine, key, digest_once, deadline, now, report)
