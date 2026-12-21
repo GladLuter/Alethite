@@ -1007,6 +1007,91 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
   return stale(await ask('remove', `--rev=${last.rev}`, `--id=${job.id}`), T.bgRemoved(job.name))
 }
 
+// ownerTyped, ownerAllows and grantNow take $, so the mod validator wants them at the top level; they read none of the register's state.
+// A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
+// else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
+// and says yes, as for a rule from the catalog.
+const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
+  if (typedByOwner(e.origin)) return true
+  const line = `/${e.command} ${e.args.trim()}`.trim()
+  if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
+  const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
+  return yes === T.cmdAskYes
+}
+
+// tool.call runs ahead of the permission check, so what the model asks to run, save or send later as the owner's message needs the owner's
+// yes here. `grant` names what a "for this chat" answer covers (grant.ts; kept under `allowRun:<chat>`, dropped with the chat's turn record);
+// null offers no such answer. Only a yes does it: 'no' is the owner's No, 'none' a dialog closed, refused or never shown (with -p, headless, or
+// a host without AskUserQuestion nothing can be asked, so nothing of this runs there), and the model is told which.
+const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: string): Promise<Said> => {
+  const key = `allowRun:${await $.session.id()}`
+  const kept = grant === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
+  const list = Array.isArray(kept) ? (kept as string[]) : []
+  if (grant !== null && list.includes(grantKey(grant))) return 'yes'
+  const forChat = grant === null ? undefined : chatLabel(grant)
+  const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
+  if (grant !== null && answer === forChat) await grantNow($, key, grantKey(grant)).catch(() => {})
+  return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
+}
+// The list is read again as it is written, one write at a time: another question answered "this chat" while this one was open must keep its
+// grant. The questions themselves are not queued, so one the engine never closes (an interrupted turn) does not hold every later one.
+let grantChain: Promise<unknown> = Promise.resolve()
+const grantNow = ($: EngineInterface, key: string, grant: string) =>
+  (grantChain = grantChain
+    .catch(() => {})
+    .then(async () => {
+      const kept = (await $.store.get(key)) as unknown
+      const list = Array.isArray(kept) ? (kept as string[]) : []
+      if (!list.includes(grant)) await $.store.set(key, [...list, grant])
+    }))
+
+// The /al-lessons catalog helpers sit at the top level, as the mod validator requires of every function that takes $; the register's state
+// they read comes in as `c`, and addFromCatalog hands back the lesson list it re-read.
+type CatalogCtx = { python: string; embedModel: string; shown: Map<string, CatalogEntry[]> }
+
+// The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
+const catalogOf = async ($: EngineInterface, python: string) => {
+  const r = await runCg($, python, ['catalog-match'])
+  return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null }
+}
+
+const showCatalog = async ($: EngineInterface, c: CatalogCtx, category: string | null) => {
+  const { entries, countsError } = await catalogOf($, c.python)
+  const list = catalogList(entries, category)
+  if (!list) return T.catalogBadCategory(CATALOG_CATEGORIES.join(', '))
+  c.shown.set(await $.session.id(), list)
+  return formatCatalog(list, language(), countsError)
+}
+
+// As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
+const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
+  let entry: CatalogEntry | undefined
+  if (typeof ref === 'number') {
+    entry = c.shown.get(await $.session.id())?.[ref - 1]
+    if (!entry) return { text: T.catalogShowAgain, lessons }
+  } else entry = (await catalogOf($, c.python)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
+  const isRule = entry?.scope === 'all'
+  if (isRule && !typedByOwner(origin)) {
+    const yes = await $.ui.ask(T.ruleAsk(ruleLine(entry!.fix!), ruleCost(await rulesOf($, lessons), entry!.fix!)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
+    if (yes !== T.ruleAskYes) return { text: T.ruleDeclined, lessons }
+  }
+  const id = entry?.id ?? String(ref)
+  const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
+  let stale = false // as in lesson_save: the list could not be re-read, the new rule is missing from it
+  try {
+    lessons = await lessonsOf($, c.python)
+  } catch {
+    stale = true
+  }
+  if (!r.new) return { text: T.catalogKnown(id, r.pos as number), lessons }
+  if (r.scope === 'all') {
+    if (!stale) await noteRules($, lessons)
+    await rulesChanged($)
+  }
+  const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
+  return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
+}
+
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
 type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAllows
@@ -1381,17 +1466,6 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
-  // else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
-  // and says yes, as for a rule from the catalog.
-  const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
-    if (typedByOwner(e.origin)) return true
-    const line = `/${e.command} ${e.args.trim()}`.trim()
-    if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
-    const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
-    return yes === T.cmdAskYes
-  }
-
   on('command.run', { command: 'al-index' }, async ($, e) => {
     try {
       const [word, ...rest] = e.args.trim().split(/\s+/)
@@ -1540,31 +1614,6 @@ export const register: Register = (on, options) => {
     }),
   )
 
-  // tool.call runs ahead of the permission check, so what the model asks to run, save or send later as the owner's message needs the owner's
-  // yes here. `grant` names what a "for this chat" answer covers (grant.ts; kept under `allowRun:<chat>`, dropped with the chat's turn record);
-  // null offers no such answer. Only a yes does it: 'no' is the owner's No, 'none' a dialog closed, refused or never shown (with -p, headless, or
-  // a host without AskUserQuestion nothing can be asked, so nothing of this runs there), and the model is told which.
-  const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: string): Promise<Said> => {
-    const key = `allowRun:${await $.session.id()}`
-    const kept = grant === null ? [] : ((await $.store.get(key).catch(() => undefined)) as unknown)
-    const list = Array.isArray(kept) ? (kept as string[]) : []
-    if (grant !== null && list.includes(grantKey(grant))) return 'yes'
-    const forChat = grant === null ? undefined : chatLabel(grant)
-    const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
-    if (grant !== null && answer === forChat) await grantNow($, key, grantKey(grant)).catch(() => {})
-    return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
-  }
-  // The list is read again as it is written, one write at a time: another question answered "this chat" while this one was open must keep its
-  // grant. The questions themselves are not queued, so one the engine never closes (an interrupted turn) does not hold every later one.
-  let grantChain: Promise<unknown> = Promise.resolve()
-  const grantNow = ($: EngineInterface, key: string, grant: string) =>
-    (grantChain = grantChain
-      .catch(() => {})
-      .then(async () => {
-        const kept = (await $.store.get(key)) as unknown
-        const list = Array.isArray(kept) ? (kept as string[]) : []
-        if (!list.includes(grant)) await $.store.set(key, [...list, grant])
-      }))
   const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
@@ -1817,55 +1866,16 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
-  const catalogOf = async ($: EngineInterface) => {
-    const r = await runCg($, python, ['catalog-match'])
-    return { entries: r.entries as CatalogEntry[], countsError: (r.counts_error as string | null) ?? null }
-  }
-
-  const showCatalog = async ($: EngineInterface, category: string | null) => {
-    const { entries, countsError } = await catalogOf($)
-    const list = catalogList(entries, category)
-    if (!list) return T.catalogBadCategory(CATALOG_CATEGORIES.join(', '))
-    catalogShown.set(await $.session.id(), list)
-    return formatCatalog(list, language(), countsError)
-  }
-
-  // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
-  const addFromCatalog = async ($: EngineInterface, origin: unknown, ref: number | string) => {
-    let entry: CatalogEntry | undefined
-    if (typeof ref === 'number') {
-      entry = catalogShown.get(await $.session.id())?.[ref - 1]
-      if (!entry) return T.catalogShowAgain
-    } else entry = (await catalogOf($)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
-    const isRule = entry?.scope === 'all'
-    if (isRule && !typedByOwner(origin)) {
-      const yes = await $.ui.ask(T.ruleAsk(ruleLine(entry!.fix!), ruleCost(await rulesOf($, lessonList), entry!.fix!)), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)
-      if (yes !== T.ruleAskYes) return T.ruleDeclined
-    }
-    const id = entry?.id ?? String(ref)
-    const r = await runCg($, python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', embedModel])
-    let stale = false // as in lesson_save: the list could not be re-read, the new rule is missing from it
-    try {
-      lessonList = await lessonsOf($, python)
-    } catch {
-      stale = true
-    }
-    if (!r.new) return T.catalogKnown(id, r.pos as number)
-    if (r.scope === 'all') {
-      if (!stale) await noteRules($, lessonList)
-      await rulesChanged($)
-    }
-    const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
-    return T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' })
-  }
-
   on('command.run', { command: 'al-lessons' }, async ($, e) => {
     const cat = catalogArg(e.args)
     if (cat === null) return { text: T.cgLessonsUsage }
     if (cat) {
       try {
-        return { text: cat.verb === 'catalog' ? await showCatalog($, cat.category) : await addFromCatalog($, e.origin, cat.ref) }
+        const c = { python, embedModel, shown: catalogShown }
+        if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
+        const added = await addFromCatalog($, c, lessonList, isLessonsOn, e.origin, cat.ref)
+        lessonList = added.lessons
+        return { text: added.text }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }
