@@ -2244,6 +2244,44 @@ test('recall: another record at the key of a held open rule of the list is read 
   expect(ofCg(m, 'lessons').length).toBeGreaterThan(reads) // not taken for the listed open rule: read in
 })
 
+test('recall: a held row argv would drop goes by its key when the key fits, and starts no re-run when neither fits', async ($, on) => {
+  answering(on, undefined)
+  const openAt = (conv: string, snippet: string) => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet, open: true, hash: 'a'.repeat(40), id: 77 })
+  const plain = { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }
+  let conv = 'c'.repeat(270) // the row (id, 40-char hash, conv) is over 300, the key is not
+  const limited = (a: string[]) => [openAt(conv, 'held text'), plain].filter(h => !a.includes(`--hide=${h.conv}:${h.pos}`)).slice(0, 1)
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: limited(a), errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).toContain('plain hit')
+  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide')))).toEqual([[], [`--hide=${conv}:5`]])
+  conv = 'd'.repeat(400) // neither fits: hidden after the search, and no futile second run
+  const before = ofCg(m, 'recall').length
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).not.toContain('held text')
+  expect(ofCg(m, 'recall')).toHaveLength(before + 1)
+})
+
+test('recall: a gone row of a stale list entry does not forget the remembered record with the same rowid', async ($, on) => {
+  answering(on, undefined)
+  const open = { conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet: 'open text', open: true, hash: 'ab12', id: 77 }
+  const plain = { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }
+  const list: object[] = []
+  const stale = { ...lesson, id: 77, hash: 'cd34', conv: 'lessons-other', pos: 5, from: 'PC-2', open: true } // the list's older text at that rowid
+  const answer = (a: string[]) => {
+    const rows = a.filter(x => x.startsWith('--hide-row=')).map(x => x.slice('--hide-row='.length))
+    const hits = [open, plain].filter(h => !(h === open && rows.includes('77:ab12:lessons-other'))).slice(0, 1)
+    return ran(JSON.stringify({ hits, errors: [], vector: 'ok', gone: rows.filter(r => r === '77:cd34:lessons-other') }))
+  }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? answer(a) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).toContain('plain hit') // remembered by its record
+  list.push(stale)
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await settle()
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).toContain('plain hit') // Python reports the stale row gone
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).toContain('plain hit')
+  expect(ofCg(m, 'recall').at(-1)!.argv).toContain('--hide-row=77:ab12:lessons-other') // still remembered
+})
+
 test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
   const asked = answering(on, undefined)
   const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }

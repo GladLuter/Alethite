@@ -1607,8 +1607,9 @@ export const register: Register = (on, options) => {
         const listed: string[] = []
         // a held lesson of an open share in the list goes by its record as well: a copy of ours at that key is no held lesson
         for (const l of await heldLessons($, kept))
-          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash)) listed.push(`${l.id}:${l.hash}:${l.conv}`)
-          else keys.add(lessonKey(l)) // a row that cannot be named goes by its key, as before
+          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash) && fitHide([`${l.id}:${l.hash}:${l.conv}`]).length)
+            listed.push(`${l.id}:${l.hash}:${l.conv}`)
+          else keys.add(lessonKey(l)) // a row that cannot be named, or argv would drop, goes by its key, as before
         const remembered: string[] = []
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
@@ -1650,7 +1651,13 @@ export const register: Register = (on, options) => {
         for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)))
           if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
             const row = `${h.id}:${h.hash}:${h.conv}`
-            if (!passedRows.has(row) && isPassable(row)) {
+            if (!isPassable(row)) {
+              if (!passedKeys.has(lessonKey(h)) && isPassable(lessonKey(h))) {
+                keys.delete(lessonKey(h))
+                keys.add(lessonKey(h)) // a row argv would drop goes by its key, at the newest end
+                isMore = true
+              }
+            } else if (!passedRows.has(row)) {
               openHeld.delete(h.id!) // to the newest end, which argv keeps
               openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
               if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes
