@@ -24,6 +24,12 @@ test('context: between the marks, each lesson on one line and at most 600 charac
   expect(lines[2]!.endsWith('…')).toBe(true)
 })
 
+test('context and rules: a cut never leaves half of a surrogate pair (the API refuses a lone one)', () => {
+  const line = lessonContext([{ id: 1, hash: 'h1', conv: 'c', pos: 1, text: 'x'.repeat(598) + '😀😀😀', score: 0.7 }]).split('\n')[2]!
+  expect(line).toBe(`- ${'x'.repeat(598)}😀…`)
+  expect(rulesSection(['y'.repeat(298) + '😀😀😀'])!.split('\n')[1]).toBe(`- ${'y'.repeat(298)}😀…`)
+})
+
 test('list and forget: one line a lesson with its pos and the computer it came from; forget takes a pos only', () => {
   expect(formatLessons([lesson(2, null)], new Set(), [])).toBe('pos=2 [2026-10-20 NOTEBOOK] Action: a2')
   expect(formatLessons([], new Set(), [])).toBe(T.noLessons)
