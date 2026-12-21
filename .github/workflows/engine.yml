@@ -4,8 +4,8 @@ name: engine
 # alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine).
 # plugin/engine.json then pins that sum (roadmap 30). check (fmt, tests) and deny (cargo deny) run first. build runs the
 # dependencies' build scripts and macros with read-only rights and no OIDC token, through release-build.ps1: crates fetched
-# against Cargo.lock, then an offline build that another Windows can repeat to compare sums. publish holds the write and
-# signing rights and runs no repository or dependency code.
+# against Cargo.lock, then an offline build that another Windows with the same MSVC (printed in the log) can repeat to
+# compare sums. publish holds the write and signing rights and runs no repository or dependency code.
 on:
   push:
     branches: [engine]
