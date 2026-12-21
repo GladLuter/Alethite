@@ -1102,7 +1102,7 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   } else entry = (await catalogOf($, c.python)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
-    if (!(await ruleYes($, lessons, entry!.fix!, fenced(forgetPreview([entry!.text], SHOWN_CHARS))))) return { text: T.ruleDeclined, lessons }
+    if (!(await ruleYes($, lessons, entry!.fix!, fenced(forgetPreview([entry!.lesson], SHOWN_CHARS))))) return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])

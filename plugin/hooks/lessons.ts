@@ -182,8 +182,9 @@ export const forgetArg = (args: string) => {
   return m ? Number(m[1]) : undefined
 }
 
-// The ready lessons (plugin/catalog/lessons.json) as `cg.py catalog-match` gives them: convs and projects are null when the index was not read.
-export type CatalogEntry = { id: string; category: string; scope: 'all' | 'project'; why: Record<string, string>; text: string; fix: string | null; trigger: string | null; convs: number | null; projects: number | null }
+// The ready lessons (plugin/catalog/lessons.json) as `cg.py catalog-match` gives them: convs and projects are null when the index was not read;
+// `text` is what a chat reads (a rule's fix), `lesson` the whole text /al-lessons add saves, which the owner's rule question shows.
+export type CatalogEntry = { id: string; category: string; scope: 'all' | 'project'; why: Record<string, string>; text: string; lesson: string; fix: string | null; trigger: string | null; convs: number | null; projects: number | null }
 export const CATALOG_CATEGORIES = ['all', 'python', 'js', 'ml', 'windows', 'git', 'docs'] as const // catalog.py CATEGORIES, the order of CATALOG.md
 
 // `/al-lessons catalog [category]` and `/al-lessons add <n|id>`; null for one of them with wrong arguments; undefined for anything else.

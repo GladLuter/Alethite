@@ -139,7 +139,7 @@ test('lessonsView: rules by their lines, shown lessons by the lines lessonContex
   expect(lessonsView(true, '', project, new Set(), 0).rules).toBe(0)
 })
 
-const entry = (id: string, category: string, convs: number | null, scope: 'all' | 'project' = 'project') => ({ id, category, scope, why: { en: `${id} goes wrong`, uk: `${id} ламається` }, text: `Action: ${id}`, fix: scope === 'all' ? `Do ${id}.` : null, trigger: null, convs, projects: convs === null ? null : 1 })
+const entry = (id: string, category: string, convs: number | null, scope: 'all' | 'project' = 'project') => ({ id, category, scope, why: { en: `${id} goes wrong`, uk: `${id} ламається` }, text: `Action: ${id}`, lesson: `Action: ${id}`, fix: scope === 'all' ? `Do ${id}.` : null, trigger: null, convs, projects: convs === null ? null : 1 })
 
 test('catalog arguments: catalog with one category at most, add with one number or id; other words are not a catalog command', () => {
   expect([catalogArg('catalog'), catalogArg(' catalog Git '), catalogArg('catalog git ml')]).toEqual([{ verb: 'catalog', category: null }, { verb: 'catalog', category: 'git' }, null])

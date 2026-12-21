@@ -3668,9 +3668,9 @@ test('the rule question shows the whole lesson the model will read, not the fix 
   expect(asked[0]).toContain('git push origin')
 })
 
-test('a rule from the catalog is asked about with its whole lesson too', async ($, on) => {
+test('a rule from the catalog is asked about with the whole lesson cg.py saves, not its fix twice (review 0.14 re-audit 1 TS #3)', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
-  const entry = { id: 'r1', category: 'all', scope: 'all', why: {}, text: 'Action: a\nCause: CATALOG cause\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null }
+  const entry = { id: 'r1', category: 'all', scope: 'all', why: {}, text: 'Do it', lesson: 'Action: a\nCause: CATALOG cause\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null } // catalog-match: text is the fix, lesson what _catalog_add saves
   await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry], counts_error: null })) : ran('{}')))
   await ($ as any).command.run({ origin: { kind: 'model' }, command: 'al-lessons', args: 'add r1' })
   expect(asked).toEqual([T.ruleAsk('Do it', ruleCost([], 'Do it'), fenced('Action: a | Cause: CATALOG cause | Fix: Do it'))])
