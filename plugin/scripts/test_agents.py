@@ -647,11 +647,11 @@ class RealEngineTest(unittest.TestCase):
 
 
 class FetchTest(Base):
-    def plugin(self, data, sha=None):
+    def plugin(self, data, sha=None, url='https://example.invalid/e.exe'):
         plug = os.path.join(self.tmp, 'plugin')
         os.makedirs(plug, exist_ok=True)
         with open(os.path.join(plug, 'engine.json'), 'w') as f:
-            json.dump({'version': '1', 'sha256': sha or hashlib.sha256(data).hexdigest(), 'url': 'https://example.invalid/e.exe'}, f)
+            json.dump({'version': '1', 'sha256': sha or hashlib.sha256(data).hexdigest(), 'url': url}, f)
         return plug
 
     @staticmethod
@@ -677,6 +677,18 @@ class FetchTest(Base):
             self.assertEqual(f.read(), data)
         self.assertEqual(agents.engine_path(plug, self.home), path)
         self.assertEqual(self.leftovers(), ['alethite-engine.exe'])
+
+    def test_the_one_engine_release_address_is_fetched_into_the_sum_folder_under_the_fixed_name(self):  # roadmap 30
+        data = b'MZ' + b'v' * 1000
+        url = 'https://github.com/GladLuter/Alethite/releases/download/engine/alethite-engine-0.14.0.exe'
+        self.assertFalse(agents.odd_url(url))
+        plug = self.plugin(data, url=url)
+        seen = []
+        opener = self.opener(data)
+        path = agents.fetch_engine(plug, self.home, lambda u, timeout=None: seen.append(u) or opener(u, timeout))
+        self.assertEqual(seen, [url])
+        self.assertEqual(path, os.path.join(self.home, 'bin', hashlib.sha256(data).hexdigest(), agents.EXE))
+        self.assertEqual(agents.engine_path(plug, self.home), path)
 
     def test_a_downloaded_engine_changed_on_disk_is_not_run(self):
         data = b'MZ' + b'y' * 1000

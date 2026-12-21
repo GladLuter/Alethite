@@ -1,10 +1,11 @@
 name: engine
 
-# Builds alethite-engine.exe for an engine tag (engine-v0.13.0), attests where it was built,
-# and publishes it with its sha256 as a prerelease. plugin/engine.json then pins that sum.
+# Builds alethite-engine.exe when the engine branch moves and engine/ changed, attests where it was built, and adds
+# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine". plugin/engine.json then pins that sum (roadmap 30).
 on:
   push:
-    tags: ['engine-v*']
+    branches: [engine]
+    paths: ['engine/**']
 
 permissions:
   contents: write
@@ -18,20 +19,41 @@ jobs:
       run:
         shell: pwsh
         working-directory: engine
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: cargo fmt --check
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: sha256
-        run: (Get-FileHash target/release/alethite-engine.exe -Algorithm SHA256).Hash.ToLower() | Set-Content -NoNewline -Encoding ascii target/release/alethite-engine.exe.sha256
+      - name: version
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Write-Output "::error::Could not read a plain x.y.z version from engine/Cargo.toml (got '$v')."; exit 1 }
+          "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: not built yet
+        run: |
+          $names = gh release view engine --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Release 'engine' was not found (or GitHub did not answer). It is created once by hand, see the roadmap 30 report."; exit 1 }
+          if ($names -contains "alethite-engine-$env:VERSION.exe") { Write-Output "::error::alethite-engine-$env:VERSION.exe is already in release 'engine'. A release file is never replaced: raise the version in engine/Cargo.toml."; exit 1 }
+      - name: fmt
+        run: |
+          cargo fmt --check
+      - name: test
+        run: |
+          cargo test --locked
+      - name: build
+        run: |
+          cargo build --release --locked
+      - name: name and sha256
+        run: |
+          $exe = "target/release/alethite-engine-$env:VERSION.exe"
+          Copy-Item target/release/alethite-engine.exe $exe
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content -NoNewline -Encoding ascii "$exe.sha256"
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: engine/target/release/alethite-engine.exe
-      - name: prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
+          subject-path: engine/target/release/alethite-engine-${{ env.VERSION }}.exe
+      - name: upload
         run: |
-          gh release create "$env:GITHUB_REF_NAME" target/release/alethite-engine.exe target/release/alethite-engine.exe.sha256 --prerelease --title "$env:GITHUB_REF_NAME" --notes "Engine for cheap agents. Check: gh attestation verify alethite-engine.exe -R $env:GITHUB_REPOSITORY"
+          gh release upload engine "target/release/alethite-engine-$env:VERSION.exe" "target/release/alethite-engine-$env:VERSION.exe.sha256"
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::Upload to release 'engine' failed. Nothing was replaced (no --clobber)."; exit 1 }
