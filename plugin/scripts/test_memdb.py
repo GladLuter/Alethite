@@ -1248,10 +1248,12 @@ class MemdbTest(unittest.TestCase):
         self.assertFalse(memdb.optimize_fts(self.conn))  # nothing went since: no second rewrite of the word index
 
     def test_a_forget_from_an_open_share_marks_the_index_too(self):
-        self.add_imported('A', 0, self.SECRET)
+        rid = self.add_imported('A', 0, self.SECRET)
+        self.conn.execute("INSERT INTO vecs VALUES(?, 0, 'X', ?)", (rid, self.VEC))
         self.conn.execute('BEGIN IMMEDIATE')
         with self.conn:
             self.assertEqual(memdb.forget_from(self.conn, 'A', 'owner', 'h0'), 1)
+        self.assertEqual([self.conn.execute('SELECT count(*) FROM %s' % tb).fetchone()[0] for tb in ('chunks', 'vecs', 'keys')], [0, 0, 0])
         self.assertEqual(memdb.meta(self.conn, 'fts_optimize'), '1')
         self.assertTrue(memdb.optimize_fts(self.conn))
         self.assertEqual(self.index_bytes().count(self.TERM), 0)
@@ -1282,6 +1284,7 @@ class MemdbTest(unittest.TestCase):
         rid = self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', ?, '2026-10-14T10:00:00.000Z', 'owner')",
                                 (text or 'чужое%d' % i, 100 + i)).lastrowid
         self.conn.execute('INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, ?, ?, ?, 0, ?)', (rid, 'X', 'owner', 'h%d' % i, origin))
+        return rid
 
 
 if __name__ == '__main__':

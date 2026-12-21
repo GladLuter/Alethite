@@ -229,6 +229,14 @@ def _sweep_forgets(conn):
         conn.execute("INSERT OR REPLACE INTO meta VALUES('forget_sweep', '1')")
 
 
+def _delete(conn, rid):
+    """Record `rid` out of every table that holds it, with its vectors. Inside the caller's transaction."""
+    conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
+    conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+    conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
+    fts_dirty(conn)
+
+
 def forget_key(conn, conv, cls, h, n, push=True):
     """Delete the record of this key with its vectors, if it is here, and keep the key from ever coming back. Inside the caller's transaction.
     With `push` the forget goes into our next batch, for the other computers. A record in our batches already (ours, or read back from our
@@ -236,10 +244,7 @@ def forget_key(conn, conv, cls, h, n, push=True):
     generation of our folder takes its text out of the share."""
     for rid, out in conn.execute("SELECT id, pushed = 1 AND (origin IS NULL OR origin = (SELECT value FROM meta WHERE key = 'machine')) "
                                  'FROM keys WHERE conv = ? AND cls = ? AND hash = ? AND n = ?', (conv, cls, h, n)).fetchall():
-        conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
-        conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-        conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
-        fts_dirty(conn)
+        _delete(conn, rid)
         if out:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
     conn.execute('INSERT OR IGNORE INTO forgotten VALUES(?, ?, ?, ?)', (conv, cls, h, n))
@@ -261,11 +266,7 @@ def forget_from(conn, origin, cls, h):
     `forgotten`, which would keep the text out of our own index too. Inside the caller's transaction. The number of records taken."""
     ids = [rid for (rid,) in conn.execute('SELECT id FROM keys WHERE cls = ? AND hash = ? AND origin = ?', (cls, h, origin))]
     for rid in ids:
-        conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
-        conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-        conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
-    if ids:
-        fts_dirty(conn)
+        _delete(conn, rid)
     return len(ids)
 
 
