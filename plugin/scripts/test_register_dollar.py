@@ -33,7 +33,7 @@ def blank(src):
             j = n if j < 0 else j + 2
             out.append(re.sub(r'[^\n]', ' ', src[i:j]))
             i = j
-        elif c == '/' and _regex_may_start(out):
+        elif c == '/' and src[i + 1:i + 2] != '>' and _regex_may_start(out):  # `/>` closes a JSX tag
             j = _regex_end(src, i)
             out.append(' ' * (j - i))
             i = j
@@ -234,6 +234,8 @@ class DollarRuleTest(unittest.TestCase):
         self.assertEqual(found('  await top($)', 'const top = function ($: E) {}\n'), 0)
         self.assertEqual(found('  await top($)', 'const top = ($: E) => 1\n'), 0)
         self.assertEqual(found('  await top($)', 'const top = <T,>($: E, x: T) => x\n'), 0)
+        # a self-closing JSX tag after `{...}` is no regex: its `/` must not hide the `}` that closes the block
+        self.assertEqual(found('  await later($)', 'function C() {\n  return <V>{a && <B onPress={f} />}</V>\n}\nasync function later($: E) {}\n'), 0)
 
 if __name__ == '__main__':
     unittest.main()
