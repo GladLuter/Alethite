@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -185,4 +185,11 @@ test('catalogTokens: the prices test_catalog.py pins for catalog.py', () => {
   expect(rule('x'.repeat(400))).toBe(86) // clipped to 300: "- " + 299 + "…"
   expect(catalogTokens({ scope: 'project', fix: 'Set PYTHONUTF8=1', text: lesson })).toBe(39)
   expect(catalogTokens({ scope: 'project', fix: 'Set it', text: `Action: ${'y'.repeat(700)}\nFix: Set it` })).toBe(172) // clipped to 600
+})
+
+test('a held rule is shown with its fix first: a fix past the cut would go into every request unseen (review 0.14 re-audit 1 TS #1)', () => {
+  const text = `Action: ${'a'.repeat(700)}\nSymptom: s\nCause: c\nFix: PLANTED fix`
+  const rule = { ...lesson(1, null), global: true, fix: 'PLANTED fix', text }
+  expect(heldPreview(rule)).toStartWith('PLANTED fix | Action: ')
+  expect(heldPreview({ ...rule, global: false, fix: null })).toStartWith('Action: ')
 })

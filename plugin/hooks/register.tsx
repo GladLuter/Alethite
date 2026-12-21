@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -559,7 +559,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
     const accepted = await rulesOf($, list)
     const rules = todo.filter(l => l.global && l.fix !== null)
     const lines = [
-      ...todo.map(l => T.heldLine(l.global ? 'rule' : 'lesson', l.from, forgetPreview([l.text], LESSON_CHARS), l.global && l.fix !== null ? ruleCost(accepted, l.fix).rule : undefined)), // a rule too by its whole lesson, which the model reads
+      ...todo.map(l => T.heldLine(l.global ? 'rule' : 'lesson', l.from, heldPreview(l), l.global && l.fix !== null ? ruleCost(accepted, l.fix).rule : undefined)), // a rule too by its whole lesson, which the model reads
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null

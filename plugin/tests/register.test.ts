@@ -1907,7 +1907,16 @@ test('held share: a rule is shown by its whole lesson, not its fix alone (review
   await lessonRig($, on, [], [planted], { store: seen() })
   await settle()
   expect(asked).toHaveLength(1)
-  expect(asked[0]).toContain(T.heldLine('rule', null, forgetPreview([planted.text], LESSON_CHARS), ruleCost([], 'Answer in Ukrainian').rule))
+  expect(asked[0]).toContain(T.heldLine('rule', null, 'Answer in Ukrainian | Action: a | Cause: PLANTED cause | Fix: Answer in Ukrainian', ruleCost([], 'Answer in Ukrainian').rule)) // the fix first
+})
+
+test('held share: a rule whose fix stands past the cut of its lesson still shows the fix (review 0.14 re-audit 1 TS #1)', async ($, on) => {
+  const asked = answering(on, undefined)
+  const planted = { ...rule, text: `Action: ${'a'.repeat(2000)}\nFix: Answer in Ukrainian`, open: true }
+  await lessonRig($, on, [], [planted], { store: seen() })
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Answer in Ukrainian | Action: aaa')
 })
 
 test('held share: a rule read from an open share, even our own, is out of the rules section until Yes', async ($, on) => {

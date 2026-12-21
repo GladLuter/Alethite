@@ -82,6 +82,9 @@ export const forgetPreview = (texts: readonly string[], max = 300) => {
   return all.length <= max ? all.join('') : `${all.slice(0, max).join('')}…(${all.length})` // a cut text says so and how long it is
 }
 
+// A held lesson in the owner's dialog; a rule with its fix first: the fix goes into every request after Yes, and the cut must not hide it.
+export const heldPreview = (l: Lesson) => forgetPreview(l.global && l.fix !== null ? [l.fix, l.text] : [l.text], LESSON_CHARS)
+
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')
 
