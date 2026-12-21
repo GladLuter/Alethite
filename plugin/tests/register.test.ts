@@ -2207,6 +2207,25 @@ test('recall_more: a held lesson of another project is no neighbour row until Ye
   expect(r).toContain('plain other')
 })
 
+test('recall and recall_more: a held lesson of an open share in the list hides by its record, a copy of ours at the same conv:pos is shown', async ($, on) => {
+  answering(on, undefined)
+  const held = { ...lesson, id: 41, hash: 'abc123', from: 'PC-2', open: true } // read from an open share, no answer
+  const ours = { ...lesson, id: 42, hash: 'def456' } // our own lesson at the same conv:pos (an old open row beside it)
+  const hitOf = (l: typeof held | typeof ours, snippet: string) => ({ conv: l.conv, parent: l.conv, ts: l.ts, kind: 'lesson', pos: l.pos, snippet, open: l === held, hash: l.hash, id: l.id })
+  const rowOf = (l: typeof held | typeof ours, text: string) => ({ ts: l.ts, kind: 'lesson', pos: l.pos, text, open: l === held, hash: l.hash })
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([held, ours]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hitOf(held, 'held text'), hitOf(ours, 'our text')], errors: [], vector: 'ok' })) : a[0] === 'expand' ? ran(JSON.stringify({ rows: [rowOf(held, 'held row'), rowOf(ours, 'our row')] })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await settle()
+  const r = (await recall($, { query: 'x' })).result as string
+  expect(r).toContain('our text')
+  expect(r).not.toContain('held text')
+  // Python is told the record, not the key, which would hide our copy too; known in advance, one run
+  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide')))).toEqual([[`--hide-row=41:abc123:${lesson.conv}`]])
+  const more = (await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: lesson.conv, pos: lesson.pos })).result as string
+  expect(more).toContain('our row')
+  expect(more).not.toContain('held row')
+})
+
 test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
   const asked = answering(on, undefined)
   const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }

@@ -589,10 +589,15 @@ const usable = async <L extends Judged>($: EngineInterface, list: readonly L[], 
 }
 // The lessons held back from a chat (a rule of the other computer, declined or not answered yet), by lessonKey: what a search or a list must not show.
 // `ok`: the usable ones, when the caller has them from the same pass.
-const heldKeys = async ($: EngineInterface, list: readonly Lesson[], ok?: readonly Lesson[]) => {
+const heldLessons = async ($: EngineInterface, list: readonly Lesson[], ok?: readonly Lesson[]) => {
   const usableNow = new Set(ok ?? (await usable($, list)))
-  return new Set(list.filter(l => !usableNow.has(l)).map(lessonKey))
+  return list.filter(l => !usableNow.has(l))
 }
+const heldKeys = async ($: EngineInterface, list: readonly Lesson[], ok?: readonly Lesson[]) => new Set((await heldLessons($, list, ok)).map(lessonKey))
+// Whether `i` is one of the held lessons: a rule of the other computer by its key, a lesson of an open share by its record (an open item
+// with that text), so that a copy of ours at the same conv:pos is judged as itself.
+const isHeldItem = (held: readonly Lesson[], key: string, i: { open?: boolean; hash?: string }) =>
+  held.some(l => lessonKey(l) === key && (l.open !== true || (i.open === true && String(i.hash) === l.hash)))
 // The first read of the lesson list, one per process; a failed one is kept for 60 s (composes in that minute fail at once, no Python on every prompt), then dropped so that a later compose reads again.
 let firstRead: Promise<Lesson[]> | undefined
 const readFirst = ($: EngineInterface, python: string) => {
@@ -638,12 +643,12 @@ const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[])
 const shownLessons = async <I extends { kind: string; open?: boolean; hash?: string }>($: EngineInterface, python: string, kept: Lesson[], items: I[], keyOf: (i: I) => { conv: string; pos: number }) => {
   const isNew = (list: Lesson[], i: I) => i.kind === 'lesson' && keyOf(i).conv === RULES_CONV && !list.some(l => lessonKey(l) === lessonKey(keyOf(i)))
   const list = items.some(i => isNew(kept, i)) ? await reloadLessons($, python, kept) : kept
-  const held = await heldKeys($, list)
+  const held = await heldLessons($, list)
   const shown: I[] = []
   for (const i of items) {
     // a lesson read from an open share shows only after Yes, in the list or not (another project's, or one that came after the last read)
     const isOpen = i.kind === 'lesson' && i.open === true && (await usable($, [{ ...keyOf(i), hash: String(i.hash), open: true }])).length === 0
-    if (i.kind !== 'lesson' || !(held.has(lessonKey(keyOf(i))) || isNew(list, i) || isOpen)) shown.push(i)
+    if (i.kind !== 'lesson' || !(isHeldItem(held, lessonKey(keyOf(i)), i) || isNew(list, i) || isOpen)) shown.push(i)
   }
   return { list, shown }
 }
@@ -1595,8 +1600,11 @@ export const register: Register = (on, options) => {
       let vector = 'ok'
       for (let run = 1; ; run++) {
         const kept = lessonList
-        for (const k of await heldKeys($, kept)) keys.add(k)
         const rows: string[] = []
+        // a held lesson of an open share in the list goes by its record as well: a copy of ours at that key is no held lesson
+        for (const l of await heldLessons($, kept))
+          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash)) rows.push(`${l.id}:${l.hash}:${l.conv}`)
+          else keys.add(lessonKey(l)) // a row that cannot be named goes by its key, as before
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
           else rows.push(`${id}:${l.hash}:${l.conv}`)
