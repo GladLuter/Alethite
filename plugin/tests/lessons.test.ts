@@ -75,6 +75,11 @@ test('ruleCost and tokensOf: tokens as in /al-health, at least 1; the fix is tri
   expect(ruleCost([a, b], ` ${b} `).total).toBe(tokensOf(rulesSection([a, b])!.length))
 })
 
+test('formatLessons: a held lesson of an open share at the conv:pos of ours hides only itself (review 0.14 R3 #5)', () => {
+  const ours = lesson(4, null), planted = { ...lesson(4, null), hash: 'planted', text: 'Action: planted', open: true }
+  expect(formatLessons([ours, planted], new Set([planted]), []).split('\n')).toEqual(['pos=4 [2026-10-20] Action: a4', `pos=4 [2026-10-20] ${T.lessonHeld}`])
+})
+
 test('orderArg: numbers after the word order; a bad piece gives []; anything else undefined', () => {
   expect([orderArg('order 3 1 2'), orderArg('order'), orderArg('order 1 x'), orderArg('forget 12'), orderArg('')]).toEqual([[3, 1, 2], [], [], undefined, undefined])
 })
@@ -88,7 +93,7 @@ test('reorder: only a permutation of 1..n gives the pos in the new order', () =>
 
 test('formatLessons: the numbered rules with their cost, then the other lessons; a held rule has no number; rules only end with the total line', () => {
   const r1 = at(1, 'Fix one'), r2 = at(2, 'Fix two'), held = at(3, 'Hidden'), other = lesson(7, null)
-  const out = formatLessons([other, held, r2, r1], new Set(['c:3']), [r1, r2]).split('\n')
+  const out = formatLessons([other, held, r2, r1], new Set([held]), [r1, r2]).split('\n')
   expect(out).toEqual([
     T.rulesListHead,
     `1. ≈${tokensOf('- Fix one'.length)} pos=1 [2026-10-11] Fix one`,

@@ -593,7 +593,6 @@ const heldLessons = async ($: EngineInterface, list: readonly Lesson[], ok?: rea
   const usableNow = new Set(ok ?? (await usable($, list)))
   return list.filter(l => !usableNow.has(l))
 }
-const heldKeys = async ($: EngineInterface, list: readonly Lesson[], ok?: readonly Lesson[]) => new Set((await heldLessons($, list, ok)).map(lessonKey))
 // Whether `i` is one of the held lessons: a rule of the other computer by its key, a lesson of an open share by its record (an open item
 // with that text), so that a copy of ours at the same conv:pos is judged as itself.
 const isHeldItem = (held: readonly Lesson[], key: string, i: { open?: boolean; hash?: string }) =>
@@ -1971,7 +1970,7 @@ export const register: Register = (on, options) => {
           if (next) (await $.store.set('rulesOrder', next), (order = next))
           head = `${next ? T.rulesOrdered : rules.length ? T.rulesOrderBad(rules.length) : T.rulesOrderNone}\n\n`
         }
-        return { text: head + formatLessons(lessonList, await heldKeys($, lessonList, ok), orderedRules(ok, order)) }
+        return { text: head + formatLessons(lessonList, new Set(await heldLessons($, lessonList, ok)), orderedRules(ok, order)) }
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat

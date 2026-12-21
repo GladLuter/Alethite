@@ -158,14 +158,14 @@ export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: R
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.
-// `held`: the lessonKey of the rules from the other computer not accepted here: their text is not shown (the output reaches the chat), `forget` still takes the pos.
-export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<string>, rules: readonly Lesson[]) => {
+// `held`: the lessons of the list not accepted here, by record (a copy of ours at the same conv:pos is ours): their text is not shown (the output reaches the chat), `forget` still takes the pos.
+export const formatLessons = (lessons: readonly Lesson[], held: ReadonlySet<Lesson>, rules: readonly Lesson[]) => {
   const line = (l: Lesson) => `pos=${l.pos} [${l.ts.slice(0, 10)}${l.from ? ` ${l.from}` : ''}]`
   const numbered = rules.length
     ? [T.rulesListHead, ...rules.map((l, i) => `${i + 1}. ≈${ruleTokens(l.fix!)} ${line(l)} ${ruleLine(l.fix!)}`), T.rulesListTotal(sectionTokens(rules.map(l => l.fix!)))]
     : []
   const others = lessons.filter(l => !rules.includes(l))
-  const rest = others.map(l => `${line(l)} ${held.has(lessonKey(l)) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
+  const rest = others.map(l => `${line(l)} ${held.has(l) ? T.lessonHeld : `${l.global ? T.lessonGlobalMark : ''}${oneLine(l.text)}`}`)
   const out = [...numbered, ...(numbered.length && rest.length ? ['', T.lessonsListHead] : []), ...rest]
   return out.length ? out.join('\n') : T.noLessons
 }
