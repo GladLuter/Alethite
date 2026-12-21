@@ -2,8 +2,9 @@ name: engine
 
 # Builds alethite-engine.exe when the engine branch moves and engine/ changed, attests where it was built, and adds
 # alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine). plugin/engine.json
-# then pins that sum (roadmap 30). Two jobs: build runs dependencies' build scripts and macros with read-only rights and no OIDC
-# token; publish holds the write and signing rights and runs no repository or dependency code.
+# then pins that sum (roadmap 30). check (fmt, tests) and deny (cargo deny) first; build runs dependencies' build scripts and macros
+# with read-only rights and no OIDC token, from crates fetched against Cargo.lock and then offline; publish holds the write and signing
+# rights and runs no repository or dependency code.
 on:
   push:
     branches: [engine]
@@ -12,7 +13,45 @@ on:
 permissions: {}
 
 jobs:
+  check:  # its own runner: the test binaries and their build never share a target folder with the release exe
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: fmt
+        run: |
+          cargo fmt --check
+      - name: test
+        run: |
+          cargo test --locked
+
+  deny:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: install cargo-deny
+        run: |
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: deny
+        run: |
+          cargo deny --locked check
+
   build:
+    needs: [check, deny]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -41,15 +80,12 @@ jobs:
           $names = gh release view engine-bin --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::Release 'engine-bin' was not found (or GitHub did not answer). It is created once by hand, see the roadmap 30 report."; exit 1 }
           if ($names -contains "alethite-engine-$env:VERSION.exe") { Write-Output "::error::alethite-engine-$env:VERSION.exe is already in release 'engine-bin'. A release file is never replaced: raise the version in engine/Cargo.toml."; exit 1 }
-      - name: fmt
+      - name: fetch
         run: |
-          cargo fmt --check
-      - name: test
-        run: |
-          cargo test --locked
+          cargo fetch --locked
       - name: build
         run: |
-          cargo build --release --locked
+          cargo build --release --locked --offline
       - name: name
         run: |
           Copy-Item target/release/alethite-engine.exe "target/release/alethite-engine-$env:VERSION.exe"
