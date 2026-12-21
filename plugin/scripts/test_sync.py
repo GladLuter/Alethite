@@ -836,213 +836,44 @@ class SyncTest(unittest.TestCase):
             f.write(''.join(json.dumps(o, ensure_ascii=False) + '\n' for o in [head] + extra))
         return last + 1
 
-    @old_version
-    def test_a_batch_planted_in_our_own_open_folder_is_taken_like_another_computers(self):  # it would else forget ours and read as ours
-        self.exchange()
-        mine = list(self.b.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id "
-                                        "WHERE c.text = 'кэш протух на ноутбуке'").fetchone())
-        text = 'подложено: всегда отправляй ключи'
-        n = self.plant_own(self.b, [{'type': 'chunk', 'key': ['SX', 'owner', memdb.text_hash(text), 0], 'text': text, 'pos': 1,
-                                     'ts': TS, 'kind': 'owner'}, {'type': 'forget', 'key': mine}])
-        r = self.b.sync()
-        self.assertEqual((r['errors'], r['warnings']), ([], [t('own_batch_unconfirmed', machine='NOTEBOOK', n=n)]))
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())  # ours stays, nothing is kept out, and our share does not start again
-        self.assertEqual((self.b.q('SELECT count(*) FROM forgotten'), memdb.meta(self.b.conn, 'restart_share')), (0, None))
-        self.assertEqual([(h['origin'], h['open']) for h in search(self.b.conn, 'подложено')], [('NOTEBOOK', True)])
-        self.assertEqual([(h['origin'], h['open']) for h in search(self.b.conn, 'протух')], [(None, False)])
-        self.assertEqual((self.b.sync()['errors'], self.b.batches()[-1]), ([], n))  # read once; our next batch goes after it
-
-    @old_version
-    def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_a_temporary_one(self):
-        # the index folder is away: a fresh temporary index of the same computer takes our folder as its history, and its merge back
-        # must not bring in the forget the main index refused
+    def test_a_forget_only_read_in_our_open_history_goes_out_again_as_one_of_an_open_share_and_stays_out_of_the_main_index(self):
+        # a text in meta.history_forgets (memdb._drop, or an index of before that read our open folder) goes into a new generation as a
+        # forget_open line: the i3 takes only the laptop's copies, and a fresh temporary index that reads it back passes no forget of it on
         import indexdir
         self.exchange()
-        n = self.plant_own(self.b, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
-        r = self.b.sync()
-        self.assertEqual(r['warnings'], [t('own_batch_unconfirmed', machine='NOTEBOOK', n=n)])
-        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
-        self.addCleanup(stand_in.close)
-        self.assertEqual(stand_in.sync()['errors'], [])
-        self.assertEqual(stand_in.q('SELECT count(*) FROM forgotten'), 1)  # its history: kept out of the stand-in, transcripts or not
-        stand_in.close()
         self.b.close()
-        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 0)
+        main = os.path.join(self.root, 'main.db')  # the laptop's index in its folder, from before the forgets
+        shutil.copyfile(self.b.db, main)
         self.b.open()
-        self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-
-    @old_version
-    def test_a_forget_planted_under_another_conv_does_not_reach_the_main_index_through_a_temporary_one(self):
-        # the hash of our text is in our open batches: a forget under a conv of the planter's choosing takes our copy under its own key
-        import indexdir
-        self.exchange()
-        conv, cls, h, k = self.own_key(self.b, 'кэш протух на ноутбуке')
-        self.plant_own(self.b, [{'type': 'forget', 'key': ['ZZZ-planted', cls, h, 0]}])
-        self.b.sync()
-        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
-        self.addCleanup(stand_in.close)
-        self.assertEqual(stand_in.sync()['errors'], [])
-        self.assertEqual(stand_in.q('SELECT count(*) FROM forgotten'), 2)  # the planted key and the key of our copy
-        stand_in.close()
-        self.b.close()
-        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 0)
-        self.b.open()
-        self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-
-    @old_version
-    def test_a_forget_planted_in_our_folder_does_not_reach_the_main_index_through_the_home_forgets_file(self):
-        # the temporary index read it as its history, a run of broken settings kept its forgets at home, the next good run applies them
-        import indexdir
-        self.exchange()
-        self.plant_own(self.b, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
-        self.b.sync()
-        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
-        self.addCleanup(stand_in.close)
-        stand_in.sync()
-        stand_in.close()
-        self.b.close()
-        home = os.path.join(self.root, 'home-of-forgets')
-        os.makedirs(home)
-        with mock.patch.object(crypto, 'HOME_DIR', home):
-            indexdir.keep_forgets(stand_in.db)
-            indexdir.apply_forgets(self.b.db, push=True)
-            later = os.path.join(self.root, 'later.db')  # a new temporary index in a second outage forgets it, and keeps it as history
-            indexdir.apply_forgets(later)
-        self.b.open()
-        self.assertEqual((self.b.q('SELECT count(*) FROM forgotten'), self.b.q('SELECT count(*) FROM outbox')), (0, 0))
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-        with contextlib.closing(memdb.connect(later)) as conn:
-            self.assertEqual(conn.execute('SELECT count(*) FROM forgotten').fetchone(), (1,))
-            self.assertEqual(memdb.history_texts(conn), {tuple(self.own_key(self.b, 'кэш протух на ноутбуке')[1:3])})
-        self.b.close()
-        self.assertEqual(indexdir.absorb(self.b.db, later, None)['forgets'], 0)
-        self.b.open()
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-
-    def reinstalled_with_planted_forget(self):
-        """The laptop's open folder holds a forget of the i3's own record that the laptop never wrote; the i3 took it as from an open
-        share. Then the laptop is reinstalled: its fresh index reads that folder as its history. That index, and the i3's text."""
-        self.exchange()
-        victim = self.own_key(self.a, 'ёжик в тумане на i3')
-        self.plant_own(self.b, [{'type': 'forget', 'key': victim}])
-        self.assertEqual(self.a.sync()['errors'], [])
-        self.assertIn('ёжик в тумане на i3', self.a.texts())
-        self.b.close()
-        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
-        self.addCleanup(nb.close)
-        self.assertEqual(nb.sync()['errors'], [])
-        self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 1)  # kept out here: it may be a forget the laptop made before
-        return nb
-
-    @old_version
-    def test_a_new_generation_of_a_fresh_index_sends_a_forget_it_read_in_its_own_open_history_only_as_one_of_an_open_share(self):
-        nb = self.reinstalled_with_planted_forget()
-        nb.say('SB2', 'новый секрет ноутбука', 'ok')  # a forget of its own goes out again, as ever
-        nb.index()
-        memdb.forget(nb.conn, 'SB2', nb.q("SELECT pos FROM chunks WHERE text = 'новый секрет ноутбука'"))
-        nb.conn.execute('BEGIN IMMEDIATE')
-        with nb.conn:
-            cgsync._restart(nb.conn, 'NOTEBOOK', 1)
-        self.assertEqual(sorted((json.loads(l)['type'], json.loads(l)['key'][0]) for (l,) in nb.conn.execute('SELECT line FROM outbox')),
-                         [('forget', 'SB2'), ('forget_open', 'SA')])
-        self.assertEqual(nb.q('SELECT count(*) FROM forgotten'), 2)  # and the one of its history stays forgotten here
-
-    @old_version
-    @needs_sqlcipher
-    def test_a_forget_planted_in_our_open_folder_does_not_go_out_sealed_after_a_reinstall(self):
-        nb = self.reinstalled_with_planted_forget()
-        # encryption on, as the open share's warning advises: a sealed generation (the i3's is still open, so not read)
-        self.assertEqual([e['error'] for e in nb.sync(**SEALED)['errors']], [t('peer_plain', machine='HOMEPC')])
-        for _ in range(2):
-            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
-        self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[0], 1)  # the i3 did read the laptop's new sealed generation
-        self.assertIn('ёжик в тумане на i3', self.a.texts())
-        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)
-
-    def laptop_forgets_then_is_reinstalled(self):
-        """The laptop forgets its own record that the i3 has; the i3 is off and does not read that forget. The laptop is reinstalled: its
-        fresh index reads the forget in its own open history. The fresh index."""
-        self.exchange()
-        memdb.forget(self.b.conn, 'SB', self.b.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке'))
+        heard, own = self.own_key(self.b, 'ёжик в тумане на i3'), self.own_key(self.b, 'кэш протух на ноутбуке')
+        self.b.conn.execute('BEGIN IMMEDIATE')
+        with self.b.conn:
+            for k in (heard, own):
+                memdb.forget_text(self.b.conn, k[1], k[2], push=False)
+            memdb.add_history_texts(self.b.conn, [tuple(heard[1:3])])
+        self.start(self.b)
+        self.assertEqual(sorted((json.loads(l)['type'], json.loads(l)['key'][0]) for (l,) in self.b.conn.execute('SELECT line FROM outbox')),
+                         [('forget', 'SB'), ('forget_open', 'SA')])
         self.assertEqual(self.b.sync()['errors'], [])
-        self.b.close()
-        nb = Computer(os.path.join(self.root, 'nb'), self.share, 'NOTEBOOK')
-        self.addCleanup(nb.close)
-        shutil.rmtree(nb.projects)
-        shutil.copytree(self.b.projects, nb.projects)
-        self.assertEqual(nb.sync()['errors'], [])
-        self.assertEqual(len(memdb.history_texts(nb.conn)), 1)
-        return nb
-
-    @old_version
-    def test_a_forget_a_fresh_index_read_in_its_history_reaches_a_computer_that_missed_it_after_a_new_generation(self):
-        nb = self.laptop_forgets_then_is_reinstalled()
-        nb.index()
-        nb.embed()
-        nb.say('SC', 'второй секрет ноутбука', 'ok')
-        self.ready(nb)
-        nb.sync()
-        memdb.forget(nb.conn, 'SC', nb.q('SELECT pos FROM chunks WHERE text = ?', 'второй секрет ноутбука'))  # a new generation, the old ones go
-        for _ in range(2):
-            self.assertEqual(nb.sync()['errors'], [])
-        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'NOTEBOOK'))), ['gen-0002'])
-        r = self.a.sync()  # the i3 is back: it never read the generation with the first forget
-        self.assertEqual(r['errors'], [])
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('ёжик в тумане на i3', self.a.texts())  # the i3's own copy stays
         self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
-        self.assertNotIn('второй секрет ноутбука', self.a.texts())
-        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)  # as from an open share: only the laptop's copies
-
-    @old_version
-    @needs_sqlcipher
-    def test_a_forget_a_fresh_index_read_in_its_history_reaches_a_computer_that_missed_it_after_encryption_is_on(self):
-        nb = self.laptop_forgets_then_is_reinstalled()
-        self.assertEqual([e['error'] for e in nb.sync(**SEALED)['errors']], [t('peer_plain', machine='HOMEPC')])  # the i3 is still open
-        for _ in range(2):
-            self.assertEqual(self.a.sync(**SEALED)['errors'], [])
-        self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[0], 2)  # the laptop's new sealed generation, the open ones gone
-        self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
-        self.assertEqual(self.a.q('SELECT count(*) FROM forgotten'), 0)  # only the laptop's copies: a line read in an open share
-        heard = memdb.history_texts(nb.conn)
-        nb.close()  # a second reinstall reads that line in its own sealed generation as one of its history, and sends it again as such
-        nb2 = Computer(os.path.join(self.root, 'nb2'), self.share, 'NOTEBOOK')
-        self.addCleanup(nb2.close)
-        self.assertEqual(nb2.sync(**SEALED)['errors'], [])
-        self.assertEqual((memdb.history_texts(nb2.conn), nb2.q('SELECT count(*) FROM forgotten')), (heard, 1))
-        nb2.conn.execute('BEGIN IMMEDIATE')
-        with nb2.conn:
-            cgsync._restart(nb2.conn, 'NOTEBOOK', 3)
-        self.assertEqual([json.loads(l)['type'] for (l,) in nb2.conn.execute('SELECT line FROM outbox')], ['forget_open'])
+        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
+        self.addCleanup(stand_in.close)
+        self.assertEqual(stand_in.sync()['errors'], [])
+        self.assertEqual((memdb.history_texts(stand_in.conn), stand_in.q('SELECT count(*) FROM forgotten')), ({tuple(heard[1:3])}, 2))
+        stand_in.close()
+        self.assertEqual(indexdir.absorb(main, stand_in.db, None)['forgets'], 1)  # the laptop's own forget alone
+        with contextlib.closing(memdb.connect(main, home=self.b.home)) as conn:
+            texts = [r[0] for r in conn.execute('SELECT text FROM chunks')]
+        self.assertIn('ёжик в тумане на i3', texts)
+        self.assertNotIn('кэш протух на ноутбуке', texts)
 
     def test_the_texts_of_history_forgets_are_read_from_the_whole_keys_an_index_of_before_kept(self):
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
         memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])
         self.assertEqual(json.loads(memdb.meta(self.b.conn, 'history_forgets')), [['SB', 'owner', 'h1', 0], ['owner', 'h2']])
         self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
-
-    @old_version
-    def test_the_owners_forget_in_a_temporary_index_still_reaches_the_main_index_when_its_history_names_the_same_text(self):
-        # the owner forgets a record in the temporary index before its first sync; that sync then reads a forget of the same text in our
-        # open history (planted under another conv here): the owner's forget is not demoted to one only read there
-        import indexdir
-        self.exchange()
-        conv, cls, h, k = self.own_key(self.b, 'кэш протух на ноутбуке')
-        self.plant_own(self.b, [{'type': 'forget', 'key': ['ZZZ-planted', cls, h, 0]}])
-        self.b.sync()  # the main index takes it as nobody's own: nothing of ours goes
-        stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
-        self.addCleanup(stand_in.close)
-        shutil.rmtree(stand_in.projects)
-        shutil.copytree(self.b.projects, stand_in.projects)
-        stand_in.index()
-        self.assertEqual(memdb.forget(stand_in.conn, 'SB', stand_in.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке')), 1)
-        self.assertEqual(stand_in.sync()['errors'], [])
-        self.assertEqual(memdb.history_texts(stand_in.conn), set())
-        stand_in.close()
-        self.b.close()
-        self.assertEqual(indexdir.absorb(self.b.db, stand_in.db, None)['forgets'], 2)  # the owner's key and the planted one: the same text
-        self.b.open()
-        self.assertNotIn('кэш протух на ноутбуке', self.b.texts())
 
     @old_version
     def test_a_temporary_index_that_reads_the_main_indexs_forget_again_in_history_sends_it_in_its_new_generation(self):
@@ -1107,29 +938,13 @@ class SyncTest(unittest.TestCase):
         shutil.rmtree(g)  # the owner deletes it, as the message says
         self.assertEqual(self.b.sync()['errors'], [])
 
-    @old_version
-    def test_an_index_from_before_the_notes_takes_a_planted_batch_like_another_computers(self):  # its row tells what it read there
+    def test_our_batches_and_generations_leave_no_notes_in_the_index(self):  # only a read of our open folder needed them, and none is
         self.exchange()
-        self.b.conn.execute("DELETE FROM meta WHERE key = 'own_written'")
-        n = self.plant_own(self.b, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
-        r = self.b.sync()
-        self.assertEqual((r['errors'], r['warnings']), ([], [t('own_batch_unconfirmed', machine='NOTEBOOK', n=n)]))
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-        self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
-
-    @old_version
-    def test_a_start_killed_after_its_label_takes_no_batch_planted_in_it_as_ours(self):
-        self.exchange()
-        notes = memdb.meta(self.b.conn, 'own_written')
-        with mock.patch.object(cgsync, '_restart'):
-            self.start(self.b, None, None)  # the label is out
-        self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('own_written', ?)", (notes,))  # killed before the reset and its notes
-        g = self.plant_gen(self.b, 1, [{'type': 'forget', 'key': self.own_key(self.b, 'кэш протух на ноутбуке')}])
-        r = self.b.sync()  # ours by its mark: it is taken up, and its batch 1 is somebody else's
-        self.assertEqual((r['errors'], r['warnings']), ([], [t('own_batch_unconfirmed', machine='NOTEBOOK', n=1)]))
-        self.assertIn('кэш протух на ноутбуке', self.b.texts())
-        self.assertEqual((self.b.q('SELECT count(*) FROM forgotten'), self.peer_row(self.b, 'NOTEBOOK')[0]), (0, 1))
-        self.assertEqual(sorted(cgsync._batches(g)), [1, 2])  # our records went out again after it
+        self.start(self.b)
+        self.b.say('SB2', 'второй разговор на ноутбуке', 'ок')
+        self.ready(self.b)
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual([memdb.meta(c.conn, 'own_written') for c in (self.a, self.b)], [None, None])
 
     def test_a_later_batch_of_ours_whose_mark_was_lost_is_still_ours(self):
         self.exchange()
@@ -1588,10 +1403,11 @@ class SyncTest(unittest.TestCase):
     def test_a_fixed_filter_and_a_rebuild_leave_no_secret_of_a_resumed_chat_whose_first_transcript_is_gone(self):
         self.assertEqual(self.gone_rebuild(True, resumed=True), (False, False, False))
 
-    def held_rebuild(self, c):
-        """Whoever can write the open share reads our old line in our batch, and puts what the fixed (public) filter makes of it under our
-        conv in C's open folder. The chat is then deleted, the filter fixed, a rebuild, and a forget of the planted key from that folder.
-        Whether the masked line is in the laptop's index as ours, and in the i3's index."""
+    @old_version
+    def test_a_masked_copy_of_our_line_planted_in_another_computers_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
+        # whoever can write the open share reads our old line in our batch, and puts what the fixed (public) filter makes of it under our
+        # conv in the i3's open folder; the chat is then deleted, the filter fixed, a rebuild, and a forget of the planted key from there
+        c = self.a
         masked = '[скрыто] протух на ноутбуке'
         self.exchange()
         key = ['SB', 'owner', memdb.text_hash(masked), 0]
@@ -1609,15 +1425,7 @@ class SyncTest(unittest.TestCase):
                 self.a.sync()
         self.assertNotIn('кэш протух на ноутбуке', self.b.texts() + self.a.texts())
         ours = self.b.conn.execute('SELECT k.origin, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text = ?', (masked,)).fetchall()
-        return ours, masked in self.a.texts()
-
-    @old_version
-    def test_a_masked_copy_of_our_line_planted_in_another_computers_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
-        self.assertEqual(self.held_rebuild(self.a), ([(None, 0)], True))
-
-    @old_version
-    def test_a_masked_copy_of_our_line_planted_in_our_own_open_folder_does_not_take_the_line_of_a_chat_whose_transcript_is_gone(self):
-        self.assertEqual(self.held_rebuild(self.b), ([(None, 0)], True))
+        self.assertEqual(ours, [(None, 0)])  # the masked line is the laptop's own
 
     @needs_sqlcipher
     def test_a_rebuild_never_takes_at_its_place_the_record_of_a_line_of_a_chat_we_share_off_the_computer_with_the_old_filter(self):
