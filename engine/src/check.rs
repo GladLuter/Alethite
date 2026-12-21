@@ -128,21 +128,15 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    match probe(base, &m.name, d) {
-        Ok(true) => m.probe = true,
-        Ok(false) => {
-            m.reason = if d.expired() {
-                BUDGET_SPENT.into()
-            } else {
-                "failed the read-a-file probe".into()
-            };
-            return false;
-        }
-        Err(e) => {
-            m.reason = e;
-            return false;
-        }
+    if !probe(base, &m.name, d) {
+        m.reason = if d.expired() {
+            BUDGET_SPENT.into()
+        } else {
+            "failed the read-a-file probe".into()
+        };
+        return false;
     }
+    m.probe = true;
     m.scout = true;
     m.coder = m.params_b.is_some_and(|p| p >= CODER_MIN_PARAMS_B);
     m.reason = if m.coder {
@@ -155,48 +149,47 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
 
 /// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` is Ollama's URL.
 /// Ollama only: OpenRouter models run the task set (`suite`) instead.
-fn probe(base: &str, model: &str, d: &Deadline) -> Result<bool, String> {
-    // Err only when the daily limit is spent: then no more probes make sense.
-    let ask = |msgs: &[Value], tools: &Value| match chat::complete_tries(
-        chat::Api::Ollama { url: base },
-        model,
-        msgs,
-        tools,
-        900,
-        d,
-        None,
-        &mut 0,
-        chat::MAX_429_ATTEMPTS,
-    ) {
-        Err(e) if e == chat::DAILY_LIMIT => Err(e),
-        r => Ok(r.ok()),
+fn probe(base: &str, model: &str, d: &Deadline) -> bool {
+    let ask = |msgs: &[Value], tools: &Value| {
+        chat::complete_tries(
+            chat::Api::Ollama { url: base },
+            model,
+            msgs,
+            tools,
+            900,
+            d,
+            None,
+            &mut 0,
+            chat::MAX_429_ATTEMPTS,
+        )
+        .ok()
     };
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
     let mut msgs =
         vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
-    let Some(first) = ask(&msgs, &tools)? else {
-        return Ok(false);
+    let Some(first) = ask(&msgs, &tools) else {
+        return false;
     };
     let Some(call) = first["tool_calls"]
         .as_array()
         .and_then(|a| a.first())
         .cloned()
     else {
-        return Ok(false);
+        return false;
     };
     if call["function"]["name"] != "read_file" {
-        return Ok(false);
+        return false;
     }
     // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
     let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
         .unwrap_or(Value::Null);
     if args["path"].as_str() != Some("n.txt") {
-        return Ok(false);
+        return false;
     }
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
-    Ok(ask(&msgs, &tools)?.is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817")))
+    ask(&msgs, &tools).is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
 }
 
 fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
