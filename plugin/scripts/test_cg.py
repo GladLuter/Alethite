@@ -29,7 +29,7 @@ import vectors
 from test_encrypt import FakeUI
 from test_job import Scheduler
 from test_memdb import LEAK
-from test_sync import SHARE, sealing
+from test_sync import SHARE, older_version, sealing
 from test_texts import use_lang
 from texts import t
 from transcripts import project_key
@@ -596,7 +596,8 @@ class CgTest(unittest.TestCase):
         notes = lambda: self.main_json('--lang', 'ru', 'status')[1]['encryption']['notes']
         self.addCleanup(gc.collect)
         with mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
-            self.main_json('--lang', 'ru', 'sync', '--sync-dir', share, '--machine', 'M')  # an open history in the folder, for `on` to leave
+            with older_version('M'):  # an open history in the folder, for `on` to leave: only a version from before sync needed encryption wrote one
+                self.main_json('--lang', 'ru', 'sync', '--sync-dir', share, '--machine', 'M')
             gc.collect()  # the sync above leaves an index connection to the collector; `on` needs it closed
             with mock.patch('dialogs.WindowsUI', lambda: FakeUI([True, True, False])):  # code saved, the open copy goes, the old data stays
                 self.assertEqual(self.main_json(*on)[1]['notes'], [t('note_old_share_kept')])

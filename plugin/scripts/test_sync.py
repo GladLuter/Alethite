@@ -3069,14 +3069,15 @@ class OwnFolderForgeTest(unittest.TestCase):
         self.a.conn.execute("DELETE FROM meta WHERE key = 'own_sealed'")
         self.forged(self.plant(99, 1))
 
-    def test_first_encrypt_on_reads_own_open_history(self):
-        self.a.sync()
-        rows = self.a.rows()
+    def test_first_encrypt_on_takes_nothing_from_own_open_history(self):  # no open generation is read, ours included: anyone could write it
+        self.a.old = True  # the open history, as a version from before sync needed encryption left it
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.a.old = False
         self.a.close()
         os.remove(self.a.db)
         self.a.open()
-        self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])
-        self.assertEqual(self.a.rows(), rows)
+        self.assertEqual((self.a.sync(key=self.key, cipher='cryptography')['errors'], self.a.rows()), ([], 0))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['batch-00000001.jsonl.gz', 'gen-0001'])  # left as it was
 
 
 class HeldTest(OwnFolderForgeTest):
@@ -3165,7 +3166,9 @@ class HeldTest(OwnFolderForgeTest):
         self.a.close()
         os.remove(self.a.db)
         self.a.open()
+        self.a.old = True  # only a version from before sync needed encryption read the planted batch (held, marked open)
         self.assertEqual(self.a.sync()['errors'], [])
+        self.a.old = False
         self.assertEqual(self.a.sync(key=self.key, cipher='cryptography')['errors'], [])  # the first `encrypt on` publishes the history again
         self.b.sync(key=self.key, cipher='cryptography')
         self.assertEqual([l['open'] for l in lessons.listing(self.b.conn, ['*']) if l['fix'] == 'FORGED'], [True])
