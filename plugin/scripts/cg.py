@@ -529,8 +529,15 @@ def _catalog_match(a):
     except Exception as e:
         error = str(e) or type(e).__name__
     return {'entries': [{'id': e['id'], 'category': e['category'], 'scope': e['scope'], 'why': e['why'], 'text': catalog.text_of(e), 'fix': e.get('fix'),
-                         'trigger': e.get('trigger'), **((counts or {}).get(e['id']) or {'convs': None, 'projects': None})} for e in entries],
+                         'trigger': e.get('trigger'), 'lesson': lessons.saved_text(_catalog_fields(e)), **((counts or {}).get(e['id']) or {'convs': None, 'projects': None})} for e in entries],
             'counts_error': error}  # not 'error': the mod reads that key as a failed call
+
+
+def _catalog_fields(e):
+    """The fields catalog-add saves for catalog record `e`, and whose text catalog-match gives as `lesson`."""
+    if e['scope'] == 'all':  # lessons.save asks every lesson for the three fields; the chat reads only fix, and no caption that may be reworded goes in
+        return {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': 'Catalog rule %s' % e['id'], 'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']}
+    return {k: e.get(k) for k in lessons.FIELDS}
 
 
 def _catalog_add(a):
@@ -539,10 +546,7 @@ def _catalog_add(a):
     e = catalog.find(catalog.load(), a.id)
     if e is None:
         raise ValueError(texts.t('catalog_unknown', id=a.id))
-    if e['scope'] == 'all':  # lessons.save asks every lesson for the three fields; the chat reads only fix, and no caption that may be reworded goes in
-        fields = {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': 'Catalog rule %s' % e['id'], 'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']}
-    else:
-        fields = {k: e.get(k) for k in lessons.FIELDS}
+    fields = _catalog_fields(e)
     conn = memdb.connect(a.db)
     project = lessons.GLOBAL if e['scope'] == 'all' else project_key(a.cwd)
     # shortcut: a rule a 0.14 dev build saved with its page caption as the symptom counts as this one; drop after 0.15 (dev builds only)

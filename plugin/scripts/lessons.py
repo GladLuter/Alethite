@@ -76,9 +76,14 @@ def _found(conn, conv, text):
     return row and {'id': row[0], 'conv': conv, 'pos': row[1], 'text': text, 'new': False}
 
 
+def saved_text(fields):
+    """The text save keeps for these fields; ValueError as save gives it."""
+    return redact(text_of(_clean(fields)))
+
+
 def find(conn, project, fields):
     """The lesson of `project` that save would find for these fields (new: False), or None; nothing is written."""
-    return _found(conn, conv_of(project), redact(text_of(_clean(fields))))
+    return _found(conn, conv_of(project), saved_text(fields))
 
 
 def save(conn, project, fields, now=None):
