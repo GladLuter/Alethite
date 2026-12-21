@@ -51,3 +51,8 @@ test('askSyncedFacts in the file (cg.py reads it: synced memory facts wait for a
   expect(r.options).toEqual({ ...options, language: 'ru' })
   expect(r.bad).toEqual([])
 })
+
+test('askSyncedFacts that is not true or false is reported: cg.py takes only true, so "true" would ask nothing (review 0.14 re-audit 1 TS #5)', () => {
+  for (const v of ['"true"', '1', 'null']) expect(withFile(options, `{"askSyncedFacts": ${v}}`).bad).toEqual(['askSyncedFacts'])
+  expect(withFile(options, '{"askSyncedFacts": false}').bad).toEqual([])
+})
