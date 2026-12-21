@@ -922,6 +922,11 @@ class SyncTest(unittest.TestCase):
         self.assertIn('ёжик в тумане на i3', texts)
         self.assertNotIn('кэш протух на ноутбуке', texts)
 
+    def test_keys_given_up_add_to_those_given_up_before(self):
+        cgsync.give_up(self.b.conn, ['bbbb', 'aaaa'])
+        cgsync.give_up(self.b.conn, {'cccc', 'aaaa'})
+        self.assertEqual((cgsync.old_keys(self.b.conn), memdb.meta(self.b.conn, 'old_keys')), ({'aaaa', 'bbbb', 'cccc'}, '["aaaa", "bbbb", "cccc"]'))
+
     def test_the_texts_of_history_forgets_are_read_from_the_whole_keys_an_index_of_before_kept(self):
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
         memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])

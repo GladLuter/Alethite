@@ -191,6 +191,11 @@ def old_keys(conn):
     return set(json.loads(memdb.meta(conn, 'old_keys') or '[]'))
 
 
+def give_up(conn, fingerprints):
+    """Adds `fingerprints` to `old_keys` (`encrypt on` and `join` after Yes)."""
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(sorted(old_keys(conn) | set(fingerprints))),))
+
+
 def own_unread(conn, gen, machine):
     """Whether the index here (`conn`; None: there is none) has not read all the batches of our sealed generation `gen`."""
     row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() if conn else None

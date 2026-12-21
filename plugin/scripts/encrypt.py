@@ -3,7 +3,6 @@ again after any interruption and goes on from where it stopped: first the key, t
 recovery code are in no result, exception or output; the code goes only to the window (`ui.show_code`).
 `ui` is the windows: show_code(code), confirm(text) -> bool, ask_code() -> str | None (None: cancelled)."""
 import contextlib
-import json
 import os
 import secrets
 import time
@@ -360,8 +359,7 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
             return _result('on', [t('code_not_saved')])
         if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
             with contextlib.closing(memdb.connect(db)) as conn:
-                gone = sorted(sync.old_keys(conn) | {gen.fingerprint for gen in sealed.values()})
-                conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(gone),))
+                sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
     crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
     notes = []
     _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
@@ -410,7 +408,7 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     crypto.save_key(settings, key, cipher, index_cipher)
     if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
         with contextlib.closing(memdb.connect(db)) as conn:
-            conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(sorted(sync.old_keys(conn) | {gone.fingerprint})),))
+            sync.give_up(conn, [gone.fingerprint])
     notes = []
     _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
              project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
