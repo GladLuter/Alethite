@@ -129,20 +129,15 @@ fn lines(s: &str) -> Vec<&str> {
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("alethite-suite-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
     fn task(id: &str) -> &'static Task {
         TASKS.iter().find(|t| t.id == id).unwrap()
     }
 
     #[test]
     fn the_project_holds_the_answers_it_grades() {
-        let d = tmp("holds");
-        write_project(&d).unwrap();
+        let t = crate::testutil::tmp("suite-holds");
+        let d = &t.0;
+        write_project(d).unwrap();
         let mut logs = 0;
         let mut dirs = 0;
         let mut stack = vec![d.join("logs")];
@@ -165,16 +160,15 @@ mod tests {
         assert!(ini.contains("\nmax_retries = 417\n"));
         let v = std::fs::read_to_string(d.join("src/version.txt")).unwrap();
         assert_eq!(v.matches("version = 1.4.9").count(), 2);
-        assert!(!(task("edit").grade)("done", &d));
+        assert!(!(task("edit").grade)("done", d));
         std::fs::write(d.join("src/version.txt"), VERSION_AFTER.trim_end()).unwrap();
-        assert!((task("edit").grade)("done", &d));
+        assert!((task("edit").grade)("done", d));
         std::fs::write(
             d.join("src/version.txt"),
             VERSION_AFTER.replace("min_version = 1.4.9", "min_version = 1.5.0"),
         )
         .unwrap();
-        assert!(!(task("edit").grade)("done", &d));
-        let _ = std::fs::remove_dir_all(&d);
+        assert!(!(task("edit").grade)("done", d));
     }
 
     #[test]
