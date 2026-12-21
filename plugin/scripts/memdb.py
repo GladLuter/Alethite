@@ -210,6 +210,7 @@ def sweep_imports(conn, machine):
         for new, rid, text in masked:
             if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ?', (new, rid, text)).rowcount:  # not changed since the scan
                 conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+                fts_dirty(conn)
             else:
                 skipped += 1
         if not skipped:  # else the next open scans again
@@ -238,6 +239,7 @@ def forget_key(conn, conv, cls, h, n, push=True):
         conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
         conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
         conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
+        fts_dirty(conn)
         if out:
             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
     conn.execute('INSERT OR IGNORE INTO forgotten VALUES(?, ?, ?, ?)', (conv, cls, h, n))
@@ -262,6 +264,8 @@ def forget_from(conn, origin, cls, h):
         conn.execute('DELETE FROM chunks WHERE rowid = ?', (rid,))
         conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
         conn.execute('DELETE FROM keys WHERE id = ?', (rid,))
+    if ids:
+        fts_dirty(conn)
     return len(ids)
 
 
@@ -273,7 +277,36 @@ def forget(conn, conv, pos):
     with conn:
         texts = conn.execute('SELECT DISTINCT k.cls, k.hash FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ?',
                              (conv, pos)).fetchall()
-        return sum(forget_text(conn, *x) for x in texts)
+        n = sum(forget_text(conn, *x) for x in texts)
+    optimize_fts(conn)  # the words of the text out of the file now, not at the next background run
+    return n
+
+
+def fts_dirty(conn):
+    """Inside the caller's transaction: a row of chunks went or its text changed (a forget, a mask). FTS5 keeps the old words in its
+    segments (chunks_data) until they are merged, whatever secure_delete says, so the next optimize_fts merges them."""
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('fts_optimize', '1')")
+
+
+def optimize_fts(conn):
+    """After a forget or a mask (meta.fts_optimize): FTS5 'optimize' merges every segment of chunks into one, so no word of a deleted or
+    changed text stays in chunks_data, and with secure_delete (crypto.plain_db, open_db) the pages it lay in are zeroed. It rewrites the
+    whole word index, so it runs only when a row went: forget, and the index, sync and maintain runs, never on the path of every message.
+    A busy or locked index is no error: the mark stays and the next run merges. True when it merged."""
+    if meta(conn, 'fts_optimize') != '1':
+        return False
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        with conn:
+            if meta(conn, 'fts_optimize') != '1':  # another process got here first
+                return False
+            conn.execute("INSERT INTO chunks(chunks) VALUES('optimize')")
+            conn.execute("DELETE FROM meta WHERE key = 'fts_optimize'")
+    except db_errors():
+        if conn.in_transaction:
+            conn.rollback()
+        return False
+    return True
 
 
 def forget_preview(conn, conv, pos):
@@ -354,6 +387,7 @@ def _ours(conn, rid, r, kind, text, mine):
         conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (text, r['pos'], r['ts'], kind, rid))
         if old[0] != text:  # a row taken in masked: its vectors are of that text
             conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+            fts_dirty(conn)
     origin, opened = conn.execute('SELECT origin, open FROM keys WHERE id = ?', (rid,)).fetchone()
     if origin is not None and (opened or origin == mine):
         if origin == mine:  # in our batches already
@@ -472,6 +506,7 @@ def _remask(conn, read=()):
                 if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ? AND rowid IN '
                                 '(SELECT id FROM keys WHERE origin IS NOT NULL AND origin IS NOT ?)', (new, rid, text, mine)).rowcount:
                     conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+                    fts_dirty(conn)
                 continue
             row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
                                'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
@@ -491,6 +526,7 @@ def _remask(conn, read=()):
             if took is not None:  # its text is ours: no second record of the line, and no forget of whoever put it there takes it
                 conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (new, pos, ts, kind, took))
                 conn.execute('DELETE FROM vecs WHERE chunk = ?', (took,))
+                fts_dirty(conn)
                 conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0, open = ? WHERE id = ?', (opened, took))
                 made.add(took)
                 added += 1

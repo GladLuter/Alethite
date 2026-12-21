@@ -549,6 +549,23 @@ class CgTest(unittest.TestCase):
         self.assertEqual([(e['where'], 'boom' in e['error']) for e in out['errors']], [('index', True)])
         self.assertEqual(out['embed'], {'skipped': 'battery'})  # the next step ran
 
+    def test_maintain_merges_the_words_of_what_a_run_forgot(self):  # a forget from a batch or a merge marks the index; the job takes the words out of the file
+        os.makedirs(self.projects)
+        conn = memdb.connect(self.db)
+        rid = conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES('zzqxmarkeralpha99', 'X', 1, ?, 'owner')", (TS,)).lastrowid
+        conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin) VALUES(?, 'X', 'owner', 'h', 0, 'A')", (rid,))
+        conn.execute('BEGIN IMMEDIATE')
+        with conn:
+            memdb.forget_from(conn, 'A', 'owner', 'h')
+        conn.close()
+        out = self.maintain()
+        self.assertEqual(out['errors'], [])
+        conn = memdb.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertIsNone(memdb.meta(conn, 'fts_optimize'))
+        with open(self.db, 'rb') as f:
+            self.assertEqual(f.read().count(b'zzqxmarkeralpha99'), 0)  # a count: a failed assertIn would print the whole file
+
     def test_index_sweeps_the_secrets_out_of_imported_rows_once(self):  # an index synced before the sweep existed
         os.makedirs(self.projects)
         conn = memdb.connect(self.db)

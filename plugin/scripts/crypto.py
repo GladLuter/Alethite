@@ -321,6 +321,8 @@ def plain_db(path, timeout=30):
             raise ValueError(t('index_efs_denied', path=path)) from None
         raise
     conn.execute('PRAGMA temp_store = MEMORY')  # %TEMP% is not under EFS: nothing of the index may spill there in clear
+    # a deleted or changed row is zeroed in the file, not left in a free page: python.org builds of SQLite may have it off by default
+    conn.execute('PRAGMA secure_delete = ON')
     return conn
 
 
@@ -336,6 +338,7 @@ def open_db(path, key, timeout=30, page=None):
         if page:
             conn.execute('PRAGMA cipher_page_size = %d' % page)
         conn.execute('PRAGMA temp_store = MEMORY')  # as in plain_db
+        conn.execute('PRAGMA secure_delete = ON')  # as in plain_db: a copy with the key shows no forgotten text either
         conn.execute('SELECT count(*) FROM sqlite_master')
     except sqlcipher3.DatabaseError as e:
         conn.close()

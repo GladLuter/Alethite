@@ -1191,6 +1191,93 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(memdb.meta(self.conn, 'machine'), 'HOMEPC')
         self.assertIsNone(self.conn.execute("SELECT NULLIF(origin, (SELECT value FROM meta WHERE key = 'machine')) FROM keys WHERE hash = 'h2'").fetchone()[0])
 
+    # the forgotten text must leave the bytes of the index file, not only the answers of a search: FTS5 keeps the words of a deleted row in
+    # its segments until they are merged, and SQLite built without SECURE_DELETE (python.org on Windows, as said) leaves the row in a free page
+    SECRET = 'deploy with token zzqxmarkeralpha99 now'
+    TERM = b'zzqxmarkeralpha99'  # the word as FTS5 keeps it; the filler below has no word in z, so none shares its first bytes
+    VEC = bytes(range(200, 216)) * 4
+
+    def index_bytes(self):
+        """Every file of the index as it lies on disk: the database and any journal or WAL beside it."""
+        out = b''
+        for p in (self.db, self.db + '-journal', self.db + '-wal'):
+            if os.path.exists(p):
+                with open(p, 'rb') as f:  # closed at once: Windows will not delete a temp folder with a file open in it
+                    out += f.read()
+        return out
+
+    def big_index(self):
+        """A few hundred pages, the secret and its vector in the middle, as in a real index. The rowid of the secret."""
+        rnd = __import__('random').Random(1)
+        words = lambda: ' '.join(''.join(rnd.choice('abcdefghijklmnop') for _ in range(rnd.randint(3, 9))) for _ in range(30))
+        self.write('P/S.jsonl', [owner_line(words()) for _ in range(600)] + [owner_line(self.SECRET)] + [owner_line(words()) for _ in range(200)])
+        self.update()
+        rid = self.conn.execute('SELECT rowid FROM chunks WHERE text = ?', (self.SECRET,)).fetchone()[0]
+        self.conn.execute('INSERT INTO vecs VALUES(?, 0, ?, ?)', (rid, 'S', self.VEC))
+        b = self.index_bytes()  # else the checks below prove nothing (counts: a failed assertIn would print the whole file)
+        self.assertTrue(b.count(self.TERM) and b.count(self.SECRET.encode()) and b.count(self.VEC))
+        return rid
+
+    def assert_gone(self):
+        b = self.index_bytes()
+        self.assertEqual((b.count(self.TERM), b.count(self.SECRET.encode()), b.count(self.VEC)), (0, 0, 0))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM chunks WHERE chunks MATCH 'zzqxmarkeralpha99'").fetchone(), (0,))
+
+    def test_every_index_connection_zeroes_what_it_deletes(self):
+        self.assertEqual(self.conn.execute('PRAGMA secure_delete').fetchone(), (1,))
+
+    def test_forget_leaves_no_byte_of_the_text_in_the_index_file(self):
+        rid = self.big_index()
+        pos = self.conn.execute('SELECT pos FROM chunks WHERE rowid = ?', (rid,)).fetchone()[0]
+        self.assertEqual(memdb.forget(self.conn, 'S', pos), 1)
+        self.assert_gone()
+        self.assertIsNone(memdb.meta(self.conn, 'fts_optimize'))
+        self.assertFalse(self.conn.in_transaction)
+
+    def test_a_forget_inside_a_run_marks_the_index_and_the_next_merge_takes_the_words(self):  # a batch, a merge, apply_forgets
+        rid = self.big_index()
+        cls, h = self.conn.execute('SELECT cls, hash FROM keys WHERE id = ?', (rid,)).fetchone()
+        self.conn.execute('BEGIN IMMEDIATE')
+        with self.conn:
+            memdb.forget_text(self.conn, cls, h, push=False)
+        self.assertEqual(memdb.meta(self.conn, 'fts_optimize'), '1')
+        self.assertGreater(self.index_bytes().count(self.TERM), 0)  # the row is gone, its words are not: only the merge takes them
+        self.assertTrue(memdb.optimize_fts(self.conn))
+        self.assert_gone()
+        self.assertIsNone(memdb.meta(self.conn, 'fts_optimize'))
+        self.assertFalse(memdb.optimize_fts(self.conn))  # nothing went since: no second rewrite of the word index
+
+    def test_a_forget_from_an_open_share_marks_the_index_too(self):
+        self.add_imported('A', 0, self.SECRET)
+        self.conn.execute('BEGIN IMMEDIATE')
+        with self.conn:
+            self.assertEqual(memdb.forget_from(self.conn, 'A', 'owner', 'h0'), 1)
+        self.assertEqual(memdb.meta(self.conn, 'fts_optimize'), '1')
+        self.assertTrue(memdb.optimize_fts(self.conn))
+        self.assertEqual(self.index_bytes().count(self.TERM), 0)
+
+    def test_a_masked_row_leaves_no_byte_of_the_secret_once_merged(self):  # sweep_imports changes the text in place
+        self.add_imported('NOTEBOOK', 0, LEAK)
+        memdb.sweep_imports(self.conn, 'HOMEPC')
+        self.assertEqual(memdb.meta(self.conn, 'fts_optimize'), '1')
+        self.assertTrue(memdb.optimize_fts(self.conn))
+        self.assertEqual(self.index_bytes().count(b'abcdefghijklmnopqrstuvwx73'), 0)
+
+    def test_a_busy_index_keeps_the_mark_for_the_next_run(self):
+        self.add_imported('A', 0, self.SECRET)
+        self.conn.execute('BEGIN IMMEDIATE')
+        with self.conn:
+            memdb.forget_from(self.conn, 'A', 'owner', 'h0')
+        other = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute('BEGIN IMMEDIATE')
+        self.conn.execute('PRAGMA busy_timeout = 0')
+        self.assertFalse(memdb.optimize_fts(self.conn))
+        self.assertFalse(self.conn.in_transaction)
+        other.execute('ROLLBACK')
+        self.assertEqual(memdb.meta(self.conn, 'fts_optimize'), '1')
+        self.assertTrue(memdb.optimize_fts(self.conn))
+
     def add_imported(self, origin, i, text=None):
         rid = self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'X', ?, '2026-10-14T10:00:00.000Z', 'owner')",
                                 (text or 'чужое%d' % i, 100 + i)).lastrowid

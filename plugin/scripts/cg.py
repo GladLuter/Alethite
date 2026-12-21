@@ -47,7 +47,9 @@ def _index(a):
     import sync
     conn = memdb.connect(a.db)
     memdb.sweep_imports(conn, sync.machine_name())
-    return memdb.update(conn, a.projects, a.rebuild)
+    out = memdb.update(conn, a.projects, a.rebuild)
+    memdb.optimize_fts(conn)  # a rebuild may have masked or forgotten rows
+    return out
 
 
 def _status(a):
@@ -269,6 +271,10 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:
             fault('cleanup', e)
+    try:  # the words of what the index, the sync or a merge forgot or masked go out of the file
+        memdb.optimize_fts(conn)
+    except Exception as e:
+        fault('index', e)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('job_last', ?)", (json.dumps(out, ensure_ascii=False),))
     return out
 
@@ -383,8 +389,10 @@ def _sync(a):
         machine, n = a.skip_batch
         sync.skip_batch(conn, machine, int(n) if n.isdigit() else -1)
     cipher = _cipher(s, a.share_cipher)
-    return sync.sync(conn, a.sync_dir, a.machine, a.model, max(1, a.max_seconds - (time.monotonic() - t0)), _memory_dir(a.memory_dir), a.project_cwd,
-                     key=_key(a), cipher=cipher, ask_facts=s.get('askSyncedFacts') is True)
+    out = sync.sync(conn, a.sync_dir, a.machine, a.model, max(1, a.max_seconds - (time.monotonic() - t0)), _memory_dir(a.memory_dir), a.project_cwd,
+                    key=_key(a), cipher=cipher, ask_facts=s.get('askSyncedFacts') is True)
+    memdb.optimize_fts(conn)  # a forget taken in from a batch
+    return out
 
 
 _WAITS = {'maintain': 120, 'embed': 10, 'sync': 60}  # how long encrypt and index-dir wait for each lock of the background job
