@@ -4,7 +4,7 @@ import { cut, oneLine } from './quote'
 import { T } from './text'
 
 // origin: the computer a record came from, null for ours; open: it came through an unencrypted share (of a lesson: held until the owner's yes). hash: of a lesson.
-export type Hit = { conv: string; parent: string; ts: string; kind: string; pos: number; snippet: string; open?: boolean; hash?: string; origin?: string | null }
+export type Hit = { conv: string; parent: string; ts: string; kind: string; pos: number; snippet: string; open?: boolean; hash?: string; origin?: string | null; id?: number }
 export type Row = { ts: string; kind: string; pos: number; text: string; open?: boolean; hash?: string; origin?: string | null }
 export type IndexError = { path: string; error: string }
 
@@ -15,8 +15,19 @@ const alsoOf = (input: { query: string; also?: unknown }) =>
     : []
 
 // The query is one `--query=…` item: one starting with `-` would otherwise be read as a flag. `compression`: the level of the setting.
-// `hide`: lessonKey of the lessons the mod holds back, left out by Python before the merge and the limit, so they take no place of the hits.
-export const recallArgs = (input: { query: string; also?: unknown; scope?: string; limit?: number }, cwd: string, model: string, compression: string, hide: readonly string[] = []) => [
+// `hide`: lessonKey of the lessons the mod holds back, `rows`: `rowid:hash` of single records it holds back (a lesson of an open share),
+// left out by Python before the merge and the limit, so they take no place of the hits. Values of the index go into argv: one with a NUL or
+// over 300 characters is not passed (the mod still hides it after the search), and HIDE_MAX of each at most keeps a Windows command line short.
+export const HIDE_MAX = 200
+const fit = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(0, HIDE_MAX)
+export const recallArgs = (
+  input: { query: string; also?: unknown; scope?: string; limit?: number },
+  cwd: string,
+  model: string,
+  compression: string,
+  hide: readonly string[] = [],
+  rows: readonly string[] = [],
+) => [
   'recall',
   `--query=${input.query}`,
   ...alsoOf(input).map(a => `--also=${a}`),
@@ -27,7 +38,8 @@ export const recallArgs = (input: { query: string; also?: unknown; scope?: strin
   model,
   '--compress',
   compression,
-  ...hide.map(k => `--hide=${k}`),
+  ...fit(hide).map(k => `--hide=${k}`),
+  ...fit(rows).map(k => `--hide-row=${k}`),
 ]
 
 // recall_more takes the scope its recall had: this project by default, `all` for every project.

@@ -193,18 +193,19 @@ def _best_piece(conn, rowid, qvec):
     return chunks_of(conn.execute('SELECT text FROM chunks WHERE rowid = ?', (rowid,)).fetchone()[0])[part][:300]
 
 
-def _ranked(conn, query, project, limit, qvec, vec, hide=frozenset()):
+def _ranked(conn, query, project, limit, qvec, vec, hide=frozenset(), rows=frozenset()):
     """The hits of one query, best first and not cut yet, and their RRF scores: the word hits, merged with the vector hits when `qvec`
-    is given (`vec`: its vector hits). `hide`: (conv, pos) of records the caller must not show, dropped from both legs before the merge."""
+    is given (`vec`: its vector hits). `hide`: (conv, pos) of records the caller must not show, `rows`: rowids of such records, both
+    dropped from both legs before the merge."""
     # repeats are cut only at the end: both copies of a message are word hits with one snippet there, but the vector leg shows one of them with another
-    words = [h for h in memdb.word_hits(conn, query, project, 50) if (h['conv'], h['pos']) not in hide]
+    words = [h for h in memdb.word_hits(conn, query, project, 50) if (h['conv'], h['pos']) not in hide and h['id'] not in rows]
     if qvec is None:
         return words, rrf_scores([[h['id'] for h in words]], [1.0])
     info = {r[0]: r[1:] for r in conn.execute(
         'SELECT c.rowid, c.conv, c.pos, c.ts, c.kind, (SELECT parent FROM convs WHERE convs.conv = c.conv), k.open, k.origin '
         'FROM chunks c LEFT JOIN keys k ON k.id = c.rowid WHERE c.rowid IN (%s)' % ','.join('?' * len(vec)), [c for c, _ in vec])}
     # a hidden record dropped only after the cut would take a place of the limit and its rank would lift its neighbours
-    vec = [(c, d) for c, d in vec if c not in info or (info[c][0], info[c][1]) not in hide]
+    vec = [(c, d) for c, d in vec if c not in rows and (c not in info or (info[c][0], info[c][1]) not in hide)]
     # a few words give the exact match the lead; subagent chatter counts half, as in the word search
     wv = 0.5 if len(re.findall(r'\w+', query)) <= 2 else 1.0
     score = rrf_scores([[h['id'] for h in words], [c for c, _ in vec]],
@@ -222,12 +223,15 @@ def _ranked(conn, query, project, limit, qvec, vec, hide=frozenset()):
 ALSO = 3  # other wordings a search takes at most
 
 
-def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, embed_fn=ollama_embed, also=(), hide=()):
+def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, embed_fn=ollama_embed, also=(), hide=(), hide_rows=()):
     """memdb.word_hits merged with the vector search by RRF: (hits as in memdb.cut, 'ok' or why only the words were used).
     `also`: other wordings of the same search (stage 4: a past error is found by its trace, the error text, as often as by the action
     that caused it), each searched the same way; the lists are merged by RRF, the main query first, within the one budget and limit.
-    `hide`: (conv, pos) pairs that never reach the result (the mod's held lessons), left out before the merge and the limit."""
+    `hide`: (conv, pos) pairs that never reach the result (the mod's held lessons), left out before the merge and the limit.
+    `hide_rows`: (rowid, hash) of single records left out the same way (a held lesson of an open share: a copy of ours at the same conv:pos
+    stays); a rowid whose text hash differs (the index was rebuilt meanwhile) hides nothing."""
     hide = frozenset((str(c), int(p)) for c, p in hide)
+    rows = frozenset(i for i, h in hide_rows if conn.execute('SELECT 1 FROM keys WHERE id = ? AND hash = ?', (int(i), str(h))).fetchone())
     queries = [query] + [q for q in also if q.strip() and q != query][:ALSO]
     state, qvecs = 'ok', [None] * len(queries)
     try:  # everything that needs the vectors, so that whatever goes wrong (even a transcript rewritten meanwhile) leaves the word hits
@@ -239,10 +243,10 @@ def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, 
         qvecs = [pack(v) for v in embed_fn([QUERY_PREFIX + q for q in queries], model, timeout=45)]
         if len(qvecs) != len(queries):  # zip would quietly drop the wordings without a vector
             raise RuntimeError(t('wrong_count', got=len(qvecs), want=len(queries)))
-        lists = [_ranked(conn, q, project, limit, v, h, hide) for q, v, h in zip(queries, qvecs, search_many(conn, qvecs, project, 50))]
+        lists = [_ranked(conn, q, project, limit, v, h, hide, rows) for q, v, h in zip(queries, qvecs, search_many(conn, qvecs, project, 50))]
     except Exception as e:
         state = str(e) or type(e).__name__
-        lists = [_ranked(conn, q, project, limit, None, None, hide) for q in queries]
+        lists = [_ranked(conn, q, project, limit, None, None, hide, rows) for q in queries]
     if len(lists) == 1:
         return memdb.cut(lists[0][0], budget, limit), state
     # the scores add up across the wordings: a record found by the words and the vectors of one wording leads one that only the vectors

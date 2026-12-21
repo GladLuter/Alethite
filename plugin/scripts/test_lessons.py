@@ -242,6 +242,22 @@ class LessonsTest(unittest.TestCase):
             hits, _ = hybrid_search(self.conn, 'лимит 429', [A], embed_fn=embed, also=['gh api'], hide=hide)
             self.assertEqual([h['id'] for h in hits], [real['id']])
 
+    def test_a_hidden_row_hides_that_record_only(self):
+        held = lessons.save(self.conn, A, {**RATE, 'cause': 'лимит 429, снова лимит 429'})
+        real = lessons.save(self.conn, A, RATE)
+        embed_pending(self.conn, embed_fn=fake)
+        sha = self.conn.execute('SELECT hash FROM keys WHERE id = ?', (held['id'],)).fetchone()[0]
+        for embed in (fake, never):
+            for also in ((), ['gh api']):
+                hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=embed, also=also, hide_rows=[(held['id'], sha)])
+                self.assertEqual([h['id'] for h in hits], [real['id']])
+            hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=embed, hide_rows=[(held['id'], 'f' * 40)])
+            self.assertEqual([h['id'] for h in hits], [held['id']])  # the text at that rowid is another one: nothing hidden
+
+    def test_hidden_keys_with_a_colon_in_the_conv(self):
+        import cg
+        self.assertEqual(cg._hidden('c:d:4'), ('c:d', 4))
+
     def test_cli(self):
         db = os.path.join(self.dir, 'cli.db')
         env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}

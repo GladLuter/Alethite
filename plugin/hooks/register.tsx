@@ -1129,6 +1129,8 @@ export const register: Register = (on, options) => {
   let timers: unknown[] = []
   // the lessons of this chat's project (stage 4), read at the start, after a sync and after a save; what each chat was shown or stopped
   let lessonList: Lesson[] = []
+  // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
+  const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
@@ -1584,22 +1586,43 @@ export const register: Register = (on, options) => {
       if (typeof input.query !== 'string' || !input.query.trim()) throw new Error(T.noQuery) // the schema asks for it, but nothing makes the model obey
       // the root, not cwd(): a shell `cd` into a subfolder moves cwd but not the project the conversations are filed under
       const root = await $.session.root()
-      const held = [...(await heldKeys($, lessonList))]
-      let r = await runCg($, python, recallArgs(input, root, embedModel, compression, held))
-      // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
-      if (!isIndexToasted && (r.errors as IndexError[]).length) {
-        isIndexToasted = true
-        await indexErrors($, 'recall', r.errors as IndexError[], true)
+      // what Python leaves out before the limit, so that a held lesson takes no place of a hit: the held keys of the list, the keys of
+      // lessons judged only after a search, and single records of an open share still held (by rowid and text: a copy of ours at that key stays)
+      const keys = new Set<string>()
+      let list = lessonList
+      let r!: Awaited<ReturnType<typeof runCg>>
+      let seenHits!: { list: Lesson[]; shown: Hit[] }
+      for (let run = 1; ; run++) {
+        for (const k of await heldKeys($, list)) keys.add(k)
+        const rows: string[] = []
+        for (const [id, l] of openHeld)
+          if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
+          else rows.push(`${id}:${l.hash}`)
+        r = await runCg($, python, recallArgs(input, root, embedModel, compression, [...keys], rows))
+        // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
+        if (!isIndexToasted && (r.errors as IndexError[]).length) {
+          isIndexToasted = true
+          await indexErrors($, 'recall', r.errors as IndexError[], true)
+        }
+        // a rule of the other computer that is declined or unanswered must not reach the model through a search either
+        seenHits = await shownLessons($, python, list, r.hits as Hit[], h => h)
+        list = seenHits.list
+        // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it,
+        // three runs at most (each one may bring the next such lesson); an open one is remembered, so the next search leaves it out at once
+        let isMore = false
+        for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)))
+          if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
+            if (!openHeld.has(h.id!)) {
+              openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
+              isMore = true
+            }
+          } else if (!keys.has(lessonKey(h))) {
+            keys.add(lessonKey(h))
+            isMore = true
+          }
+        if (!isMore || run === 3) break
       }
-      // a rule of the other computer that is declined or unanswered must not reach the model through a search either
-      let seenHits = await shownLessons($, python, lessonList, r.hits as Hit[], h => h)
-      // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it
-      const dropped = (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)).map(lessonKey)
-      if (dropped.some(k => !held.includes(k))) {
-        r = await runCg($, python, recallArgs(input, root, embedModel, compression, [...new Set([...held, ...dropped])]))
-        seenHits = await shownLessons($, python, seenHits.list, r.hits as Hit[], h => h)
-      }
-      lessonList = seenHits.list
+      lessonList = list
       const hits = formatHits(seenHits.shown, input.query, input.scope ?? 'project')
       if (r.vector === 'ok') return hits
       // only the words were searched: the model reads why every time; the owner gets a toast once per load, and /al-health keeps

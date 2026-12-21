@@ -2088,10 +2088,47 @@ test('recall: a rule the list does not know stays hidden when the re-read fails'
   answering(on, undefined)
   let isDown = false
   const hit = { conv: foreign.conv, parent: foreign.conv, ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: foreign.pos, snippet: 'held text' }
-  await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const m = await started($, on, a => (a[0] === 'lessons' ? (isDown ? failed('boom') : listed([])) : a[0] === 'recall' ? ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // a list without the rule
   isDown = true
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
+  expect(ofCg(m, 'recall').map(c => c.argv.includes(`--hide=${foreign.conv}:${foreign.pos}`))).toEqual([false, true]) // closed on doubt: once more without it, no more
+})
+
+test('recall: two rules of the other computer that came meanwhile both give their place back, the second run hides what the re-read holds', async ($, on) => {
+  answering(on, undefined)
+  const second = { ...foreign, pos: foreign.pos + 10 }
+  const list: object[] = []
+  const hitOf = (conv: string, pos: number, kind: string, snippet: string) => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet })
+  const all = [hitOf(foreign.conv, foreign.pos, 'lesson', 'held one'), hitOf(second.conv, second.pos, 'lesson', 'held two'), hitOf('p', 9, 'owner', 'plain hit')]
+  const limited = (a: string[]) => all.filter(h => !a.includes(`--hide=${h.conv}:${h.pos}`)).slice(0, 1) // Python with --limit 1
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? ran(JSON.stringify({ hits: limited(a), errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  list.push(foreign, second) // one sync brought both, neither answered
+  const r = (await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string
+  expect(r).toContain('plain hit')
+  expect(r).not.toContain('held')
+  const hides = ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide=')).sort())
+  expect(hides).toEqual([[], [`--hide=${foreign.conv}:${foreign.pos}`, `--hide=${second.conv}:${second.pos}`].sort()])
+})
+
+test('recall: a held lesson of an open share is left out by its record, and the next search leaves it out at once until the Yes', async ($, on) => {
+  answering(on, undefined)
+  const open = { conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet: 'open text', open: true, hash: 'ab12', id: 77 }
+  const plain = { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }
+  const limited = (a: string[]) => [open, plain].filter(h => !(h === open && a.includes('--hide-row=77:ab12'))).slice(0, 1)
+  const store = seen()
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: limited(a), errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, store)
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const search = async () => (await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string
+  expect(await search()).toContain('plain hit')
+  // by its rowid and text, not by conv:pos: a copy of ours at that key is no held lesson
+  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide')))).toEqual([[], ['--hide-row=77:ab12']])
+  expect(await search()).toContain('plain hit')
+  expect(ofCg(m, 'recall')).toHaveLength(3) // remembered: one run
+  store.set('rulesSeen:lessons-other:ab12', true) // the owner's Yes
+  expect(await search()).toContain('open text')
+  expect(ofCg(m, 'recall').at(-1)!.argv.some(a => a.startsWith('--hide'))).toBe(false)
 })
 
 test('recall_more: a held rule of the other computer is no neighbour row, an accepted one and a plain row are', async ($, on) => {

@@ -288,6 +288,16 @@ class CgTest(unittest.TestCase):
         first = self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1')[1]['hits'][0]
         hidden = self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide=%s:%d' % (first['conv'], first['pos']))[1]['hits']
         self.assertEqual([h['conv'] for h in hidden], sorted({'S1', 'S2'} - {first['conv']}))  # the hidden one gives up its place
+        conn = memdb.connect(self.db)
+        sha = conn.execute('SELECT hash FROM keys WHERE id = ?', (first['id'],)).fetchone()[0]
+        conn.close()
+        by_row = lambda v: [h['conv'] for h in self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide-row=' + v)[1]['hits']]
+        self.assertEqual(by_row('%d:%s' % (first['id'], sha)), [h['conv'] for h in hidden])  # one record by its rowid and text
+        self.assertEqual(by_row('%d:%s' % (first['id'], '0' * 40)), [first['conv']])  # another text at that rowid (a rebuilt index): nothing hidden
+        for bad in ('--hide=x', '--hide=', '--hide=c:', '--hide-row=1', '--hide-row=x:ab'):  # a usage error, not a failed search
+            code, out = self.run_cg('recall', '--query', 'ёжик', '--all', bad)
+            self.assertNotEqual(code, 0, bad)
+            self.assertNotIn('hits', out, bad)
 
     def test_recall_says_what_the_vector_leg_did(self):
         self.write('P/S1.jsonl', [owner_line('ёжик в тумане')])
