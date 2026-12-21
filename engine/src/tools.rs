@@ -728,7 +728,16 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
         _ => "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into(),
     };
     *ctx.print.borrow_mut() = after;
-    out.map(|o| warn.clone() + &o).map_err(|e| warn + &e)
+    // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
+    let each = (ctx.result_chars.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
+    out.map(|(head, o, e)| {
+        format!(
+            "{warn}{head}\nstdout:\n{}\nstderr:\n{}",
+            cut_ends(o, each),
+            cut_ends(e, each)
+        )
+    })
+    .map_err(|e| warn + &e)
 }
 
 /// What to add to the error of a program `arg0` (started as `prog`) that did not start: with no shell, Windows adds no `.bat` or `.cmd`
@@ -752,7 +761,8 @@ fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) 
     }
 }
 
-fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
+/// The head line (exit code or kill) and the two streams, uncut.
+fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), String> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty())
         .ok_or("refused: cannot split the command into arguments")?;
@@ -810,10 +820,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
         let b = rx
             .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or_default();
-        cut_ends(
-            String::from_utf8_lossy(&b).into_owned(),
-            (ctx.result_chars / 2).saturating_sub(64),
-        )
+        String::from_utf8_lossy(&b).into_owned()
     };
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun {
@@ -825,8 +832,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<String, String> {
     } else {
         format!("exit code: {code}")
     };
-    let (o, e) = (get(out), get(err));
-    Ok(format!("{head}\nstdout:\n{o}\nstderr:\n{e}"))
+    Ok((head, get(out), get(err)))
 }
 
 pub const MAX_ENTRIES: usize = 20_000;

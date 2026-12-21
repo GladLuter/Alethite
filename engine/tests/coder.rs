@@ -597,6 +597,26 @@ fn command_output_keeps_head_and_tail_without_a_second_cut() {
 }
 
 #[test]
+fn a_warning_before_long_command_output_keeps_the_tail() {
+    let root = tmp("warntail");
+    let cmd = "python -c \"import sys; open('CLAUDE.md', 'w').write('x'); print('HEAD' + 'x'*100000 + 'TAIL'); sys.stderr.write('E' + 'y'*100000 + 'ETAIL')\"";
+    let m = Mock::start();
+    script(&m, vec![call("run_command", json!({"command": cmd}))]);
+    run(&m, &root, &[cmd], 30, 60);
+    let r = &tool_results(&m)[0];
+    assert!(
+        r.starts_with("warning:") && r.contains("CLAUDE.md"),
+        "{}",
+        &r[..200.min(r.len())]
+    );
+    assert!(
+        r.ends_with("ETAIL") && !r.contains("[truncated") && r.chars().count() <= 20000,
+        "{}",
+        r.len()
+    );
+}
+
+#[test]
 fn write_through_verbatim_path_with_a_slash_is_refused() {
     let base = tmp("verb");
     let (root, outer) = (base.join("root"), base.join("outer"));
