@@ -224,6 +224,36 @@ fn big_result_is_cut() {
 }
 
 #[test]
+fn many_results_of_one_step_share_the_history_budget() {
+    let root = tmp("many");
+    let calls: Vec<Value> = (0..6)
+        .map(|i| {
+            std::fs::write(root.join(format!("{i}.txt")), "a".repeat(50_000)).unwrap();
+            json!({"function": {"name": "read_file", "arguments": {"path": format!("{i}.txt")}}})
+        })
+        .collect();
+    let m = Mock::start();
+    m.seq(
+        CHAT,
+        vec![
+            json!({"model": "m", "done": true, "message": {"role": "assistant", "content": "", "tool_calls": calls}}),
+            say("end"),
+        ],
+    );
+    run(&m, &root, 30, 60);
+    let r = tool_results(&m);
+    assert_eq!(r.len(), 6);
+    // HISTORY_CHARS 56 000 / 2 / 6 calls
+    for x in &r {
+        assert!(
+            x.chars().count() <= 4666 + 100 && x.contains("truncated"),
+            "{}",
+            x.len()
+        );
+    }
+}
+
+#[test]
 fn scout_has_no_write_tools() {
     let root = tmp("tools");
     let m = Mock::start();

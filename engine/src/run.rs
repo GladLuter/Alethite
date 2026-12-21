@@ -202,6 +202,8 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             break; // the model would never see these results: do not run them
         }
         msgs.push(m);
+        // trim_history keeps the last step whole, so its results together stay within half the history
+        let each = HISTORY_CHARS / 2 / calls.len().min(16);
         // At most 16 calls per step run, none after the deadline; every call still gets an answer,
         // since OpenAI-compatible APIs refuse a request where a tool call has no tool message.
         for (i, c) in calls.into_iter().enumerate() {
@@ -214,7 +216,12 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
                 let args: Value =
                     serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
                         .unwrap_or(Value::Null);
-                tools::call(ctx, c["function"]["name"].as_str().unwrap_or(""), &args)
+                tools::call(
+                    ctx,
+                    c["function"]["name"].as_str().unwrap_or(""),
+                    &args,
+                    each,
+                )
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }

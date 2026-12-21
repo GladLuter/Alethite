@@ -83,7 +83,9 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
     Value::Array(v)
 }
 
-pub fn call(ctx: &Ctx, name: &str, args: &Value) -> String {
+/// The result is cut to `max` characters, or to `result_chars` when that is smaller.
+pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
+    let max = max.min(ctx.result_chars);
     let s = |k: &str| args[k].as_str().unwrap_or("");
     let out = match name {
         "read_file" => read_file(
@@ -99,10 +101,10 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> String {
         }
         "write_file" => write_file(ctx, s("path"), s("content")),
         "edit_file" => edit_file(ctx, s("path"), s("old"), s("new")),
-        "run_command" => run_command(ctx, s("command")),
+        "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };
-    cut(out.unwrap_or_else(|e| e), ctx.result_chars)
+    cut(out.unwrap_or_else(|e| e), max)
 }
 
 fn cut(s: String, max: usize) -> String {
@@ -697,7 +699,7 @@ fn take_print(ctx: &Ctx) -> Option<Print> {
 
 /// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
 /// (or after the coder's previous command), and a change goes first into the result and into `control_changed`.
-fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
+fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     // Exact string equality with a command the task named; nothing is parsed before that.
     // An empty line is refused: CommandLineToArgvW would return the engine's own exe for it.
     if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
@@ -729,7 +731,7 @@ fn run_command(ctx: &Ctx, command: &str) -> Result<String, String> {
     };
     *ctx.print.borrow_mut() = after;
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
-    let each = (ctx.result_chars.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
+    let each = (max.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
     out.map(|(head, o, e)| {
         format!(
             "{warn}{head}\nstdout:\n{}\nstderr:\n{}",
@@ -1086,7 +1088,7 @@ mod tests {
             ("grep", json!({"pattern": "hit"})),
             ("read_file", json!({"path": "a.txt"})),
         ] {
-            let r = call(&ctx, n, &a);
+            let r = call(&ctx, n, &a, usize::MAX);
             assert!(r.contains("[stopped: time limit"), "{n}: {r}");
         }
     }
@@ -1102,7 +1104,7 @@ mod tests {
             ("list_files", json!({"pattern": "*"})),
             ("grep", json!({"pattern": "hit"})),
         ] {
-            let r = call(&ctx, n, &a);
+            let r = call(&ctx, n, &a, usize::MAX);
             assert!(r.starts_with("[stopped: file limit reached"), "{n}: {r}");
         }
     }
@@ -1117,7 +1119,7 @@ mod tests {
         }
         std::fs::write(d.0.join("src/x.rs"), "").unwrap();
         let ctx = ctx(&d, 1000, 60, 5);
-        let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}));
+        let r = call(&ctx, "list_files", &json!({"pattern": "*.rs"}), usize::MAX);
         assert_eq!(r, "src/x.rs");
     }
     #[test]
@@ -1160,7 +1162,7 @@ mod tests {
         std::fs::write(d.0.join("src/prod.env"), "").unwrap();
         std::fs::write(d.0.join("secrets.example.yaml"), "").unwrap();
         let ctx = ctx(&d, 1000, 60, 100);
-        let mut r: Vec<String> = call(&ctx, "list_files", &json!({"pattern": "*"}))
+        let mut r: Vec<String> = call(&ctx, "list_files", &json!({"pattern": "*"}), usize::MAX)
             .lines()
             .map(String::from)
             .collect();
@@ -1276,6 +1278,7 @@ mod tests {
             &ctx(&d, 1000, 60, MAX_ENTRIES),
             "list_files",
             &json!({"pattern": "*.CS"}),
+            usize::MAX,
         );
         assert_eq!(r, "a.cs");
     }
@@ -1287,6 +1290,7 @@ mod tests {
             &ctx(&d, 20_000, 60, MAX_ENTRIES),
             "grep",
             &json!({"pattern": "hit"}),
+            usize::MAX,
         );
         assert!(
             r.starts_with("a.txt:1:hit")
@@ -1308,7 +1312,7 @@ mod tests {
             true,
             vec![cmd.into()],
         );
-        let r = call(&ctx, "run_command", &json!({"command": cmd}));
+        let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
     }
 
