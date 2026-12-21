@@ -11,7 +11,8 @@ try {
     rustc -V
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
-    $msvc = if ($vs) { Get-Content (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -ErrorAction Ignore }
+    # in a Developer PowerShell cargo links with that window's MSVC, not the newest installed one
+    $msvc = if ($env:VCToolsVersion) { $env:VCToolsVersion } elseif ($vs) { Get-Content (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -ErrorAction Ignore }
     "MSVC $(if ($msvc) { $msvc } else { 'version not found' })"
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $src = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
