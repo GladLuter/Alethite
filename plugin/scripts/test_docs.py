@@ -37,6 +37,18 @@ class DocsTest(unittest.TestCase):
                     self.assertEqual(len(other[1]), len(blocks))
                     self.assertEqual(other[2], commands)  # every command named in one is named in all
 
+    def test_install_gives_the_engines_result_caps(self):
+        with open(os.path.join(ROOT, 'engine', 'src', 'limits.rs'), encoding='utf-8') as f:
+            history = int(re.search(r'HISTORY_CHARS: usize = ([\d_]+);', f.read())[1].replace('_', ''))
+        with open(os.path.join(ROOT, 'plugin', 'scripts', 'agents.py'), encoding='utf-8') as f:
+            one = int(re.search(r"'resultChars': (\d+)", f.read())[1])
+        for lang in LANGS:
+            with self.subTest(lang=lang), open(os.path.join(ROOT, 'INSTALL' + lang + '.md'), encoding='utf-8') as f:
+                text = f.read()
+                # run.rs gives the results of one step half of HISTORY_CHARS together
+                for n in (one, history // 2):
+                    self.assertIn(f'{n:,}'.replace(',', ' '), text)
+
 
 if __name__ == '__main__':
     unittest.main()
