@@ -159,10 +159,6 @@ def start_generation(conn, machine_dir, machine, cipher, key):
     label = None  # set once this call has written one: only that is taken back on a failure
     try:
         n = max(_gens(machine_dir), default=0) + 1  # beyond every gen-NNNN folder there is, a readable one or not; under the lock
-        # kept before the label is out: a start killed after its label is told by it from a generation anyone put into an open share
-        conn.execute("INSERT OR REPLACE INTO meta VALUES('own_started', ?)", (str(n),))
-        conn.commit()
-        conn.execute('BEGIN IMMEDIATE')
         gen = Gen(n, os.path.join(machine_dir, 'gen-%04d' % n), cipher, crypto.fingerprint(key) if key else None)
         os.makedirs(gen.path)
         path = os.path.join(gen.path, 'generation.json')
@@ -253,10 +249,6 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
-    # an open generation above the one the index here is at, which it did not start: anyone who can write the share could have put it there.
-    # A fresh index (no row of ours) has nothing to tell it by and reads it as its history
-    if row and gen.n > row[0] and not gen.cipher and memdb.meta(conn, 'own_started') != str(gen.n):
-        raise ValueError(t('own_gen_unknown', machine=machine, path=gen.path))
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key) if key else None):
         if row and row[0] != gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
             conn.execute('BEGIN IMMEDIATE')
