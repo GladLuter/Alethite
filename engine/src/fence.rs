@@ -72,8 +72,6 @@ fn is_secret_common(n: &str) -> bool {
         .any(|p| n.starts_with(p))
         || is_key_file(n)
         || is_key_file(unbacked(n))
-        // vim's swap file has a dot before the name: `.web.config.swp`
-        || unbacked(n).strip_prefix('.').is_some_and(is_key_file)
 }
 
 /// `n` without the tails a backup or an editor adds, as often as they come: `SERVER.KEY.BAK`, `MY.KEY~`, `CERT.PEM.OLD`,
