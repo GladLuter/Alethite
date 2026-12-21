@@ -529,6 +529,11 @@ class MemdbTest(unittest.TestCase):
         self.assertIsNone(status(self.conn)['last_update'])  # one chat is not the whole folder
         self.assertEqual((self.update()['files'], self.rows_of('OTHER')), (1, 1))  # the full walk takes the rest, nothing twice
 
+    def test_a_session_run_keys_its_files_as_the_walk_does(self):  # the walk reads under \\?\ on Windows: one file, one row of files
+        with mock.patch.object(memdb, 'lp', lambda p: os.path.join(os.path.abspath(p), '.')):  # another spelling of the same folder, as there
+            self.test_a_session_run_reads_that_chat_and_its_subagents_only()
+            self.assertEqual(self.conn.execute('SELECT count(*) FROM files').fetchone()[0], 4)
+
     def test_a_session_run_takes_only_the_new_whole_lines(self):
         path = self.write('P/S.jsonl', [owner_line('первая')])
         self.assertEqual(self.session()['rows'], 1)

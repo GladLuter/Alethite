@@ -658,7 +658,7 @@ def update_session(conn, projects, session_id, wait=2, home=None):
     the job or a move holds is {'busy': True}, and the next turn takes up the lines left, since the offset only moves on a commit.
     No last_update: one chat is not the whole folder, /al-health must not show it as fresh."""
     t0, files, rows, errors = time.perf_counter(), 0, 0, []
-    main, subs = find_session(projects, session_id)
+    main, subs = find_session(lp(projects), session_id)  # update's spelling (\\?\ on Windows): the files row is keyed by the path
     # a subagent lies under <session id>\subagents\: its parent is the session, as in update
     todo = ([(main, session_id, '')] if main else []) + [(p, os.path.basename(p)[:-len('.jsonl')], session_id) for p in subs]
     conn.execute('PRAGMA busy_timeout = %d' % int(wait * 1000))
