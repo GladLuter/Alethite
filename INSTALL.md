@@ -249,7 +249,7 @@ The plugin compresses what it puts into the model's context itself: the results 
 
 Windows only. Sync between computers needs it; one computer alone can do without. On Windows Pro, Enterprise or Education (Settings, System, About shows the edition) the simplest pair is `efs` for the index and `cryptography` for the sync folder, as in the example in step 1. That pair needs no extra package.
 
-Two terms. A batch is one upload of new records from one computer. A generation is one full copy of a computer's subfolder in one cipher (`gen-0001`, `gen-0002` and so on). Turning encryption on, or changing the cipher, starts a new one.
+A generation is one full copy of a computer's subfolder in one cipher (`gen-0001`, `gen-0002` and so on). Turning encryption on, or changing the cipher, starts a new generation.
 
 The index (with its backup `index.before-stage2.db`, if there is one) and everything a computer puts in the sync folder are encrypted. In the folder anyone can read the computer's name, the batch numbers, their count and sizes. The label of a generation (`gen-0001\generation.json`) also names the cipher, the key's fingerprint and the date. The fingerprint does not give the key away.
 - The key sits in `settings.json`, protected by Windows (DPAPI). On another computer or under another Windows account the file gives no key.
