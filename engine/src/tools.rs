@@ -622,14 +622,9 @@ fn print_walk(
     left: &mut usize,
     until: Instant,
 ) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Some((entries, names)) = read_entries(dir) else {
         return true;
     };
-    let entries: Vec<_> = rd.flatten().collect();
-    let names: Vec<String> = entries
-        .iter()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
     for (e, name) in entries.iter().zip(&names) {
         if *left == 0 || Instant::now() >= until {
             return false;
@@ -666,14 +661,9 @@ fn print_walk(
         if t.is_dir() && skip_dir(name, &names) {
             continue;
         }
-        let secret = if t.is_dir() {
-            fence::is_secret_dir(name)
-        } else {
-            fence::is_secret_name(name)
-        };
         let hit = watched
             || fence::is_control_name(name)
-            || secret
+            || fence::is_secret_entry(name, t.is_dir())
             || (rel.is_empty() && fence::is_runnable_name(name));
         if hit {
             if let Ok(m) = e.metadata() {
@@ -685,6 +675,16 @@ fn print_walk(
         }
     }
     true
+}
+
+/// A folder's entries and their names (`skip_dir` needs the siblings); `None` when it cannot be read.
+fn read_entries(dir: &Path) -> Option<(Vec<std::fs::DirEntry>, Vec<String>)> {
+    let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+    let names = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    Some((entries, names))
 }
 
 /// A file's size and time; a folder only shows that it is there (its time changes with any temp file inside).
@@ -885,14 +885,9 @@ fn walk(
     stop: &mut Option<&'static str>,
     hit: &impl Fn(&str) -> bool,
 ) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Some((entries, names)) = read_entries(dir) else {
         return;
     };
-    let entries: Vec<_> = rd.flatten().collect();
-    let names: Vec<String> = entries
-        .iter()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
     for (e, name) in entries.iter().zip(&names) {
         if stop.is_some() {
             return;
@@ -906,12 +901,7 @@ fn walk(
             return;
         }
         let Ok(t) = e.file_type() else { continue };
-        // a folder is held to the folder rule (no template), a file to the file rule
-        if if t.is_dir() {
-            fence::is_secret_dir(name)
-        } else {
-            fence::is_secret_name(name)
-        } {
+        if fence::is_secret_entry(name, t.is_dir()) {
             continue;
         }
         let p = e.path();

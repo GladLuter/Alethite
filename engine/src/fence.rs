@@ -31,6 +31,15 @@ pub fn is_secret_dir(name: &str) -> bool {
     is_secret_common(&n) || names_a_store(&n)
 }
 
+/// A folder is held to the folder rule (no template), a file or a name of unknown kind to the file rule.
+pub fn is_secret_entry(name: &str, dir: bool) -> bool {
+    if dir {
+        is_secret_dir(name)
+    } else {
+        is_secret_name(name)
+    }
+}
+
 /// `secret` or `credential` in `n` (`win_name` form) once `.`, `-`, `_` and spaces are taken out: `MY_SECRETS.D`,
 /// `Secret.cs`, `client-secret.json`.
 fn names_a_store(n: &str) -> bool {
@@ -396,8 +405,8 @@ fn secret_in(p: &Path) -> bool {
     };
     // `:` is an NTFS alternate data stream (`x.pem::$DATA`).
     normal.iter().any(|n| n.contains(':'))
-        || is_secret_name(last)
-        || dirs.iter().any(|n| is_secret_dir(n))
+        || is_secret_entry(last, false)
+        || dirs.iter().any(|n| is_secret_entry(n, true))
 }
 
 /// Canonical root.
