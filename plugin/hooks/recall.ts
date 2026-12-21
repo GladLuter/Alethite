@@ -15,11 +15,12 @@ const alsoOf = (input: { query: string; also?: unknown }) =>
     : []
 
 // The query is one `--query=…` item: one starting with `-` would otherwise be read as a flag. `compression`: the level of the setting.
-// `hide`: lessonKey of the lessons the mod holds back, `rows`: `rowid:hash` of single records it holds back (a lesson of an open share),
+// `hide`: lessonKey of the lessons the mod holds back, `rows`: `rowid:hash:conv` of single records it holds back (a lesson of an open share),
 // left out by Python before the merge and the limit, so they take no place of the hits. Values of the index go into argv: one with a NUL or
-// over 300 characters is not passed (the mod still hides it after the search), and HIDE_MAX of each at most keeps a Windows command line short.
+// over 300 characters is not passed (the mod still hides it after the search), and the last HIDE_MAX of each (the newest, the ones a
+// re-run is for) keep a Windows command line short.
 export const HIDE_MAX = 200
-const fit = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(0, HIDE_MAX)
+const fit = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(-HIDE_MAX)
 export const recallArgs = (
   input: { query: string; also?: unknown; scope?: string; limit?: number },
   cwd: string,

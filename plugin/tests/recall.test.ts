@@ -10,10 +10,11 @@ test('args: a limit outside the schema is brought into 1..20', () =>
 test('args: held lessons go last, one item each, so they take no place of the limit', () =>
   expect(recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['lessons-1:3', 'c:d:4']).slice(-2)).toEqual(['--hide=lessons-1:3', '--hide=c:d:4']))
 test('args: held records by rowid after the keys; a value with a NUL or over 300 characters is not passed, HIDE_MAX of each at most', () => {
-  const args = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['a:1', 'b\0:2', `${'x'.repeat(301)}:3`], ['77:ab12'])
-  expect(args.slice(-2)).toEqual(['--hide=a:1', '--hide-row=77:ab12'])
+  const args = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['a:1', 'b\0:2', `${'x'.repeat(301)}:3`], ['77:ab12:c:d'])
+  expect(args.slice(-2)).toEqual(['--hide=a:1', '--hide-row=77:ab12:c:d'])
   const many = Array.from({ length: HIDE_MAX + 5 }, (_, i) => `c:${i}`)
-  expect(recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', many).filter(a => a.startsWith('--hide='))).toHaveLength(HIDE_MAX)
+  const kept = recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', many).filter(a => a.startsWith('--hide='))
+  expect([kept.length, kept.at(-1), kept[0]]).toEqual([HIDE_MAX, `--hide=c:${HIDE_MAX + 4}`, '--hide=c:5']) // the newest stay: a re-run is for them
 })
 test('args: query that looks like a flag', () => expect(recallArgs({ query: '--no-verify' }, 'C:\\w', 'm', 'off')[1]).toBe('--query=--no-verify'))
 test('args: other wordings, each one item; no strings, blanks, repeats and the query itself left out, three at most', () => {

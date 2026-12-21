@@ -291,10 +291,19 @@ class CgTest(unittest.TestCase):
         conn = memdb.connect(self.db)
         sha = conn.execute('SELECT hash FROM keys WHERE id = ?', (first['id'],)).fetchone()[0]
         conn.close()
-        by_row = lambda v: [h['conv'] for h in self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide-row=' + v)[1]['hits']]
-        self.assertEqual(by_row('%d:%s' % (first['id'], sha)), [h['conv'] for h in hidden])  # one record by its rowid and text
-        self.assertEqual(by_row('%d:%s' % (first['id'], '0' * 40)), [first['conv']])  # another text at that rowid (a rebuilt index): nothing hidden
-        for bad in ('--hide=x', '--hide=', '--hide=c:', '--hide-row=1', '--hide-row=x:ab'):  # a usage error, not a failed search
+        row = '%d:%s:%s' % (first['id'], sha, first['conv'])
+        by_row = lambda *more: self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide-row=' + row, *more)[1]
+        self.assertEqual(([h['conv'] for h in by_row()['hits']], by_row()['gone']), ([first['conv']], [row]))  # no lesson of an open share: hides nothing, the mod forgets it
+        conn = memdb.connect(self.db)
+        conn.execute("UPDATE keys SET cls = 'lesson', open = 1 WHERE id = ?", (first['id'],))  # now it is one
+        conn.commit()
+        conn.close()
+        self.assertEqual(([h['conv'] for h in by_row()['hits']], by_row()['gone']), ([h['conv'] for h in hidden], []))
+        self.write('A/S3.jsonl', [owner_line('ёжик новый', cwd='C:\\a')])
+        self.assertNotIn('S3', [h['conv'] for h in by_row('--no-update', '--limit', '5')['hits']])  # a re-run does not read the transcripts again
+        out = by_row('--words-only')
+        self.assertTrue(out['vector'] != 'ok' and out['hits'])
+        for bad in ('--hide=x', '--hide=', '--hide=c:', '--hide-row=1', '--hide-row=x:ab:c', '--hide-row=1:ab', '--hide-row=1:AB:c'):  # a usage error, not a failed search
             code, out = self.run_cg('recall', '--query', 'ёжик', '--all', bad)
             self.assertNotEqual(code, 0, bad)
             self.assertNotIn('hits', out, bad)

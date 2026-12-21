@@ -10,6 +10,7 @@ EN = {
     'short_vector': 'a vector of {n} numbers, at least {dims} needed',
     'wrong_count': 'Ollama returned {got} vectors instead of {want}',
     'no_model_vectors': 'no vectors of model {model} (in the index: {have})',
+    'words_only': 'words only: the first run of this search had no vectors',
     'nothing': 'none',
 
     # cg.py embed: the progress line in a terminal
@@ -253,6 +254,7 @@ RU = {
     'short_vector': 'вектор из {n} чисел, нужно не меньше {dims}',
     'wrong_count': 'Ollama вернул {got} векторов вместо {want}',
     'no_model_vectors': 'векторов модели {model} нет (в базе: {have})',
+    'words_only': 'только слова: первый запуск этого поиска был без векторов',
     'nothing': 'ничего',
 
     'embed_progress': 'посчитано кусков: {n}, прошло {s} с',
@@ -488,6 +490,7 @@ UK = {
     'short_vector': 'вектор із {n} чисел, потрібно щонайменше {dims}',
     'wrong_count': 'Ollama повернув {got} векторів замість {want}',
     'no_model_vectors': 'векторів моделі {model} немає (у базі: {have})',
+    'words_only': 'лише слова: перший запуск цього пошуку був без векторів',
     'nothing': 'нічого',
 
     'embed_progress': 'пораховано шматків: {n}, минуло {s} с',

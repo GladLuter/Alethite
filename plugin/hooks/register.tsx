@@ -1131,6 +1131,7 @@ export const register: Register = (on, options) => {
   let lessonList: Lesson[] = []
   // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
   const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
+  const OPEN_HELD_MAX = 1000
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
@@ -1587,26 +1588,37 @@ export const register: Register = (on, options) => {
       // the root, not cwd(): a shell `cd` into a subfolder moves cwd but not the project the conversations are filed under
       const root = await $.session.root()
       // what Python leaves out before the limit, so that a held lesson takes no place of a hit: the held keys of the list, the keys of
-      // lessons judged only after a search, and single records of an open share still held (by rowid and text: a copy of ours at that key stays)
+      // lessons judged only after a search, and single records of an open share still held (by rowid, text and conv: a copy of ours stays)
       const keys = new Set<string>()
-      let list = lessonList
       let r!: Awaited<ReturnType<typeof runCg>>
       let seenHits!: { list: Lesson[]; shown: Hit[] }
+      let vector = 'ok'
       for (let run = 1; ; run++) {
-        for (const k of await heldKeys($, list)) keys.add(k)
+        for (const k of await heldKeys($, lessonList)) keys.add(k)
         const rows: string[] = []
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
-          else rows.push(`${id}:${l.hash}`)
-        r = await runCg($, python, recallArgs(input, root, embedModel, compression, [...keys], rows))
+          else rows.push(`${id}:${l.hash}:${l.conv}`)
+        // a re-run does not read the transcripts again, and after a first run without vectors it does not wait on Ollama again
+        const again = run === 1 ? [] : ['--no-update', ...(vector === 'ok' ? [] : ['--words-only'])]
+        let next: typeof r
+        try {
+          next = await runCg($, python, [...recallArgs(input, root, embedModel, compression, [...keys], rows), ...again])
+        } catch (err) {
+          if (run === 1) throw err
+          break // a re-run that fails leaves the result of the run before, held lessons already out
+        }
+        r = next
+        if (run === 1) vector = String(r.vector)
+        for (const g of (r.gone as string[] | undefined) ?? []) openHeld.delete(Number(g.split(':')[0])) // no longer that record: it hides nothing
         // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
         if (!isIndexToasted && (r.errors as IndexError[]).length) {
           isIndexToasted = true
           await indexErrors($, 'recall', r.errors as IndexError[], true)
         }
         // a rule of the other computer that is declined or unanswered must not reach the model through a search either
-        seenHits = await shownLessons($, python, list, r.hits as Hit[], h => h)
-        list = seenHits.list
+        seenHits = await shownLessons($, python, lessonList, r.hits as Hit[], h => h)
+        lessonList = seenHits.list
         // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it,
         // three runs at most (each one may bring the next such lesson); an open one is remembered, so the next search leaves it out at once
         let isMore = false
@@ -1614,6 +1626,7 @@ export const register: Register = (on, options) => {
           if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
             if (!openHeld.has(h.id!)) {
               openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
+              if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes: argv takes HIDE_MAX, the newest
               isMore = true
             }
           } else if (!keys.has(lessonKey(h))) {
@@ -1622,12 +1635,11 @@ export const register: Register = (on, options) => {
           }
         if (!isMore || run === 3) break
       }
-      lessonList = list
       const hits = formatHits(seenHits.shown, input.query, input.scope ?? 'project')
-      if (r.vector === 'ok') return hits
+      if (vector === 'ok' && r.vector === 'ok') return hits
       // only the words were searched: the model reads why every time; the owner gets a toast once per load, and /al-health keeps
-      // that cause without it pushing out every later error
-      const off = T.vectorOff(String(r.vector))
+      // that cause without it pushing out every later error (the first run's cause: a re-run after it searched the words only on purpose)
+      const off = T.vectorOff(vector === 'ok' ? String(r.vector) : vector)
       if (!isVectorToasted) {
         isVectorToasted = true // before the await: two searches at once must not both toast
         toast($, off)

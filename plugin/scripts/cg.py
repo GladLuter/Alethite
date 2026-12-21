@@ -82,26 +82,34 @@ def _hidden(k):
 
 
 def _hidden_row(k):
-    """'rowid:hash' of one record the mod holds back: (rowid, hash)."""
-    i, _, h = k.partition(':')
-    if not re.fullmatch(r'\d+', i) or not re.fullmatch(r'[0-9a-f]+', h):
+    """'rowid:hash:conv' of one record the mod holds back: (rowid, hash, conv); the conv may hold ':' itself."""
+    i, h, conv = (k.split(':', 2) + ['', ''])[:3]
+    if not re.fullmatch(r'\d+', i) or not re.fullmatch(r'[0-9a-f]+', h) or not conv:
         raise ValueError(k)
-    return int(i), h
+    return int(i), h, conv
 
 
 def _recall(a):
     conn = memdb.connect(a.db)
+    upd = {'errors': []}
     try:
-        upd = memdb.update(conn, a.projects)  # seconds when nothing is new
+        if not a.no_update:  # the mod's re-run of a search: its first run brought the index up to date a moment ago
+            upd = memdb.update(conn, a.projects)  # seconds when nothing is new
     except Exception as e:  # e.g. the index stays locked by another run: what it already holds is still searched
         upd = {'errors': [memdb._error(a.projects, e)]}
+    embed = _no_vectors if a.words_only else vectors.ollama_embed  # a re-run after a first run without vectors: no second wait on Ollama
     hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also,
-                                          hide=a.hide, hide_rows=a.hide_row)
+                                          hide=a.hide, hide_rows=a.hide_row, embed_fn=embed)
+    gone = ['%d:%s:%s' % r for r in a.hide_row if not vectors.open_row(conn, *r)]  # the mod forgets these: they hide nothing any more
     for h in hits:  # a lesson read from an open share is held until the owner's yes: the mod hides it by this
         if h['kind'] == 'lesson':
             o, h['hash'] = conn.execute('SELECT open, hash FROM keys WHERE id = ?', (h['id'],)).fetchone()
             h['open'] = bool(o)
-    return {'hits': _squeeze(hits, 'snippet', a.compress), 'errors': upd['errors'], 'vector': vector}
+    return {'hits': _squeeze(hits, 'snippet', a.compress), 'errors': upd['errors'], 'vector': vector, 'gone': gone}
+
+
+def _no_vectors(*_a, **_k):
+    raise RuntimeError(texts.t('words_only'))
 
 
 EXACT = ('tool', 'error', 'lesson')  # a command, an error message and a lesson are read as they are: one squeezed word changes what they say
@@ -746,7 +754,9 @@ def _parser():
     s.add_argument('--query', required=True)
     s.add_argument('--also', action='append', default=[])  # other wordings of the same search (stage 4), one item each
     s.add_argument('--hide', action='append', default=[], type=_hidden)  # conv:pos of a lesson the mod holds back: it takes no place of the limit
-    s.add_argument('--hide-row', action='append', default=[], type=_hidden_row)  # rowid:hash of one such record (a lesson of an open share)
+    s.add_argument('--hide-row', action='append', default=[], type=_hidden_row)  # rowid:hash:conv of one such record (a lesson of an open share)
+    s.add_argument('--no-update', action='store_true')  # the mod's re-run: the index is not read again
+    s.add_argument('--words-only', action='store_true')  # the mod's re-run after a first run without vectors
     s.add_argument('--limit', type=int, default=8)
     s.add_argument('--model', default=vectors.MODEL)
     s.add_argument('--compress', choices=LEVELS, default='off')  # what the model reads of the memory (stage 3); the mod passes its setting

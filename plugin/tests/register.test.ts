@@ -2116,19 +2116,55 @@ test('recall: a held lesson of an open share is left out by its record, and the 
   answering(on, undefined)
   const open = { conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: 5, snippet: 'open text', open: true, hash: 'ab12', id: 77 }
   const plain = { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }
-  const limited = (a: string[]) => [open, plain].filter(h => !(h === open && a.includes('--hide-row=77:ab12'))).slice(0, 1)
+  const limited = (a: string[]) => [open, plain].filter(h => !(h === open && a.includes('--hide-row=77:ab12:lessons-other'))).slice(0, 1)
   const store = seen()
   const m = await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? ran(JSON.stringify({ hits: limited(a), errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, store)
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   const search = async () => (await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string
   expect(await search()).toContain('plain hit')
   // by its rowid and text, not by conv:pos: a copy of ours at that key is no held lesson
-  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide')))).toEqual([[], ['--hide-row=77:ab12']])
+  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide')))).toEqual([[], ['--hide-row=77:ab12:lessons-other']])
+  expect(ofCg(m, 'recall').map(c => c.argv.includes('--no-update'))).toEqual([false, true]) // a re-run does not read the transcripts again
   expect(await search()).toContain('plain hit')
   expect(ofCg(m, 'recall')).toHaveLength(3) // remembered: one run
   store.set('rulesSeen:lessons-other:ab12', true) // the owner's Yes
   expect(await search()).toContain('open text')
   expect(ofCg(m, 'recall').at(-1)!.argv.some(a => a.startsWith('--hide'))).toBe(false)
+})
+
+test('recall: a held record Python reports gone is forgotten, three runs at most, a failed re-run keeps the run before, words only after a run without vectors', async ($, on) => {
+  answering(on, undefined)
+  const openOf = (id: number) => ({ conv: 'lessons-other', parent: 'lessons-other', ts: '2026-10-21T10:00:00.000Z', kind: 'lesson', pos: id, snippet: `open ${id}`, open: true, hash: 'ab12', id })
+  const plain = { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }
+  let mode = 'endless'
+  const answer = (a: string[]) => {
+    const n = ofCgRuns.length
+    if (mode === 'fail' && a.includes('--no-update')) return failed('boom')
+    const rows = a.filter(x => x.startsWith('--hide-row=')).map(x => x.slice('--hide-row='.length))
+    const vector = mode === 'novec' ? 'Ollama down' : 'ok'
+    return ran(JSON.stringify({ hits: mode === 'plain' ? [plain] : [openOf(100 + n), plain].slice(0, mode === 'fail' ? 2 : 1), errors: [], vector, gone: mode === 'plain' ? rows : [] }))
+  }
+  const ofCgRuns: string[][] = []
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'recall' ? (ofCgRuns.push(a), answer(a)) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const search = async () => (await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string
+  await search() // every run brings the next held lesson: it stops at three
+  expect(ofCg(m, 'recall')).toHaveLength(3)
+  mode = 'plain' // Python reports the remembered records gone (forgotten, or a rebuilt index): passed once, then no more
+  expect(await search()).toContain('plain hit')
+  const after = ofCg(m, 'recall').length
+  expect(ofCg(m, 'recall').at(-1)!.argv.filter(a => a.startsWith('--hide-row='))).toHaveLength(3)
+  await search()
+  expect(ofCg(m, 'recall')).toHaveLength(after + 1)
+  expect(ofCg(m, 'recall').at(-1)!.argv.some(a => a.startsWith('--hide-row='))).toBe(false)
+  mode = 'fail' // the re-run fails: the first run's hits stand, the held one still out
+  const kept = await search()
+  expect(kept).toContain('plain hit')
+  expect(kept).not.toContain('open 10')
+  mode = 'novec' // a first run without vectors: the re-run searches the words only and the model reads the first run's cause
+  const words = await search()
+  expect(ofCg(m, 'recall').at(-1)!.argv).toContain('--words-only')
+  expect(words).toContain(T.vectorOff('Ollama down'))
 })
 
 test('recall_more: a held rule of the other computer is no neighbour row, an accepted one and a plain row are', async ($, on) => {
