@@ -281,7 +281,7 @@ def _generations(old):
 
 
 def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
-    """Moves the sync folder to the wanted form (`key` None: open): our new generation out, then the old ones gone once the owner agrees.
+    """Moves the sync folder to the sealed form of `key`: our new generation out, then the old ones gone once the owner agrees.
     The flag is set before each step and cleared only when the last one is done, so a failure or a kill in between leaves it for /al-health.
     Whether the new generation is out is read from the folder after the sync, not taken from the sync having returned: it may stop at the
     time cap, or an own batch that cannot be read may keep the new generation from starting."""
@@ -289,8 +289,7 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
     report = sync.sync(conn, sync_dir, machine, key=key, cipher=cipher, **kw)
     own = os.path.join(sync_dir, machine)
     gen = sync.generation(own)
-    wanted = (cipher, crypto.fingerprint(key)) if key else (None, None)
-    if (gen.cipher, gen.fingerprint) != wanted or sync.pending(conn) or any(e['where'] == 'sync' for e in report['errors']):
+    if (gen.cipher, gen.fingerprint) != (cipher, crypto.fingerprint(key)) or sync.pending(conn) or any(e['where'] == 'sync' for e in report['errors']):
         notes.append(t('note_share_pending'))
         notes += [e['error'] for e in report['errors'] if e['where'] == 'sync' or e.get('machine') == machine]
         return
@@ -460,12 +459,11 @@ def _own_unread_gen(conn, gen, machine, key):
     return gen
 
 
-def off(db, sync_dir, machine, ui, model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
+def off(db):
     """Encryption off: the index files open again (the encrypted ones are replaced, no copy is kept), EFS taken off the folders that hold it
     and what lies in them, the key gone from the settings. The sync folder is left as it is: sync goes only through an encrypted folder, so
     it stops here until a `join` with the recovery code, and nothing of ours goes out open (the other computers keep reading what we sealed).
-    What an `on` left unfinished there is no more to finish. The sync arguments are those of `on` and `join`, which the command line passes
-    to all three."""
+    What an `on` left unfinished there is no more to finish."""
     settings, key = _key(db)
     for path in _files(db):
         _remove(path + '.cg-new')  # of a run that died: a plain copy of the encrypted index

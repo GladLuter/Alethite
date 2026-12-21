@@ -460,9 +460,9 @@ def _encrypt(a):
     kw = dict(model=a.model, memory_dir=_memory_dir(a.memory_dir), project_cwd=a.project_cwd, seconds=ENCRYPT_PUSH_SECONDS,
               ask_facts=s.get('askSyncedFacts') is True)  # the facts a join brings are held for the owner's yes as in /al-sync
     with _all_locks(a, 'encrypt_busy'):
-        ui = dialogs.WindowsUI()
         if a.action == 'off':
-            return encrypt.off(a.db, sync_dir, a.machine, ui, **kw)
+            return encrypt.off(a.db)
+        ui = dialogs.WindowsUI()
         return getattr(encrypt, a.action)(a.db, sync_dir, _cipher(s, a.share_cipher), a.machine, ui, index_cipher=_cipher(s, a.index_cipher, True), **kw)
 
 

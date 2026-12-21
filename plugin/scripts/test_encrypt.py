@@ -79,6 +79,15 @@ class EncryptTest(unittest.TestCase):
     def on(self, c, ui=None, **kw):
         return self.cmd(encrypt.on, c, ui or FakeUI(), 'sqlcipher', **kw)
 
+    def off(self, c):
+        """`off` as the command line runs it: the index alone, no window and no sync folder."""
+        c.close()
+        try:
+            return encrypt.off(c.db)
+        finally:
+            with contextlib.suppress(ValueError):
+                c.open()
+
     def join(self, c, code, ui=None, **kw):
         ui = ui or FakeUI()
         ui.code = code
@@ -252,7 +261,7 @@ class EncryptTest(unittest.TestCase):
         old = self.key(a)
         self.assertTrue(self.join(b, crypto.make_code(old))['done'])
         for c in (a, b):
-            self.assertTrue(self.cmd(encrypt.off, c, FakeUI())['done'])
+            self.assertTrue(self.off(c)['done'])
         no = FakeUI([False])
         self.assertFalse(self.on(a, no)['done'])  # No: nothing changes
         self.assertEqual((no.shown, self.key(a), crypto.is_encrypted(a.db), sorted(os.listdir(self.own(a)))), ([], None, False, ['gen-0001']))
@@ -274,7 +283,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])
         self.assertTrue(self.join(b, crypto.make_code(self.key(a)))['done'])
         self.reinstall(b)
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         if by_hand:
             shutil.rmtree(self.own(b))
         b.open()
@@ -731,9 +740,9 @@ class EncryptTest(unittest.TestCase):
         leave()  # the index is encrypted already: nothing to convert, the leftover still goes
         self.assertTrue(self.on(a)['done'])
         self.assertEqual([os.path.exists(p) for p in left], [False, False])
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         leave()  # and the same when it is open already
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertEqual([os.path.exists(p) for p in left], [False, False])
 
     def test_old_share_dialog_counts_generations(self):
@@ -774,9 +783,8 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(self.on(a, seconds=0)['notes'], [t('note_share_pending')])
         listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
         before = listing()
-        ui = FakeUI()
-        res = self.cmd(encrypt.off, a, ui)
-        self.assertEqual((res['done'], res['notes'], ui.asked, self.flag(a), listing()), (True, [], [], None, before))
+        res = self.off(a)
+        self.assertEqual((res['done'], res['notes'], self.flag(a), listing()), (True, [], None, before))
 
     def test_delete_needs_nothing_newer_than_python_3_8(self):  # the project documents 3.8
         d = os.path.join(self.root, 'folder')
@@ -889,8 +897,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.join(b, crypto.make_code(key))['done'])
         self.assertEqual(a.sync(key=key)['errors'], [])
         before = self.counts(a.conn)
-        ui = FakeUI()
-        res = self.cmd(encrypt.off, a, ui)
+        res = self.off(a)
         self.assertEqual((res['action'], res['done'], res['notes']), ('off', True, []))
         self.assertFalse(crypto.is_encrypted(a.db))
         self.assertIsNone(self.key(a))
@@ -901,7 +908,7 @@ class EncryptTest(unittest.TestCase):
         self.assertFalse(os.path.exists(a.db + '.cg-new'))
         gen = cgsync.generation(self.own(a))
         self.assertEqual((gen.n, gen.cipher, gen.fingerprint), (1, 'sqlcipher', crypto.fingerprint(key)))  # the folder is left as it was: nothing goes out open
-        self.assertEqual((sorted(os.listdir(self.own(a))), ui.asked), (['gen-0001'], []))
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
         listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(self.share))
         before = listing()
         self.assertEqual(a.sync(key=None)['errors'], [{'where': 'sync', 'error': t('sync_needs_key'), 'needs_key': True}])  # and sync stops here
@@ -914,28 +921,24 @@ class EncryptTest(unittest.TestCase):
         self.open_history(a)
         res = self.on(a, FakeUI([True, True, False]))
         self.assertEqual((res['notes'], self.flag(a)), ([t('note_old_share_kept')], 'old'))
-        ui = FakeUI()
-        self.assertTrue(self.cmd(encrypt.off, a, ui)['done'])
-        self.assertEqual((ui.asked, sorted(os.listdir(self.own(a))), self.flag(a)), ([], ['batch-00000001.jsonl.gz', 'gen-0001'], None))
+        self.assertTrue(self.off(a)['done'])
+        self.assertEqual((sorted(os.listdir(self.own(a))), self.flag(a)), (['batch-00000001.jsonl.gz', 'gen-0001'], None))
 
     def test_off_refuses_when_the_key_is_gone(self):
         a = self.a
         self.assertTrue(self.on(a)['done'])
         crypto.save_key(crypto.settings_path(a.db), None)
-        ui = FakeUI()
         with self.assertRaises(ValueError) as cm:
-            self.cmd(encrypt.off, a, ui)
+            self.off(a)
         self.assertEqual(str(cm.exception), t('key_missing'))
-        self.assertEqual((ui.asked, crypto.is_encrypted(a.db), cgsync.generation(self.own(a)).cipher), ([], True, 'sqlcipher'))
+        self.assertEqual((crypto.is_encrypted(a.db), cgsync.generation(self.own(a)).cipher), (True, 'sqlcipher'))
 
     def test_off_after_a_reinstall_leaves_the_own_history_in_the_share(self):
         a = self.a
         ui = FakeUI()
         self.assertTrue(self.on(a, ui)['done'])
         self.reinstall(a)
-        again = FakeUI()
-        res = self.cmd(encrypt.off, a, again)
-        self.assertEqual(again.asked, [])  # no question about deleting the old data: it is not old data yet
+        res = self.off(a)  # no question about deleting the old data (`off` has no window): it is not old data yet
         self.assert_own_history_left(a, res, ui.shown[0])
 
     def test_off_before_the_join_has_read_the_own_history_back_leaves_it(self):
@@ -945,9 +948,7 @@ class EncryptTest(unittest.TestCase):
         self.reinstall(a)
         self.assertTrue(self.join(a, ui.shown[0], seconds=0)['done'])  # no time to read: the new index holds nothing of its history yet
         self.assertEqual(a.rows(), 0)
-        again = FakeUI()
-        res = self.cmd(encrypt.off, a, again)
-        self.assertEqual(again.asked, [])
+        res = self.off(a)
         self.assert_own_history_left(a, res, ui.shown[0])
 
     def test_off_converts_the_backup_too(self):
@@ -955,7 +956,7 @@ class EncryptTest(unittest.TestCase):
         backup = self.old_backup(a)
         self.assertTrue(self.on(a)['done'])
         self.assertTrue(crypto.is_encrypted(backup))
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertFalse(crypto.is_encrypted(backup))
         conn = sqlite3.connect(backup)
         self.assertEqual(conn.execute('SELECT text FROM chunks').fetchall(), [('старый ёж',)])
@@ -977,7 +978,7 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((fields()['shareCipher'], fields()['language'], self.key(a)), ('sqlcipher', 'ru', key))
         self.assertTrue(self.cmd(encrypt.join, b, FakeUI(code=crypto.make_code(key)), 'cryptography')['done'])
         self.assertEqual(fields(b)['shareCipher'], 'cryptography')
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertEqual((fields(), self.key(a)), ({'language': 'ru', 'shareCipher': 'sqlcipher', 'indexCipher': 'sqlcipher'}, None))  # off takes the key out and nothing else
 
     # the index under EFS
@@ -1118,7 +1119,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a)['done'])
         paths = (home, crypto.settings_path(a.db), folder, a.db, backup, os.path.dirname(handoff), handoff, job)
         self.assertEqual([crypto.efs_on(p) for p in paths], [True] * len(paths))
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertEqual([crypto.efs_on(p) for p in paths], [False] * len(paths))
 
     def busy(self, times):
@@ -1184,7 +1185,7 @@ class EncryptTest(unittest.TestCase):
         folder, backup, handoff, lock = self.efs_files(a)
         self.assertTrue(self.efs(a)['done'])
         before = self.counts(a.conn)
-        res = self.cmd(encrypt.off, a, FakeUI())
+        res = self.off(a)
         self.assertEqual((res['action'], res['done'], res['notes']), ('off', True, []))
         for p in (folder, a.db, backup, os.path.dirname(handoff), handoff, crypto.settings_path(a.db)):
             self.assertFalse(crypto.efs_on(p), p)
@@ -1218,11 +1219,11 @@ class EncryptTest(unittest.TestCase):
             return real(path)
 
         with mock.patch.object(crypto, 'efs_decrypt', busy), mock.patch('time.sleep'), self.assertRaises(ValueError) as cm:
-            self.cmd(encrypt.off, a, FakeUI())
+            self.off(a)
         self.assertEqual(str(cm.exception), t('encrypt_busy'))
         self.assertTrue(crypto.efs_on(folder) and crypto.efs_on(a.db))
         self.assertIsNotNone(self.key(a))  # the key goes last: the repeat is an `off` like the first
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertEqual([crypto.efs_on(p) for p in paths], [False] * len(paths))
         self.assertIsNone(self.key(a))
 
@@ -1231,7 +1232,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a)['done'])
         crypto.efs_decrypt(os.path.dirname(a.db))
         self.assertTrue(crypto.efs_on(a.db))
-        self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+        self.assertTrue(self.off(a)['done'])
         self.assertFalse(crypto.efs_on(a.db))
 
     def test_efs_off_with_no_index_makes_no_new_one_under_efs(self):  # the connect of off sees the key and indexCipher efs of the settings
@@ -1240,7 +1241,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a)['done'])
         a.close()
         os.remove(a.db)
-        res = encrypt.off(a.db, None, a.name, FakeUI(), memory_dir=a.memory, project_cwd=a.cwd)
+        res = encrypt.off(a.db)
         self.assertEqual((res['done'], self.key(a)), (True, None))
         for p in self.efs_paths(a, folder, backup, handoff):
             self.assertFalse(crypto.efs_on(p), p)
@@ -1336,7 +1337,7 @@ class EncryptTest(unittest.TestCase):
         a = self.a
         self.assertTrue(self.on(a)['done'])
         with mock.patch.object(encrypt, '_efs_all', side_effect=AssertionError):
-            self.assertTrue(self.cmd(encrypt.off, a, FakeUI())['done'])
+            self.assertTrue(self.off(a)['done'])
 
     def test_efs_to_sqlcipher(self):
         a = self.a

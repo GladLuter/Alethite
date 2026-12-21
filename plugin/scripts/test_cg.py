@@ -687,10 +687,17 @@ class CgTest(unittest.TestCase):
     def test_encrypt_holds_the_facts_of_the_share_for_the_owners_yes_as_sync_does(self):  # join brings the facts of a new computer
         self.settings(askSyncedFacts=True)
         calls = []
-        for action in ('on', 'join', 'off'):
+        for action in ('on', 'join'):
             with mock.patch.object(encrypt, action, lambda *a, **kw: calls.append(kw) or {'done': True}):
                 self.main_json('encrypt', action, '--memory-dir', self.tmp)
-        self.assertEqual([kw['ask_facts'] for kw in calls], [True, True, True])
+        self.assertEqual([kw['ask_facts'] for kw in calls], [True, True])
+
+    def test_encrypt_off_takes_the_index_alone_and_opens_no_window(self):  # it leaves the sync folder as it is and asks nothing
+        calls = []
+        with mock.patch.object(encrypt, 'off', lambda *a, **kw: calls.append((a, kw)) or {'done': True}), \
+                mock.patch('dialogs.WindowsUI', side_effect=AssertionError('a window for off')):
+            code, out, _ = self.main_json('encrypt', 'off')
+        self.assertEqual((code, [(len(a), kw) for a, kw in calls]), (0, [(1, {})]))
 
     def test_encrypt_runs_alone_and_holds_no_connection_to_the_index(self):
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])
