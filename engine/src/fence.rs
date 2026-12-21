@@ -48,8 +48,7 @@ fn compact(n: &str) -> String {
 /// What hides a file and a folder alike; `n` in `win_name` form.
 fn is_secret_common(n: &str) -> bool {
     // a copy of `.git` (`.git.bak`) holds its `config`, with the credentials a remote URL may carry; Mercurial's `hgrc` too
-    n == ".GIT"
-        || unbacked(n) == ".GIT"
+    unbacked(n) == ".GIT"
         || unbacked(n) == ".HG"
         || [
             ".ENV",
@@ -276,12 +275,11 @@ pub fn is_control_name(name: &str) -> bool {
         ".SIMPLE-GIT-HOOKS.JS",
         ".OVERCOMMIT.YML",
         ".PRE-COMMIT-CONFIG.YAML",
-        // build tools that run what their settings name: a cargo alias or toolchain, yarn's yarnPath
+        // build tools that run what their settings name: a cargo alias or toolchain, yarn 1's yarn-path (.yarnrc.yml is a secret)
         ".CARGO",
         "RUST-TOOLCHAIN",
         "RUST-TOOLCHAIN.TOML",
         ".YARNRC",
-        ".YARNRC.YML",
     ]
     .contains(&n.as_str())
         // VS Code opens a workspace file with its own settings and tasks (`runOn: folderOpen`)
@@ -989,7 +987,6 @@ mod tests {
             "x.vbs",
             ".cargo/config.toml",
             "rust-toolchain.toml",
-            ".yarnrc.yml",
         ] {
             assert!(write_refusal(Path::new(p)).is_some(), "{p}");
         }
