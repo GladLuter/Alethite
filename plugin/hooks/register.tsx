@@ -55,13 +55,15 @@ const disarm = ($: EngineInterface) => Promise.all([update($, isArmed, () => fal
 const quietly = (timer: unknown) => void Promise.resolve(timer).catch(() => {})
 // Stops a timer by what $.clock.every gave back, when that is a function or has dispose(); anything else (nothing, an id) is left, and the
 // caller's own check keeps its ticks empty. A promise is waited for first.
+// The well-known dispose symbol is read off Symbol at run time: the mod's types (lib) do not declare Symbol.dispose, and the runtime may lack it.
+const DISPOSE = (Symbol as unknown as { dispose?: unknown }).dispose
 const stopTimer = (timer: unknown) =>
   void Promise.resolve(timer)
     .then(t => {
-      const d = t as { dispose?: unknown; [Symbol.dispose]?: unknown } | null | undefined
+      const d = t as { [key: PropertyKey]: unknown } | null | undefined
       if (typeof t === 'function') t()
-      else if (typeof d?.dispose === 'function') d.dispose()
-      else if (typeof Symbol.dispose === 'symbol' && typeof d?.[Symbol.dispose] === 'function') (d[Symbol.dispose] as () => void).call(d)
+      else if (typeof d?.dispose === 'function') (d.dispose as () => void).call(d)
+      else if (typeof DISPOSE === 'symbol' && typeof d?.[DISPOSE] === 'function') (d[DISPOSE] as () => void).call(d)
     })
     .catch(() => {})
 
