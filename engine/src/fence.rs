@@ -425,6 +425,13 @@ fn pre_check(root: &Path, rel: &str) -> Result<(), String> {
     if rest.split(['/', '\\']).any(is_device_name) {
         return Err(no("device name"));
     }
+    // under the `\\?\` root Windows keeps a trailing dot or space, and such a file opens in no ordinary program
+    if rest
+        .split(['/', '\\'])
+        .any(|c| c.ends_with(['.', ' ']) && c != "." && c != "..")
+    {
+        return Err(no("a name that ends with a dot or a space"));
+    }
     Ok(())
 }
 
@@ -1013,6 +1020,10 @@ mod tests {
             "NUL",
             "NUL.txt",
             "a/com\u{b2}.log",
+            "src/util.py ",
+            "notes.",
+            r"a.\b",
+            "dir /x",
         ] {
             assert!(pre_check(root, p).is_err(), "{p}");
         }
@@ -1024,6 +1035,7 @@ mod tests {
             "com10.txt",
             "console.rs",
             "nulls",
+            "./src/../a.rs",
         ] {
             assert!(pre_check(root, p).is_ok(), "{p}");
         }
