@@ -5,9 +5,9 @@ import json
 import os
 import re
 from stats import _int, _pct, _usd
-from transcripts import HANDOFF_BLOCK, MOD_TOOL_PREFIXES, lp
+from transcripts import HANDOFF_BLOCK, HANDOFF_MARK, MOD_TOOL_PREFIXES, _blocks, lp
 
-_HINT = re.compile(r'mcp__(?:alethite|cacheguard)__|\[(?:al|cg)-handoff\]')  # a cheap look before json.loads: most lines hold neither
+_HINT = re.compile('|'.join(map(re.escape, MOD_TOOL_PREFIXES)) + '|' + HANDOFF_MARK.pattern)  # a cheap look before json.loads: most lines hold neither
 ROWS = (('owner messages', 'owner_msgs', _int), ('API calls of main chats', 'main_calls', _int), ('$ per owner message', 'usd_per_owner_msg', _usd),
         ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('of them after a pause of 60 min or more', 'idle60_share', _pct),
         ('median context of a main session', 'median_main_context', _int))
@@ -24,9 +24,7 @@ def _first_day(path):
             except ValueError:
                 continue
             m = o.get('message') if isinstance(o, dict) else None
-            blocks = m.get('content') if isinstance(m, dict) else None
-            blocks = [{'type': 'text', 'text': blocks}] if isinstance(blocks, str) else blocks if isinstance(blocks, list) else []
-            for b in (b for b in blocks if isinstance(b, dict)):
+            for b in _blocks(m.get('content') if isinstance(m, dict) else None):
                 tool = o.get('type') == 'assistant' and b.get('type') == 'tool_use' and str(b.get('name')).startswith(MOD_TOOL_PREFIXES)
                 handoff = o.get('type') == 'user' and b.get('type') == 'text' and isinstance(b.get('text'), str) and HANDOFF_BLOCK.match(b['text'].lstrip())
                 if (tool or handoff) and str(o.get('timestamp') or '')[:10]:
