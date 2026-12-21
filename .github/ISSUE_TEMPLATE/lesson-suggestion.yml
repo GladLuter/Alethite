@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you. The owner reads every suggestion and moves the ones that fit into the catalog by hand. Nothing from this form reaches anyone's chats on its own.
+        Thank you. The author reads every suggestion and moves the ones that fit into the catalog by hand. Nothing from this form reaches anyone's chats on its own.
 
         Write the lesson in general words. Leave out your name, paths from your computer, project names, keys and the text of your chats.
   - type: dropdown
