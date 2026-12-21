@@ -57,9 +57,9 @@ def blank(src):
 
 
 def _regex_may_start(out):
-    """A `/` after an operator, an opening bracket, a separator or `return` opens a regex literal; after a value it divides."""
+    """A `/` after an operator, an opening bracket, a separator, an arrow `=>` or `return` opens a regex literal; after a value it divides."""
     code = ''.join(out[-40:]).rstrip()
-    return not code or code[-1] in '(,=:!&|?{};[' or re.search(r'(?<![\w$])return$', code) is not None
+    return not code or code[-1] in '(,=:!&|?{};[' or re.search(r'(?<![\w$])return$|=>$', code) is not None
 
 
 def _regex_end(src, i):
@@ -225,7 +225,8 @@ class DollarRuleTest(unittest.TestCase):
             return len(check(head + 'export const register = (on: any) => {\n  const inner = async ($: E) => 1\n' + body + '\n}\n'))
         for body in ('  await inner<number>($)', '  await inner($ as any)', '  await inner($!)', '  await (inner)($)', '  await fns[0]($)',
                      "  s.replace(/\"/g, ''); await inner($)", "  s.replace(/\\/\\//g, ''); await inner($)",
-                     "  s.replace(/[/'\"]/g, ''); await inner($)", '  const n = a / b / c\n  await inner($)'):
+                     "  s.replace(/[/'\"]/g, ''); await inner($)", '  const n = a / b / c\n  await inner($)',
+                     "  xs.some(p => /'/.test(p)); await inner($)"):
             self.assertEqual(found(body), 1, body)
         self.assertEqual(found('  await f($)', 'let f = async ($: E) => 1\n'), 1)
         self.assertEqual(found('  await g($)', 'const g = make()\n'), 1)
@@ -236,6 +237,7 @@ class DollarRuleTest(unittest.TestCase):
         self.assertEqual(found('  await top($)', 'const top = <T,>($: E, x: T) => x\n'), 0)
         # a self-closing JSX tag after `{...}` is no regex: its `/` must not hide the `}` that closes the block
         self.assertEqual(found('  await later($)', 'function C() {\n  return <V>{a && <B onPress={f} />}</V>\n}\nasync function later($: E) {}\n'), 0)
+        self.assertEqual(found('  return <Text>/al-sync</Text>\n  await inner($)'), 1)
 
 if __name__ == '__main__':
     unittest.main()
