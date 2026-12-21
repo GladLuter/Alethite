@@ -538,8 +538,8 @@ def _catalog_add(a):
     e = catalog.find(catalog.load(), a.id)
     if e is None:
         raise ValueError(texts.t('catalog_unknown', id=a.id))
-    if e['scope'] == 'all':  # lessons.save asks every lesson for the three fields; the chat reads only fix
-        fields = {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': e['why']['en'], 'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']}
+    if e['scope'] == 'all':  # lessons.save asks every lesson for the three fields; the chat reads only fix, and no caption that may be reworded goes in
+        fields = {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': 'Catalog rule %s' % e['id'], 'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']}
     else:
         fields = {k: e.get(k) for k in lessons.FIELDS}
     conn = memdb.connect(a.db)

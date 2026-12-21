@@ -230,6 +230,12 @@ class CatalogAddTest(unittest.TestCase):
         [rule] = self.listed()
         self.assertEqual((rule['global'], rule['fix']), (True, e['fix']))
 
+    def test_a_rule_keeps_none_of_its_page_caption_so_a_new_caption_saves_no_second_rule(self):
+        e = catalog.find(catalog.load(), 'verify-before-report')
+        text = self.add('verify-before-report')['text']
+        self.assertNotIn(e['why']['en'], text)
+        self.assertIn(e['id'], text)
+
     def test_a_project_lesson_goes_to_the_project_of_the_chat_as_the_catalog_says_it(self):
         e = catalog.find(catalog.load(), 'gh-release-after-ci')
         out = self.add('gh-release-after-ci')
