@@ -69,6 +69,18 @@ def _clean(fields):
     return out
 
 
+def _found(conn, conv, text):
+    """The lesson of `conv` with exactly this text, as save returns one it already has (new: False), or None."""
+    row = conn.execute('SELECT c.rowid, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND k.cls = ? AND k.hash = ? AND c.text = ?',
+                       (conv, KIND, memdb.text_hash(text), text)).fetchone()
+    return row and {'id': row[0], 'conv': conv, 'pos': row[1], 'text': text, 'new': False}
+
+
+def find(conn, project, fields):
+    """The lesson of `project` that save would find for these fields (new: False), or None; nothing is written."""
+    return _found(conn, conv_of(project), redact(text_of(_clean(fields))))
+
+
 def save(conn, project, fields, now=None):
     """Keep a lesson of `project`: {'id', 'conv', 'pos', 'text', 'new'}. The same text again changes nothing (new: False)."""
     fields = _clean(fields)
@@ -83,10 +95,9 @@ def save(conn, project, fields, now=None):
         h = memdb.text_hash(text)
         if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (KIND, h)).fetchone():  # every other computer would skip it
             raise ValueError(t('lesson_forgotten'))
-        row = conn.execute('SELECT c.rowid, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND k.cls = ? AND k.hash = ? AND c.text = ?',
-                           (conv, KIND, h, text)).fetchone()
-        if row:
-            return {'id': row[0], 'conv': conv, 'pos': row[1], 'text': text, 'new': False}
+        found = _found(conn, conv, text)
+        if found:
+            return found
         # milliseconds, not a counter: two computers that each save a lesson must not give two different lessons one pos (forget takes a pos)
         last = conn.execute('SELECT max(c.pos) FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)).fetchone()[0] or 0
         pos = max(int(stamp.timestamp() * 1000), last + 1)

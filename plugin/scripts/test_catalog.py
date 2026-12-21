@@ -236,6 +236,16 @@ class CatalogAddTest(unittest.TestCase):
         self.assertNotIn(e['why']['en'], text)
         self.assertIn(e['id'], text)
 
+    def test_a_rule_a_dev_build_saved_under_its_page_caption_is_not_saved_again(self):
+        e = catalog.find(catalog.load(), 'verify-before-report')
+        conn = memdb.connect(self.db)
+        old = lessons.save(conn, lessons.GLOBAL, {'action': 'Rule %s from the Alethite lessons catalog' % e['id'], 'symptom': e['why']['en'],
+                                                  'cause': 'A standing rule the owner chose from the catalog', 'fix': e['fix']})
+        conn.close()
+        out = self.add('verify-before-report')
+        self.assertEqual((out['new'], out['id'], out['text']), (False, old['id'], old['text']))
+        self.assertEqual(len(self.listed()), 1)
+
     def test_a_project_lesson_goes_to_the_project_of_the_chat_as_the_catalog_says_it(self):
         e = catalog.find(catalog.load(), 'gh-release-after-ci')
         out = self.add('gh-release-after-ci')

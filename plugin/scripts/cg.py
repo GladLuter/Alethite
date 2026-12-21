@@ -544,7 +544,9 @@ def _catalog_add(a):
     else:
         fields = {k: e.get(k) for k in lessons.FIELDS}
     conn = memdb.connect(a.db)
-    out = lessons.save(conn, lessons.GLOBAL if e['scope'] == 'all' else project_key(a.cwd), fields)
+    project = lessons.GLOBAL if e['scope'] == 'all' else project_key(a.cwd)
+    # shortcut: a rule a 0.14 dev build saved with its page caption as the symptom counts as this one; drop after 0.15 (dev builds only)
+    out = (e['scope'] == 'all' and lessons.find(conn, project, dict(fields, symptom=e['why']['en']))) or lessons.save(conn, project, fields)
     out['vector'] = lessons.embed_one(conn, out['id'], a.model) if out['new'] else 'ok'
     return {**out, 'scope': e['scope'], 'fix': e.get('fix')}
 
