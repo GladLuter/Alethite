@@ -428,7 +428,7 @@ Alethite постачає шість типів агентів. Кожен ст�
 - Редактори: `.vscode`, `.idea`, `.vs`, `.devcontainer`, `.devcontainer.json`, `*.code-workspace`.
 - CI: `.github`, `.gitlab`, `.gitlab-ci.yml`, `.circleci`, `azure-pipelines.yml`, `.azure-pipelines`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.travis.yml`, `appveyor.yml`, `.buildkite`, `.drone.yml`.
 - Git і менеджери його хуків: `.gitattributes`, `.gitmodules`, `.githooks`, `.husky`, файли `lefthook`, `.simple-git-hooks.json`, `.overcommit.yml`, `.pre-commit-config.yaml`.
-- Інструменти збірки, що запускають те, що названо в їхніх налаштуваннях: `.cargo`, `rust-toolchain`, `rust-toolchain.toml`, `.yarnrc`, `.yarnrc.yml`.
+- Інструменти збірки, що запускають те, що названо в їхніх налаштуваннях: `.cargo`, `rust-toolchain`, `rust-toolchain.toml`, `.yarnrc`.
 - Встановлені пакети: нічого всередині `node_modules`, бо встановлений пакет запускається разом зі своїм інструментом.
 - Програми й скрипти в корені проєкту (`.cmd`, `.bat`, `.com`, `.exe`, `.ps1`, `.vbs`, `.wsf` та подібні): cmd.exe міг би знайти такий файл там раніше за справжній інструмент із тим самим іменем.
 

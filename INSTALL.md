@@ -428,7 +428,7 @@ The coder cannot write, at any depth, files that steer Claude Code, another codi
 - Editors: `.vscode`, `.idea`, `.vs`, `.devcontainer`, `.devcontainer.json`, `*.code-workspace`.
 - CI: `.github`, `.gitlab`, `.gitlab-ci.yml`, `.circleci`, `azure-pipelines.yml`, `.azure-pipelines`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.travis.yml`, `appveyor.yml`, `.buildkite`, `.drone.yml`.
 - Git and its hook managers: `.gitattributes`, `.gitmodules`, `.githooks`, `.husky`, the `lefthook` files, `.simple-git-hooks.json`, `.overcommit.yml`, `.pre-commit-config.yaml`.
-- Build tools that run what their settings name: `.cargo`, `rust-toolchain`, `rust-toolchain.toml`, `.yarnrc`, `.yarnrc.yml`.
+- Build tools that run what their settings name: `.cargo`, `rust-toolchain`, `rust-toolchain.toml`, `.yarnrc`.
 - Installed packages: nothing inside `node_modules`, since an installed package runs together with its tool.
 - Programs and scripts at the project root (`.cmd`, `.bat`, `.com`, `.exe`, `.ps1`, `.vbs`, `.wsf` and the like): cmd.exe could find one there before a real tool of the same name.
 
