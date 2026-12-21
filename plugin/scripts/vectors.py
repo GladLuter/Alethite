@@ -234,10 +234,10 @@ def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, 
     `also`: other wordings of the same search (stage 4: a past error is found by its trace, the error text, as often as by the action
     that caused it), each searched the same way; the lists are merged by RRF, the main query first, within the one budget and limit.
     `hide`: (conv, pos) pairs that never reach the result (the mod's held lessons), left out before the merge and the limit.
-    `hide_rows`: (rowid, hash, conv) of single records left out the same way (a held lesson of an open share: a copy of ours at the same
-    conv:pos stays); one that is no longer that open lesson (forgotten, or the rowid taken anew after a rebuild) hides nothing."""
+    `hide_rows`: rowids of single records left out the same way (a held lesson of an open share: a copy of ours at the same conv:pos
+    stays); the caller passes only those open_row still finds (cg.py recall)."""
     hide = frozenset((str(c), int(p)) for c, p in hide)
-    rows = frozenset(r[0] for r in hide_rows if open_row(conn, *r))
+    rows = frozenset(int(r) for r in hide_rows)
     queries = [query] + [q for q in also if q.strip() and q != query][:ALSO]
     state, qvecs = 'ok', [None] * len(queries)
     try:  # everything that needs the vectors, so that whatever goes wrong (even a transcript rewritten meanwhile) leaves the word hits

@@ -299,6 +299,9 @@ class CgTest(unittest.TestCase):
         conn.commit()
         conn.close()
         self.assertEqual(([h['conv'] for h in by_row()['hits']], by_row()['gone']), ([h['conv'] for h in hidden], []))
+        for other in ('%d:%s:%s' % (first['id'], 'f' * 40, first['conv']), '%d:%s:%sx' % (first['id'], sha, first['conv'])):  # another text or conv at that rowid
+            out = self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide-row=' + other)[1]
+            self.assertEqual(([h['conv'] for h in out['hits']], out['gone']), ([first['conv']], [other]))  # hides nothing and is forgotten, both from one check
         self.write('A/S3.jsonl', [owner_line('ёжик новый', cwd='C:\\a')])
         self.assertNotIn('S3', [h['conv'] for h in by_row('--no-update', '--limit', '5')['hits']])  # a re-run does not read the transcripts again
         out = by_row('--words-only')

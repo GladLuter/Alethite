@@ -17,7 +17,7 @@ from test_texts import use_lang
 from test_vectors import fake, never
 from texts import t
 from transcripts import project_key
-from vectors import MODEL, embed_pending, hybrid_search
+from vectors import MODEL, embed_pending, hybrid_search, open_row
 
 CG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
 A = project_key('C:\\a', 'C:\\Users\\x')
@@ -251,13 +251,13 @@ class LessonsTest(unittest.TestCase):
         row = (held['id'], sha, conv)
         for embed in (fake, never):
             for limit, also in ((1, ()), (2, ()), (1, ['gh api']), (8, ['gh api'])):  # past the limit too: a held row must not lift into the cut
-                hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=limit, embed_fn=embed, also=also, hide_rows=[row])
+                hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=limit, embed_fn=embed, also=also, hide_rows=[held['id']])
                 self.assertEqual([h['id'] for h in hits], [real['id']], (limit, also))
-            for other in ((held['id'], 'f' * 40, conv), (held['id'], sha, conv + 'x')):  # another text or conv at that rowid: nothing hidden
-                hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=embed, hide_rows=[other])
-                self.assertEqual([h['id'] for h in hits], [held['id']])
+        self.assertTrue(open_row(self.conn, *row))
+        for other in ((held['id'], 'f' * 40, conv), (held['id'], sha, conv + 'x')):  # another text or conv at that rowid: cg.py passes nothing
+            self.assertFalse(open_row(self.conn, *other))
         self.conn.execute('UPDATE keys SET open = 0 WHERE id = ?', (held['id'],))  # a copy of ours at that rowid now: it stays
-        self.assertEqual(hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=fake, hide_rows=[row])[0][0]['id'], held['id'])
+        self.assertFalse(open_row(self.conn, *row))
 
     def test_hidden_keys_with_a_colon_in_the_conv(self):
         import cg

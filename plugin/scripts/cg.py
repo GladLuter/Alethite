@@ -98,9 +98,10 @@ def _recall(a):
     except Exception as e:  # e.g. the index stays locked by another run: what it already holds is still searched
         upd = {'errors': [memdb._error(a.projects, e)]}
     embed = _no_vectors if a.words_only else vectors.ollama_embed  # a re-run after a first run without vectors: no second wait on Ollama
+    live = [r for r in a.hide_row if vectors.open_row(conn, *r)]  # checked here once: what is hidden and what the mod forgets agree
     hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also,
-                                          hide=a.hide, hide_rows=a.hide_row, embed_fn=embed)
-    gone = ['%d:%s:%s' % r for r in a.hide_row if not vectors.open_row(conn, *r)]  # the mod forgets these: they hide nothing any more
+                                          hide=a.hide, hide_rows=[r[0] for r in live], embed_fn=embed)
+    gone = ['%d:%s:%s' % r for r in a.hide_row if r not in live]  # the mod forgets these: they hide nothing any more
     for h in hits:  # a lesson read from an open share is held until the owner's yes: the mod hides it by this
         if h['kind'] == 'lesson':
             o, h['hash'] = conn.execute('SELECT open, hash FROM keys WHERE id = ?', (h['id'],)).fetchone()
