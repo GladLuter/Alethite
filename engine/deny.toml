@@ -1,0 +1,24 @@
+# What the engine may depend on (roadmap 30), checked by `cargo deny --locked check` before a release build.
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# RustSec: a vulnerability or unsound advisory always fails; so does a yanked or unmaintained crate
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+# the licenses in the tree on 2026-12-21; a new one fails the check until someone reads it and adds it here
+allow = ["MIT", "Apache-2.0", "0BSD", "Unlicense", "ISC", "BSD-3-Clause", "Zlib", "Unicode-3.0", "CDLA-Permissive-2.0"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
