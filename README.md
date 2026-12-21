@@ -37,7 +37,7 @@ I audited my own Claude Code transcripts (May to October 2026, at API prices) to
 
 The money goes on coming back to a big idle chat. Alethite shows you the price before you pay it, and keeps a memory of your past chats so a fresh one starts informed.
 
-After eight weeks with Alethite (October 19 to December 13, same computer, API prices) one message I sent cost 58% less, subagents included. That is less than half. The first message after a long pause went from 32% of all spend to 2%. This is a before-and-after count on one person's work. It is not a controlled test.
+After eight weeks with Alethite (October 19 to December 13, same computer, API prices) one message I sent cost 58% less, subagents included. The first message after a long pause went from 32% of all spend to 2%. This is a before-and-after count on one person's work. It is not a controlled test.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/before-after-dark.svg"><img src="assets/before-after-light.svg" alt="Before and after eight weeks with Alethite: one message costs 58% less, the first message after a long pause falls from 32% to 2% of all spend, and cache rewrites from 41% to 3%. A lean agent starts about 5 times smaller. One subagent run costs 25% less on average: 1,350 old runs from May 25 to November 14, 637 lean runs from November 15 to December 13. The start of a run was 11% of subagent spend before and is 6% now." width="880"></picture>
 
