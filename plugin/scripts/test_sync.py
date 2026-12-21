@@ -890,8 +890,18 @@ class SyncTest(unittest.TestCase):
         return last + 1
 
     def test_a_forget_only_read_in_our_open_history_goes_out_again_as_one_of_an_open_share_and_stays_out_of_the_main_index(self):
-        # a text in meta.history_forgets (memdb._drop, or an index of before that read our open folder) goes into a new generation as a
-        # forget_open line: the i3 takes only the laptop's copies, and a fresh temporary index that reads it back passes no forget of it on
+        self.history_forget_read_back(None)
+
+    def test_a_forget_open_of_a_text_the_owner_forgot_here_before_stays_trusted(self):
+        self.history_forget_read_back('owner')
+
+    def test_a_forget_open_of_a_text_the_main_index_forgot_stays_trusted(self):
+        self.history_forget_read_back('main')
+
+    def history_forget_read_back(self, before):
+        """A text in meta.history_forgets (memdb._drop, or an index of before that read our open folder) goes into a new generation as a
+        forget_open line: the i3 takes only the laptop's copies, and a fresh temporary index that reads it back passes no forget of it on, unless
+        it had forgotten that text before: by the owner there (`before` 'owner') or by the main index's key in the home file ('main')."""
         import indexdir
         self.exchange()
         self.b.close()
@@ -913,13 +923,32 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
         stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
         self.addCleanup(stand_in.close)
+        if before == 'owner':
+            stand_in.conn.execute('BEGIN IMMEDIATE')
+            with stand_in.conn:
+                memdb.forget_key(stand_in.conn, *heard)
+        elif before == 'main':
+            home = os.path.join(self.root, 'home-of-forgets')
+            os.makedirs(home)
+            with contextlib.closing(memdb.connect(main, home=self.b.home)) as conn:
+                conn.execute('BEGIN IMMEDIATE')
+                with conn:
+                    memdb.forget_key(conn, *heard)
+            with mock.patch.object(crypto, 'HOME_DIR', home):
+                indexdir.keep_forgets(main)
+                stand_in.close()
+                indexdir.apply_forgets(stand_in.db)
+                stand_in.open()
         self.assertEqual(stand_in.sync()['errors'], [])
-        self.assertEqual((memdb.history_texts(stand_in.conn), stand_in.q('SELECT count(*) FROM forgotten')), ({tuple(heard[1:3])}, 2))
+        trusted = before is not None
+        self.assertEqual((memdb.history_texts(stand_in.conn), stand_in.q('SELECT count(*) FROM forgotten')),
+                         (set() if trusted else {tuple(heard[1:3])}, 2))
         stand_in.close()
-        self.assertEqual(indexdir.absorb(main, stand_in.db, None)['forgets'], 1)  # the laptop's own forget alone
+        # the laptop's own forget, and the owner's forget of the i3's text made in the temporary index; the main index has its own already
+        self.assertEqual(indexdir.absorb(main, stand_in.db, None)['forgets'], 2 if before == 'owner' else 1)
         with contextlib.closing(memdb.connect(main, home=self.b.home)) as conn:
             texts = [r[0] for r in conn.execute('SELECT text FROM chunks')]
-        self.assertIn('ёжик в тумане на i3', texts)
+        (self.assertNotIn if trusted else self.assertIn)('ёжик в тумане на i3', texts)
         self.assertNotIn('кэш протух на ноутбуке', texts)
 
     def test_keys_given_up_add_to_those_given_up_before(self):
@@ -934,9 +963,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
 
     @old_version
-    def test_a_temporary_index_that_reads_the_main_indexs_forget_again_in_history_sends_it_in_its_new_generation(self):
+    def test_a_temporary_index_with_the_main_indexs_forget_from_the_home_file_sends_it_in_its_new_generation(self):
         # the main index forgot a record and is away before the i3 read that forget; the temporary index takes the forget from the home
-        # file, reads it again in our open history, and starts a new generation for a forget of its own: the old generations go
+        # file and starts a new generation for a forget of its own: the old generations go, so the new one carries the main index's forget
         import indexdir
         self.exchange()
         memdb.forget(self.b.conn, 'SB', self.b.q('SELECT pos FROM chunks WHERE text = ?', 'кэш протух на ноутбуке'))
@@ -952,7 +981,6 @@ class SyncTest(unittest.TestCase):
             indexdir.apply_forgets(stand_in.db)
             stand_in.open()
         self.assertEqual(stand_in.sync()['errors'], [])
-        self.assertEqual(memdb.history_texts(stand_in.conn), set())  # the main index's forget, not one only read in history
         memdb.forget(stand_in.conn, 'SB', stand_in.q('SELECT pos FROM chunks WHERE text = ?', 'ответ про кэш'))
         for _ in range(2):
             self.assertEqual(stand_in.sync()['errors'], [])
