@@ -9,9 +9,12 @@ export type Row = { ts: string; kind: string; pos: number; text: string; open?: 
 export type IndexError = { path: string; error: string }
 
 // Other wordings of one search (stage 4): strings only, blank ones and repeats left out, three at most, as cg.py takes them.
+// The query and each wording are cut (a pasted trace): with HIDE_MAX of each held value the command line stays under the 32767 of Windows.
+const QUERY_CHARS = 2000
+const ALSO_CHARS = 1000
 const alsoOf = (input: { query: string; also?: unknown }) =>
   Array.isArray(input.also)
-    ? [...new Set(input.also.filter((a): a is string => typeof a === 'string' && a.trim() !== '' && a !== input.query))].slice(0, 3)
+    ? [...new Set(input.also.filter((a): a is string => typeof a === 'string' && a.trim() !== '' && a !== input.query))].slice(0, 3).map(a => cut(a, ALSO_CHARS))
     : []
 
 // The query is one `--query=…` item: one starting with `-` would otherwise be read as a flag. `compression`: the level of the setting.
@@ -34,7 +37,7 @@ export const recallArgs = (
   rows: readonly string[] = [],
 ) => [
   'recall',
-  `--query=${input.query}`,
+  `--query=${cut(input.query, QUERY_CHARS)}`,
   ...alsoOf(input).map(a => `--also=${a}`),
   ...(input.scope === 'all' ? ['--all'] : ['--cwd', cwd]),
   '--limit',

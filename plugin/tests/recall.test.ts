@@ -27,6 +27,15 @@ test('args: HIDE_MAX of the longest keys and rows that pass stay far below the 3
   expect(hides).toHaveLength(2 * HIDE_MAX)
   expect(hides.join(' ').length).toBeLessThan(20_000)
 })
+test('args: a long query and its other wordings are cut, so the command line stays under the Windows limit with HIDE_MAX of each (review 0.14 R3 #6)', () => {
+  const long = '😀'.repeat(9000) // the worst case: two UTF-16 units each
+  const keys = Array.from({ length: HIDE_MAX }, () => `${'k'.repeat(40)}:${'9'.repeat(20)}`)
+  const rows = Array.from({ length: HIDE_MAX }, () => `${'9'.repeat(20)}:${'a'.repeat(40)}:${'k'.repeat(40)}`)
+  const args = recallArgs({ query: long, also: [`a${long}`, `b${long}`, `c${long}`] }, 'C:\\w', 'm', 'off', keys, rows)
+  expect(Array.from(args[1]!).length).toBe('--query='.length + 2000)
+  expect(args.filter(a => a.startsWith('--also=')).map(a => Array.from(a).length)).toEqual([1007, 1007, 1007])
+  expect(args.join(' ').length).toBeLessThan(30_000) // room for python, cg.py and --lang
+})
 test('args: query that looks like a flag', () => expect(recallArgs({ query: '--no-verify' }, 'C:\\w', 'm', 'off')[1]).toBe('--query=--no-verify'))
 test('args: other wordings, each one item; no strings, blanks, repeats and the query itself left out, three at most', () => {
   const args = recallArgs({ query: 'повторный запуск', also: ['429 limit', '', 7, '429 limit', 'повторный запуск', '-x', 'b', 'c'] }, 'C:\\w', 'm', 'off')
