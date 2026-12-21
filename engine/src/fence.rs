@@ -47,9 +47,10 @@ fn compact(n: &str) -> String {
 
 /// What hides a file and a folder alike; `n` in `win_name` form.
 fn is_secret_common(n: &str) -> bool {
-    // a copy of `.git` (`.git.bak`) holds its `config`, with the credentials a remote URL may carry
+    // a copy of `.git` (`.git.bak`) holds its `config`, with the credentials a remote URL may carry; Mercurial's `hgrc` too
     n == ".GIT"
         || unbacked(n) == ".GIT"
+        || unbacked(n) == ".HG"
         || [
             ".ENV",
             "ID_RSA",
@@ -639,6 +640,8 @@ mod tests {
     fn names() {
         for n in [
             ".git",
+            ".hg",
+            ".HG.bak",
             ".ENV.local",
             "a.PEM",
             "ID_RSA.pub",

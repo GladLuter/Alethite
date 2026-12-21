@@ -596,7 +596,8 @@ const PRINT_SECONDS: u64 = 3;
 /// `is_secret_dir`, as the fence hides it), and every program or script at the root, with its size and time. A command runs
 /// project code, which the write fence does not cover, so `run_command` compares prints taken around it. Links are
 /// listed, never followed; `skip_dir` folders are left out, inside a watched folder too; of `.git` only `config` and
-/// `hooks/` count, the parts that run code (the rest changes with any git command). Files that CLAUDE.md imports count too.
+/// `hooks/` count, of `.hg` only `hgrc`, the parts that run code (the rest changes with any git or hg command). Files that
+/// CLAUDE.md imports count too.
 /// `None` when the walk was cut short by `max` entries or by `until`.
 pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
     let mut out = Print::new();
@@ -640,8 +641,14 @@ fn print_walk(
         } else {
             format!("{rel}/{name}")
         };
-        if !watched && t.is_dir() && name.eq_ignore_ascii_case(".git") {
-            for (sub, deep) in [("config", false), ("hooks", true)] {
+        // of a repository folder only the parts that run code or hold credentials; the rest changes with any git or hg command
+        let repo: &[(&str, bool)] = match name.to_lowercase().as_str() {
+            ".git" => &[("config", false), ("hooks", true)],
+            ".hg" => &[("hgrc", false)],
+            _ => &[],
+        };
+        if !watched && t.is_dir() && !repo.is_empty() {
+            for &(sub, deep) in repo {
                 let p = e.path().join(sub);
                 if let Ok(m) = std::fs::symlink_metadata(&p) {
                     out.insert(format!("{path}/{sub}"), stamp(&m));
@@ -1192,6 +1199,7 @@ mod tests {
         for f in [
             ".claude",
             ".git/hooks",
+            ".hg/store",
             "src",
             "node_modules/.claude",
             "secrets",
@@ -1204,6 +1212,8 @@ mod tests {
             "src/a.rs",
             ".git/config",
             ".git/index",
+            ".hg/hgrc",
+            ".hg/dirstate",
             "secrets/a.txt",
         ] {
             std::fs::write(r.join(f), "x").unwrap();
@@ -1219,11 +1229,14 @@ mod tests {
         std::fs::write(r.join(".mcp.json"), "{}").unwrap();
         std::fs::remove_file(r.join("CLAUDE.md")).unwrap();
         std::fs::write(r.join(".git/hooks/pre-commit"), "x").unwrap();
+        std::fs::write(r.join(".hg/hgrc"), "[hooks]").unwrap();
         std::fs::write(r.join("secrets/b.txt"), "x").unwrap();
         std::fs::write(r.join("node.cmd"), "x").unwrap();
         // not watched: ordinary code, git's own state, installed packages
         std::fs::write(r.join("src/a.rs"), "changed").unwrap();
         std::fs::write(r.join(".git/index"), "changed").unwrap();
+        std::fs::write(r.join(".hg/dirstate"), "changed").unwrap();
+        std::fs::write(r.join(".hg/store/00changelog.i"), "x").unwrap();
         std::fs::write(r.join("node_modules/.claude/x"), "x").unwrap();
         let b = fingerprint(r, 1000, far()).unwrap();
         assert_eq!(
@@ -1231,6 +1244,7 @@ mod tests {
             [
                 ".claude/settings.json",
                 ".git/hooks/pre-commit",
+                ".hg/hgrc",
                 ".mcp.json",
                 "CLAUDE.md",
                 "node.cmd",
