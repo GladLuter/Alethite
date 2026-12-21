@@ -225,7 +225,7 @@ Repairs, only when something went wrong:
   python C:\_git\Alethite\plugin\scripts\cg.py forget --conv <conversation id> --pos <pos>
   ```
   `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it. Apart from that and the old text a rebuild forgets after a fix of the secret filter or the parser, nothing ever leaves the index, also not when Claude Code rewrites or deletes transcripts.
-  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later.
+  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later. If `index.before-stage2.db` lies next to the index, the text stays in it: delete that file if you do not need it.
   If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
   Records, rules and forgets that an older version took in from an unencrypted sync folder stay in the index as they were taken: `recall` marks such a record, and a forget that came that way removed only the records that came from the computer that sent it, never another computer's own.
 
