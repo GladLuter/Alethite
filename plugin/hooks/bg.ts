@@ -149,7 +149,7 @@ export const isInside = (file: string, dir: string) => {
 
 // The owner's question before a background run: the whole command, its name and folder, the status file the mod will read and what a cold
 // cache will do; a text too long to show whole is refused, not cut. The mod reads the status file itself (no permission check of the engine)
-// and its lines go into the chat, so it must be inside the run's folder: a run writes it there, and no other file of the disk is read.
+// and its lines go into the chat, so it must be inside the command's folder (cwd): the run writes it there, and no other file of the disk is read.
 export const bgQuestion = (name: string, command: string, cwd: string, statusFile: string | undefined, ifCold: 'show' | 'new_worker'): { ask: string } | { deny: string } => {
   const long = overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500], ['status_file', statusFile ?? '', 500]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
