@@ -33,6 +33,10 @@ def blank(src):
             j = n if j < 0 else j + 2
             out.append(re.sub(r'[^\n]', ' ', src[i:j]))
             i = j
+        elif c == '/' and _regex_may_start(out):
+            j = _regex_end(src, i)
+            out.append(' ' * (j - i))
+            i = j
         elif c in '\'"':
             j = i + 1
             while j < n and src[j] != c and src[j] != '\n':
@@ -50,6 +54,32 @@ def blank(src):
             out.append(c)
             i += 1
     return ''.join(out)
+
+
+def _regex_may_start(out):
+    """A `/` after an operator, an opening bracket, a separator or `return` opens a regex literal; after a value it divides."""
+    code = ''.join(out[-40:]).rstrip()
+    return not code or code[-1] in '(,=:!&|?{};[' or re.search(r'(?<![\w$])return$', code) is not None
+
+
+def _regex_end(src, i):
+    """The index after the regex literal that starts at `src[i] == '/'`, its flags included."""
+    n, j, cls = len(src), i + 1, False
+    while j < n and src[j] != '\n':
+        if src[j] == '\\':
+            j += 2
+            continue
+        if src[j] == '[':
+            cls = True
+        elif src[j] == ']':
+            cls = False
+        elif src[j] == '/' and not cls:
+            j += 1
+            break
+        j += 1
+    while j < n and (src[j].isalnum() or src[j] == '_'):
+        j += 1
+    return j
 
 
 def _template(src, i, out, stack, depth_now):
@@ -73,7 +103,7 @@ def _template(src, i, out, stack, depth_now):
 
 
 def top_level_names(code):
-    """Names a top-level `function` or `const` declares (column 0, brace depth 0), and names imported from a relative path."""
+    """Names a top-level `function` declares, or a top-level `const` bound to a function (column 0, brace depth 0)."""
     names, depth = set(), 0
     lines = code.split('\n')
     for line in lines:
@@ -81,16 +111,19 @@ def top_level_names(code):
             m = re.match(r'(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)', line)
             if m:
                 names.add(m.group(1))
-            m = re.match(r'(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=', line)
+            m = re.match(r'(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*(?:async\b|function\b|\(|<)', line)
             if m:
                 names.add(m.group(1))
         depth += line.count('{') - line.count('}')
     return names
 
 
-def imported(src):
+def imported(src, code):
+    """Names imported from a relative path; `code` is `blank(src)`, so an import inside a comment or a string counts for nothing."""
     names = set()
     for m in re.finditer(r'import\s+(?:type\s+)?([^;]*?)\s+from\s+[\'"](\.[^\'"]*)[\'"]', src, re.S):
+        if not code.startswith('import', m.start()):
+            continue
         spec = m.group(1)
         for part in re.findall(r'[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?', spec.replace('{', ' ').replace('}', ' ')):
             names.add(part.split()[-1])
@@ -103,9 +136,9 @@ def calls_with_dollar(code):
     for m in re.finditer(r'(?<![\w$.])\$(?![\w$.])', code):
         pos = m.start()
         prev = code[:pos].rstrip()[-1:]
-        nxt = code[pos + 1:].lstrip()[:1]
-        if prev not in ('(', ',') or nxt not in (',', ')'):
-            continue  # not a bare argument: a regex anchor, an arrow parameter `async $ =>`, a typed parameter `($: E)`
+        rest = code[pos + 1:].lstrip()
+        if prev not in ('(', ',') or not (rest[:1] in (',', ')', '!') or re.match(r'as\b', rest)):
+            continue  # not a bare argument: an arrow parameter `async $ =>`, a typed parameter `($: E)`
         # walk back to the open paren of the argument list holding this `$`
         depth, j = 0, pos - 1
         while j >= 0:
@@ -122,6 +155,11 @@ def calls_with_dollar(code):
         k = j - 1
         while k >= 0 and code[k] in ' \t\n':
             k -= 1
+        if k >= 0 and code[k] in '>)]':
+            # `inner<T>($)`, `(inner)($)`, `fns[0]($)`: the validator may refuse it, and this check cannot tell, so it fails
+            line = code.count('\n', 0, pos) + 1
+            found.append((line, code[max(0, k - 30):k + 1].split()[-1] + '(...)'))
+            continue
         end = k + 1
         while k >= 0 and (code[k].isalnum() or code[k] in '_$.?!'):
             k -= 1
@@ -142,11 +180,13 @@ def calls_with_dollar(code):
 
 def check(src):
     code = blank(src)
-    allowed = top_level_names(code) | imported(src)
+    allowed = top_level_names(code) | imported(src, code)
     bad = []
     for line, callee in calls_with_dollar(code):
         name = callee.split('.')[0]
-        if '.' in callee:
+        if callee.endswith('(...)'):
+            bad.append((line, callee, 'callee not a plain name'))
+        elif '.' in callee:
             if name == '$':
                 continue  # a method of the engine itself
             bad.append((line, callee, 'method, not a top-level function'))
@@ -180,6 +220,20 @@ class DollarRuleTest(unittest.TestCase):
                "}\n")
         self.assertEqual([(c, w.split()[0]) for _, c, w in check(src)], [('inner', 'not'), ('obj.run', 'method,')])
 
+    def test_the_check_fails_when_it_cannot_tell_the_callee(self):
+        def found(body, head=''):
+            return len(check(head + 'export const register = (on: any) => {\n  const inner = async ($: E) => 1\n' + body + '\n}\n'))
+        for body in ('  await inner<number>($)', '  await inner($ as any)', '  await inner($!)', '  await (inner)($)', '  await fns[0]($)',
+                     "  s.replace(/\"/g, ''); await inner($)", "  s.replace(/\\/\\//g, ''); await inner($)",
+                     "  s.replace(/[/'\"]/g, ''); await inner($)", '  const n = a / b / c\n  await inner($)'):
+            self.assertEqual(found(body), 1, body)
+        self.assertEqual(found('  await f($)', 'let f = async ($: E) => 1\n'), 1)
+        self.assertEqual(found('  await g($)', 'const g = make()\n'), 1)
+        self.assertEqual(found('  await x($)', "// import { x } from './x'\n"), 1)
+        self.assertEqual(found('  await top($)', 'const top = async ($: E) => 1\n'), 0)
+        self.assertEqual(found('  await top($)', 'const top = function ($: E) {}\n'), 0)
+        self.assertEqual(found('  await top($)', 'const top = ($: E) => 1\n'), 0)
+        self.assertEqual(found('  await top($)', 'const top = <T,>($: E, x: T) => x\n'), 0)
 
 if __name__ == '__main__':
     unittest.main()
