@@ -1,10 +1,11 @@
 name: engine
 
 # Builds alethite-engine.exe when the engine branch moves and engine/ changed, attests where it was built, and adds
-# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine). plugin/engine.json
-# then pins that sum (roadmap 30). check (fmt, tests) and deny (cargo deny) first; build runs dependencies' build scripts and macros
-# with read-only rights and no OIDC token, from crates fetched against Cargo.lock and then offline; publish holds the write and signing
-# rights and runs no repository or dependency code.
+# alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the build branch stays engine).
+# plugin/engine.json then pins that sum (roadmap 30). check (fmt, tests) and deny (cargo deny) run first. build runs the
+# dependencies' build scripts and macros with read-only rights and no OIDC token, through release-build.ps1: crates fetched
+# against Cargo.lock, then an offline build that another Windows can repeat to compare sums. publish holds the write and
+# signing rights and runs no repository or dependency code.
 on:
   push:
     branches: [engine]
@@ -80,12 +81,9 @@ jobs:
           $names = gh release view engine-bin --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::Release 'engine-bin' was not found (or GitHub did not answer). It is created once by hand, see the roadmap 30 report."; exit 1 }
           if ($names -contains "alethite-engine-$env:VERSION.exe") { Write-Output "::error::alethite-engine-$env:VERSION.exe is already in release 'engine-bin'. A release file is never replaced: raise the version in engine/Cargo.toml."; exit 1 }
-      - name: fetch
-        run: |
-          cargo fetch --locked
       - name: build
         run: |
-          cargo build --release --locked --offline
+          ./release-build.ps1
       - name: name
         run: |
           Copy-Item target/release/alethite-engine.exe "target/release/alethite-engine-$env:VERSION.exe"
