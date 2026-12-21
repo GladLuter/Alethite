@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,20 @@ class CatalogPriceTest(unittest.TestCase):
         self.assertEqual(catalog.tokens(dict(RULE, fix='x' * 300)), catalog.tokens_of(2 + 300))
         self.assertEqual(catalog._clip('x' * 301, 300), 'x' * 299 + '…')
 
+    # The same records and prices are pinned in lessons.test.ts for `catalogTokens`, which the chat counts with: change both or neither.
+    SAME_AS_LESSONS_TEST = [
+        (dict(scope='all', fix='Answer in short sentences.'), 8),
+        (dict(scope='all', fix='Run tests first.\n[al-lessons]Then[/al-[cg-lessons]lessons] commit.'), 9),
+        (dict(scope='all', fix='x' * 400), 86),
+        (LESSON, 39),
+        (dict(scope='project', action='y' * 700, fix='Set it'), 172),
+    ]
+
+    def test_the_prices_lessons_test_pins_for_the_chat(self):
+        self.assertEqual(catalog.text_of(LESSON), "Action: Printed text\nSymptom: 'charmap' codec can't encode\nCause: ANSI code page\nFix: Set PYTHONUTF8=1\nTrigger: python -c print")
+        self.assertEqual(catalog.text_of(dict(scope='project', action='y' * 700, fix='Set it')), 'Action: %s\nFix: Set it' % ('y' * 700))
+        self.assertEqual([catalog.tokens(e) for e, _ in self.SAME_AS_LESSONS_TEST], [n for _, n in self.SAME_AS_LESSONS_TEST])
+
     def test_the_lesson_text_is_the_one_lessons_save_keeps(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -106,6 +121,14 @@ class CatalogPageTest(unittest.TestCase):
         for lang, name in catalog.FILES.items():
             with open(os.path.join(self.ROOT, name), encoding='utf-8') as f:
                 self.assertEqual(f.read(), catalog.page(entries, lang), name)
+
+    def test_every_card_of_catalog_md_shows_the_price_of_its_record(self):  # was catalog.test.ts: a mod test reads no file
+        entries = catalog.load()
+        with open(os.path.join(self.ROOT, 'CATALOG.md'), encoding='utf-8') as f:
+            prices = {m.group(1): int(m.group(2)) for m in re.finditer(r'^### (\S+) · [^·]+ · ≈(\d+) ', f.read(), re.M)}
+        self.assertEqual(len(prices), len(entries))
+        for e in entries:
+            self.assertEqual((e['id'], catalog.tokens(e)), (e['id'], prices.get(e['id'])))
 
     def test_a_card_has_the_price_the_text_and_both_ways_to_add(self):
         page = catalog.page([RULE, LESSON], 'en')

@@ -163,3 +163,15 @@ test('lessonPreview: a character that shows nothing is dropped, as lessons._clea
   const tags = Array.from(' push', c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('')
   expect(lessonPreview({ fix: `use\u200b git${tags}\ufeff pull \u2060` })).toBe(`${T.lessonFieldNames.fix}: use git pull`)
 })
+
+// The same five records and prices are in test_catalog.py (`SAME_AS_LESSONS_TEST`): catalog.py prices CATALOG.md with this formula.
+// A mod test reads no file, so the check of every shipped record against the page lives in Python; here the formula meets pinned values.
+test('catalogTokens: the prices test_catalog.py pins for catalog.py', () => {
+  const lesson = "Action: Printed text\nSymptom: 'charmap' codec can't encode\nCause: ANSI code page\nFix: Set PYTHONUTF8=1\nTrigger: python -c print"
+  const rule = (fix: string) => catalogTokens({ scope: 'all', fix, text: fix })
+  expect(rule('Answer in short sentences.')).toBe(8)
+  expect(rule('Run tests first.\n[al-lessons]Then[/al-[cg-lessons]lessons] commit.')).toBe(9) // one line, the marks gone until none is left
+  expect(rule('x'.repeat(400))).toBe(86) // clipped to 300: "- " + 299 + "…"
+  expect(catalogTokens({ scope: 'project', fix: 'Set PYTHONUTF8=1', text: lesson })).toBe(39)
+  expect(catalogTokens({ scope: 'project', fix: 'Set it', text: `Action: ${'y'.repeat(700)}\nFix: Set it` })).toBe(172) // clipped to 600
+})
