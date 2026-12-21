@@ -20,7 +20,7 @@ const alsoOf = (input: { query: string; also?: unknown }) =>
 // over 300 characters is not passed (the mod still hides it after the search), and the last HIDE_MAX of each (the newest, the ones a
 // re-run is for) keep a Windows command line short.
 export const HIDE_MAX = 200
-const fit = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(-HIDE_MAX)
+export const fitHide = (ks: readonly string[]) => ks.filter(k => k.length <= 300 && !k.includes('\0')).slice(-HIDE_MAX)
 export const recallArgs = (
   input: { query: string; also?: unknown; scope?: string; limit?: number },
   cwd: string,
@@ -39,8 +39,8 @@ export const recallArgs = (
   model,
   '--compress',
   compression,
-  ...fit(hide).map(k => `--hide=${k}`),
-  ...fit(rows).map(k => `--hide-row=${k}`),
+  ...fitHide(hide).map(k => `--hide=${k}`),
+  ...fitHide(rows).map(k => `--hide-row=${k}`),
 ]
 
 // recall_more takes the scope its recall had: this project by default, `all` for every project.

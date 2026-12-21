@@ -11,6 +11,7 @@ import { askBlock, fenced } from '../hooks/quote'
 import { grantKey } from '../hooks/grant'
 import { price } from '../hooks/guard'
 import { T } from '../hooks/text'
+import { HIDE_MAX } from '../hooks/recall'
 
 const usage = { context: { tokens: 512_000, window: 1_000_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 7 }] }
 const turn = { answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' } }
@@ -2130,6 +2131,20 @@ test('recall: a held lesson of an open share is left out by its record, and the 
   store.set('rulesSeen:lessons-other:ab12', true) // the owner's Yes
   expect(await search()).toContain('open text')
   expect(ofCg(m, 'recall').at(-1)!.argv.some(a => a.startsWith('--hide'))).toBe(false)
+})
+
+test('recall: a held rule past the argv cap that takes a place is moved up and the search runs once more without it', async ($, on) => {
+  answering(on, undefined)
+  const many = Array.from({ length: HIDE_MAX + 1 }, (_, i) => ({ ...foreign, pos: 1000 + i })) // all held; the first is cut from argv
+  const hitOf = (conv: string, pos: number, kind: string, snippet: string) => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet })
+  const all = [hitOf(many[0]!.conv, many[0]!.pos, 'lesson', 'held one'), hitOf('p', 9, 'owner', 'plain hit')]
+  const limited = (a: string[]) => all.filter(h => !a.includes(`--hide=${h.conv}:${h.pos}`)).slice(0, 1)
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(many) : a[0] === 'recall' ? ran(JSON.stringify({ hits: limited(a), errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await settle()
+  expect((await recall($, { query: 'x', scope: 'all', limit: 1 })).result as string).toContain('plain hit')
+  const first = `--hide=${many[0]!.conv}:${many[0]!.pos}`
+  expect(ofCg(m, 'recall').map(c => [c.argv.filter(a => a.startsWith('--hide=')).length, c.argv.includes(first)])).toEqual([[HIDE_MAX, false], [HIDE_MAX, true]])
 })
 
 test('recall: a held record Python reports gone is forgotten, three runs at most, a failed re-run keeps the run before, words only after a run without vectors', async ($, on) => {

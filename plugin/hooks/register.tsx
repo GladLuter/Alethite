@@ -22,7 +22,7 @@ import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
 import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, LESSON_CHARS, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
-import { expandArgs, formatHits, formatRows, recallArgs } from './recall'
+import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, recallArgs } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
@@ -1131,7 +1131,7 @@ export const register: Register = (on, options) => {
   let lessonList: Lesson[] = []
   // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
   const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
-  const OPEN_HELD_MAX = 1000
+  const OPEN_HELD_MAX = HIDE_MAX // all of them go into argv
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
@@ -1594,13 +1594,17 @@ export const register: Register = (on, options) => {
       let seenHits!: { list: Lesson[]; shown: Hit[] }
       let vector = 'ok'
       for (let run = 1; ; run++) {
-        for (const k of await heldKeys($, lessonList)) keys.add(k)
+        const kept = lessonList
+        for (const k of await heldKeys($, kept)) keys.add(k)
         const rows: string[] = []
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
           else rows.push(`${id}:${l.hash}:${l.conv}`)
         // a re-run does not read the transcripts again, and after a first run without vectors it does not wait on Ollama again
         const again = run === 1 ? [] : ['--no-update', ...(vector === 'ok' ? [] : ['--words-only'])]
+        // what reaches Python (fitHide cuts): a held hit that was not passed must still give its place back
+        const passedKeys = new Set(fitHide([...keys]))
+        const passedRows = new Set(fitHide(rows))
         let next: typeof r
         try {
           next = await runCg($, python, [...recallArgs(input, root, embedModel, compression, [...keys], rows), ...again])
@@ -1609,7 +1613,7 @@ export const register: Register = (on, options) => {
           break // a re-run that fails leaves the result of the run before, held lessons already out
         }
         r = next
-        if (run === 1) vector = String(r.vector)
+        if (vector === 'ok' && r.vector !== 'ok') vector = String(r.vector) // the first cause; the runs after it search the words only
         for (const g of (r.gone as string[] | undefined) ?? []) openHeld.delete(Number(g.split(':')[0])) // no longer that record: it hides nothing
         // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
         if (!isIndexToasted && (r.errors as IndexError[]).length) {
@@ -1617,29 +1621,31 @@ export const register: Register = (on, options) => {
           await indexErrors($, 'recall', r.errors as IndexError[], true)
         }
         // a rule of the other computer that is declined or unanswered must not reach the model through a search either
-        seenHits = await shownLessons($, python, lessonList, r.hits as Hit[], h => h)
-        lessonList = seenHits.list
+        seenHits = await shownLessons($, python, kept, r.hits as Hit[], h => h)
+        if (seenHits.list !== kept) lessonList = seenHits.list // a re-read: one that came meanwhile from elsewhere is not put back to an older list
         // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it,
         // three runs at most (each one may bring the next such lesson); an open one is remembered, so the next search leaves it out at once
         let isMore = false
         for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)))
           if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
-            if (!openHeld.has(h.id!)) {
+            if (!passedRows.has(`${h.id}:${h.hash}:${h.conv}`)) {
+              openHeld.delete(h.id!) // to the newest end, which argv keeps
               openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
-              if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes: argv takes HIDE_MAX, the newest
+              if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes
               isMore = true
             }
-          } else if (!keys.has(lessonKey(h))) {
+          } else if (!passedKeys.has(lessonKey(h))) {
+            keys.delete(lessonKey(h))
             keys.add(lessonKey(h))
             isMore = true
           }
         if (!isMore || run === 3) break
       }
       const hits = formatHits(seenHits.shown, input.query, input.scope ?? 'project')
-      if (vector === 'ok' && r.vector === 'ok') return hits
+      if (vector === 'ok') return hits
       // only the words were searched: the model reads why every time; the owner gets a toast once per load, and /al-health keeps
       // that cause without it pushing out every later error (the first run's cause: a re-run after it searched the words only on purpose)
-      const off = T.vectorOff(vector === 'ok' ? String(r.vector) : vector)
+      const off = T.vectorOff(vector)
       if (!isVectorToasted) {
         isVectorToasted = true // before the await: two searches at once must not both toast
         toast($, off)
