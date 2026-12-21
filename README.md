@@ -209,7 +209,7 @@ The main chat also has `worker_later`: it can schedule a delayed "New worker" in
 
 ## 🔒 Privacy
 
-The index and the vectors hold your conversations. They stay on your computers and your network folder. They are never in this repository and never sent anywhere else. The only network calls go to your local Ollama, to your shared folder and, for `/al-stats`, to your Obsidian MCP server. If you turn on cheap agents, calls to your Ollama, to OpenRouter and a download of `alethite-engine.exe` from GitHub are added. The full list is in "What the mod runs, reads and sends" in [INSTALL.md](INSTALL.md#what-the-mod-runs-reads-and-sends).
+The index and the vectors hold your conversations. They stay on your computers and your network folder. They are never in this repository and never sent anywhere else. The only network calls go to your local Ollama, to your shared folder and, for `/al-stats`, to your Obsidian MCP server. If you turn on cheap agents, calls to your Ollama, to OpenRouter and a download of `alethite-engine.exe` from GitHub are added. What cheap agents run and send is in "What the mod runs, reads and sends" in [INSTALL.md](INSTALL.md#what-the-mod-runs-reads-and-sends).
 
 ## 📄 License
 
