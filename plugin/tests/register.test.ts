@@ -2226,6 +2226,24 @@ test('recall and recall_more: a held lesson of an open share in the list hides b
   expect(more).not.toContain('held row')
 })
 
+test('recall: another record at the key of a held open rule of the list is read in and judged: a sealed rule of the other computer stays out', async ($, on) => {
+  answering(on, undefined)
+  const openRule = { ...foreign, id: 51, hash: 'aa11', open: true } // held: read from an open share, no answer
+  const sealed = { ...foreign, id: 52, hash: 'bb22' } // the other computer's rule at the same pos, synced since the last read
+  const list: object[] = [openRule]
+  const hitOf = (l: typeof sealed, snippet: string, open: boolean) => ({ conv: l.conv, parent: l.conv, ts: l.ts, kind: 'lesson', pos: l.pos, snippet, open, hash: l.hash, id: l.id })
+  const hits = [hitOf(sealed, 'sealed text', false), { conv: 'p', parent: 'p', ts: '2026-10-21T10:00:00.000Z', kind: 'owner', pos: 9, snippet: 'plain hit' }]
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await settle()
+  list.push(sealed)
+  const reads = ofCg(m, 'lessons').length
+  const r = (await recall($, { query: 'x', scope: 'all' })).result as string
+  expect(r).not.toContain('sealed text')
+  expect(r).toContain('plain hit')
+  expect(ofCg(m, 'lessons').length).toBeGreaterThan(reads) // not taken for the listed open rule: read in
+})
+
 test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
   const asked = answering(on, undefined)
   const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }

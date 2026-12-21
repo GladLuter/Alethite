@@ -641,7 +641,11 @@ const reloadLessons = async ($: EngineInterface, python: string, kept: Lesson[])
 
 // What a search may show of the lessons: a held rule never, a rule the list does not know yet (saved or synced since its last read) only after a re-read shows it is not held (closed on doubt).
 const shownLessons = async <I extends { kind: string; open?: boolean; hash?: string }>($: EngineInterface, python: string, kept: Lesson[], items: I[], keyOf: (i: I) => { conv: string; pos: number }) => {
-  const isNew = (list: Lesson[], i: I) => i.kind === 'lesson' && keyOf(i).conv === RULES_CONV && !list.some(l => lessonKey(l) === lessonKey(keyOf(i)))
+  // known: a list entry of that record (key, text, open or not; an item without a hash, by its key), so that another record at the key of a
+  // listed one (a rule synced since, a planted row) is read in and judged, and closed on doubt
+  const isKnown = (l: Lesson, i: I) =>
+    lessonKey(l) === lessonKey(keyOf(i)) && (i.hash === undefined || (l.hash === String(i.hash) && (l.open === true) === (i.open === true)))
+  const isNew = (list: Lesson[], i: I) => i.kind === 'lesson' && keyOf(i).conv === RULES_CONV && !list.some(l => isKnown(l, i))
   const list = items.some(i => isNew(kept, i)) ? await reloadLessons($, python, kept) : kept
   const held = await heldLessons($, list)
   const shown: I[] = []
@@ -1136,7 +1140,7 @@ export const register: Register = (on, options) => {
   let lessonList: Lesson[] = []
   // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
   const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
-  const OPEN_HELD_MAX = HIDE_MAX // all of them go into argv
+  const OPEN_HELD_MAX = HIDE_MAX / 2 // all of them go into argv, beside the held rows of the list
   const shownIn = new Map<string, Set<number>>()
   const stoppedIn = new Map<string, Set<number>>()
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
@@ -1600,14 +1604,17 @@ export const register: Register = (on, options) => {
       let vector = 'ok'
       for (let run = 1; ; run++) {
         const kept = lessonList
-        const rows: string[] = []
+        const listed: string[] = []
         // a held lesson of an open share in the list goes by its record as well: a copy of ours at that key is no held lesson
         for (const l of await heldLessons($, kept))
-          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash)) rows.push(`${l.id}:${l.hash}:${l.conv}`)
+          if (l.open === true && Number.isInteger(l.id) && /^[0-9a-f]+$/.test(l.hash)) listed.push(`${l.id}:${l.hash}:${l.conv}`)
           else keys.add(lessonKey(l)) // a row that cannot be named goes by its key, as before
+        const remembered: string[] = []
         for (const [id, l] of openHeld)
           if ((await usable($, [{ ...l, open: true }])).length) openHeld.delete(id) // the owner said Yes meanwhile
-          else rows.push(`${id}:${l.hash}:${l.conv}`)
+          else remembered.push(`${id}:${l.hash}:${l.conv}`)
+        // once each, the remembered last: the newest end, which argv keeps, holds the rows a re-run is for
+        const rows = [...new Set([...listed, ...remembered].reverse())].reverse()
         // a re-run does not read the transcripts again, and after a first run without vectors it does not wait on Ollama again
         const again = run === 1 ? [] : ['--no-update', ...(vector === 'ok' ? [] : ['--words-only'])]
         // what reaches Python (fitHide cuts): a held hit that was not passed must still give its place back
@@ -1622,7 +1629,12 @@ export const register: Register = (on, options) => {
         }
         r = next
         if (vector === 'ok' && r.vector !== 'ok') vector = String(r.vector) // the first cause; the runs after it search the words only
-        for (const g of (r.gone as string[] | undefined) ?? []) openHeld.delete(Number(g.split(':')[0])) // no longer that record: it hides nothing
+        for (const g of (r.gone as string[] | undefined) ?? []) {
+          // no longer that record: it hides nothing (only the entry of that very row, text and conv: a stale list row names another)
+          const id = Number(g.split(':')[0])
+          const l = openHeld.get(id)
+          if (l && `${id}:${l.hash}:${l.conv}` === g) openHeld.delete(id)
+        }
         // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
         if (!isIndexToasted && (r.errors as IndexError[]).length) {
           isIndexToasted = true
@@ -1634,15 +1646,17 @@ export const register: Register = (on, options) => {
         // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it,
         // three runs at most (each one may bring the next such lesson); an open one is remembered, so the next search leaves it out at once
         let isMore = false
+        const isPassable = (v: string) => fitHide([v]).length === 1 // one argv drops anyway is no reason to search again
         for (const h of (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)))
           if (h.open === true && Number.isInteger(h.id) && /^[0-9a-f]+$/.test(String(h.hash))) {
-            if (!passedRows.has(`${h.id}:${h.hash}:${h.conv}`)) {
+            const row = `${h.id}:${h.hash}:${h.conv}`
+            if (!passedRows.has(row) && isPassable(row)) {
               openHeld.delete(h.id!) // to the newest end, which argv keeps
               openHeld.set(h.id!, { conv: h.conv, pos: h.pos, hash: String(h.hash) })
               if (openHeld.size > OPEN_HELD_MAX) openHeld.delete(openHeld.keys().next().value!) // the oldest goes
               isMore = true
             }
-          } else if (!passedKeys.has(lessonKey(h))) {
+          } else if (!passedKeys.has(lessonKey(h)) && isPassable(lessonKey(h))) {
             keys.delete(lessonKey(h))
             keys.add(lessonKey(h))
             isMore = true
@@ -1667,8 +1681,9 @@ export const register: Register = (on, options) => {
     served($, 'recall_more', async () => {
       const input = e as unknown as { conv: unknown; pos: unknown; scope?: string }
       const rows = (await runCg($, python, expandArgs(input, await $.session.root(), compression))).rows as Row[]
-      const seenRows = await shownLessons($, python, lessonList, rows, row => ({ conv: String(input.conv), pos: row.pos })) // a held rule is no neighbour row either
-      lessonList = seenRows.list
+      const kept = lessonList
+      const seenRows = await shownLessons($, python, kept, rows, row => ({ conv: String(input.conv), pos: row.pos })) // a held rule is no neighbour row either
+      if (seenRows.list !== kept) lessonList = seenRows.list // a re-read: one that came meanwhile from elsewhere is not put back to an older list
       return formatRows(seenRows.shown)
     }),
   )
