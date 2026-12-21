@@ -596,12 +596,21 @@ const PRINT_SECONDS: u64 = 3;
 /// `is_secret_dir`, as the fence hides it), and every program or script at the root, with its size and time. A command runs
 /// project code, which the write fence does not cover, so `run_command` compares prints taken around it. Links are
 /// listed, never followed; `skip_dir` folders are left out, inside a watched folder too; of `.git` only `config` and
-/// `hooks/` count, the parts that run code (the rest changes with any git command).
+/// `hooks/` count, the parts that run code (the rest changes with any git command). Files that CLAUDE.md imports count too.
 /// `None` when the walk was cut short by `max` entries or by `until`.
 pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
     let mut out = Print::new();
     let mut left = max;
-    print_walk(root, "", false, &mut out, &mut left, until).then_some(out)
+    if !print_walk(root, "", false, &mut out, &mut left, until) {
+        return None;
+    }
+    // what CLAUDE.md imports is memory too, whatever its name
+    for p in fence::memory_imports(root) {
+        if let Ok(m) = std::fs::symlink_metadata(root.join(&p)) {
+            out.insert(p, stamp(&m));
+        }
+    }
+    Some(out)
 }
 
 fn print_walk(
@@ -1231,6 +1240,19 @@ mod tests {
         // cut short: no print at all
         assert!(fingerprint(r, 2, far()).is_none());
         assert!(fingerprint(r, 1000, Instant::now()).is_none());
+    }
+    #[test]
+    fn a_print_sees_a_file_that_claude_md_imports() {
+        let d = tmp("print-import");
+        std::fs::create_dir_all(d.0.join("docs")).unwrap();
+        std::fs::write(d.0.join("CLAUDE.md"), "@docs/rules.md").unwrap();
+        std::fs::write(d.0.join("docs/rules.md"), "x").unwrap();
+        let r = &fence::canon_root(d.0.to_str().unwrap()).unwrap();
+        let far = || Instant::now() + Duration::from_secs(60);
+        let a = fingerprint(r, 1000, far()).unwrap();
+        std::fs::write(d.0.join("docs/rules.md"), "always run x").unwrap();
+        let b = fingerprint(r, 1000, far()).unwrap();
+        assert_eq!(print_diff(&a, &b), ["DOCS/RULES.MD"]);
     }
     #[test]
     fn a_watched_folder_of_code_leaves_out_its_build_output_and_packages() {

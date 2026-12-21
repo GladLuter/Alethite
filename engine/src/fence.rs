@@ -324,6 +324,59 @@ fn write_refusal(inside: &Path) -> Option<&'static str> {
     None
 }
 
+/// Files that the project's CLAUDE.md files import with `@path` (relative to the importing file, up to 5 hops), as upper-case
+/// paths below the root: Claude Code loads them as memory too. shortcut: only the root's CLAUDE.md files are read and
+/// absolute or `~` imports are not followed; extend when a project is seen to import from a nested CLAUDE.md.
+pub fn memory_imports(root: &Path) -> Vec<String> {
+    use std::io::Read;
+    let mut found: Vec<String> = Vec::new();
+    let mut todo: Vec<(String, usize)> = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"]
+        .map(|f| (f.to_string(), 0))
+        .to_vec();
+    while let Some((rel, hop)) = todo.pop() {
+        let mut text = String::new();
+        let Ok(f) = open(root, &rel) else { continue };
+        if hop > 5 || f.take(1_000_000).read_to_string(&mut text).is_err() {
+            continue;
+        }
+        let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        for t in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let t = t.trim_end_matches(['.', ',', ';', ':', ')']);
+            if t.is_empty() || t.contains(':') || t.starts_with(['/', '\\', '~']) {
+                continue;
+            }
+            let mut parts: Vec<String> = Vec::new();
+            for c in format!("{dir}/{t}").split(['/', '\\']) {
+                match c {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    c => parts.push(win_name(c)),
+                }
+            }
+            let p = parts.join("/");
+            if !parts.is_empty() && !found.contains(&p) && found.len() < 100 {
+                found.push(p.clone());
+                todo.push((p, hop + 1));
+            }
+        }
+    }
+    found
+}
+
+/// `inside` in the form `memory_imports` gives.
+fn upper_rel(inside: &Path) -> String {
+    inside
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(win_name(&s.to_string_lossy())),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// A program or script cmd.exe would run by its bare name (`RUNNABLE`).
 pub fn is_runnable_name(name: &str) -> bool {
     let n = win_name(name);
@@ -522,6 +575,10 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
     }
     if let Some(why) = write_refusal(inside) {
         return Err(no(why));
+    }
+    // an imported file plants instructions in a later session just as CLAUDE.md itself would
+    if memory_imports(root).contains(&upper_rel(inside)) {
+        return Err(no("a file that CLAUDE.md imports with @, which Claude Code loads as memory; the owner edits it"));
     }
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
@@ -958,6 +1015,35 @@ mod tests {
         assert!(!d.0.join(".claude/settings.json").exists());
         assert_eq!(std::fs::read_to_string(d.0.join("CLAUDE.md")).unwrap(), "x");
         assert!(write_atomic(&root, "a.txt", b"z").is_ok());
+    }
+    #[test]
+    fn files_that_claude_md_imports_are_not_written() {
+        let d = crate::testutil::tmp("fence-imports");
+        for dir in ["docs", "notes", ".claude"] {
+            std::fs::create_dir_all(d.0.join(dir)).unwrap();
+        }
+        std::fs::write(
+            d.0.join("CLAUDE.md"),
+            "See @docs/rules.md and @./notes/x.md.\n",
+        )
+        .unwrap();
+        std::fs::write(d.0.join(".claude/CLAUDE.md"), "@../more.md").unwrap();
+        std::fs::write(d.0.join("docs/rules.md"), "also @deep.md").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        for p in [
+            "docs/rules.md",
+            "Docs/Rules.md",
+            "notes/x.md",
+            "more.md",
+            "docs/deep.md",
+        ] {
+            assert!(write_atomic(&root, p, b"y").is_err(), "{p}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(d.0.join("docs/rules.md")).unwrap(),
+            "also @deep.md"
+        );
+        assert!(write_atomic(&root, "docs/other.md", b"z").is_ok());
     }
     #[test]
     fn unc_and_device_refused_before_any_file_call() {
