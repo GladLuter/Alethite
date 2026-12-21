@@ -73,13 +73,20 @@ def _status(a):
     return out
 
 
+def _hidden(k):
+    """'conv:pos' as the mod's lessonKey writes it: (conv, pos)."""
+    conv, _, pos = k.rpartition(':')
+    return conv, int(pos)
+
+
 def _recall(a):
     conn = memdb.connect(a.db)
     try:
         upd = memdb.update(conn, a.projects)  # seconds when nothing is new
     except Exception as e:  # e.g. the index stays locked by another run: what it already holds is still searched
         upd = {'errors': [memdb._error(a.projects, e)]}
-    hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also)
+    hits, vector = vectors.hybrid_search(conn, a.query, None if a.all else project_keys(a.cwd, _aliases(a)), a.limit, model=a.model, also=a.also,
+                                          hide=[_hidden(k) for k in a.hide])
     for h in hits:  # a lesson read from an open share is held until the owner's yes: the mod hides it by this
         if h['kind'] == 'lesson':
             o, h['hash'] = conn.execute('SELECT open, hash FROM keys WHERE id = ?', (h['id'],)).fetchone()
@@ -728,6 +735,7 @@ def _parser():
     s = add('recall', _recall)
     s.add_argument('--query', required=True)
     s.add_argument('--also', action='append', default=[])  # other wordings of the same search (stage 4), one item each
+    s.add_argument('--hide', action='append', default=[])  # conv:pos of a lesson the mod holds back: it takes no place of the limit
     s.add_argument('--limit', type=int, default=8)
     s.add_argument('--model', default=vectors.MODEL)
     s.add_argument('--compress', choices=LEVELS, default='off')  # what the model reads of the memory (stage 3); the mod passes its setting

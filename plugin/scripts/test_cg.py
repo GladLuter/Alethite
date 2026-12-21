@@ -285,6 +285,9 @@ class CgTest(unittest.TestCase):
         self.assertEqual(hits('--cwd', 'C:\\a'), ['S1'])
         self.assertEqual(hits('--all'), ['S1', 'S2'])
         self.assertEqual(len(self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1')[1]['hits']), 1)
+        first = self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1')[1]['hits'][0]
+        hidden = self.run_cg('recall', '--query', 'ёжик', '--all', '--limit', '1', '--hide=%s:%d' % (first['conv'], first['pos']))[1]['hits']
+        self.assertEqual([h['conv'] for h in hidden], sorted({'S1', 'S2'} - {first['conv']}))  # the hidden one gives up its place
 
     def test_recall_says_what_the_vector_leg_did(self):
         self.write('P/S1.jsonl', [owner_line('ёжик в тумане')])

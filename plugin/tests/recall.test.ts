@@ -7,6 +7,8 @@ test('args: project scope by default, with the embedding model and the compressi
 test('args: all', () => expect(recallArgs({ query: 'q', scope: 'all', limit: 3 }, 'C:\\w', 'm', 'off')).toEqual(['recall', '--query=q', '--all', '--limit', '3', '--model', 'm', '--compress', 'off']))
 test('args: a limit outside the schema is brought into 1..20', () =>
   expect([0, -1, 99, 2.7, Number.NaN].map(limit => recallArgs({ query: 'q', limit }, 'C:\\w', 'm', 'off')[5])).toEqual(['8', '1', '20', '2', '8']))
+test('args: held lessons go last, one item each, so they take no place of the limit', () =>
+  expect(recallArgs({ query: 'q' }, 'C:\\w', 'm', 'off', ['lessons-1:3', 'c:d:4']).slice(-2)).toEqual(['--hide=lessons-1:3', '--hide=c:d:4']))
 test('args: query that looks like a flag', () => expect(recallArgs({ query: '--no-verify' }, 'C:\\w', 'm', 'off')[1]).toBe('--query=--no-verify'))
 test('args: other wordings, each one item; no strings, blanks, repeats and the query itself left out, three at most', () => {
   const args = recallArgs({ query: 'повторный запуск', also: ['429 limit', '', 7, '429 limit', 'повторный запуск', '-x', 'b', 'c'] }, 'C:\\w', 'm', 'off')

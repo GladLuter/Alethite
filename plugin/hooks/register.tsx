@@ -1583,14 +1583,22 @@ export const register: Register = (on, options) => {
       const input = e as unknown as { query: string; also?: unknown; scope?: string; limit?: number }
       if (typeof input.query !== 'string' || !input.query.trim()) throw new Error(T.noQuery) // the schema asks for it, but nothing makes the model obey
       // the root, not cwd(): a shell `cd` into a subfolder moves cwd but not the project the conversations are filed under
-      const r = await runCg($, python, recallArgs(input, await $.session.root(), embedModel, compression))
+      const root = await $.session.root()
+      const held = [...(await heldKeys($, lessonList))]
+      let r = await runCg($, python, recallArgs(input, root, embedModel, compression, held))
       // a transcript that stays unreadable would toast on every search: once per load, as the vector search below
       if (!isIndexToasted && (r.errors as IndexError[]).length) {
         isIndexToasted = true
         await indexErrors($, 'recall', r.errors as IndexError[], true)
       }
       // a rule of the other computer that is declined or unanswered must not reach the model through a search either
-      const seenHits = await shownLessons($, python, lessonList, r.hits as Hit[], h => h)
+      let seenHits = await shownLessons($, python, lessonList, r.hits as Hit[], h => h)
+      // a lesson judged only here (new since the last read, or from an open share) still took a place of the limit: once more without it
+      const dropped = (r.hits as Hit[]).filter(h => !seenHits.shown.includes(h)).map(lessonKey)
+      if (dropped.some(k => !held.includes(k))) {
+        r = await runCg($, python, recallArgs(input, root, embedModel, compression, [...new Set([...held, ...dropped])]))
+        seenHits = await shownLessons($, python, seenHits.list, r.hits as Hit[], h => h)
+      }
       lessonList = seenHits.list
       const hits = formatHits(seenHits.shown, input.query, input.scope ?? 'project')
       if (r.vector === 'ok') return hits

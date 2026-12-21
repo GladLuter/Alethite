@@ -230,6 +230,18 @@ class LessonsTest(unittest.TestCase):
         hits, state = hybrid_search(self.conn, 'лишние вызовы', [A], also=['429 лимит'], embed_fn=fake)
         self.assertEqual((state, hits[0]['kind']), ('ok', 'lesson'))
 
+    def test_a_hidden_lesson_takes_no_place_in_a_search(self):
+        held = lessons.save(self.conn, A, {**RATE, 'cause': 'лимит 429, снова лимит 429'})  # the closest match of both legs
+        real = lessons.save(self.conn, A, RATE)
+        embed_pending(self.conn, embed_fn=fake)
+        hide = [(held['conv'], held['pos'])]
+        for embed in (fake, never):  # with the vectors and with the words alone
+            self.assertEqual(hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=embed)[0][0]['id'], held['id'])  # the test's premise
+            hits, _ = hybrid_search(self.conn, 'лимит 429', [A], limit=1, embed_fn=embed, hide=hide)
+            self.assertEqual([h['id'] for h in hits], [real['id']])
+            hits, _ = hybrid_search(self.conn, 'лимит 429', [A], embed_fn=embed, also=['gh api'], hide=hide)
+            self.assertEqual([h['id'] for h in hits], [real['id']])
+
     def test_cli(self):
         db = os.path.join(self.dir, 'cli.db')
         env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}

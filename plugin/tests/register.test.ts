@@ -2054,13 +2054,15 @@ test('recall: a lesson of the other computer that is held here does not reach th
   answering(on, undefined)
   const hitOf = (conv: string, pos: number, kind = 'lesson') => ({ conv, parent: conv, ts: '2026-10-21T10:00:00.000Z', kind, pos, snippet: `s${pos}` })
   const hits = [hitOf(foreign.conv, foreign.pos), hitOf('p', foreign.pos, 'owner'), hitOf(RULES_CONV, 3)]
-  await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own]) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([foreign, own]) : a[0] === 'recall' ? ran(JSON.stringify({ hits, errors: [], vector: 'ok' })) : ran('{}')), [], undefined, {}, undefined, seen())
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
   await settle()
   const r = (await recall($, { query: 'x', scope: 'all' })).result as string
   expect(r).not.toContain(`lesson conv=${foreign.conv} pos=${foreign.pos}`)
   expect(r).toContain(`owner conv=p pos=${foreign.pos}`)
   expect(r).toContain('pos=3')
+  // Python leaves the held rule out before the limit, so it takes no place of a hit; known in advance, one run
+  expect(ofCg(m, 'recall').map(c => c.argv.filter(a => a.startsWith('--hide=')))).toEqual([[`--hide=${foreign.conv}:${foreign.pos}`]])
 })
 
 test('recall: a lesson the list does not hold yet is read in before it is judged: a rule of the other computer that came meanwhile stays out', async ($, on) => {
@@ -2074,8 +2076,12 @@ test('recall: a lesson the list does not hold yet is read in before it is judged
   const reads = ofCg(m, 'lessons').length
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).not.toContain('held text')
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1)
+  // the rule was judged only after the search: the search runs once more without it, so it gives its place back
+  const hidden = `--hide=${foreign.conv}:${foreign.pos}`
+  expect(ofCg(m, 'recall').map(c => c.argv.includes(hidden))).toEqual([false, true])
   expect(((await recall($, { query: 'x', scope: 'all' })).result as string)).toContain('other project')
   expect(ofCg(m, 'lessons')).toHaveLength(reads + 1) // the rule is known now and the other lesson is no rule: no more reads
+  expect(ofCg(m, 'recall').map(c => c.argv.includes(hidden))).toEqual([false, true, true]) // known now: one run, with it left out
 })
 
 test('recall: a rule the list does not know stays hidden when the re-read fails', async ($, on) => {

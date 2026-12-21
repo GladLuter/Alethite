@@ -15,7 +15,8 @@ const alsoOf = (input: { query: string; also?: unknown }) =>
     : []
 
 // The query is one `--query=…` item: one starting with `-` would otherwise be read as a flag. `compression`: the level of the setting.
-export const recallArgs = (input: { query: string; also?: unknown; scope?: string; limit?: number }, cwd: string, model: string, compression: string) => [
+// `hide`: lessonKey of the lessons the mod holds back, left out by Python before the merge and the limit, so they take no place of the hits.
+export const recallArgs = (input: { query: string; also?: unknown; scope?: string; limit?: number }, cwd: string, model: string, compression: string, hide: readonly string[] = []) => [
   'recall',
   `--query=${input.query}`,
   ...alsoOf(input).map(a => `--also=${a}`),
@@ -26,6 +27,7 @@ export const recallArgs = (input: { query: string; also?: unknown; scope?: strin
   model,
   '--compress',
   compression,
+  ...hide.map(k => `--hide=${k}`),
 ]
 
 // recall_more takes the scope its recall had: this project by default, `all` for every project.
