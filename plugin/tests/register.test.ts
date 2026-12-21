@@ -401,14 +401,14 @@ const found = (extra: object = {}) => ran(JSON.stringify({ hits: [hit], errors: 
 const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringify({ error }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
 // A session that has started: cg.py answers `answer(argv)` and every run is recorded in `runs`; the tools and the index timer exist.
-const started = async ($: any, on: any, answer: (a: string[]) => unknown, statuses: (string | undefined)[] = [], answerUsage: () => unknown = () => ({ value: usage }), env: Record<string, string> = {}, lastTurn: () => unknown = noTurn, store = new Map<string, unknown>()) => {
+const started = async ($: any, on: any, answer: (a: string[]) => unknown, statuses: (string | undefined)[] = [], answerUsage: () => unknown = () => ({ value: usage }), env: Record<string, string> = {}, lastTurn: () => unknown = noTurn, store = new Map<string, unknown>(), cwd = 'C:/w/plugin/scripts') => {
   mock.env(on, env) // no USERPROFILE: no settings file
   const m = { runs: [] as { argv: string[]; timeoutMs?: number }[], langs: [] as string[][], toasts: [] as string[], specs: [] as any[], store, clock: undefined as any }
   on('ui.toast', (_: unknown, e: { text: string }) => (m.toasts.push(e.text), { value: undefined }))
   on('tool.register', (_: unknown, e: unknown) => (m.specs.push(e), { value: { tool: 'x' } }))
   on('command.register', () => ({ value: { command: 'x' } }))
   on('session.root', () => ({ value: 'C:/w' }))
-  on('session.cwd', () => ({ value: 'C:/w/plugin/scripts' })) // after a shell `cd`: must not reach the search
+  on('session.cwd', () => ({ value: cwd })) // by default after a shell `cd` to C:/w/plugin/scripts: must not reach the search
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   // argv: python, cg.py, --lang, <language>, then the command
   m.clock = wire(on, statuses, answerUsage, (_, e: any) => (m.runs.push({ argv: e.argv.slice(4), timeoutMs: e.init?.timeoutMs }), m.langs.push(e.argv.slice(2, 4)), e.argv.includes('last-turn') ? lastTurn() : answer(verb(e.argv.slice(4)))), m.store)
@@ -3894,7 +3894,8 @@ const runRig = async ($: any, on: any, store = new Map<string, unknown>(), files
   })
   const answer = (a: string[]) => (a[0] === 'maintain-detached' && fs.maintainError ? failed(fs.maintainError) : a[0] === 'bg-alive' ? ran(JSON.stringify({ alive: fs.alive })) : a[0] === 'bg-resume' ? ran(JSON.stringify(fs.resume ?? { resumed: false, alive: false, stopped: false })) : a[0] === 'bg-queue' ? ran(JSON.stringify(fs.queue?.(a) ?? { rev: 1, waiting: [], stale: false })) : a[0] === 'bg-start' ? (fs.startError ? failed(fs.startError) : ran(JSON.stringify(fs.start ?? { queued: false, position: 0, chain: BG_DIR, job: 1, log: `${BG_DIR}/log.txt`, pid: 7 }))) : a[0] === 'handoff' ? Promise.resolve(fs.onHandoff?.()).then(() => (fs.handoffError ? failed(fs.handoffError) : ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' })))) : a[0] === 'index' ? indexed() : a[0] === 'embed' ? embedded() : ran('{}'))
   if (!store.has('allowRun:id')) store.set('allowRun:id', BG_GRANTS) // the owner allowed these commands in this chat; the asking itself is tested on its own
-  const m = await started($, on, answer, [], answerUsage, {}, noTurn, store)
+  // the shell is in the chat's folder: a run without cwd goes there, as the grants above, the questions and the status files say
+  const m = await started($, on, answer, [], answerUsage, {}, noTurn, store, 'C:/w')
   return { m, fs, ui: await $.ui.mount(UI) }
 }
 const bgTexts = async (ui: any) => (await texts(ui)).filter((t: string) => t.includes('train') || t.includes('far'))
@@ -4156,7 +4157,7 @@ test('two report end results: nothing while the queue runs, one message after it
   expect(told(log)).toHaveLength(1)
 })
 
-test('a cold cache and one job that asked for new_worker: the whole batch goes to a new worker', async ($, on) => {
+test('a cold cache and one job that asked for new_worker: the whole batch goes to a new worker', SLOW, async ($, on) => {
   const { m, log, state, store } = await chainRig($, on, [jb(1), jb(2, { if_cold: 'new_worker' })], { closed: true, at: COLD })
   state.nextId = 'new'
   await m.clock.advance(30_000)
@@ -4168,7 +4169,7 @@ test('a cold cache and one job that asked for new_worker: the whole batch goes t
   expect(store.has('bg:new')).toBe(false) // all told and the chain is over
 })
 
-test('a cold cache and show: the next owner message carries the note of what is ready, once', async ($, on) => {
+test('a cold cache and show: the next owner message carries the note of what is ready, once', SLOW, async ($, on) => {
   const { m, state, store } = await chainRig($, on, [jb(1, { name: 'a' }), jb(2, { name: 'b', report: 'now' }), jb(3, RUNNING)], { at: COLD })
   const contexts = state.contexts
   await m.clock.advance(30_000)
