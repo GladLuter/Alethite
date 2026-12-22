@@ -118,3 +118,9 @@ test('isPythonScript: a .bat, .cmd or .ps1 shim is refused, python.exe and a bar
   expect([shims.map(isPythonScript), fine.map(isPythonScript)]).toEqual([shims.map(() => true), fine.map(() => false)])
   expect(T.pythonScript('python.bat')).toContain('python.bat')
 })
+
+test('the sandboxes have a line of /al-health, and none has no line', () => {
+  const h = (index: Record<string, unknown>) => healthLines({ version: '2.1.295', index, memory: null, root: 'C:/w', embedCmd: '' })
+  expect(h({ sandboxes: { count: 2, mb: 160 } })).toContain('Sandboxes: 2, 160 MB on disk')
+  expect(h({}).join('\n')).not.toContain('Sandboxes')
+})

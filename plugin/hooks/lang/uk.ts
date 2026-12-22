@@ -115,6 +115,7 @@ export const uk: Partial<Texts> = {
   projectEmpty: 'Пошук «у цьому проєкті» нічого не знайде: попросіть scope=all',
   healthMemory: (dir: string, facts: number) => `Пам'ять: ${facts} файлів у ${dir}`,
   memoryIndexTokens: (n: number) => `MEMORY.md у кожному запиті: ~${n} токенів`,
+  healthSandboxes: (n: number, mb: number) => `Пісочниці: ${n}, ${mb} МБ на диску`,
   compressionLine: (level: string) => `Стиснення пам'яті: ${level} (налаштування «compression»: off, lite, full, ultra)`,
   memoryNotLoaded: "Пам'ять: папку auto-memory в цей чат не завантажено",
   healthLastError: (when: string, where: string, msg: string) => `Остання помилка: ${when}, ${where} — ${msg}`,

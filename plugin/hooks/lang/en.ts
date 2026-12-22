@@ -115,6 +115,7 @@ export const en = {
   projectEmpty: 'A search "in this project" will find nothing: ask for scope=all',
   healthMemory: (dir: string, facts: number) => `Memory: ${facts} files in ${dir}`,
   memoryIndexTokens: (n: number) => `MEMORY.md is in every request: ~${n} tokens`,
+  healthSandboxes: (n: number, mb: number) => `Sandboxes: ${n}, ${mb} MB on disk`,
   compressionLine: (level: string) => `Memory compression: ${level} (setting "compression": off, lite, full, ultra)`,
   memoryNotLoaded: 'Memory: no auto-memory folder is loaded in this chat',
   healthLastError: (when: string, where: string, msg: string) => `Last error: ${when}, ${where} — ${msg}`,

@@ -113,6 +113,7 @@ export const ru: Partial<Texts> = {
   projectEmpty: 'Поиск «в этом проекте» ничего не найдёт: попросите scope=all',
   healthMemory: (dir: string, facts: number) => `Память: ${facts} файлов в ${dir}`,
   memoryIndexTokens: (n: number) => `MEMORY.md в каждом запросе: ~${n} токенов`,
+  healthSandboxes: (n: number, mb: number) => `Песочницы: ${n}, ${mb} МБ на диске`,
   compressionLine: (level: string) => `Сжатие памяти: ${level} (настройка «compression»: off, lite, full, ultra)`,
   memoryNotLoaded: 'Память: папка auto-memory в этот чат не загружена',
   healthLastError: (when: string, where: string, msg: string) => `Последняя ошибка: ${when}, ${where} — ${msg}`,
