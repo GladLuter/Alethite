@@ -1074,6 +1074,18 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((res['done'], res['notes']), (False, [t('code_not_saved')]))
         self.assertFalse(crypto.efs_on(folder))
 
+    def test_efs_on_and_join_that_stop_before_any_question_leave_the_folder_as_it_was(self):
+        a = self.a
+        folder = os.path.dirname(a.db)
+        with self.assertRaises(ValueError):
+            self.cmd(encrypt.on, a, FakeUI(), 'cryptography', index_cipher='efs', share=os.path.join(self.root, 'nowhere'))
+        self.assertFalse(crypto.efs_on(folder))
+        self.assertFalse(self.cmd(encrypt.join, a, FakeUI(), 'cryptography', index_cipher='efs')['done'])  # the code window cancelled
+        self.assertFalse(crypto.efs_on(folder))
+        crypto.efs_encrypt(folder)  # a folder the owner had under EFS stays so
+        self.cmd(encrypt.join, a, FakeUI(), 'cryptography', index_cipher='efs')
+        self.assertTrue(crypto.efs_on(folder))
+
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a
         folder = os.path.dirname(a.db)

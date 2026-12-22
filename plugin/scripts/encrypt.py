@@ -188,6 +188,17 @@ def _efs_dirs(db):
     return list(dict.fromkeys((os.path.dirname(crypto.settings_path(db)), os.path.dirname(db))))
 
 
+def _probe_off_again(db, index_cipher):
+    """`_efs_probe` for indexCipher efs. It puts the folder under EFS before any question: the call returned takes it off again, for a way
+    out that changes nothing; a folder that was under EFS before stays so."""
+    if index_cipher != 'efs':
+        return lambda: None
+    folder = _efs_dirs(db)[0]
+    was_plain = not crypto.efs_on(folder)
+    _efs_probe(db)
+    return lambda: was_plain and crypto.efs_do(crypto.efs_decrypt, folder)
+
+
 def _own_only(folder):
     """EFS takes everything that lies in a folder, so an index folder that is not the mod's own one may hold only what the mod makes in it: the
     index files and their copies, journals and locks (index.*), `handoffs` and job.xml. Else it is told, and nothing is changed."""
@@ -332,17 +343,13 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
     any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
     push to the sync folder."""
     _can(db, index_cipher, cipher)
-    was_plain = False  # the probe puts the folder under EFS before any question: a No takes it off again
-    if index_cipher == 'efs':
-        was_plain = not crypto.efs_on(_efs_dirs(db)[0])
-        _efs_probe(db)
+    undo = _probe_off_again(db, index_cipher)
     settings, key = _key(db)
     machine = machine or sync.machine_name()
     sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
 
     def declined(note):
-        if was_plain:
-            crypto.efs_do(crypto.efs_decrypt, _efs_dirs(db)[0])
+        undo()
         return _result('on', [t(note)])
 
     if key is not None:
@@ -357,6 +364,7 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
             raise ValueError(t('encrypt_use_join', machine=min(other)))
     else:
         if sync_dir and not os.path.isdir(sync_dir):  # _shared saw nothing: another key may be in there
+            undo()
             raise ValueError(t('encrypt_share_unreachable', dir=sync_dir))
         # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
         # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
@@ -382,10 +390,10 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     key is given up for ours as `on` gives one up (`meta.old_keys`), so a new generation starts over it unread and the old one goes after
     Yes like any older one. Only our own folder is so: another computer's under another key is never given up here."""
     _can(db, index_cipher, cipher)
-    if index_cipher == 'efs':
-        _efs_probe(db)
+    undo = _probe_off_again(db, index_cipher)
     code = ui.ask_code()
     if code is None:
+        undo()
         return {'action': 'join', 'done': False, 'notes': []}
     key = crypto.parse_code(code)
     settings = crypto.settings_path(db)
