@@ -144,6 +144,9 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
     if !t.write.iter().any(|w| w.eq_ignore_ascii_case("home")) {
         return Err("write must hold the folder home".into());
     }
+    // the verbatim form: `GetNamedSecurityInfoW` and `icacls` stop at 260 characters on a plain path
+    let work = std::fs::canonicalize(&t.work)
+        .map_err(|e| format!("cannot resolve {}: {e}", t.work.display()))?;
     let made = Sid::create(&name)?;
     let sid = made.text()?;
     let icacls = system32()?.join("icacls.exe");
@@ -167,12 +170,12 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
         |dir: &Path, rights: &str| change(dir, &["/grant:r", &format!("*{sid}:(OI)(CI){rights}")]);
     // the name gives the same SID as before: what an earlier grant gave it, on work or below, goes first
     let take = |p: &Path| change(p, &["/remove", &format!("*{sid}"), "/Q"]);
-    let given = ungrant(&t.work, made.0, &take)
-        .and_then(|()| give(&t.work, "RX"))
+    let given = ungrant(&work, made.0, &take)
+        .and_then(|()| give(&work, "RX"))
         .and_then(|()| {
             t.write
                 .iter()
-                .try_for_each(|folder| give(&t.work.join(folder), "M"))
+                .try_for_each(|folder| give(&work.join(folder), "M"))
         });
     if given.is_err() {
         let _ = delete_profile(&name); // half the rights: nothing may run in it
@@ -980,6 +983,38 @@ mod tests {
             let v = sh(&work, &format!("cmd.exe /c echo x> {target}"));
             assert_ne!(v["exit"], 0, "{target}: {v}");
         }
+    }
+
+    #[test]
+    fn paths_of_260_characters_and_more_are_granted_and_taken_back() {
+        let (_t, work) = folders("sb-long");
+        let below = PathBuf::from_iter(vec!["d".repeat(50); 6]);
+        let (kept, gone) = (
+            work.join("repo").join(&below),
+            work.join("tools").join(&below),
+        );
+        for d in [&kept, &gone] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("a.txt"), "x").unwrap();
+        }
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        let sid = Sid::existing(&profile_name(&work).unwrap()).unwrap();
+        let text = sid.text().unwrap();
+        // the `\\?\` form, which the API and icacls take at any length
+        let [kept, gone] = [kept, gone].map(|p| std::fs::canonicalize(p).unwrap());
+        let rule = format!("*{text}:(OI)(CI)M");
+        let args = [gone.as_os_str(), OsStr::new("/grant"), OsStr::new(&rule)];
+        assert!(host("icacls.exe", &args).status.success());
+        assert!(granted(&gone, sid.0).unwrap());
+        // what work and repo give is inherited all the way down
+        for d in [&kept, &gone] {
+            let out = host("icacls.exe", &[d.join("a.txt").as_os_str()]);
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.contains(&format!("{text}:(I)")), "{out}");
+        }
+        assert_eq!(give(&work, &["repo", "home"]), json!({"ok": true}));
+        let sid = Sid::existing(&profile_name(&work).unwrap()).unwrap();
+        assert!(!granted(&gone, sid.0).unwrap(), "the old right is still there");
     }
 
     #[test]
