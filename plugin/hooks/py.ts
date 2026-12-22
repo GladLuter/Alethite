@@ -40,7 +40,7 @@ export const indexProblemOf = (json: Answer): string | undefined => (json === un
 // The notes of cg.py about the move of the mod folder (home_notes, in an error answer too), already worded: none when the answer has none or is no JSON.
 export const homeNotesOf = (json: Answer): string[] => (Array.isArray(json?.home_notes) ? json.home_notes.filter((n): n is string => typeof n === 'string' && n !== '') : [])
 
-type Vectors = { model: string | null; with_vectors: number; total: number; failed?: number; updated: string | null }
+type Vectors = { model: string | null; with_vectors: number; total: number; failed?: number; updated: string | null; notes?: string[] }
 type Project = { key: string; convs: number }
 
 const VECTORS_WARN = 400_000 // vectors.py reads every vector for a search: slower past about 500k
@@ -74,7 +74,7 @@ export const healthLines = (h: {
     ...(h.homeNotes ?? []), // the move of the mod folder: likewise
     ...(p ? [T.projectLine(h.root, p.convs), ...(p.convs === 0 ? [T.projectEmpty] : [])] : []),
     ...(v
-      ? [T.vectorsLine(v.model, v.with_vectors, v.total, v.updated), ...(v.failed ? [T.vectorsFailed(v.failed)] : []), ...(v.with_vectors < v.total ? [T.vectorsHint(h.embedCmd)] : []), ...(v.with_vectors >= VECTORS_WARN ? [T.vectorsMany(v.with_vectors)] : [])]
+      ? [T.vectorsLine(v.model, v.with_vectors, v.total, v.updated), ...(v.failed ? [T.vectorsFailed(v.failed)] : []), ...(v.with_vectors < v.total ? [T.vectorsHint(h.embedCmd)] : []), ...(v.with_vectors >= VECTORS_WARN ? [T.vectorsMany(v.with_vectors)] : []), ...(v.notes ?? [])]
       : []),
     ...(h.memory ? [T.healthMemory(h.memory.dir, h.memory.facts), ...(h.memory.tokens ? [T.memoryIndexTokens(h.memory.tokens)] : [])] : [T.memoryNotLoaded]),
     ...(h.settingsFile === undefined ? [] : [T.healthSettings(h.settingsFile)]),

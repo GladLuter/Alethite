@@ -282,7 +282,11 @@ class CgTest(unittest.TestCase):
         before = state()
         self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77'], 'copies': 1}))
         self.assertEqual(state(), before)  # nothing written for the other computers
-        self.assertEqual(self.run_cg(*args), (0, {'forgotten': 2}))
+        backup = os.path.join(os.path.dirname(self.db), 'index.before-stage2.db')
+        open(backup, 'w').close()
+        code, out = self.run_cg(*args)
+        self.assertEqual((code, out['forgotten']), (0, 2))
+        self.assertIn(backup, out['note'])  # the text stays in that copy, and the answer says so
         self.assertEqual(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'], [])
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds

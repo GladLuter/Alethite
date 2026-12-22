@@ -332,11 +332,19 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
     any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
     push to the sync folder."""
     _can(db, index_cipher, cipher)
+    was_plain = False  # the probe puts the folder under EFS before any question: a No takes it off again
     if index_cipher == 'efs':
+        was_plain = not crypto.efs_on(_efs_dirs(db)[0])
         _efs_probe(db)
     settings, key = _key(db)
     machine = machine or sync.machine_name()
     sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
+
+    def declined(note):
+        if was_plain:
+            crypto.efs_do(crypto.efs_decrypt, _efs_dirs(db)[0])
+        return _result('on', [t(note)])
+
     if key is not None:
         # no second key is made here: a computer under another key holds the one key of all, or is to join ours, so it is refused; not under
         # a key the owner gave up for this one (below): that computer is still to join this key, and our own folder under it sync starts over
@@ -354,11 +362,11 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
         # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
         # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
         if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
-            return _result('on', [t('new_key_declined')])
+            return declined('new_key_declined')
         key = secrets.token_bytes(32)
         ui.show_code(crypto.make_code(key))
         if not ui.confirm(t('dlg_code_saved')):
-            return _result('on', [t('code_not_saved')])
+            return declined('code_not_saved')
         if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
             with contextlib.closing(memdb.connect(db)) as conn:
                 sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})

@@ -637,6 +637,12 @@ class AbsorbTest(unittest.TestCase):
         self.absorb()
         self.assertIsNotNone(self.a.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'forgotten_text'").fetchone())
 
+    def test_an_index_that_0_14_0_opened_last_has_no_file_tails_and_still_takes_the_merge(self):
+        self.a.execute('DROP TABLE file_tails')
+        self.a.commit()
+        put(self.b, 'S', 'fresh')
+        self.assertEqual(self.absorb()['records'], 1)
+
     def test_new_records_come_with_their_marks_and_vectors_and_a_second_run_adds_nothing(self):
         self.model('m1', 'm1')
         put(self.a, 'S', 'shared', vec=REAL)
@@ -659,6 +665,12 @@ class AbsorbTest(unittest.TestCase):
         self.assertEqual(self.a.execute("SELECT open FROM keys WHERE origin = 'OTHER-PC'").fetchall(), [(1,)])
         got = {k: json.loads(v)['state'] for k, v in self.a.execute("SELECT key, value FROM meta WHERE key LIKE 'fact:%'")}
         self.assertEqual(got, {'fact:a': 'no', 'fact:b': 'held', 'fact:c': 'yes', 'fact:d': 'yes'})  # an answer in main is not changed
+
+    def test_facts_that_still_wait_for_their_pointer_come_over(self):
+        for conn, names in ((self.a, ['one.md']), (self.b, ['one.md', 'two.md'])):
+            conn.execute("INSERT INTO meta VALUES('unlisted:p', ?)", (json.dumps(names),))
+        self.absorb()
+        self.assertEqual(json.loads(memdb.meta(self.a, 'unlisted:p')), ['one.md', 'two.md'])
 
     def test_a_record_both_have_is_sent_here_when_the_temporary_index_sent_it(self):
         sent = put(self.a, 'S', 'sent there', pos=1)
@@ -744,15 +756,19 @@ class AbsorbTest(unittest.TestCase):
         b.executemany('INSERT INTO mem_files VALUES(?, ?, ?, ?, ?)', [('proj', 'f.md', 'B', 'f.md', 'h2'), ('proj', 'g.md', 'B', 'g.md', 'h3')])
         a.executemany('INSERT INTO peers(machine, last_batch, gen) VALUES(?, ?, ?)', [('M1', 3, 0), ('M2', 1, 1), ('M3', 4, 0)])
         b.executemany('INSERT INTO peers(machine, last_batch, skipped, gen) VALUES(?, ?, ?, ?)', [('M1', 5, '[4]', 0), ('M2', 9, '[]', 0), ('M4', 2, '[]', 0)])
-        a.executemany('INSERT INTO files VALUES(?, ?, ?)', [('p1', 100, 100), ('p2', 50, 50)])
-        b.executemany('INSERT INTO files VALUES(?, ?, ?)', [('p1', 200, 190), ('p2', 40, 40), ('p3', 10, 10)])
+        a.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 100, 100), ('p2', 50, 50)])
+        b.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 200, 190), ('p2', 40, 40), ('p3', 10, 10)])
+        a.execute("INSERT INTO file_tails VALUES('p2', 50, 'mine', 1)")
+        b.executemany('INSERT INTO file_tails VALUES(?, ?, ?, ?)', [('p1', 190, 'theirs', 2), ('p2', 40, 'behind', 3), ('p3', 10, 'new', 4)])
         self.absorb()
+        self.assertEqual(a.execute('SELECT * FROM file_tails ORDER BY path').fetchall(),
+                         [('p1', 190, 'theirs', 2), ('p2', 50, 'mine', 1), ('p3', 10, 'new', 4)])  # only a hash of the read mark that stays
         self.assertEqual(a.execute('SELECT * FROM convs ORDER BY conv').fetchall(), [('S', '', '2026-10-01', '2026-10-05'), ('T', 'S', '2026-10-06', '2026-10-07')])
         self.assertEqual(a.execute('SELECT * FROM conv_projects ORDER BY project').fetchall(), [('S', '~p1'), ('S', '~p2')])
         self.assertEqual(a.execute('SELECT project, name, source, hash FROM mem_files ORDER BY name').fetchall(), [('proj', 'f.md', 'A', 'h1'), ('proj', 'g.md', 'B', 'h3')])
         self.assertEqual(a.execute('SELECT machine, last_batch, skipped, gen FROM peers ORDER BY machine').fetchall(),
                          [('M1', 5, '[4]', 0), ('M2', 1, '[]', 1), ('M3', 4, '[]', 0), ('M4', 2, '[]', 0)])  # the one that has gone further, a new generation beats a long run
-        self.assertEqual(a.execute('SELECT * FROM files ORDER BY path').fetchall(), [('p1', 200, 190), ('p2', 50, 50), ('p3', 10, 10)])
+        self.assertEqual(a.execute('SELECT path, size, offset FROM files ORDER BY path').fetchall(), [('p1', 200, 190), ('p2', 50, 50), ('p3', 10, 10)])
 
     def test_the_index_is_opened_with_temp_in_memory(self):  # %TEMP% is not under EFS
         with contextlib.closing(indexdir._connect(self.db, None)) as conn:

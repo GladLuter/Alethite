@@ -476,6 +476,56 @@ class MemdbTest(unittest.TestCase):
         self.conn.execute('PRAGMA busy_timeout = 200')  # connect waits 30 s
         self.assertIsNone(memdb._file(self.conn, path, 'S', '', False, None))  # update itself still ends with a write of last_update
 
+    def test_a_file_rewritten_to_the_same_or_a_greater_length_is_read_again_from_the_start(self):
+        for new in (['три', 'два'], ['четыре', 'пять', 'шесть']):
+            path = self.write('P/S.jsonl', [owner_line('раз'), owner_line('два')])
+            self.update()
+            self.write('P/S.jsonl', [owner_line(t) for t in new])
+            os.utime(path, ns=(0, os.stat(path).st_mtime_ns + 10 ** 9))  # two writes within one tick of the clock would look alike
+            self.update()
+            texts = {r[0] for r in self.conn.execute('SELECT text FROM chunks')}
+            self.assertTrue({'раз', 'два', *new} <= texts, texts)
+
+    def test_a_rebuild_that_meets_a_rewritten_file_first_keeps_the_old_text_and_forgets_nothing(self):
+        path = self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('старый ответ')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('новый ответ подлиннее'), owner_line('ещё')])
+        os.utime(path, ns=(0, os.stat(path).st_mtime_ns + 10 ** 9))
+        for _ in range(2):
+            self.update(rebuild=True)
+            texts = {r[0] for r in self.conn.execute('SELECT text FROM chunks')}
+            self.assertTrue({'старый ответ', 'новый ответ подлиннее', 'ещё'} <= texts, texts)
+            self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
+    def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
+        self.write('P/S.jsonl', [owner_line('раз')])
+        self.update()
+        mark = self.conn.execute('SELECT tail, mtime FROM file_tails').fetchone()
+        self.conn.execute('DELETE FROM file_tails')
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+        self.assertEqual(self.conn.execute('SELECT tail, mtime FROM file_tails').fetchone(), mark)
+        os.utime(self.conn.execute('SELECT path FROM files').fetchone()[0], ns=(0, mark[1] + 10 ** 9))  # touched, not rewritten
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+
+    def test_a_read_mark_moved_by_0_14_0_leaves_the_hash_out_of_account(self):
+        path = self.write('P/S.jsonl', [owner_line('раз')])
+        self.update()
+        key = self.conn.execute('SELECT path FROM files').fetchone()[0]
+        self.write('P/S.jsonl', [claude_line('ответ')], 'ab')
+        size = os.path.getsize(path)
+        # 0.14.0 reads the new line and writes its mark by position, knowing nothing of file_tails
+        self.conn.execute('INSERT OR REPLACE INTO files VALUES(?, ?, ?)', (key, size, size))
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+        self.assertEqual(self.conn.execute('SELECT offset FROM file_tails').fetchone(), (size,))
+        self.conn.execute('UPDATE file_tails SET offset = 1')  # stale, and the file grows: read on from the mark, not from the start
+        self.write('P/S.jsonl', [owner_line('два')], 'ab')
+        with mock.patch.object(memdb, 'read_records', wraps=memdb.read_records) as read:
+            self.update()
+        self.assertEqual(read.call_args.args[1], size)
+
     def test_shorter_file_keeps_what_was_indexed(self):  # stage 2 §6: text that got into the index never leaves it
         self.write('P/S.jsonl', [owner_line('одна'), owner_line('две'), owner_line('три')])
         self.update()
@@ -662,6 +712,7 @@ class MemdbTest(unittest.TestCase):
         old = self.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.kind = 'owner'").fetchone()
         self.conn.execute('UPDATE keys SET origin = ?, open = ?, pushed = 1', (origin, opened))
         self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
         self.assertEqual(self.update(rebuild=True)['rows'], 1)  # replaced in place, not added
         self.assertEqual((self.rows_of('S'), search(self.conn, 'старый')), (2, []))
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [old])
@@ -692,6 +743,7 @@ class MemdbTest(unittest.TestCase):
         self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 0, NULL, 1, 1, 1)",
                           (memdb.text_hash('чужой текст'),))
         self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
         self.assertEqual(self.update(rebuild=True)['rows'], 1)
         texts = [r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner' ORDER BY rowid")]
         self.assertEqual(texts, ['чужой текст', 'новый разбор строки'])
@@ -712,6 +764,7 @@ class MemdbTest(unittest.TestCase):
             memdb.add_history_texts(self.conn, [('owner', memdb.text_hash(new))])
         if parser:
             self.write('P/S.jsonl', [owner_line(new), claude_line('ответ')])
+            self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
             self.update(rebuild=True)
         else:
             with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
@@ -846,7 +899,7 @@ class MemdbTest(unittest.TestCase):
         os.remove(gone)
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
             s = self.update(rebuild=True)
-        self.assertEqual((s['files'], s['rows']), (1, 3))  # R's copy is replaced in place, G's leaks masked anew
+        self.assertEqual((s['files'], s['rows']), (1, 4))  # R's copy is replaced in place, G's leaks and our lesson masked anew
         rows = self.conn.execute("SELECT c.text, c.pos, c.kind, k.n, k.origin, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
                                  "WHERE c.conv = 'G' ORDER BY c.pos, c.rowid").fetchall()
         self.assertEqual(rows, [('ключ [скрыто] старый', pos[0], 'owner', 0, None, 0), ('ответ', pos[1], 'claude', 0, None, 1),
@@ -854,13 +907,30 @@ class MemdbTest(unittest.TestCase):
                                 ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),
                                 ('ключ [скрыто] старый с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record: masked in place
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'R' ORDER BY pos").fetchall(), [('ключ [скрыто] старый',), ('дальше',)])
-        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'lessons-x'").fetchall(), [(lesson,)])
+        self.assertEqual(self.conn.execute("SELECT c.rowid, c.text, c.pos, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.conv = 'lessons-x'")
+                         .fetchall(), [(101, lesson.replace('zq-0123456789', '[скрыто]'), 1, 0)])  # its place stays, for the order of the rules
         key = lambda c, t: [c, 'owner', memdb.text_hash(t), 0]
         self.assertEqual([json.loads(l)['key'] for (l,) in self.conn.execute('SELECT line FROM outbox')],
-                         [key('R', leak), key('G', leak), key('G', 'ключ zq-0123456789 забытый'), key('G', 'ключ zq-0123456789 дважды')])
+                         [key('R', leak), key('G', leak), key('G', 'ключ zq-0123456789 забытый'), key('G', 'ключ zq-0123456789 дважды'), ['lessons-x', 'lesson', memdb.text_hash(lesson), 0]])
         self.assertEqual(memdb.meta(self.conn, 'restart_share'), '1')  # they were out in our batches
         self.assertEqual(search(self.conn, 'старый')[0]['conv'], 'G')  # the chat stays in memory
         self.assertEqual(self.update(rebuild=True)['rows'], 0)
+
+    def test_a_rebuild_masks_a_held_lesson_of_ours_and_it_stays_held(self):
+        lesson = 'Action: ключ zq-0123456789\nSymptom: s\nCause: c'
+        self.write('P/S.jsonl', [owner_line('x')])
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(101, ?, 'lessons-x', 1, ?, 'lesson')", (lesson, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(101, 'lessons-x', 'lesson', ?, 0, 1)", (memdb.text_hash(lesson),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.update(rebuild=True)
+        self.assertEqual(self.conn.execute("SELECT c.text, c.pos, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.conv = 'lessons-x'").fetchall(),
+                         [(lesson.replace('zq-0123456789', '[скрыто]'), 1, 1)])
+
+    def test_a_lone_surrogate_in_the_folder_of_a_line_does_not_fail_the_file(self):
+        with open(self.write('P/S.jsonl', []), 'w') as f:  # ASCII: the surrogate as the escape a transcript holds
+            f.write(json.dumps(owner_line('привет', cwd='C:\\work\\cut \ud83d')) + '\n')
+        s = self.update()
+        self.assertEqual((s['errors'], s['rows']), ([], 1))
 
     def test_two_lines_of_one_masked_text_an_older_copy_of_the_chat_lacks_both_stay_after_a_rebuild(self):
         # the chat is read in the rebuild, but the copy lacks both lines: the record made for the first one is no line of the transcript

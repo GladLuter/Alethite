@@ -2,7 +2,14 @@
 import type { Snap } from '../types'
 import { T } from './text'
 
-export const CACHE_MS = 3_600_000
+export const CACHE_MS = 3_600_000 // the cache lifetime while no request has told it
+
+// The lifetime the last request wrote the cache for (an API key, a cloud provider or usage credits give 5 minutes); undefined: it wrote nothing.
+export const lifetimeOf = (u: { cache_creation_input_tokens?: number; ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }) => {
+  const long = u.ephemeral_1h_input_tokens ?? 0
+  const short = Math.max(u.ephemeral_5m_input_tokens ?? 0, (u.cache_creation_input_tokens ?? 0) - long) // /cost too prices a write of no named lifetime as 5 minutes
+  return short + long === 0 ? undefined : short > long ? 300_000 : CACHE_MS
+}
 
 type Row = [model: string, write1h: number, read: number]
 
@@ -17,27 +24,27 @@ const PRICES: Row[] = [
 ]
 const HAIKU55_LONG: Row = ['haiku-5-5', 1, 0.05] // haiku-5-5 with a context over 100k
 
-export const price = (model: string, tokens: number, isExpired: boolean) => {
+export const price = (model: string, tokens: number, isExpired: boolean, ttl = CACHE_MS) => {
   const id = model.toLowerCase().replace(/[^a-z0-9]+/g, '-')
   const [, write, read] = id.includes('haiku-5-5') && tokens > 100_000 ? HAIKU55_LONG : PRICES.find(([key]) => id.includes(key)) ?? SONNET5
-  return (tokens / 1e6) * (isExpired ? write : read)
+  return (tokens / 1e6) * (isExpired ? write * (ttl < CACHE_MS ? 0.625 : 1) : read) // the table has the 1-hour write (2x input); 5 minutes is 1.25x
 }
 
-export const cacheState = (at: number | null, now: number) =>
-  at === null ? 'unknown' : now - at >= CACHE_MS ? 'expired' : 'warm'
+export const cacheState = (at: number | null, now: number, ttl = CACHE_MS) =>
+  at === null ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
 
 export const size = (tokens: number | null) => (tokens === null ? '?' : `${Math.round(tokens / 1000)}k`)
 // whole minutes the cache still lasts; the status line and the band both say it
-export const minutesLeft = (at: number | null, now: number) => Math.ceil((CACHE_MS - (now - (at ?? now))) / 60_000)
+export const minutesLeft = (at: number | null, now: number, ttl = CACHE_MS) => Math.ceil((ttl - (now - (at ?? now))) / 60_000)
 
-export const statusText = (tokens: number | null, at: number | null, now: number) => {
-  const state = cacheState(at, now)
-  const cache = state === 'warm' ? T.cacheLeft(minutesLeft(at, now)) : state === 'expired' ? T.cacheExpired : T.cacheUnknown
+export const statusText = (tokens: number | null, at: number | null, now: number, ttl = CACHE_MS) => {
+  const state = cacheState(at, now, ttl)
+  const cache = state === 'warm' ? T.cacheLeft(minutesLeft(at, now, ttl)) : state === 'expired' ? T.cacheExpired : T.cacheUnknown
   return T.ctx(size(tokens), cache)
 }
 
 export const isStale = (s: Snap, minTokens: number, idleMinutes: number) =>
-  s.at !== null && (s.tokens ?? 0) > minTokens && s.now - s.at > idleMinutes * 60_000
+  s.at !== null && (s.tokens ?? 0) > minTokens && s.now - s.at > (s.ttl && s.ttl < CACHE_MS ? Math.min(idleMinutes * 60_000, s.ttl - 60_000) : idleMinutes * 60_000)
 
 // A lean agent runs its commands in the foreground: one it left in the background would wake it again on a cold cache.
 export const shouldDenyBackground = (type: string | undefined, background: unknown) => type?.startsWith('alethite:') === true && ['true', '1'].includes(String(background).toLowerCase())

@@ -538,6 +538,24 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((r['errors'][0]['batch'], r['pulled']), (1, 0))
         self.assertIn('/al-sync skip NOTEBOOK 1', r['errors'][0]['error'])
 
+    def test_a_batch_of_a_newer_format_waits_with_every_later_one_and_offers_no_skip(self):
+        self.ready(self.b)
+        self.b.sync()
+        self.b.say('SB2', 'вторая пачка ноутбука')
+        self.ready(self.b)
+        self.b.sync()
+        first = self.b.batch_lines(1)
+        first[0]['format'] = cgsync.FORMAT + 1
+        self.b.put_batch(1, first)
+        for _ in range(2):
+            r = self.a.sync()
+            self.assertEqual((r['peers'], r['pulled'], len(r['errors'])), ({'NOTEBOOK': 0}, 0, 1))
+            self.assertIn('newer version of Alethite', r['errors'][0]['error'])
+            self.assertNotIn('skip', r['errors'][0]['error'])
+        first[0]['format'] = cgsync.FORMAT  # as this computer reads it once updated: nothing was skipped
+        self.b.put_batch(1, first)
+        self.assertEqual(self.a.sync()['peers'], {'NOTEBOOK': 2})
+
     def test_a_hiccup_of_the_share_or_a_locked_index_is_no_broken_batch_and_offers_no_skip(self):  # the next sync simply tries again
         import sqlcipher3  # an encrypted index raises its own class, once it is loaded
         self.ready(self.b)
@@ -562,6 +580,39 @@ class SyncTest(unittest.TestCase):
                 else:
                     self.b.put_batch(1, ['not json'])
                 self.assertIn('/al-sync skip NOTEBOOK 1', self.a.sync()['errors'][0]['error'])
+
+    def test_a_pointer_is_not_appended_to_memory_md_past_what_claude_code_loads(self):
+        self.a.fact('one.md', 'first')
+        self.a.fact('two.md', 'second')
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        for old, listed in (('x\n' * 199, 1), ('x\n' * 200, 0), ('y' * 24990 + '\n', 0)):
+            with self.subTest(lines=old.count('\n'), size=len(old)):
+                for name in os.listdir(self.b.memory):
+                    os.remove(os.path.join(self.b.memory, name))
+                self.b.conn.execute('DELETE FROM mem_files')
+                with open(index, 'w', newline='\n') as f:
+                    f.write(old)
+                r = self.b.sync()
+                self.assertEqual((r['memory']['pulled'], self.b.read('MEMORY.md').count('](')), (2, listed))
+                self.assertEqual(len([e for e in r['errors'] if 'MEMORY.md' in e['error']]), 1)  # errors: the start-up sync shows only those
+
+    def test_a_fact_whose_pointer_did_not_fit_is_tried_again_at_each_sync_until_it_is_listed(self):
+        for name in ('one.md', 'two.md', 'three.md'):
+            self.a.fact(name, name)
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        put = lambda text: open(index, 'w', newline=chr(10)).write(text)
+        put(('x' + chr(10)) * 200)
+        for _ in range(2):
+            error, = self.b.sync()['errors']  # one line for all of them
+            self.assertTrue(all(n in error['error'] for n in ('one.md', 'two.md', 'three.md')), error)
+        os.remove(os.path.join(self.b.memory, 'three.md'))  # deleted by the owner: no pointer to it
+        put('short' + chr(10))
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.b.read('MEMORY.md').count(']('), 2)
+        put('')  # a line the owner takes out later stays out
+        self.assertEqual((self.b.sync()['errors'], self.b.read('MEMORY.md')), ([], ''))
 
     # 4. an unavailable folder
     def test_an_unavailable_folder_is_an_error_and_the_local_memory_works(self):
@@ -781,6 +832,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(cgsync.status(self.a.conn, 'HOMEPC')['origins'], {'HOMEPC': 2})
         # the transcripts make the very same texts: they are ours, not a batch planted in the open folder
         self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {(None, False)})
+
+    def test_after_embed_again_a_new_index_takes_the_newer_vectors_not_the_old_ones(self):
+        self.ready(self.a)
+        self.a.sync()
+        embed_pending(self.a.conn, MODEL, lambda texts, model, **_: fake(['заново ' + x for x in texts]), digest=lambda m: 'two', again=True)
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.b.sync()
+        vecs = lambda c: sorted(c.conn.execute("SELECT v.vec FROM vecs v JOIN chunks x ON x.rowid = v.chunk WHERE x.conv = 'SA'").fetchall())
+        self.assertEqual(vecs(self.b), vecs(self.a))
 
     @old_version
     def test_a_record_read_back_from_our_open_folder_is_ours_only_once_a_transcript_makes_it(self):

@@ -22,7 +22,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     errors += memdb.update(conn, projects)['errors']  # the owner count comes from the index
     load, visit, add = memory_load(since, until)
     kept = cc_token_audit.missing(projects, saved)  # once: the audit and the memory figures must agree on which chats are gone
-    R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept)
+    R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept, once=True)
     for s in kept:  # a removed chat: its lines were counted when the snapshot was taken
         add(s['mem'])
     meta = R['meta']
@@ -50,21 +50,22 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
 
 
 def _mem_event(path, o, ours):
-    """What one transcript line put into the context: [(kind, day, chars)], kind 'r' for the result of one of the mod's tools, 'h' for a handoff.
+    """What one transcript line put into the context: [(kind, day, chars, id)], kind 'r' for the result of one of the mod's tools, 'h' for a
+    handoff; id: the line's uuid and the place in it (a resumed chat holds the same line), None without one. A snapshot of before has no id.
     `ours` collects (transcript, tool_use id) of the mod's tools. A list, not one tuple: parallel results can share a line."""
     m = o.get('message')
     blocks = m.get('content') if isinstance(m, dict) else None
     blocks = [{'type': 'text', 'text': blocks}] if isinstance(blocks, str) else blocks if isinstance(blocks, list) else []
-    day = str(o.get('timestamp') or '')[:10]
+    day, uid = str(o.get('timestamp') or '')[:10], o.get('uuid')
     out = []
     for b in (b for b in blocks if isinstance(b, dict)):
         if o.get('type') == 'assistant' and b.get('type') == 'tool_use' and b.get('name') in MOD_TOOLS:
             ours.add((path, b.get('id')))
         elif o.get('type') == 'user' and b.get('type') == 'tool_result' and (path, b.get('tool_use_id')) in ours:
-            out.append(['r', day, cc_token_audit.result_chars(b.get('content'))])
+            out.append(['r', day, cc_token_audit.result_chars(b.get('content')), uid and '%s/%d' % (uid, len(out))])
         elif (o.get('type') == 'user' and b.get('type') == 'text' and isinstance(b.get('text'), str)
               and (block := HANDOFF_BLOCK.match(b['text'].lstrip()))):  # a message that only mentions the marker is no handoff
-            out.append(['h', day, len(block.group())])
+            out.append(['h', day, len(block.group()), uid and '%s/%d' % (uid, len(out))])
     return out
 
 
@@ -73,10 +74,14 @@ def memory_load(since, until=None):
     sent to new workers and their characters. Returns (counts, visit, add): the audit calls visit(path, line) for every line of every transcript
     it reads, so the transcripts are read once; add(events) counts the events kept in the index for a removed chat."""
     out = {'recall_calls': 0, 'recall_chars': 0, 'handoffs': 0, 'handoff_chars': 0}
-    ours = set()
+    ours, seen = set(), set()
 
     def add(events):
-        for kind, day, chars in events:
+        for kind, day, chars, *uid in events:
+            if uid and uid[0]:
+                if uid[0] in seen:
+                    continue
+                seen.add(uid[0])
             if day >= since and (until is None or day < until):
                 out['recall_calls' if kind == 'r' else 'handoffs'] += 1
                 out['recall_chars' if kind == 'r' else 'handoff_chars'] += chars

@@ -38,24 +38,24 @@ class ReviewTest(unittest.TestCase):
     def test_ponytail_installed_either_layout(self):
         for nested in (True, False):
             self.plugins({'ponytail@ponytail': [{'scope': 'user'}]}, {'ponytail@ponytail': True}, nested)
-            self.assertTrue(review.ponytail(self.dir))
+            self.assertTrue(review.ponytail(os.path.join(self.dir, '.claude')))
 
     def test_ponytail_without_settings_entry_counts(self):
         self.plugins({'ponytail@ponytail': [{}]})
-        self.assertTrue(review.ponytail(self.dir))
+        self.assertTrue(review.ponytail(os.path.join(self.dir, '.claude')))
 
     def test_ponytail_switched_off_or_other_plugin_is_false(self):
         self.plugins({'ponytail@ponytail': [{}]}, {'ponytail@ponytail': False})
-        self.assertFalse(review.ponytail(self.dir))
+        self.assertFalse(review.ponytail(os.path.join(self.dir, '.claude')))
         self.plugins({'alethite@alethite': [{}]}, {'alethite@alethite': True})
-        self.assertFalse(review.ponytail(self.dir))
+        self.assertFalse(review.ponytail(os.path.join(self.dir, '.claude')))
 
     def test_ponytail_missing_or_broken_files_are_false(self):
-        self.assertFalse(review.ponytail(self.dir))
+        self.assertFalse(review.ponytail(os.path.join(self.dir, '.claude')))
         self.put('.claude/plugins/installed_plugins.json', '{ not json')
-        self.assertFalse(review.ponytail(self.dir))
+        self.assertFalse(review.ponytail(os.path.join(self.dir, '.claude')))
         self.put('.claude/plugins/installed_plugins.json', '[1, 2]')
-        self.assertFalse(review.ponytail(self.dir))
+        self.assertFalse(review.ponytail(os.path.join(self.dir, '.claude')))
 
     def test_edits_count_after_the_last_review(self):
         edit = use('Edit')

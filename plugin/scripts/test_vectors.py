@@ -85,6 +85,40 @@ class ChunkingTest(unittest.TestCase):
                 pack([1.0] * DIMS)
 
 
+class DigestTest(unittest.TestCase):
+    def test_another_build_under_the_same_name_is_told_in_status_and_embedded_again_only_when_asked(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        conn = connect(os.path.join(d.name, 'index.db'))
+        self.addCleanup(conn.close)
+        conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES('alpha', 'S', 1, '2026-12-01', 'owner')")
+        calls = []
+        run = lambda build, **kw: embed_pending(conn, MODEL, lambda t, m, **_: calls.append(t) or fake(t), digest=lambda m: build, **kw)
+        run(None)
+        run('one')  # a stamp of before gets the digest it is seen with first
+        run(None)  # Ollama did not say: nothing changes
+        self.assertNotIn('notes', vector_status(conn))
+        del calls[:]
+        run('two')
+        self.assertEqual((calls, len(vector_status(conn)['notes'])), ([], 1))
+        self.assertIn('--again', vector_status(conn)['notes'][0])
+        self.assertEqual(run('two', again=True)['done'], 1)
+        self.assertNotIn('notes', vector_status(conn))
+
+
+    def test_again_cut_short_and_run_again_goes_on_instead_of_starting_from_zero(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        conn = connect(os.path.join(d.name, 'index.db'))
+        self.addCleanup(conn.close)
+        for i in range(3):
+            conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'S', ?, '2026-12-01', 'owner')", ('alpha %d' % i, i))
+        run = lambda build, **kw: embed_pending(conn, MODEL, lambda t, m, **_: fake(t), digest=lambda m: build, batch=1, max_seconds=-1, **kw)
+        for _ in range(3):
+            run('one')
+        self.assertEqual([run('two', again=True)['pending'] for _ in range(3)], [2, 1, 0])
+
+
 class VectorsTest(unittest.TestCase):
     def setUp(self):
         use_lang(self, 'ru')

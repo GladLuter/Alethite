@@ -228,6 +228,19 @@ class TaskTest(unittest.TestCase):
             self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True), [])
         self.assertNotIn('/Create', calls)
 
+    def test_a_claude_folder_moved_by_claude_config_dir_is_indexed_by_commands_and_by_the_task(self):
+        projects = os.path.join(self.dir, 'alt claude', 'projects')
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': os.path.dirname(projects)}):
+            self.assertEqual(cg._parser().parse_args(['maintain']).projects, projects)
+        s = Scheduler({'Alethite': (45, job.CG)})
+        self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=s, supported=lambda: True, projects=projects), [])
+        self.assertIn(escape('"%s" --projects "%s" maintain' % (job.CG, projects)), s.tasks['Alethite'])
+        calls = len(s.calls)
+        job.follow(self.dir, run=s, supported=lambda: True, projects=projects)
+        self.assertEqual([c[0] for c in s.calls[calls:]], ['/Query'])  # the same folder: the task stays
+        job.follow(self.dir, run=s, supported=lambda: True, projects=os.path.join(os.path.expanduser('~'), '.claude', 'projects'))
+        self.assertNotIn('--projects', s.tasks['Alethite'])
+
     def test_follow_leaves_task_with_same_target(self):
         for script in (job.CG, job.CG.upper()):  # Windows paths differ in case only
             s = Scheduler({'Alethite': (45, script)})

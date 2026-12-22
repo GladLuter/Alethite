@@ -159,6 +159,7 @@ def _absorb(conn):
         return bool(parts)
 
     conn.execute('CREATE INDEX IF NOT EXISTS main.forgotten_text ON forgotten(cls, hash)')  # the _NEW query needs it; an index from before 0.9.2 lacks it
+    conn.execute('CREATE TABLE IF NOT EXISTS main.file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER)')  # 0.14.0 opened it last
     forgets = records = vectors = 0
     for k in _unforgotten(conn):
         memdb.forget_key(conn, *k, push=False)  # the line for the other computers comes with the outbox, below
@@ -199,6 +200,10 @@ def _absorb(conn):
     # the owner's answers for facts of an open share (yes, no) come over where main has none or still holds the fact
     conn.execute("INSERT OR REPLACE INTO main.meta SELECT t.key, t.value FROM tmp.meta t LEFT JOIN main.meta m ON m.key = t.key "
                  "WHERE t.key LIKE 'fact:%' AND (m.key IS NULL OR json_extract(m.value, '$.state') = 'held')")
+    for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%'").fetchall():  # facts that wait for their pointer
+        had = conn.execute('SELECT value FROM main.meta WHERE key = ?', (k,)).fetchone()
+        both = dict.fromkeys(json.loads(had[0] if had else '[]') + json.loads(v))
+        conn.execute('INSERT OR REPLACE INTO main.meta VALUES(?, ?)', (k, json.dumps(list(both), ensure_ascii=False)))
     conn.execute('INSERT OR IGNORE INTO main.mem_files(project, name, source, src_name, hash) SELECT project, name, source, src_name, hash FROM tmp.mem_files')
     if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'removed'").fetchone():  # a temporary index of before 0.7.0 has no such table
         # a copy without agents (before 0.8.0, or NULL) leaves what main holds for the chat
@@ -208,6 +213,9 @@ def _absorb(conn):
     # how far each transcript was read: without it the next update reads again what came over, and adds it as new records
     conn.execute('INSERT INTO main.files(path, size, offset) SELECT path, size, offset FROM tmp.files WHERE true '
                  'ON CONFLICT(path) DO UPDATE SET size = excluded.size, offset = excluded.offset WHERE excluded.offset > files.offset')
+    if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'file_tails'").fetchone():  # a temporary index of 0.14.0 has none
+        conn.execute('INSERT OR REPLACE INTO main.file_tails SELECT t.path, t.offset, t.tail, t.mtime FROM tmp.file_tails t '
+                     'JOIN main.files f ON f.path = t.path AND f.offset = t.offset')
     # the batches the temporary index put out as this computer are the next ones of this one: the farther one (a new generation counts first) is right
     conn.execute('INSERT INTO main.peers(machine, last_batch, skipped, model, digest, error, gen) SELECT machine, last_batch, skipped, model, digest, error, gen '
                  'FROM tmp.peers WHERE true ON CONFLICT(machine) DO UPDATE SET last_batch = excluded.last_batch, skipped = excluded.skipped, '

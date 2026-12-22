@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isStale, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
+import { isStale, lifetimeOf, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
 import { setLanguage } from '../hooks/text'
 import type { Snap } from '../types'
 
@@ -63,4 +63,22 @@ test('shouldDenyBackground: only an alethite:* type with run_in_background true'
 test('background given as TRUE or 1 is denied', () => {
   for (const v of ['TRUE', 'True', 1, '1', true, 'true']) expect(shouldDenyBackground('alethite:coder', v)).toBe(true)
   for (const v of [false, 'false', 0, '0', undefined, null, 2]) expect(shouldDenyBackground('alethite:coder', v)).toBe(false)
+})
+
+test('a 5-minute cache: expiry, minutes left and the write price (1.25x input, not 2x)', () => {
+  expect(statusText(290_000, now - 4 * 60_000, now, 300_000)).toBe('ctx 290k · cache ~1 min')
+  expect(statusText(290_000, now - 10 * 60_000, now, 300_000)).toBe('ctx 290k · cache expired')
+  expect(Number(price('claude-opus-5-5', 300_000, true, 300_000).toFixed(6))).toBe(1.5)
+  expect(Number(price('claude-opus-5-5', 300_000, false, 300_000).toFixed(6))).toBe(0.06)
+})
+
+test('lifetime: a write that names no lifetime counts as 5 minutes', () => {
+  expect(lifetimeOf({ cache_creation_input_tokens: 5000 })).toBe(300_000)
+  expect(lifetimeOf({ cache_creation_input_tokens: 5000, ephemeral_1h_input_tokens: 5000 })).toBe(3_600_000)
+  expect(lifetimeOf({ cache_creation_input_tokens: 0 })).toBeUndefined()
+})
+
+test('stale: a cache shorter than an hour is highlighted a minute before its end at the latest', () => {
+  const lit = (min: number, idle = 55) => isStale(snap({ tokens: 120_000, at: now - min * 60_000, ttl: 300_000 }), 100_000, idle)
+  expect([lit(3.9), lit(4.1), lit(3, 2)]).toEqual([false, true, true])
 })

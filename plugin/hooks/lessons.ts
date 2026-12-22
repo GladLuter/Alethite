@@ -3,7 +3,7 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
-import { cut, HIDDEN, linesOf, oneLine } from './quote'
+import { cut, HIDDEN, linesOf, oneLine, fenced } from './quote'
 import { T } from './text'
 
 export { oneLine }
@@ -150,8 +150,8 @@ export const reorder = <T>(items: readonly T[], nums: readonly number[]) =>
 
 // What the lessons cost this chat, for the "Lessons" tile: the pinned rules by their `- ` lines, the shown lessons by the lines lessonContext sends.
 export type LessonsView = { isOn: boolean; rules: number; rulesTokens: number; project: number; shown: number; shownTokens: number; stopped: number }
-export const lessonsView = (isOn: boolean, pinned: string | null | undefined, project: readonly Lesson[], shownIds: ReadonlySet<number>, stopped: number): LessonsView => {
-  const shown = project.filter(l => shownIds.has(l.id))
+export const lessonsView = (isOn: boolean, pinned: string | null | undefined, project: readonly Lesson[], shownKeys: ReadonlySet<string>, stopped: number): LessonsView => {
+  const shown = project.filter(l => shownKeys.has(lessonKey(l)))
   return {
     isOn,
     rules: pinned ? pinned.split('\n').filter(l => l.startsWith('- ')).length : 0,
@@ -166,10 +166,10 @@ export const lessonsView = (isOn: boolean, pinned: string | null | undefined, pr
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 
 // The lesson whose trigger the command holds (any case), if one does and it has not stopped a command in this chat yet.
-export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<number>) => {
+export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<string>) => {
   if (typeof command !== 'string') return undefined
   const c = command.toLowerCase()
-  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(l.id) && c.includes(l.trigger.toLowerCase()))
+  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && c.includes(l.trigger.toLowerCase()))
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.
@@ -257,11 +257,21 @@ export const formatCatalog = (list: readonly CatalogEntry[], lang: string, count
 
 // What `cg.py catalog-why` gives: the records of this computer closest to one catalog record, a line each. state is 'ok', or why the search
 // used only the words.
-export type WhyHit = { ts: string; project: string; kind: string; text: string }
-export const formatWhy = (id: string, hits: readonly WhyHit[], state: string) =>
+export type WhyHit = { ts: string; project: string; kind: string; text: string; own?: boolean } // own false: another computer's record; absent: this one's
+// From 2.1.326 a command's text can be kept from the model (isTextDisplayOnly); older engines send it, so the texts of records are left out there.
+export const canHideText = (version: string) => {
+  const [a, b, c] = version.split('.').map(n => parseInt(n, 10))
+  return a! * 1e6 + b! * 1e3 + c! >= 2_001_326
+}
+
+export const formatWhy = (id: string, hits: readonly WhyHit[], state: string, isHidden = false) =>
   [
     hits.length ? T.catalogWhyHead(id) : T.catalogWhyNone(id),
-    ...hits.map(h => `- ${[h.ts, h.project, h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError].filter(Boolean).join(' · ')}: ${h.text}`),
+    ...(isHidden ? (hits.length ? [T.catalogWhyHidden(hits.filter(h => h.kind !== 'owner').length, hits.filter(h => h.kind === 'owner').length)] : []) : hits).map(h => {
+      if (typeof h === 'string') return h
+      const who = h.own === false ? [T.catalogWhyOther, h.kind === 'owner' ? '' : T.catalogWhyError] : [h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError]
+      return oneLine(`- ${[h.ts, h.project, ...who].filter(Boolean).join(' · ')}: ${h.text}`)
+    }),
     ...(state === 'ok' ? [] : ['', T.catalogWhyWords(state)]),
   ].join('\n')
 
@@ -283,14 +293,16 @@ export const suggestArg = (args: string): { verb: 'suggest'; all: boolean } | { 
 }
 
 // The list as the owner reads it: one numbered group each, how often and where, the command before it, and what to do with it.
-export const formatSuggest = (groups: readonly SuggestGroup[], all: boolean) => {
+export const formatSuggest = (groups: readonly SuggestGroup[], all: boolean, isHidden = false) => {
   if (!groups.length) return all ? T.suggestNoneAll : T.suggestNone
   const out = [all ? T.suggestHeadAll : T.suggestHead]
   groups.forEach((g, i) => {
-    out.push('', `${i + 1}. ${oneLine(g.sample)}`, `   ${T.suggestSeen(g.convs, g.projects, g.last)}${g.command ? ` · ${T.suggestCommand(oneLine(g.command))}` : ''}`)
+    const seen = T.suggestSeen(g.convs, g.projects, g.last)
+    if (isHidden) out.push('', `${i + 1}. ${seen}`)
+    else out.push('', `${i + 1}. ${oneLine(g.sample)}`, `   ${seen}${g.command ? ` · ${T.suggestCommand(oneLine(g.command))}` : ''}`)
     out.push(`   ${g.catalog ? T.suggestInCatalog(g.catalog) : T.suggestWrite(i + 1)}`)
   })
-  return [...out, '', T.suggestFoot].join('\n')
+  return [...out, '', ...(isHidden ? [T.textsHidden] : []), T.suggestFoot].join('\n')
 }
 
 export const SUGGEST_MARK = '[al-suggest]'
@@ -320,4 +332,4 @@ export type ShareResult = { block: string | null; leaks: string[]; form: string 
 export const formatShare = (r: ShareResult) =>
   r.block === null
     ? T.lessonShareLeaks(r.leaks.map(k => T.lessonShareLeakNames[k] ?? k).join(', '))
-    : [T.lessonShareHead, '', '```', r.block.trimEnd(), '```', '', T.lessonShareFoot(r.form)].join('\n')
+    : [T.lessonShareHead, '', fenced(r.block.trimEnd()), '', T.lessonShareFoot(r.form)].join('\n')

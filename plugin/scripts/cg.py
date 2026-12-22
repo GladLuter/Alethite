@@ -17,7 +17,7 @@ import memdb
 import texts
 import vectors
 from compress import LEVELS, compress
-from transcripts import find_session, last_usage, project_key, project_keys
+from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
 
 
 INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
@@ -145,6 +145,7 @@ def _compress(a):  # the owner's preview of a level: cg.py compress --level ultr
 
 
 def _embed(a):
+    import sync
     if a.on_mains:  # the mod's tick every 10 minutes (roadmap 25): a laptop on its battery waits, as the job does
         import job
         if job.on_battery():
@@ -164,7 +165,7 @@ def _embed(a):
         print(texts.t('embed_progress', n=pieces[0], s=int(time.monotonic() - t0)), file=sys.stderr, flush=True)
         return out
 
-    return vectors.embed_pending(conn, a.model, embed, a.max_seconds)
+    return vectors.embed_pending(conn, a.model, embed, a.max_seconds, digest=sync.ollama_digest, again=a.again)
 
 
 # ---- the background job (stage 4): what the scheduled task runs, and the task itself
@@ -279,7 +280,7 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
                 fault('embed', e)
         else:
             try:
-                r = vectors.embed_pending(conn, model, embed_fn, a.embed_seconds)
+                r = vectors.embed_pending(conn, model, embed_fn, a.embed_seconds, digest=digest)
                 out['embed'] = {'done': r['done'], 'pending': r['pending'], 'errors': len(r['errors'])}
                 if r['errors']:
                     out['errors'].append({'where': 'embed', 'error': r['errors'][0]['error']})
@@ -305,6 +306,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
         try:  # what the share does not hold yet is not removed: the chat's text must be on the other computers first
             r = cleanup.run(conn, a.projects, not (sync_dir and sync.pending(conn)), os.path.join(os.path.dirname(a.db), 'handoffs'))
             out['cleanup'] = dict(removed=r['removed'], mb=r['mb'], waiting=r['waiting'], errors=len(r['errors']))
+            if r['waiting'] and sync_dir and sync.pending(conn) and not _key(a):  # no sync step ran: they would wait for ever, unexplained
+                out['cleanup']['why'] = texts.t('cleanup_needs_key')
             if r['errors']:
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:
@@ -322,7 +325,7 @@ def _job(a):
     import job
     folder = os.path.dirname(a.db)
     if a.action == 'install':
-        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes)
+        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects)
     if a.action == 'remove':
         return job.remove()
     with contextlib.closing(memdb.connect(a.db)) as conn:
@@ -370,7 +373,7 @@ def _agent_age(a):
 
 def _review_hint(a):
     import review
-    if not review.ponytail(os.path.expanduser('~')):  # nobody to hint for: no transcript is read
+    if not review.ponytail(claude_dir()):  # nobody to hint for: no transcript is read
         return {'ponytail': False, 'edits': 0}
     main, subs = find_session(a.projects, _session(a.session))
     return {'ponytail': True, 'edits': review.edits([main, *subs] if main else subs)}
@@ -507,7 +510,11 @@ def _forget(a):
     conn = memdb.connect(a.db)
     if a.dry_run:
         return memdb.forget_preview(conn, a.conv, a.pos)
-    return {'forgotten': memdb.forget(conn, a.conv, a.pos)}
+    out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
+    backup = os.path.join(os.path.dirname(a.db), 'index.before-stage2.db')  # forget does not reach into it
+    if out['forgotten'] and os.path.exists(backup):
+        out['note'] = texts.t('forget_backup', path=backup)
+    return out
 
 
 # ---- lessons (stage 4): the model saves one with lesson_save; the mod lists them and asks which fit the owner's message
@@ -544,7 +551,7 @@ def _lessons_suggest(a):
     conn = memdb.connect(a.db)
     keys = None if a.all else project_keys(a.cwd, _aliases(a))
     listed = lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
-    return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all), 'all': a.all}
+    return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all, aliases=_aliases(a)), 'all': a.all}
 
 
 def _lessons_suggest_no(a):
@@ -603,14 +610,13 @@ def _catalog_why(a):
         return {'hits': [], 'state': texts.t('catalog_no_index')}
     conn = memdb.connect(a.db)
     first, *why = catalog.queries_of(e)
-    found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why)
+    found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why, kinds=catalog.COUNT_KINDS)
     hits = []
     for h in found:
-        if h['kind'] not in catalog.COUNT_KINDS:
-            continue
         row = conn.execute('SELECT project FROM conv_projects WHERE conv = ? LIMIT 1', (h.get('parent') or h['conv'],)).fetchone()
         name = re.split(r'[\\/]', row[0].rstrip('\\/'))[-1] if row else ''
-        hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS]})
+        hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS],
+                     'own': h['origin'] is None and not h['open']})  # the mod shows which records it did not get from this computer
         if len(hits) == WHY_HITS:
             break
     return {'hits': hits, 'state': state}
@@ -827,7 +833,7 @@ def _parser():
     p = _Parser(prog='cg.py')
     p.add_argument('--db')  # the index file; without it `main` asks indexdir.resolve (the home settings), with it they are not read at all
     p.set_defaults(where=None)  # the answer of resolve, once `main` has one
-    p.add_argument('--projects', default=os.path.join(os.path.expanduser('~'), '.claude', 'projects'))
+    p.add_argument('--projects', default=os.path.join(claude_dir(), 'projects'))
     p.add_argument('--lang', default='en')  # of the texts the owner and the model read: errors, the handoff, the note
     p.add_argument('--follow-job', action='store_true')  # the mod's calls only: the background job is made again to run this cg.py (job.follow)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -870,6 +876,7 @@ def _parser():
     s.add_argument('--model', default=vectors.MODEL)
     s.add_argument('--max-seconds', type=float, default=120)
     s.add_argument('--on-mains', action='store_true')  # nothing on a battery
+    s.add_argument('--again', action='store_true')  # every vector anew, after /al-health told of another build of the model
     add('last-turn', _last_turn).add_argument('--session', required=True)
     s = add('handoff', _handoff)
     s.add_argument('--session', required=True)
@@ -1028,10 +1035,10 @@ def _old_task_off():
     return minutes or 0
 
 
-def _new_task_on(folder, minutes):
+def _new_task_on(folder, minutes, projects):
     import job
     if not job.installed():
-        job.install(folder, minutes)
+        job.install(folder, minutes, projects=projects)
 
 
 def main(argv):
@@ -1066,10 +1073,10 @@ def main(argv):
                     crypto.INDEX_DIRS.add(crypto.norm(a.where.configured))
             finally:
                 if minutes:  # the job of the old name comes back under the new one, whatever resolve said
-                    _job_step(home_notes, 'home_job_failed', _new_task_on, os.path.dirname(a.db), minutes)
+                    _job_step(home_notes, 'home_job_failed', _new_task_on, os.path.dirname(a.db), minutes, a.projects)
         if a.follow_job:
             import job
-            home_notes += job.follow(os.path.dirname(a.db))
+            home_notes += job.follow(os.path.dirname(a.db), projects=a.projects)
         # the folder is back and the home folder has a temporary index: it is merged first, and its locks are given back before the command
         # a plain pair never reads the key (memdb._open): a key that cannot be read must not stop it
         # a merge of a big index takes seconds: not in a run that needs no index, nor in the prompt hook's lessons-match, which has eight

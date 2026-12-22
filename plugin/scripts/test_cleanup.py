@@ -16,6 +16,7 @@ import memdb
 import savings
 import stats
 from memdb import connect
+from texts import t
 import test_savings as savings_test
 from test_savings import A, B, C, HOUR2, MIN10, OLD, T, block, call, user
 
@@ -282,6 +283,23 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.handoffs, A + '.md')))
         self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
 
+    def test_a_resumed_chat_is_kept_until_it_hands_off_again(self):
+        self.ready()
+        mark = os.path.join(self.handoffs, A + cleanup.SENT)
+        with open(mark, 'w') as f:
+            f.write('2026-11-09T13:00:00+00:00')
+        self.write('P/%s.jsonl' % A, [user('the last words', '2026-11-09T13:00:00.900Z')], 'a')  # the mark holds whole seconds
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [self.path(A)])
+        self.write('P/%s.jsonl' % A, [user('go on', '2026-11-09T13:00:01.000Z')], 'a')
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [])
+        self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
+        self.assertTrue(cleanup.mark_sent(self.handoffs, A))  # handed off again
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [self.path(A)])
+        for bad in ('', 'soon', '2026-11-09T13:00:00'):
+            with open(mark, 'w') as f:
+                f.write(bad)
+            self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [], bad)
+
     def test_the_mark_is_written_only_beside_the_mods_handoff_text(self):
         os.makedirs(self.handoffs)
         self.assertFalse(cleanup.mark_sent(self.handoffs, A))
@@ -402,6 +420,12 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(os.path.exists(self.path(A)))
         with mock.patch('sync.sync', return_value=ok), mock.patch('sync.pending', return_value=False):
             self.assertEqual(self.maintain()['cleanup']['removed'], 1)
+
+    def test_maintain_says_why_chats_wait_when_the_sync_folder_has_no_key(self):
+        self.ready()
+        crypto.set_fields(crypto.settings_path(self.db), {'deleteOldChats': True, 'syncDir': os.path.join(os.path.dirname(self.db), 'share')})
+        out = self.maintain()
+        self.assertEqual((out['cleanup']['waiting'], out['cleanup']['why']), (1, t('cleanup_needs_key')))
 
     def test_status_counts_only_chats_gone_from_disk(self):
         self.ready()

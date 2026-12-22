@@ -46,6 +46,11 @@ def _norm(p):
     return m.normcase(m.normpath(p)), m.sep
 
 
+def claude_dir():
+    """Claude Code's own folder: CLAUDE_CONFIG_DIR when set, else ~/.claude. The mod's own folder stays ~/.claude/alethite (crypto.HOME_DIR)."""
+    return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+
+
 def project_key(cwd, home=None):
     """Same key for a project folder and for any of its worktrees. Under the home folder (`home`, by default this computer's) it starts
     with ~, so one project inside two profiles (C:\\Users\\Ann, C:\\Users\\alice) has one key on both computers."""
@@ -160,8 +165,8 @@ def read_records(path, start=0, only=None):
         o = _load(raw) if only is None or only in raw else None
         for kind, text, edit in _items(o, sub) if o else ():
             # a lone surrogate (\ud83d of a cut emoji) cannot be stored or written as UTF-8 and would fail the whole file every time
-            text = text.encode('utf-8', 'replace').decode('utf-8')
-            r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': o.get('cwd') or '', 'kind': kind, 'text': text}
+            text, cwd = (s.encode('utf-8', 'replace').decode('utf-8') for s in (text, str(o.get('cwd') or '')))
+            r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': cwd, 'kind': kind, 'text': text}
             if edit:
                 r['edit'] = edit
             recs.append(r)

@@ -27,6 +27,7 @@ from vectors import DIMS, MODEL, OLLAMA, local_open
 FORMAT = 1
 BATCH_FILE = 32 * 2 ** 20  # the largest batch file read; a real one is a few MiB
 FACT_BYTES, FACTS_MAX, MEMORY_FILE = 2 ** 20, 1000, 16 * 2 ** 20  # the most read of one fact, facts of a project, a sealed memory file
+INDEX_LINES, INDEX_BYTES = 200, 25_000  # what Claude Code loads of MEMORY.md: a pointer past that is never read
 BATCH_BYTES = 8 * 2 ** 20  # of lines in one batch, about; the first push of a whole history is a few dozen batches
 OPEN_TRIES = 8  # generations below ours a join reads one batch of to prove one (`own_unread_below`)
 # the one spelling of a number, `%04d`: gen-00001 or a Unicode digit cannot alias another folder; not gen-0000, generation 0 is the folder itself
@@ -205,13 +206,15 @@ def own_unread(conn, gen, machine):
 def own_unread_below(conn, machine_dir, gen, machine, key):
     """Whether our folder holds, below its current generation `gen`, a sealed one under `key` that the index here (`conn`; None: there is
     none) has not read all of. A label is anyone's to write, the fingerprint of a key too: such a generation counts only once its first
-    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make. Oldest first, and at most OPEN_TRIES
+    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make. From both ends in turn (oldest, newest,
+    next oldest...), so planted labels on one side do not hide it, and at most OPEN_TRIES
     batches read (up to BATCH_FILE each): labels anyone can write must not hold a join long, and past them nothing is proven, which only
     leaves the question of `join` as it was."""
     fingerprint = crypto.fingerprint(key)
     tries = 0
-    for n, p in sorted(_gens(machine_dir).items()):
-        g = _label(p, n) if n < gen.n else None
+    below = sorted((n, p) for n, p in _gens(machine_dir).items() if n < gen.n)
+    for n, p in [x for pair in zip(below, below[::-1]) for x in pair][:len(below)]:
+        g = _label(p, n)
         if not (g and g.fingerprint == fingerprint and own_unread(conn, g, machine)):
             continue
         if tries == OPEN_TRIES:
@@ -407,6 +410,10 @@ def _sound(vec):
     return n == 0 or abs(n - 1) < 1e-3
 
 
+class _Newer(Exception):
+    """A batch of a later format: its unknown lines would be passed over and the batch never read again, so it waits for an update here."""
+
+
 def _lines(data, peer, gen, n, key):
     """The lines and the header of batch `n` (its bytes `data`) of generation `gen` of `peer`, opened where it lies: a sealed one only with
     the key and the aad of that place, and the header must name the same. Raises on anything else."""
@@ -430,6 +437,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     heard = []  # texts of forget_open lines of ours
     lines, head = _lines(data, peer, gen, n, key)
+    if isinstance(head.get('format'), int) and head['format'] > FORMAT:
+        raise _Newer
     counts = {'chunks': 0, 'forgets': 0}
     skipped, unsound = set(), set()
     conn.execute('BEGIN IMMEDIATE')
@@ -605,6 +614,9 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         elif n in names:
             try:
                 _import(conn, os.path.join(gen.path, names[n]), peer, gen, n, own, key, model, digest, report)
+            except _Newer:  # no skip is offered: what is in it would be lost
+                error = t('batch_newer', n=n, machine=peer)
+                break
             except Exception as e:
                 # a share that hiccups or an index held by another run is no broken batch: no skip is offered, the next sync tries again
                 error = t('batch_unreadable' if _passing(e) else 'batch_broken', n=n, machine=peer, e='%s: %s' % (type(e).__name__, e))
@@ -849,16 +861,36 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                     out['conflicts'] += 1
                     got = place(name[:-3] + '--' + peer + '.md')
                 out['pulled'] += got == 'written'
-    if added:
+        # a file is taken in once: its name waits here until MEMORY.md has its pointer
+        k = 'unlisted:' + key
+        names = list(dict.fromkeys(json.loads(memdb.meta(conn, k) or '[]') + [n for n, _ in added]))
+        if names:
+            conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(names, ensure_ascii=False)))
+    if names:
         index = os.path.join(memory_dir, 'MEMORY.md')
         try:
             old = _read(index).decode('utf-8') if os.path.isfile(index) else ''
         except ValueError:
             errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=index)})
             return out
-        new = [_pointer(n, d) for n, d in added if '](%s)' % n not in old]
-        if new:
-            crypto.atomic_write(index, (old + ('\n' if old and not old.endswith('\n') else '') + '\n'.join(new) + '\n').encode('utf-8'))
+        new = []
+        for n in names:
+            if '](%s)' % n not in old:
+                with contextlib.suppress(FileNotFoundError, ValueError):  # deleted by the owner since: nothing to point to
+                    new.append((n, _pointer(n, _read(os.path.join(memory_dir, n)))))
+        text, fit = old + ('\n' if old and not old.endswith('\n') else ''), 0
+        for _, line in new:
+            longer = text + line + '\n'
+            if len(longer.splitlines()) > INDEX_LINES or len(longer.encode('utf-8')) > INDEX_BYTES:
+                break
+            text, fit = longer, fit + 1
+        if fit:
+            crypto.atomic_write(index, text.encode('utf-8'))
+        left = [n for n, _ in new[fit:]]
+        conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(left, ensure_ascii=False)))
+        if left:  # an error and not a warning: the sync at a session start shows errors only
+            out['unlisted'] = len(left)
+            errors.append({'where': 'memory', 'machine': machine, 'error': t('memory_index_full', n=len(left), path=index, names=', '.join(left))})
     return out
 
 

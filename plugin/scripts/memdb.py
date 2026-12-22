@@ -13,6 +13,9 @@ from transcripts import MOD_TOOL_PREFIXES, find_session, lp, project_key, read_r
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, offset INTEGER);
+-- tail: hash of the last bytes before `offset`, mtime: of the file then; a longer or same-length rewrite changes both. Not columns of
+-- `files`, which 0.14.0 writes by position. A row counts only while its offset is that of `files` (0.14.0 moves that one alone)
+CREATE TABLE IF NOT EXISTS file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER);
 CREATE TABLE IF NOT EXISTS convs(conv TEXT PRIMARY KEY, parent TEXT, first_ts TEXT, last_ts TEXT);
 CREATE TABLE IF NOT EXISTS conv_projects(conv TEXT, project TEXT, PRIMARY KEY(conv, project));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -53,6 +56,7 @@ SELECT conv, pos, ts, kind, snippet(chunks, 0, '«', '»', '…', 24),
        (SELECT parent FROM convs WHERE convs.conv = chunks.conv), rowid,
        (SELECT open FROM keys WHERE keys.id = chunks.rowid), (SELECT origin FROM keys WHERE keys.id = chunks.rowid)
 FROM chunks WHERE chunks MATCH :q AND NOT (kind = 'tool' AND (""" + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + """)) AND """ + IN_PROJECT + """
+  AND (:k = 'null' OR kind IN (SELECT value FROM json_each(:k)))
 ORDER BY bm25(chunks) * CASE WHEN kind IN ('sub', 'tool') THEN 0.5 ELSE 1.0 END LIMIT :n
 """
 
@@ -507,7 +511,8 @@ def _remask(conn, read=(), clean=()):
     first such row this pass has not made or taken becomes the record instead, as `_ours` takes one (origin NULL, our place, time, kind
     and hold, its vectors gone): where another computer's record of a line of a chat we share came first, its key is the one ours would
     get, and no second record of the line stays here or goes out. In a chat whose transcript is gone no row counts: every row of ours
-    stays, as the held row it takes or under the first free occurrence of its text. Not a lesson of ours: its save filters it, and the answer to a held one is kept by its hash. A row of
+    stays, as the held row it takes or under the first free occurrence of its text. A lesson of ours goes the same way (its save filtered
+    it with the filter of that day): same rowid and pos, so the owner's order of rules still finds it, and a held one stays held. A row of
     another computer is never forgotten, which would take that computer's own record: it is masked in place, as sweep_imports did once
     (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it may be a copy of our old
     line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan runs before the write lock
@@ -518,7 +523,7 @@ def _remask(conn, read=(), clean=()):
     rows = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text, k.origin IS NULL OR k.origin IS ? FROM keys k '
                         'JOIN chunks c ON c.rowid = k.id ORDER BY k.id', (mine,))
     for rid, conv, cls, h, n, text, own in rows:  # one at a time: the texts of the whole index need not be held at once
-        if rid in clean or own and cls == 'lesson':
+        if rid in clean:
             continue
         new = redact(text)
         if new != text:
@@ -576,26 +581,46 @@ def set_report(conn, conv, rid):
     conn.execute("UPDATE chunks SET kind = 'report' WHERE rowid = ? AND kind != 'report'", (rid,))
 
 
+TAIL_BYTES = 4096
+
+
+def _tail_hash(path, offset):
+    with open(lp(path), 'rb') as f:
+        f.seek(max(0, offset - TAIL_BYTES))
+        return hashlib.sha1(f.read(min(offset, TAIL_BYTES))).hexdigest()
+
+
+def _keep_tail(conn, path, offset, mtime):
+    conn.execute('INSERT OR REPLACE INTO file_tails VALUES(?, ?, ?, ?)', (path, offset, _tail_hash(path, offset), mtime))
+
+
 def _file(conn, path, conv, parent, rebuild, home, clean=None):
     """Index the new lines of one transcript in one transaction. Rows added, or None if there is nothing to read.
-    Text that once got into the index never leaves it this way: a shorter (rewritten) file and a rebuild are read again from the start
-    and only the records the index lacks are added."""
+    Text that once got into the index never leaves it this way: a rewritten file (shorter, or other bytes before the read mark) and a
+    rebuild are read again from the start and only the records the index lacks are added."""
     # an unchanged file is told without the write lock: a search must not wait on every transcript while a sync or an embed writes
-    old = conn.execute('SELECT size FROM files WHERE path = ?', (path,)).fetchone()
-    if old and not rebuild and os.path.getsize(path) == old[0]:
-        return None
+    old = conn.execute('SELECT f.size, t.mtime FROM files f LEFT JOIN file_tails t ON t.path = f.path AND t.offset = f.offset WHERE f.path = ?',
+                       (path,)).fetchone()
+    if old and not rebuild:
+        st = os.stat(path)
+        if (st.st_size, st.st_mtime_ns) == old:
+            return None
     conn.execute('BEGIN IMMEDIATE')  # the write lock comes before the offset is read, so overlapping updates cannot both insert the same lines
     try:
-        size = os.path.getsize(path)
-        old = conn.execute('SELECT size, offset FROM files WHERE path = ?', (path,)).fetchone()
-        if old and size == old[0] and not rebuild:
-            conn.rollback()
+        st = os.stat(path)
+        size, mtime = st.st_size, st.st_mtime_ns
+        old = conn.execute('SELECT f.size, f.offset, t.tail FROM files f LEFT JOIN file_tails t ON t.path = f.path AND t.offset = f.offset '
+                           'WHERE f.path = ?', (path,)).fetchone()
+        # a mark with no hash of its own (tail NULL) is trusted as it was, and gets its hash below
+        rewritten = bool(old) and (size < old[0] or old[2] is not None and _tail_hash(path, old[1]) != old[2])
+        if old and size == old[0] and not rewritten and not rebuild:
+            _keep_tail(conn, path, old[1], mtime)
+            conn.commit()
             return None
-        # shortcut: only a shorter file counts as rewritten; same-size or longer rewrites are not noticed
-        whole = rebuild or not old or size < old[0]
+        whole = rebuild or not old or rewritten
         recs, off = read_records(path, 0 if whole else old[1])
         rids = set()
-        added = _records(conn, conv, recs, whole, rebuild and bool(old) and size >= old[0], rids)
+        added = _records(conn, conv, recs, whole, rebuild and bool(old) and not rewritten, rids)
         conn.executemany('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', {(conv, project_key(r['cwd'], home)) for r in recs if r['cwd']})
         ts = [r['ts'] for r in recs if r['ts']]
         if recs:
@@ -603,6 +628,7 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
                          'first_ts = min(first_ts, excluded.first_ts), last_ts = max(last_ts, excluded.last_ts)',
                          (conv, parent, min(ts, default=''), max(ts, default='')))
         conn.execute('INSERT OR REPLACE INTO files VALUES(?, ?, ?)', (path, size, off))
+        _keep_tail(conn, path, off, mtime)
         conn.commit()
         if clean is not None:  # after the commit: a file rolled back keeps its old texts
             clean.update(rids)
@@ -700,13 +726,13 @@ def source(conn, open_, origin):
     return {'origin': origin, 'open': bool(open_)}
 
 
-def word_hits(conn, query, project=None, n=50):
+def word_hits(conn, query, project=None, n=50, kinds=None):
     """At most `n` hits containing all the words of the query, else any of them; best first, repeats still in. `project`: None (every
-    project) or a list of project keys."""
+    project) or a list of project keys. `kinds`: only records of these kinds, chosen before the `n` best."""
     terms = ['"%s"' % w for w in re.findall(r'\w+', query)]
     rows = []
     for q in ((' '.join(terms), ' OR '.join(terms)) if terms else ()):
-        rows = conn.execute(_SEARCH, {'q': q, 'p': json.dumps(project), 'n': n}).fetchall()
+        rows = conn.execute(_SEARCH, {'q': q, 'p': json.dumps(project), 'n': n, 'k': json.dumps(kinds)}).fetchall()
         if rows:
             break
     return [{'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': snippet, 'id': rowid, **source(conn, o, origin)}
@@ -753,8 +779,9 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
 
 def owner_count(conn, since, until=None, machine=None, convs=None):
     """Counts this computer's owner messages only, because the cost it is divided by comes from this computer's transcripts. origin is NULL for our own rows, or our name when a peer sent them back.
-    `convs`: only these chats, the ones whose cost is counted; the index keeps the messages of a chat deleted from the disk."""
-    return conn.execute("SELECT count(*) FROM chunks JOIN keys k ON k.id = chunks.rowid WHERE chunks.kind = 'owner' AND chunks.ts >= ? "
+    `convs`: only these chats, the ones whose cost is counted; the index keeps the messages of a chat deleted from the disk.
+    One time and text is one message: a resumed or forked chat holds a copy of the old lines."""
+    return conn.execute("SELECT count(DISTINCT chunks.ts || k.hash) FROM chunks JOIN keys k ON k.id = chunks.rowid WHERE chunks.kind = 'owner' AND chunks.ts >= ? "
                         "AND (? IS NULL OR chunks.ts < ?) AND (k.origin IS NULL OR k.origin = ?) "
                         "AND (? IS NULL OR chunks.conv IN (SELECT value FROM json_each(?)))",
                         (since, until, until, machine, convs is not None or None, json.dumps(sorted(convs or ())))).fetchone()[0]

@@ -483,7 +483,7 @@ class EncryptTest(unittest.TestCase):
             with self.assertRaises(PermissionError):  # raised: join stops before it writes, rather than take the batch as broken
                 cgsync._opened(gen, a.name, key)
 
-    def test_generations_below_are_tried_oldest_first_and_only_so_many(self):  # labels anyone can write must not hold a join long
+    def test_generations_below_are_tried_from_both_ends_and_only_so_many(self):  # labels anyone can write must not hold a join long
         a = self.a
         self.assertTrue(self.on(a)['done'])
         key, real = self.key(a), os.path.join(self.own(a), 'gen-0001')
@@ -503,6 +503,9 @@ class EncryptTest(unittest.TestCase):
             with mock.patch.object(cgsync, '_opened', wraps=cgsync._opened) as opened:
                 self.assertEqual(cgsync.own_unread_below(None, self.own(a), top, a.name, key), proven)
             self.assertEqual(opened.call_count, tries)
+        newest = lambda g, *a: g.n == top.n - 1  # the real one with a full cap of planted labels under it
+        with mock.patch.object(cgsync, '_opened', side_effect=newest):
+            self.assertTrue(cgsync.own_unread_below(None, self.own(a), top, a.name, key))
 
     def test_join_asks_as_before_when_a_generation_below_only_has_the_label_of_the_code(self):  # a label is anyone's to copy
         a, b = self.a, self.b
@@ -1063,6 +1066,13 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a, again, 'sqlcipher')['done'])
         self.assertEqual((os.path.exists(plain), again.asked), (False, [t('dlg_delete_plain', path=plain)]))
         self.assertEqual(encrypt.status(a.db), {'on': True, 'db': 'efs', 'key': 'ok', 'notes': []})
+
+    def test_efs_on_that_the_owner_stops_at_the_question_leaves_the_folder_as_it_was(self):
+        a = self.a
+        folder = os.path.dirname(a.db)
+        res = self.cmd(encrypt.on, a, FakeUI([False]), 'cryptography', index_cipher='efs')
+        self.assertEqual((res['done'], res['notes']), (False, [t('code_not_saved')]))
+        self.assertFalse(crypto.efs_on(folder))
 
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a

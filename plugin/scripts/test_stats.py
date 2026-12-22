@@ -193,6 +193,20 @@ class StatsTest(unittest.TestCase):
         self.assertIsNone(m['usd_per_owner_msg'])
         self.assertEqual((m['owner_msgs'], m['cost_main'], m['main_calls']), (0, 0, 0))
 
+    def test_the_lines_a_resumed_chat_copied_count_once(self):
+        mod = {'type': 'tool_use', 'id': 'r1', 'name': 'mcp__alethite__recall', 'input': {}}
+        asked = call('c1', '2026-10-05T11:00:00.000Z', IN_1M)
+        asked['message']['content'] = [mod]
+        got = dict(type='user', uuid='u-result', timestamp='2026-10-05T11:00:01.000Z', cwd='C:\\a',
+                   message={'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'r1', 'content': 'x' * 700}]})
+        lines = [dict(owner_line('раз', '2026-10-05T10:59:00.000Z'), uuid='u-owner'), asked, got]
+        self.write('P/T.jsonl', lines)
+        before = metrics(self.projects, self.conn, '2026-10-01')
+        self.write('P/U.jsonl', lines)  # a resume or a fork: the same lines under a new chat
+        after = metrics(self.projects, self.conn, '2026-10-01')
+        for k in ('cost_main', 'owner_msgs', 'main_calls', 'recall_calls', 'recall_tokens', 'median_main_context'):
+            self.assertEqual(after[k], before[k], k)
+
     def test_until_excludes_later_calls(self):
         m = metrics(self.projects, self.conn, '2026-10-01', '2026-10-13')
         self.assertLess(m['cost_main'], metrics(self.projects, self.conn, '2026-10-01')['cost_main'])

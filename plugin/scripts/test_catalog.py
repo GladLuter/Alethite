@@ -237,6 +237,24 @@ class CatalogMatchTest(IndexCase):
         self.assertTrue(why['hits'][0]['text'].startswith('«UnicodeEncodeError»'))  # the words that matched keep the marks of the word search
         self.assertIn('no-such-model', why['state'])
         self.assertIn('error', run('catalog-why', '--id', 'no-such-record'))
+        self.assertEqual([h['own'] for h in why['hits']], [True])
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        for origin, opened in (('HOMEPC', 0), ('THIS-PC', 1)):  # another computer's record, or one taken from an open generation
+            with self.subTest(origin=origin, opened=opened):
+                self.conn.execute('DELETE FROM keys')
+                self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, open) SELECT rowid, conv, kind, rowid, 0, ?, ? FROM chunks", (origin, opened))
+                self.assertEqual([h['own'] for h in run('catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model')['hits']], [False])
+
+
+    def test_why_finds_the_counted_record_behind_many_closer_records_of_other_kinds(self):
+        words = catalog.queries_of(catalog.find(catalog.load(), 'python-utf8-stdout'))
+        for i in range(60):  # Claude's words hold every wording the record is looked for by, more often than the error does
+            self.record('t%d' % i, 'claude', ' '.join(words * 2) + str(i))
+        self.record('c1', 'error', words[0] + ' padding' * 3000)
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        out = subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', 'catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model'],
+                             capture_output=True).stdout
+        self.assertEqual([h['kind'] for h in json.loads(out.decode('utf-8'))['hits']], ['error'])
 
 
 class CatalogFuzzyTest(IndexCase):

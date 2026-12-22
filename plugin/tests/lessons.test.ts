@@ -7,7 +7,7 @@ const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, co
 test('gate: the first lesson whose trigger the command holds, in any case, not one that stopped already, never one without a trigger', () => {
   const all = [lesson(1, null), lesson(2, 'npm publish'), lesson(3, 'NPM PUBLISH --tag')]
   expect(gateFor('npm Publish --tag next', all, new Set())?.id).toBe(2)
-  expect(gateFor('npm Publish --tag next', all, new Set([2]))?.id).toBe(3)
+  expect(gateFor('npm Publish --tag next', all, new Set(['c:2']))?.id).toBe(3)
   expect(gateFor('git status', all, new Set())).toBeUndefined()
   expect(gateFor(undefined, all, new Set())).toBeUndefined()
 })
@@ -138,7 +138,7 @@ test('a lesson text is cut on a whole character', () => {
 test('lessonsView: rules by their lines, shown lessons by the lines lessonContext sends', () => {
   const project = [lesson(1, null), lesson(2, null), lesson(3, null)]
   const pinned = '## head\n- one\n- two\nplain'
-  const v = lessonsView(true, pinned, project, new Set([2, 3, 9]), 1)
+  const v = lessonsView(true, pinned, project, new Set(['c:2', 'c:3', 'c:9']), 1)
   expect(v).toEqual({ isOn: true, rules: 2, rulesTokens: tokensOf(pinned.length), project: 3, shown: 2, shownTokens: tokensOf('- Action: a2'.length) + tokensOf('- Action: a3'.length), stopped: 1 })
   expect(lessonsView(false, null, [], new Set(), 0)).toEqual({ isOn: false, rules: 0, rulesTokens: 0, project: 0, shown: 0, shownTokens: 0, stopped: 0 })
   expect(lessonsView(true, '', project, new Set(), 0).rules).toBe(0)
@@ -310,4 +310,17 @@ test('catalog why lists the closest records and says when only words were used',
   const text = formatWhy('python-utf8-stdout', hits, 'ok')
   expect(text.split('\n')).toEqual([T.catalogWhyHead('python-utf8-stdout'), `- 2026-12-01 · site · ${T.catalogWhyError}: UnicodeEncodeError`, `- 2026-12-02 · ${T.catalogWhyOwner}: it fails again`])
   expect(formatWhy('x', [], 'Ollama is not running')).toBe(`${T.catalogWhyNone('x')}\n\n${T.catalogWhyWords('Ollama is not running')}`)
+})
+
+test('catalog why: a record of the other computer is marked, its text on one line', () => {
+  const text = formatWhy('x', [{ ts: '2026-12-02', project: 'site', kind: 'owner', text: 'it\u202E fails\nagain', own: false }], 'ok')
+  expect(text.split('\n')).toEqual([T.catalogWhyHead('x'), `- 2026-12-02 · site · ${T.catalogWhyOther}: it fails | again`])
+})
+
+test('share: backticks inside the lesson do not end the block', () => {
+  expect(formatShare({ block: 'a\n```\nb', leaks: [], form: 'f' })).toContain('````\na\n```\nb\n````')
+})
+
+test('catalog why without texts: the count does not call the messages the owner\'s own', () => {
+  expect(formatWhy('x', [{ ts: '2026-12-02', project: 'site', kind: 'owner', text: 't', own: false }], 'ok', true)).not.toContain('your messages')
 })
