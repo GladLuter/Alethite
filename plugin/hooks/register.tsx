@@ -1122,13 +1122,24 @@ const seenSet = async ($: EngineInterface, m: Map<string, Set<string>>, kind: Se
   return m.get(id)!
 }
 // Another window on the same chat writes the same key: read it again and add only what this one has new, so neither drops the other's
-// (nor brings back what the other's compaction dropped).
-const keepSeen = async ($: EngineInterface, kind: Seen, id: string, added: readonly string[]) => {
-  try {
+// (nor brings back what the other's compaction dropped). In this process the writes and deletes run one at a time, so none undoes another.
+// shortcut: two windows are two processes, between them the read-merge-write stays best effort
+let seenChain: Promise<void> = Promise.resolve()
+const inSeenOrder = (step: () => Promise<void>) => {
+  const run = seenChain.then(step)
+  seenChain = run.catch(() => {}) // a failure is the caller's, the next step still runs
+  return run
+}
+const keepSeen = ($: EngineInterface, kind: Seen, id: string, added: readonly string[]) =>
+  inSeenOrder(async () => {
     const kept = await $.store.get(`${kind}:${id}`)
     await $.store.set(`${kind}:${id}`, [...new Set([...(Array.isArray(kept) ? (kept as string[]) : []), ...added])])
-  } catch {}
-}
+  }).catch(() => {})
+const forgetSeen = ($: EngineInterface, id: string) =>
+  inSeenOrder(async () => {
+    await $.store.delete(`lessonsShown:${id}`)
+    await $.store.delete(`lessonsStopped:${id}`)
+  })
 
 // The /al-lessons helpers sit at the top level, as the mod validator requires of every function that takes $: the register's state they read
 // comes in as `c`, and the ones that re-read the lesson list hand it back.
@@ -2299,8 +2310,7 @@ export const register: Register = (on, options) => {
         const id = await $.session.id()
         shownIn.delete(id)
         stoppedIn.delete(id)
-        await $.store.delete(`lessonsShown:${id}`)
-        await $.store.delete(`lessonsStopped:${id}`)
+        await forgetSeen($, id)
         await $.store.delete(`rulesShown:${id}`)
         rulesShown.delete(id) // the new text is read at the next compose, the cache is rewritten by the compaction anyway
       }

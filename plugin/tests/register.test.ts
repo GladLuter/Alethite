@@ -41,7 +41,11 @@ const wire = (on: any, statuses: (string | undefined)[], answerUsage: () => unkn
   chat.version = '2.1.295'
   const clock = mock.clock(on, { now: 10_000_000_000 })
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
-  on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store.set(e.key, e.value), { value: undefined }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    const set = () => (store.set(e.key, e.value), { value: undefined })
+    const held = (store as { hold?: (key: string) => Promise<void> | undefined }).hold?.(e.key) // a test that keeps a write waiting
+    return held ? held.then(set) : set()
+  })
   on('store.keys', () => ({ value: [...store.keys()] }))
   on('store.delete', (_: unknown, e: { key: string }) => (store.delete(e.key), { value: undefined }))
   on('session.id', () => ({ value: ids.now }))
@@ -5569,10 +5573,36 @@ test('lessons: a second window on the chat keeps what the first one wrote to the
   const store = new Map<string, unknown>([['lessonsStopped:id', []]])
   await lessonRig($, on, undefined, undefined, { store })
   await ($ as any).command.run({ command: 'al-band', args: '' })
-  await typed($, 'call gh api for all the repositories')
   store.set('lessonsShown:id', ['other:1']) // the other window: its compaction dropped ours and it showed one of its own
+  await typed($, 'call gh api for all the repositories')
+  expect(store.get('lessonsShown:id')).toEqual(['other:1', KEY])
   await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
   store.set('lessonsStopped:id', ['other:2'])
   await ($ as any).tool.call({ tool: 'Bash', agentId: 'a1', command: 'gh api /repos/x' })
   expect(store.get('lessonsStopped:id')).toEqual(['other:2', `a1\n${KEY}`])
+})
+
+test('lessons: two commands stopped at once are both kept in the store', async ($, on) => {
+  const store = new Map<string, unknown>()
+  await lessonRig($, on, undefined, undefined, { store })
+  await Promise.all(['a1', 'a2'].map(agentId => ($ as any).tool.call({ tool: 'Bash', agentId, command: 'gh api /repos/x' })))
+  expect(store.get('lessonsStopped:id')).toEqual([`a1\n${KEY}`, `a2\n${KEY}`])
+})
+
+test('lessons: a compaction during a write of the stopped lessons leaves nothing in the store', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  on('session.compact', () => ({ messages: kept }))
+  let release = () => {}
+  let reached = () => {}
+  const gate = new Promise<void>(r => (release = r))
+  const writing = new Promise<void>(r => (reached = r))
+  const store = Object.assign(new Map<string, unknown>(), { hold: (key: string) => (key === 'lessonsStopped:id' ? (reached(), gate) : undefined) })
+  const { m } = await lessonRig($, on, undefined, undefined, { store })
+  const call = ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
+  await writing
+  const compaction = ($ as any).session.compact({ messages: kept })
+  await m.clock.advance(20) // time for a delete that does not wait to go ahead of the write
+  release()
+  await Promise.all([call, compaction])
+  expect(store.has('lessonsStopped:id')).toBe(false)
 })
