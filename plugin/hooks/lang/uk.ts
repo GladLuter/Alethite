@@ -295,6 +295,7 @@ export const uk: Partial<Texts> = {
   suggestSent: 'Надіслано агентові цього чату. Урок він збереже через lesson_save.',
   suggestNotSent: (why: string) => `Не надіслано: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nПомилка, яка більше не пропонуватиметься:\n\n${text}`,
+  forgetWhich: (text: string) => `\n\nУрок, який буде забуто назавжди:\n\n${text}`,
   suggestDismissed: "Ця помилка більше не пропонується на цьому комп'ютері.",
   lessonShareHead: 'Урок для форми каталогу. Перечитайте його: він піде у відкритий доступ як є.',
   lessonShareFoot: (form: string) => `Вставте його у форму уроку і надішліть самі: ${form}`,

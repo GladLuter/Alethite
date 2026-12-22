@@ -2285,7 +2285,9 @@ export const register: Register = (on, options) => {
     const nums = orderArg(e.args)
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
-    if ((nums?.length || pos !== null) && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    // what goes for good is shown in the question, not only its number
+    const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
+    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, gone ? T.forgetWhich(fenced(shownPreview(gone.text))) : ''))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)

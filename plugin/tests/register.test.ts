@@ -1419,6 +1419,13 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   expect(m.store.get('allowRun:id')).toEqual(['lesson'])
 })
 
+test('/al-lessons forget from elsewhere shows the lesson in its question', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  await lessonRig($, on)
+  await ($ as any).command.run({ origin: { kind: 'sdk' }, command: 'al-lessons', args: `forget ${lesson.pos}` })
+  expect(q.at(-1)).toContain('HTTP 429')
+})
+
 test('what the owner types under Other reaches the model as a refusal with his words', async ($, on) => {
   const words = 'yes, but with --epochs 3'
   answering(on, words)
