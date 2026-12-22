@@ -90,6 +90,24 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn('владелец-5', t)
         self.assertLessEqual(len(t), 10500)
 
+    def test_replies_left_out_are_counted_where_they_would_stand(self):
+        def build(replies, size, note=None):
+            objs = []
+            for i in range(replies):
+                objs += [u('владелец-%d' % i), a([text('ответ-%02d ' % i + 'я' * size)], mid='m%d' % i)]
+            self.write('P/S.jsonl', objs + [u('конец')])
+            return self.build(None, 'off', False, note)
+        for note in (None, 'з' * 6000):  # dropped by the section's cap, then by the whole text's too
+            out = build(20, 900, note)
+            left = 20 - out.count('**Claude:** ')
+            line = t('handoff_left_out', n=left)
+            self.assertGreater(left, 0)
+            self.assertIn(line, out)
+            self.assertNotIn('ответ-%02d' % (left - 1), out)
+            if left < 20:  # in the order of the conversation: after what was said before the last dropped reply, before the oldest kept
+                self.assertLess(out.index(line), out.index('ответ-%02d' % left))
+        self.assertNotIn(t('handoff_left_out', n=1)[:12], build(3, 100))
+
     def test_last_reply_keeps_head_and_tail(self):
         self.write('P/S.jsonl', [u('вопрос'), a([text('НАЧАЛО' + 'x' * 6000 + 'КОНЕЦ')])])
         t = self.build()

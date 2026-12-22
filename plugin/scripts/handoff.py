@@ -172,8 +172,12 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
     # message of the next chat: it goes in as quoted data, each line cut short, under a line that says so
     state = t('handoff_git_data') + '\n' + '\n>\n'.join('\n'.join('> ' + _clip(line, _LINE) for line in redact(b).splitlines()) for b in git)
 
+    def left_out():  # one line where the replies dropped for size would stand
+        n = len(turns) - len(early)
+        return [(turns[n - 1][0], t('handoff_left_out', n=n))] if n else []
+
     def render():
-        parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early)] + ([t('handoff_state') + '\n' + state] if git else [])
+        parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early + left_out())] + ([t('handoff_state') + '\n' + state] if git else [])
         # a marker quoted inside the text, of either name, would end the block early for strip_handoff; a quoted tag would read as Claude Code's
         body = defused(redact('\n\n'.join(parts)))  # masked before the cap below cuts it
         return HANDOFF_START + '\n' + body + '\n' + HANDOFF_END
