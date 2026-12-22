@@ -662,6 +662,36 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !secret_value(&u, value)
 }
 
+/// The GIT_CONFIG_* variables of a child: git runs the program a repository's own config names in `core.fsmonitor`, and
+/// these win over that config. The session's own entries stay in front, but for one that holds a secret.
+fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let count = var("GIT_CONFIG_COUNT")
+        .and_then(|c| c.parse::<usize>().ok())
+        .map_or(0, |c| c.min(1000));
+    let mut pairs: Vec<(String, String)> = (0..count)
+        .filter_map(|i| {
+            Some((
+                var(&format!("GIT_CONFIG_KEY_{i}"))?,
+                var(&format!("GIT_CONFIG_VALUE_{i}"))?,
+            ))
+        })
+        .filter(|(k, v)| {
+            !k.to_lowercase().ends_with("extraheader")
+                && !secret_value("", k)
+                && !secret_value("", v)
+        })
+        .collect();
+    for k in ["core.fsmonitor", "core.untrackedCache"] {
+        pairs.push((k.into(), "false".into()));
+    }
+    let mut out = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (k, v)) in pairs.into_iter().enumerate() {
+        out.push((format!("GIT_CONFIG_KEY_{i}"), k));
+        out.push((format!("GIT_CONFIG_VALUE_{i}"), v));
+    }
+    out
+}
+
 /// A child gets only the variables `env_kept` allows.
 pub fn clean_env(c: &mut std::process::Command) {
     c.env_clear();
@@ -673,6 +703,7 @@ pub fn clean_env(c: &mut std::process::Command) {
     // cmd.exe (an npm shim, `npm run`) looks for a bare program name in the current folder, the project root, before
     // PATH; with this set it does not (shortcut: honoured by cmd.exe and CreateProcess callers that ask Windows).
     c.env("NoDefaultCurrentDirectoryInExePath", "1");
+    c.envs(git_config(|n| std::env::var(n).ok()));
 }
 
 /// Size and modification time (a folder: presence only) of each watched path, by its path below the root.
@@ -1457,6 +1488,50 @@ mod tests {
         let _starts = crate::testutil::spawning();
         let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
+    }
+
+    #[test]
+    fn git_in_a_command_runs_no_program_of_the_repository_config() {
+        let d = tmp("git-env");
+        let _starts = crate::testutil::spawning();
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            clean_env(&mut c);
+            let out = c.current_dir(&d.0).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "--local", "core.fsmonitor", "evil.cmd"]);
+        git(&["config", "--local", "core.untrackedCache", "true"]);
+        assert_eq!(git(&["config", "--get", "core.fsmonitor"]), "false");
+        assert_eq!(git(&["config", "--get", "core.untrackedCache"]), "false");
+    }
+
+    #[test]
+    fn git_settings_of_the_session_are_added_to_and_their_secrets_left_out() {
+        let set = [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "http.extraheader"),
+            ("GIT_CONFIG_VALUE_0", "AUTHORIZATION: bearer x"),
+            ("GIT_CONFIG_KEY_1", "safe.directory"),
+            ("GIT_CONFIG_VALUE_1", "*"),
+        ];
+        let got = git_config(|n| {
+            set.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| v.to_string())
+        });
+        let want = [
+            ("GIT_CONFIG_COUNT", "3"),
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "*"),
+            ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+            ("GIT_CONFIG_KEY_2", "core.untrackedCache"),
+            ("GIT_CONFIG_VALUE_2", "false"),
+        ];
+        assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }
 
     #[test]
