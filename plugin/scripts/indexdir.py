@@ -161,10 +161,12 @@ def _absorb(conn):
 
     conn.execute('CREATE INDEX IF NOT EXISTS main.forgotten_text ON forgotten(cls, hash)')  # the _NEW query needs it; an index from before 0.9.2 lacks it
     conn.execute('CREATE TABLE IF NOT EXISTS main.file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER)')  # 0.14.0 opened it last
+    conn.execute('CREATE TABLE IF NOT EXISTS main.masked(cls TEXT, hash TEXT, PRIMARY KEY(cls, hash))')  # the same
+    masked = set(conn.execute('SELECT cls, hash FROM tmp.masked')) if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'masked'").fetchone() else ()
     forgets = records = vectors = 0
     for k in _unforgotten(conn):
+        memdb.forget_text(conn, k[1], k[2], push=False, masked=k[1:3] in masked)  # the copies under a conv the temporary index never had too
         memdb.forget_key(conn, *k, push=False)  # the line for the other computers comes with the outbox, below
-        memdb.forget_text(conn, k[1], k[2], push=False)  # and the copies under a conv the temporary index never had
         forgets += 1
     conn.execute('INSERT INTO main.outbox(line) SELECT line FROM tmp.outbox WHERE line NOT IN (SELECT line FROM main.outbox) ORDER BY seq')
     have, theirs = (conn.execute("SELECT value FROM %s.meta WHERE key = 'embed_model'" % name).fetchone() for name in ('main', 'tmp'))
@@ -313,6 +315,8 @@ def keep_forgets(db):
             heard = memdb.history_texts(conn)
             have = {(*k, HEARD) if (k[1], k[2]) in heard else k for k in conn.execute('SELECT conv, cls, hash, n FROM forgotten')}
         kept = _kept()
+        # shortcut: a key does not tell that a fix of the filter forgot its text (memdb's `masked`), as 0.14 drops a longer key: from the stand-in
+        # index it goes out as an ordinary forget, keep the mark in the file once no 0.14 reads it
         if have - kept:  # shortcut: the whole file is rewritten, fine for the few forgets an owner makes, append lines past thousands
             crypto.atomic_write(os.path.join(crypto.HOME_DIR, FORGETS), json.dumps(list(kept | have)).encode('utf-8'))
 

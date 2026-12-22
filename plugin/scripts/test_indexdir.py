@@ -638,10 +638,14 @@ class AbsorbTest(unittest.TestCase):
         self.assertIsNotNone(self.a.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'forgotten_text'").fetchone())
 
     def test_an_index_that_0_14_0_opened_last_has_no_file_tails_and_still_takes_the_merge(self):
-        self.a.execute('DROP TABLE file_tails')
+        for table in ('file_tails', 'masked'):
+            self.a.execute('DROP TABLE ' + table)
+        self.b.execute('DROP TABLE masked')
         self.a.commit()
         put(self.b, 'S', 'fresh')
-        self.assertEqual(self.absorb()['records'], 1)
+        put(self.a, 'S', 'gone')
+        memdb.forget_key(self.b, *key_of(self.a, 'gone'))
+        self.assertEqual((self.absorb()['records'], texts_of(self.a)), (1, ['fresh']))
 
     def test_new_records_come_with_their_marks_and_vectors_and_a_second_run_adds_nothing(self):
         self.model('m1', 'm1')
@@ -728,6 +732,16 @@ class AbsorbTest(unittest.TestCase):
         self.assertEqual(memdb.forget(self.b, 'S', 1), 1)
         self.assertEqual(self.absorb()['forgets'], 1)
         self.assertEqual([self.a.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('chunks', 'keys', 'vecs', 'forgotten')], [0, 0, 0, 2])
+
+    def test_a_line_a_fixed_filter_masked_in_the_temporary_index_stays_here_masked_under_every_conv(self):
+        put(self.a, 'S', 'key zq-1', pos=1, vec=REAL)
+        put(self.a, 'X', 'key zq-1', pos=4, vec=REAL)  # a chat off the disk: the temporary index never had it
+        put(self.b, 'S', 'key zq-1', pos=1)
+        with mock.patch.object(memdb, 'redact', lambda s: s.replace('zq-1', '***')):
+            memdb._remask(self.b)
+            self.assertEqual(self.absorb(), {'records': 0, 'vectors': 0, 'forgets': 1})
+        self.assertEqual(self.a.execute('SELECT conv, text, pos FROM chunks ORDER BY conv').fetchall(), [('S', 'key ***', 1), ('X', 'key ***', 4)])
+        self.assertEqual([(json.loads(l)['key'][0], json.loads(l)['masked']) for l in cgsync._collect(self.a)[0] if 'forget' in l], [('S', 1), ('X', 1)])
 
     def test_a_text_forgotten_here_does_not_come_in_under_another_conv(self):
         put(self.a, 'S', 'secret', pos=1)

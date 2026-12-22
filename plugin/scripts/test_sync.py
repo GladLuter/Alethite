@@ -1332,6 +1332,85 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'ключ')[0]['snippet'].replace('«', '').replace('»', ''), 'ключ [скрыто] тут')
         self.assertEqual((self.b.rows(), self.b.vecs()), (4, 4))
 
+    MASKED = 'ключ [скрыто] тут'  # what the fixed filter makes of SECRET
+
+    def fixed_filter(self):
+        real = memdb.redact
+        return mock.patch.object(memdb, 'redact', lambda s: real(s).replace('zq-0123456789', '[скрыто]'))
+
+    def one_line_on_both(self):
+        """One text in a chat of each computer, both synced; the laptop's chat is then off its disk (/al-cleanup)."""
+        self.a.say('SA1', self.SECRET, 'ок')
+        self.b.say('SB1', self.SECRET, 'ладно')
+        self.exchange()
+        os.remove(os.path.join(self.b.projects, 'C--work-proj', 'SB1.jsonl'))
+
+    def copies(self, c):
+        """The records of that line on C: (text, conv, origin)."""
+        return c.conn.execute('SELECT c.text, k.conv, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text IN (?, ?) ORDER BY k.conv',
+                              (self.SECRET, self.MASKED)).fetchall()
+
+    def test_a_fixed_filter_and_a_rebuild_on_one_computer_leave_the_other_its_own_record_masked(self):
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            self.assertEqual(self.a.sync()['errors'], [])
+            r = self.b.sync()
+            self.assertEqual((r['errors'], r['forgotten']), ([], 1))
+            self.assertEqual(self.copies(self.b), [(self.MASKED, 'SA1', 'HOMEPC'), (self.MASKED, 'SB1', None)])
+            self.assertEqual(self.own_key(self.b, self.MASKED)[1:], ['owner', memdb.text_hash(self.MASKED), 0])
+            self.assertEqual(self.b.embed()['done'], 2)  # the vector of the raw text went with it (and the i3 made none of its own line yet)
+            for c in (self.b, self.a):  # it goes out as the laptop's record, and the raw text leaves the laptop's folder
+                self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual(self.copies(self.a), [(self.MASKED, 'SA1', None), (self.MASKED, 'SB1', 'NOTEBOOK')])
+            self.assertNotIn(self.SECRET, shared_text(self.a.gen(), 'HOMEPC') + shared_text(self.b.gen(), 'NOTEBOOK'))
+            for c in (self.b, self.a, self.b, self.a):  # and that is all
+                self.assertEqual((c.index(rebuild=True)['rows'], c.sync()['pulled']), (0, 0))
+            self.assertEqual([len(self.copies(c)) for c in (self.a, self.b)], [2, 2])
+
+    def test_a_rebuild_with_no_fix_of_the_filter_takes_no_record_of_the_other_computer(self):  # the control of the one above
+        self.one_line_on_both()
+        self.a.index(rebuild=True)
+        for c in (self.a, self.b, self.a):
+            self.assertEqual((c.sync()['errors'], self.copies(c)), ([], [(self.SECRET, 'SA1', None if c is self.a else 'HOMEPC'),
+                                                                         (self.SECRET, 'SB1', None if c is self.b else 'NOTEBOOK')]))
+
+    def test_a_fixed_filter_and_a_rebuild_on_one_computer_take_the_text_off_the_one_with_the_old_filter(self):  # it would keep the secret
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            self.a.sync()
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.copies(self.b), [(self.MASKED, 'SA1', 'HOMEPC')])
+
+    def test_the_forget_of_a_fixed_filter_says_so_in_every_new_generation_and_is_an_ordinary_one_for_an_older_version(self):
+        self.one_line_on_both()
+        c = self.computer('THIRD')
+        c.say('SC1', self.SECRET, 'хорошо')
+        c.index()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            for x in (self.a, self.b, self.b):
+                self.assertEqual(x.sync()['errors'], [])
+            self.start(self.a)  # the third computer reads neither the first line of the i3 nor the laptop's record of before
+            self.a.sync()
+            for x, conv in ((self.a, 'SA1'), (self.b, 'SB1')):
+                lines = [l for l in self.gen_lines(x, x.gen().n) if l['type'] == 'forget']
+                self.assertIn({'type': 'forget', 'key': [conv, 'owner', memdb.text_hash(self.SECRET), 0], 'masked': 1}, lines)
+                self.assertEqual({(tuple(l), len(l['key'])) for l in lines}, {(('type', 'key', 'masked'), 4)})  # 0.14 reads type and key
+            self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual(self.copies(c), [(self.MASKED, 'SA1', 'HOMEPC'), (self.MASKED, 'SB1', 'NOTEBOOK'), (self.MASKED, 'SC1', None)])
+
+    def test_the_owners_forget_of_a_line_a_fixed_filter_masked_takes_the_other_computers_record(self):
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            pos = self.a.q("SELECT c.pos FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.conv = 'SB1' AND c.text = ?", self.MASKED)
+            memdb.forget(self.a.conn, 'SB1', pos)
+            for c in (self.a, self.b, self.b, self.a):
+                self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual((self.copies(self.a), self.copies(self.b)), ([(self.MASKED, 'SA1', None)], [(self.MASKED, 'SA1', 'HOMEPC')]))
+
     @old_version
     @needs_sqlcipher
     def test_a_record_planted_at_our_place_in_our_open_history_is_no_old_row_of_ours_for_a_rebuild(self):
