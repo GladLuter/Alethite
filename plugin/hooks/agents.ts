@@ -89,6 +89,7 @@ const tailOf = (r: Record<string, unknown>) => {
     ...(files.length ? [T.agentsFiles(files.join(', '))] : []),
     ...(cmds ? [T.agentsCommands(cmds)] : []),
     ...(control.length ? [T.agentsControl(control.join(', '))] : []),
+    ...(r.controlUnchecked === true ? [T.agentsUnchecked] : []),
   ]
 }
 

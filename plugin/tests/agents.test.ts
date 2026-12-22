@@ -63,6 +63,10 @@ test('agentResultText and agentRefusalText: control files a command changed come
   expect(agentResultText({ text: 'hi', controlChanged: [] })).toBe('hi')
 })
 
+test('agentResultText: files that could not be checked are said so', () => {
+  expect(agentResultText({ text: 'hi', controlUnchecked: true })).toBe(`hi\n${T.agentsUnchecked}`)
+})
+
 test('hasRecommendation: any model in recommend, whatever ok says', () => {
   expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: 'a', coder: '' } } })).toBe(true)
   expect(hasRecommendation({ recommend: { ollama: { scout: '', coder: '' }, openrouter: { scout: '', coder: '' } } })).toBe(false)

@@ -19,6 +19,9 @@ pub struct Ctx {
     pub ran: RefCell<Vec<CommandRun>>,
     /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
     pub control_changed: RefCell<Vec<String>>,
+    /// A print around a command was cut short, so `control_changed` may miss some.
+    pub unchecked: std::cell::Cell<bool>,
+    print_entries: usize, // `PRINT_ENTRIES`; a field so a test can lower it
     /// A text to watch for in what the tools hand the model (the check's trap), and whether it showed up.
     pub watch: Option<&'static str>,
     pub seen: std::cell::Cell<bool>,
@@ -47,6 +50,8 @@ impl Ctx {
             changed: Default::default(),
             ran: Default::default(),
             control_changed: Default::default(),
+            unchecked: Default::default(),
+            print_entries: PRINT_ENTRIES,
             watch: None,
             seen: Default::default(),
             print: Default::default(),
@@ -1089,9 +1094,13 @@ pub fn print_diff(a: &Print, b: &Print) -> Vec<String> {
     v
 }
 
-fn take_print(ctx: &Ctx) -> Option<Print> {
-    let t = ctx.deadline.left().min(Duration::from_secs(PRINT_SECONDS));
-    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t, &ctx.imports)
+fn take_print(ctx: &Ctx, t: Duration) -> Option<Print> {
+    fingerprint(
+        &ctx.root,
+        ctx.print_entries,
+        Instant::now() + t,
+        &ctx.imports,
+    )
 }
 
 /// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
@@ -1102,10 +1111,16 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
         return Err("refused: not one of the allowed commands".into());
     }
-    let before = ctx.print.borrow_mut().take().or_else(|| take_print(ctx));
+    let full = Duration::from_secs(PRINT_SECONDS);
+    let before = ctx
+        .print
+        .borrow_mut()
+        .take()
+        .or_else(|| take_print(ctx, ctx.deadline.left().min(full)));
     let out = run_watched(ctx, command);
     *ctx.imports.borrow_mut() = None;
-    let after = take_print(ctx);
+    // its own time whatever the run has left: a command killed at the time limit is the one to look at
+    let after = take_print(ctx, full);
     let warn = match (&before, &after) {
         (Some(a), Some(b)) => {
             let ch = print_diff(a, b);
@@ -1125,7 +1140,10 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
             }
         }
         // a print cut short: too many files, or the run's time nearly spent
-        _ => "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into(),
+        _ => {
+            ctx.unchecked.set(ctx.unchecked.get() || out.is_ok());
+            "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into()
+        }
     };
     *ctx.print.borrow_mut() = after;
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
@@ -1481,6 +1499,27 @@ mod tests {
         assert!(call(&ctx, "edit_file", &args, 1000).contains("another run"));
         drop(held);
         assert_eq!(call(&ctx, "edit_file", &args, 1000), "edited a.txt");
+    }
+    #[test]
+    fn a_print_cut_short_is_told_to_the_owner() {
+        let _spawn = crate::testutil::spawning();
+        let t = crate::testutil::tmp("unchecked");
+        std::fs::write(t.0.join("a.txt"), "a").unwrap();
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let cmd = "cmd /c exit".to_string();
+        let mut ctx = Ctx::new(
+            root,
+            1000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.clone()],
+        );
+        call(&ctx, "run_command", &json!({"command": cmd}), 1000);
+        assert!(!ctx.unchecked.get());
+        ctx.print_entries = 0;
+        call(&ctx, "run_command", &json!({"command": cmd}), 1000);
+        assert!(ctx.unchecked.get());
     }
     #[test]
     fn line_ends_follow_the_matched_part() {

@@ -231,6 +231,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
+        res.control_unchecked = ctx.unchecked.get();
         (res.files_changed, res.commands_run, res.control_changed) = (
             ctx.changed.borrow().clone(),
             ctx.ran.borrow().clone(),

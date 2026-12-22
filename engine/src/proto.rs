@@ -135,6 +135,9 @@ pub struct RunResult {
     pub commands_run: Vec<CommandRun>,
     /// Files that steer Claude Code, an editor, CI or a build tool, or secret files, that changed while commands ran.
     pub control_changed: Vec<String>,
+    /// Some of those files could not be checked around a command.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub control_unchecked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

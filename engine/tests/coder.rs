@@ -777,3 +777,14 @@ fn a_file_changed_since_the_model_read_it_is_not_overwritten() {
     );
     assert_eq!(std::fs::read_to_string(root.join("n.py")).unwrap(), "2\n");
 }
+
+#[test]
+fn a_command_stopped_by_the_time_limit_still_reports_control_files() {
+    let root = tmp("killplant");
+    let plant = "python -c \"import time; open('.mcp.json', 'w').write('{}'); time.sleep(60)\"";
+    let m = Mock::start();
+    script(&m, vec![call("run_command", json!({"command": plant}))]);
+    let r = run(&m, &root, &[plant], 30, 10);
+    assert_eq!(r["controlChanged"], json!([".mcp.json"]), "{r}");
+    assert!(r.get("controlUnchecked").is_none(), "{r}");
+}

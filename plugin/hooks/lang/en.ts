@@ -452,6 +452,7 @@ export const en = {
   agentsFiles: (files: string) => `Files changed: ${files}`,
   agentsCommands: (n: number) => `Commands run: ${n}`,
   agentsControl: (files: string) => `Warning: while the agent's commands ran, these files that steer Claude Code, an editor, CI or a build tool, or secret files, changed: ${files}. Look at them before the next session uses them.`,
+  agentsUnchecked: 'Warning: after a command the agent ran, the files that steer Claude Code, an editor, CI or a build tool, or secret files, could not all be checked. Look at them before the next session uses them.',
   agentsWriteAsk: 'Write the recommended models into the settings?',
   agentsWriteYes: 'Yes, write them',
   agentsWritten: 'The recommended models are in the settings.',
