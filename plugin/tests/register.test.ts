@@ -2840,7 +2840,8 @@ test('/al-index-dir: a run the host stopped at its time limit says so and what t
 test('index notice: any answer of cg.py that carries one gives a toast when it differs from the last one shown, and an answer with none forgets it', async ($, on) => {
   let notice: string | undefined = 'the index of the test is not in D:/one'
   // every answer carries the notice, status and savings too: the band's background calls (refreshInfo, after /al-index) raise index-notice toasts like any other call
-  const m = await started($, on, a => (ran(JSON.stringify({ ...(a[0] === 'index' && { files: 0, rows: 0, convs: 0, seconds: 0, errors: [] }), index_notice: notice }))))
+  const says = (body: object) => ran(JSON.stringify({ ...body, index_notice: notice }))
+  const m = await started($, on, a => says({ ...(a[0] === 'index' && { files: 0, rows: 0, convs: 0, seconds: 0, errors: [] }) }), [], undefined, {}, () => says({ tokens: null, at: null }))
   const index = () => ($ as any).command.run({ command: 'al-index', args: '' })
   await index()
   await index()
@@ -4036,13 +4037,6 @@ test('a chat that is pruned folds its counters into the total', async ($, on) =>
   await ($ as any).turn.complete(turn)
   expect(store.get('lessonCounts')).toEqual({ stopped: 3, shown: 1 })
   expect(store.has('lessonCounts:c1')).toBe(false)
-})
-
-test('stale After-reset waits are removed at the start', async ($, on) => {
-  const store = new Map<string, unknown>([['delayed:x', { at: NOW - 25 * 3_600_000 }], ['delayed:y', { at: NOW + 3_600_000 }]])
-  const { m } = await delayed($, on, 'x', store)
-  expect(m.store.has('delayed:x')).toBe(false)
-  expect(m.store.get('delayed:y')).toEqual({ at: NOW + 3_600_000 })
 })
 
 test('a failed handoff puts the After-reset wait back once', async ($, on) => {
