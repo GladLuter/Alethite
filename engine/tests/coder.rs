@@ -119,6 +119,44 @@ fn command_not_named_is_refused() {
 }
 
 #[test]
+fn a_write_with_a_missing_or_wrong_typed_text_changes_nothing() {
+    let root = tmp("argtype");
+    let text = "one\ntwo\nthree\n";
+    for f in ["a.txt", "b.json", "c.txt", "d.txt", "e.txt"] {
+        std::fs::write(root.join(f), text).unwrap();
+    }
+    let m = Mock::start();
+    script(
+        &m,
+        vec![
+            call("write_file", json!({"path": "a.txt"})),
+            call(
+                "write_file",
+                json!({"path": "b.json", "content": {"keep": 2}}),
+            ),
+            call("edit_file", json!({"path": "c.txt", "old": "two\n"})),
+            call(
+                "edit_file",
+                json!({"path": "c.txt", "old": "two\n", "new": null}),
+            ),
+            // an empty text given on purpose is still a text
+            call("write_file", json!({"path": "d.txt", "content": ""})),
+            call(
+                "edit_file",
+                json!({"path": "e.txt", "old": "two\n", "new": ""}),
+            ),
+        ],
+    );
+    let v = run(&m, &root, &[], 10, 60);
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+    for f in ["a.txt", "b.json", "c.txt"] {
+        assert_eq!(read(f), text, "{f}: {v}");
+    }
+    assert_eq!(read("d.txt"), "");
+    assert_eq!(read("e.txt"), "one\nthree\n");
+    assert_eq!(v["filesChanged"], json!(["d.txt", "e.txt"]));
+}
+#[test]
 fn edit_needs_exactly_one_match() {
     let root = tmp("edit");
     std::fs::write(root.join("a.txt"), "x x").unwrap();
