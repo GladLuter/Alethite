@@ -1,6 +1,6 @@
 //! One program inside a Windows AppContainer: it reads what `sandbox-grant` gave the container, writes only there, has no
 //! network, and lives in a job with time, memory and process limits. Every failure to set that up means no run at all.
-use crate::tools::{clean_env, cut_ends, drain, split_args, Job};
+use crate::tools::{clean_env, collect, cut_ends, drain, split_args, Job};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
@@ -11,7 +11,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+    LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
@@ -407,6 +407,23 @@ fn capabilities(sid: PSID) -> SECURITY_CAPABILITIES {
     }
 }
 
+/// Waits `millis` at most: whether the time ran out, and the exit code (-1 then).
+fn wait(process: HANDLE, millis: u32) -> Result<(bool, i32), String> {
+    // SAFETY: a handle that is not open only makes the call fail.
+    match unsafe { WaitForSingleObject(process, millis) } {
+        WAIT_TIMEOUT => Ok((true, -1)),
+        WAIT_OBJECT_0 => {
+            let mut code = 0;
+            // SAFETY: the process handle is open and `code` is a u32.
+            if unsafe { GetExitCodeProcess(process, &mut code) } == 0 {
+                return Err(os_error("reading the exit code"));
+            }
+            Ok((false, code as i32))
+        }
+        _ => Err(os_error("waiting for the program")),
+    }
+}
+
 fn try_run(t: SandboxTask) -> Result<Value, String> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
@@ -523,29 +540,16 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         let _ = std::fs::File::from(our_in).write_all(&input);
     });
     let millis = t.seconds.unwrap_or(120).clamp(1, 600) as u32 * 1000;
-    // SAFETY: the process handle is open.
-    let killed = unsafe { WaitForSingleObject(process.as_raw_handle(), millis) } != WAIT_OBJECT_0;
-    let mut code = u32::MAX;
-    if !killed {
-        // SAFETY: the process handle is open and `code` is a u32.
-        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
-            code = u32::MAX;
-        }
-    }
+    let ended = wait(process.as_raw_handle(), millis);
     job.kill(); // the program, or what it left running
     drop(job);
-    // one shared 2 s budget for both pipes
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let max = t.result_chars.unwrap_or(20_000).clamp(200, 200_000) - 64;
-    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let b = rx
-            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or_default();
-        cut_ends(String::from_utf8_lossy(&b).into_owned(), max)
+    let (killed, exit) = ended?;
+    let [Some(out), Some(err)] = collect([out, err]) else {
+        return Err("the output was lost: a pipe stayed open after the program ended".into());
     };
-    Ok(
-        json!({"ok": true, "exit": code as i32, "killed": killed, "stdout": get(out), "stderr": get(err)}),
-    )
+    let max = t.result_chars.unwrap_or(20_000).clamp(200, 200_000) - 64;
+    let get = |b: Vec<u8>| cut_ends(String::from_utf8_lossy(&b).into_owned(), max);
+    Ok(json!({"ok": true, "exit": exit, "killed": killed, "stdout": get(out), "stderr": get(err)}))
 }
 
 #[cfg(test)]
@@ -842,6 +846,11 @@ mod tests {
             json!({"command": "cmd.exe /c findstr .", "stdin": "papaya\r\n"}),
         );
         assert!(text(&v, "stdout").contains("papaya"), "{v}");
+    }
+
+    #[test]
+    fn a_failed_wait_is_no_result() {
+        assert!(wait(null_mut(), 0).is_err());
     }
 
     #[test]

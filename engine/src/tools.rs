@@ -300,6 +300,16 @@ pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Recei
     rx
 }
 
+/// Both streams of a program, on one 2 s budget: a process that outlived its job may hold a pipe open. `None` is such
+/// a stream, its output lost, which is not the same as no output.
+pub(crate) fn collect(pipes: [std::sync::mpsc::Receiver<Vec<u8>>; 2]) -> [Option<Vec<u8>>; 2] {
+    let until = Instant::now() + Duration::from_secs(2);
+    pipes.map(|rx| {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+}
+
 /// One Job object per command: closing it (or `kill`) ends the command and everything it started.
 /// The engine itself sits in a kill-on-close job too (`contain_self`): a grandchild started in the moment between spawn
 /// and the assignment below escapes this job's timeout kill, but not the engine's job, which ends it with the engine.
@@ -851,14 +861,10 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), Str
     };
     // Dropping the job also ends anything the command left running.
     drop(job);
-    // One shared 2 s budget for both pipes: a grandchild may keep one open.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let b = rx
-            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or_default();
-        String::from_utf8_lossy(&b).into_owned()
-    };
+    let [out, err] = collect([out, err]).map(|b| match b {
+        Some(b) => String::from_utf8_lossy(&b).into_owned(),
+        None => "[output lost: the pipe stayed open]".into(),
+    });
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun {
         command: command.into(),
@@ -869,7 +875,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), Str
     } else {
         format!("exit code: {code}")
     };
-    Ok((head, get(out), get(err)))
+    Ok((head, out, err))
 }
 
 pub const MAX_ENTRIES: usize = 20_000;
@@ -1345,6 +1351,14 @@ mod tests {
             r.len()
         );
     }
+    #[test]
+    fn a_pipe_still_open_is_lost_output_not_empty_output() {
+        let (keep, rx) = std::sync::mpsc::channel();
+        let [done, open] = collect([drain(&b"hi"[..]), rx]);
+        assert_eq!((done, open), (Some(b"hi".to_vec()), None));
+        drop(keep);
+    }
+
     #[test]
     fn killed_command_says_so() {
         let d = tmp("kill");
