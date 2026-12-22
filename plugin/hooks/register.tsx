@@ -600,8 +600,8 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
     if (answer !== T.heldYes && answer !== T.ruleAskNo) return
     const yes = answer === T.heldYes
     for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)
-    if (facts.length) await runCg($, python, ['facts-decide', yes ? 'yes' : 'no', ...facts.map(f => f.id)])
-    if (yes && rules.length) await rulesChanged($)
+    if (yes && rules.length) await rulesChanged($) // before the facts: their failure must not keep the rules from the other windows
+    if (facts.length) await runCg($, python, ['facts-decide', yes ? 'yes' : 'no', ...facts.map(f => f.id)]).catch(err => fail($, 'facts', err))
   } catch {}
 }
 // What `foreign`, `needsYes` and `usable` judge: a lesson of the list, or one a search found (which has no `global`)

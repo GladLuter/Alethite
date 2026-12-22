@@ -1377,13 +1377,13 @@ const lesson = {
 }
 const listed = (list: object[] = [lesson], facts: object[] = []) => ran(JSON.stringify({ lessons: list, facts }))
 // cg.py answers the lesson commands; `found` is what lessons-match finds for any message
-const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[] } = {}) => {
+const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[]; isLocked?: boolean } = {}) => {
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
   on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a =>
-    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
+    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : a[0] === 'facts-decide' && options.isLocked ? ran('{"error":"database is locked"}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
   )
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
@@ -2047,6 +2047,15 @@ test('held share: No for held facts goes to cg.py too', async ($, on) => {
   const { m } = await lessonRig($, on, [], [], { store: seen(), facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
   await settle()
   expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'no', 'f1'])
+})
+
+test('held share: an answer about facts that cannot be kept is said, and the accepted rules are told all the same', async ($, on) => {
+  answering(on, T.heldYes)
+  const store = seen()
+  await lessonRig($, on, [], [{ ...rule, hash: 'h-r', from: 'PC-2', open: true }], { store, isLocked: true, facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
+  await settle()
+  expect(store.get('rulesRev')).toBeDefined()
+  expect((store.get('lastError') as { where: string }).where).toBe('facts')
 })
 
 test('held share: an answer by pos is no answer for another text: a planted rule at the pos of an accepted one is held and asked about', async ($, on) => {
