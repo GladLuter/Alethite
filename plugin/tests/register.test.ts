@@ -1985,7 +1985,7 @@ test('held share: the text answered earlier, planted again at another pos, is no
   expect(contexts.at(-1)![0]).toContain('gh api in a loop')
 })
 
-test('held share: the dialog shows one line of at most 300 characters per item and lists at most 30', async ($, on) => {
+test('held share: the dialog shows one line of at most 1500 code points per item and lists at most 30', async ($, on) => {
   const asked = answering(on, undefined)
   const many = Array.from({ length: 40 }, (_, i) => ({ ...opened, id: 100 + i, pos: 10 + i, hash: `h${i}`, text: `Action: a${i}\r\n\u001b[31m${'x'.repeat(5000)}` }))
   await lessonRig($, on, [], many, { store: seen() })
@@ -1995,7 +1995,7 @@ test('held share: the dialog shows one line of at most 300 characters per item a
   expect(body).not.toContain('\u001b')
   expect(body).not.toContain('\r')
   expect(body.split('\n').filter(l => l.startsWith('- '))).toHaveLength(30)
-  expect(body.length).toBeLessThan(30 * 750 + 600)
+  expect(body.length).toBeLessThan(30 * 1550 + 600) // SHOWN_CHARS and the marks of each item
 })
 
 test('recall: a held lesson of another project is not shown until Yes, whether or not the list holds it', async ($, on) => {
