@@ -1787,6 +1787,24 @@ test('lesson_save scope all of a synced rule declined here accepts it after Yes 
   expect(await save()).toEqual({ result: T.lessonKnown })
 })
 
+test('/al-lessons add declined keeps the list the timer read while the question was open (review 0.14 final R1 #5)', SLOW, async ($, on) => {
+  let release = () => {}
+  let asked = false
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => ((asked = true), (release = () => r({ result: { answers: { [e.questions[0].question]: T.ruleAskNo } } })))))
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  const list: object[] = []
+  const entry = { id: 'x', category: 'all', scope: 'all', why: { en: 'w' }, text: rule.fix, lesson: rule.text, fix: rule.fix, trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry] })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const added = ($ as any).command.run({ origin: { kind: 'peer' }, command: 'al-lessons', args: 'add x' }) // not typed: the rule is asked about
+  await until(() => asked)
+  list.push(lesson)
+  await m.clock.advance(600_000)
+  release()
+  expect((await added).text).toBe(T.ruleDeclined)
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos' })).toMatchObject({ deny: expect.stringContaining('gh api in a loop') })
+})
+
 // $.ui.ask is a tool.call of AskUserQuestion: `answer` undefined is a closed dialog. Returns the questions asked.
 const answering = (on: any, answer: string | undefined) => {
   const asked: string[] = []

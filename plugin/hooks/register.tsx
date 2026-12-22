@@ -1964,8 +1964,9 @@ export const register: Register = (on, options) => {
       try {
         const c = { python, embedModel, shown: catalogShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
-        const added = await addFromCatalog($, c, lessonList, isLessonsOn, e.origin, cat.ref)
-        lessonList = added.lessons
+        const before = lessonList
+        const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
+        if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
         return { text: added.text }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
