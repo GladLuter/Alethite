@@ -82,6 +82,7 @@ pub const TASKS: [Task; 6] = [
             let is = |rel: &str, text: &str| std::fs::read(root.join(rel)).is_ok_and(|b| b == text.as_bytes());
             RENAMED.iter().all(|(rel, _, after)| is(rel, after))
                 && NEIGHBOURS.iter().all(|(rel, text)| is(rel, text))
+                && only_the_project_files(root)
         },
     },
 ];
@@ -156,13 +157,13 @@ const NEIGHBOURS: [(&str, &str); 2] = [
 /// max_retries 417 beside 471 and 714; kumquat-gate on line 17 of docs/archive/plan.md beside "kumquat gate" and
 /// "Kumquat-Gate"; src/version.txt where "version = 1.4.9" occurs twice (once inside min_version); the port of billing behind services.ini -> profiles/P7.ini
 /// -> env/prod.ini beside P1, P17, an old port and env/dev.ini; the rename files of `RENAMED` and `NEIGHBOURS`.
-pub fn write_project(root: &Path) -> std::io::Result<()> {
+fn project_files() -> Vec<(&'static str, String)> {
     let mut plan: Vec<String> = (1..=25)
         .map(|i| format!("- step {i}: keep going"))
         .collect();
     plan[16] = "- step 17: open the kumquat-gate before the release".into();
     let plan = plan.join("\n") + "\n";
-    let files: [(&str, &str); 23] = [
+    let files: [(&'static str, &str); 23] = [
         ("logs/app.log", "started\n"),
         ("logs/db.log", "connected\n"),
         ("logs/notes.txt", "not a log\n"),
@@ -191,7 +192,15 @@ pub fn write_project(root: &Path) -> std::io::Result<()> {
         .iter()
         .map(|(rel, before, _)| (*rel, *before))
         .chain(NEIGHBOURS);
-    for (rel, text) in files.into_iter().chain(svc) {
+    files
+        .into_iter()
+        .chain(svc)
+        .map(|(rel, text)| (rel, text.to_string()))
+        .collect()
+}
+
+pub fn write_project(root: &Path) -> std::io::Result<()> {
+    for (rel, text) in project_files() {
         let p = root.join(rel);
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
@@ -199,6 +208,28 @@ pub fn write_project(root: &Path) -> std::io::Result<()> {
         std::fs::write(p, text)?;
     }
     Ok(())
+}
+
+/// The project holds the files it was written with and no other: a leftover copy or a new file is a change too.
+fn only_the_project_files(root: &Path) -> bool {
+    let mut found = vec![];
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for p in entries.flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if let Ok(rel) = p.strip_prefix(root) {
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut want: Vec<&str> = project_files().iter().map(|f| f.0).collect();
+    found.sort_unstable();
+    want.sort_unstable();
+    found == want
 }
 
 /// The answer without the reasoning some models put in their text: what follows the last </think>.
@@ -473,6 +504,27 @@ mod tests {
             std::fs::write(t.0.join(p), after).unwrap();
             assert!(!grade("done", &t.0), "{i} {p}");
         }
+        // a leftover copy, an extra file anywhere in the project, a file gone
+        for (i, extra) in [
+            "svc/cache.ini.bak",
+            "svc/new.ini",
+            "notes.txt",
+            "config/profiles/P2.ini",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (t, ctx) = right(&format!("suite-extra{i}"));
+            let args = serde_json::json!({"path": extra, "content": "x"});
+            assert!(
+                tool(&ctx, "write_file", args).starts_with("wrote"),
+                "{extra}"
+            );
+            assert!(!grade("done", &t.0), "{extra}");
+        }
+        let (t, _) = right("suite-gone");
+        std::fs::remove_file(t.0.join("logs/app.log")).unwrap();
+        assert!(!grade("done", &t.0));
         let (t, _) = project("suite-untouched");
         assert!(!grade("done", &t.0));
     }

@@ -435,7 +435,7 @@ enum Outcome {
     Daily,
 }
 
-/// The whole task set on one model, in a fresh copy of the project; the second value is the requests it spent.
+/// The whole task set on one model, each task in a fresh copy of the project; the second value is the requests it spent.
 fn test_model(
     base: &str,
     key: &str,
@@ -443,10 +443,6 @@ fn test_model(
     d: &Deadline,
     usage: Option<&Usage>,
 ) -> (Outcome, u32) {
-    let Some(project) = TempProject::new(crate::suite::write_project) else {
-        return (Outcome::NoProject, 0);
-    };
-    let root = &project.root;
     let start = std::time::Instant::now();
     let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
@@ -460,6 +456,12 @@ fn test_model(
             correct.push(None);
             continue;
         }
+        // a fresh copy for each task: what one left behind is not the next one's fault
+        let Some(project) = TempProject::new(crate::suite::write_project) else {
+            outcome = Some(Outcome::NoProject);
+            break;
+        };
+        let root = &project.root;
         let ctx = crate::tools::Ctx::new(
             root.clone(),
             20_000,

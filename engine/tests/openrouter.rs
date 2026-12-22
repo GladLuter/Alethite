@@ -609,6 +609,28 @@ fn a_coder_out_of_steps_is_graded_by_its_files_and_a_scout_is_not() {
 }
 
 #[test]
+fn a_file_the_edit_task_left_behind_does_not_fail_the_rename() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    m.route_fn(CHAT, |b| {
+        let msgs = b["messages"].as_array().unwrap();
+        let prompt = msgs[1]["content"].as_str().unwrap();
+        let first = msgs.last().unwrap()["role"] != "tool";
+        let next = if first && prompt.contains("src/version.txt") {
+            let args = json!({"path": "src/version.txt.bak", "content": "x"});
+            call("write_file", args)
+        } else {
+            answer(Skill::Right, b)
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("leftover");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["tested"][0]["levels"]["hard"], json!([2, 2]), "{o}");
+}
+
+#[test]
 fn a_model_with_too_few_right_answers_is_no_pick() {
     let m = Mock::start();
     models(&m, &[("free/a", Skill::Wrong, 0)]);
