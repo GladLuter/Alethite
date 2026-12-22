@@ -320,3 +320,7 @@ test('catalog why: a record of the other computer is marked, its text on one lin
 test('share: backticks inside the lesson do not end the block', () => {
   expect(formatShare({ block: 'a\n```\nb', leaks: [], form: 'f' })).toContain('````\na\n```\nb\n````')
 })
+
+test('catalog why without texts: the count does not call the messages the owner\'s own', () => {
+  expect(formatWhy('x', [{ ts: '2026-12-02', project: 'site', kind: 'owner', text: 't', own: false }], 'ok', true)).not.toContain('your messages')
+})

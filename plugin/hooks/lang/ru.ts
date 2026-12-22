@@ -248,7 +248,7 @@ export const ru: Partial<Texts> = {
   catalogWhyError: 'ошибка',
   catalogWhyOther: 'с другого компьютера',
   textsHidden: 'Тексты записей не показаны: эта версия Claude Code отдала бы их и модели. Обновите до 2.1.326 или новее.',
-  catalogWhyHidden: (e: number, o: number) => `Найдено записей: ошибок ${e}, ваших сообщений ${o}. Тексты записей не показаны: эта версия Claude Code отдала бы их и модели. Обновите до 2.1.326 или новее.`,
+  catalogWhyHidden: (e: number, o: number) => `Найдено записей: ошибок ${e}, сообщений ${o}. Тексты записей не показаны: эта версия Claude Code отдала бы их и модели. Обновите до 2.1.326 или новее.`,
   catalogWhyWords: (msg: string) => `Найдено только по словам: ${msg}.`,
   catalogEmpty: 'В этой категории готовых уроков пока нет.',
   catalogNoCounts: (msg: string) => `Ваши чаты не посчитаны: ${msg}.`,

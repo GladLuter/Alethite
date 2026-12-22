@@ -250,7 +250,7 @@ export const en = {
   catalogWhyError: 'error',
   catalogWhyOther: 'from the other computer',
   textsHidden: 'The texts of the records are not shown: this Claude Code version would give them to the model too. Update to 2.1.326 or newer.',
-  catalogWhyHidden: (e: number, o: number) => `Records found: errors ${e}, your messages ${o}. The texts of the records are not shown: this Claude Code version would give them to the model too. Update to 2.1.326 or newer.`,
+  catalogWhyHidden: (e: number, o: number) => `Records found: errors ${e}, messages ${o}. The texts of the records are not shown: this Claude Code version would give them to the model too. Update to 2.1.326 or newer.`,
   catalogWhyWords: (msg: string) => `Found by words only: ${msg}.`,
   catalogEmpty: 'This category has no ready lessons yet.',
   catalogNoCounts: (msg: string) => `Your chats were not counted: ${msg}.`,
