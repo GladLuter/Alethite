@@ -2,7 +2,8 @@
 use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -23,6 +24,8 @@ pub struct Ctx {
     pub seen: std::cell::Cell<bool>,
     print: RefCell<Option<Print>>,
     imports: fence::Imports,
+    /// A hash of each file (by its real path) as the model last read or wrote it in this run.
+    known: RefCell<HashMap<PathBuf, u64>>,
 }
 
 impl Ctx {
@@ -48,6 +51,7 @@ impl Ctx {
             seen: Default::default(),
             print: Default::default(),
             imports: Default::default(),
+            known: Default::default(),
         }
     }
 }
@@ -151,7 +155,13 @@ fn read_file(
     offset: Option<u64>,
     limit: Option<u64>,
 ) -> Result<String, String> {
-    let f = fence::open(&ctx.root, path)?;
+    let mut f = fence::open(&ctx.root, path)?;
+    let bad = |e: std::io::Error| format!("cannot read: {e}");
+    // the whole file, before any of it is shown: a change made between the two refuses the next write
+    if let Some(hash) = text_hash(&mut f).map_err(bad)? {
+        remember(ctx, fence::resolve(&ctx.root, path)?, hash);
+    }
+    f.rewind().map_err(bad)?;
     let (skip, take) = (
         // the model's numbers: a value past usize (a 32-bit build) means "the end", never a wrapped small one
         usize::try_from(offset.unwrap_or(1).max(1)).map_or(usize::MAX, |o| o - 1),
@@ -212,14 +222,16 @@ fn read_file(
     })
 }
 
-/// Is the whole stream UTF-8 text? Read in pieces: a file may be far over the size edit_file takes.
-fn is_utf8(mut r: impl Read) -> std::io::Result<bool> {
+/// A hash of the whole stream, None when it is no UTF-8 text. Read in pieces: a file may be far over the size edit_file takes.
+fn text_hash(mut r: impl Read) -> std::io::Result<Option<u64>> {
     let (mut buf, mut kept) = (vec![0u8; 65536], 0);
+    let mut hash = DefaultHasher::new();
     loop {
         let n = r.read(&mut buf[kept..])?;
         if n == 0 {
-            return Ok(kept == 0);
+            return Ok((kept == 0).then(|| hash.finish()));
         }
+        hash.write(&buf[kept..kept + n]);
         let len = kept + n;
         kept = match std::str::from_utf8(&buf[..len]) {
             Ok(_) => 0,
@@ -228,9 +240,41 @@ fn is_utf8(mut r: impl Read) -> std::io::Result<bool> {
                 buf.copy_within(e.valid_up_to()..len, 0);
                 len - e.valid_up_to()
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         };
     }
+}
+
+fn remember(ctx: &Ctx, real: PathBuf, hash: u64) {
+    ctx.known.borrow_mut().insert(real, hash);
+}
+
+/// What the coder wrote is what it knows the file to be.
+fn wrote(ctx: &Ctx, real: PathBuf, content: &[u8]) {
+    if let Ok(Some(hash)) = text_hash(content) {
+        remember(ctx, real, hash);
+    }
+}
+
+fn changed_since_read(ctx: &Ctx, real: &Path, hash: u64, path: &str) -> Result<(), String> {
+    match ctx.known.borrow().get(real) {
+        Some(&k) if k != hash => Err(format!(
+            "refused: {path} changed since you read it, read it again"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// One coder of a project at a time between reading a file and replacing it; the lock file lies outside the project.
+/// shortcut: a project and a folder of it take different locks.
+fn edit_lock(ctx: &Ctx) -> Result<std::fs::File, String> {
+    // walked for before the lock is taken and before any file is read: it takes long in a large project
+    drop(fence::imports_of(&ctx.imports, &ctx.root));
+    let mut h = DefaultHasher::new();
+    h.write(ctx.root.to_string_lossy().to_lowercase().as_bytes());
+    let p = std::env::temp_dir().join(format!("alethite-edit-{:016x}.lock", h.finish()));
+    crate::usage::lock_file(&p)
+        .ok_or_else(|| "refused: another run is editing this project's files, try again".into())
 }
 
 fn mark(ctx: &Ctx, rel: String) {
@@ -241,14 +285,28 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
+    let _lock = edit_lock(ctx)?;
+    let real = fence::writable(&ctx.root, path, &ctx.imports)?;
     let (mut old, mut bom) = (String::new(), false);
-    if let Ok(mut f) = fence::open(&ctx.root, path) {
+    let f = match fence::open(&ctx.root, path) {
+        Ok(f) => Some(f),
+        // a file that is there and cannot be looked at is not written over
+        Err(e) if real.is_file() => return Err(e),
+        Err(_) => None,
+    };
+    if let Some(mut f) = f {
         let bad = |e: std::io::Error| format!("cannot read: {e}");
-        if !is_utf8(&mut f).map_err(bad)? {
+        let Some(hash) = text_hash(&mut f).map_err(bad)? else {
             return Err(format!(
                 "refused: {path} is not UTF-8 text (another encoding or a binary file), writing would destroy it; nothing was changed"
             ));
+        };
+        if !ctx.known.borrow().contains_key(&real) {
+            return Err(format!(
+                "refused: {path} exists and you have not read it in this run, read it with read_file first"
+            ));
         }
+        changed_since_read(ctx, &real, hash, path)?;
         let mut head = [0; 3];
         f.rewind().map_err(bad)?;
         bom = f.read_exact(&mut head).is_ok() && head == *"\u{feff}".as_bytes();
@@ -279,6 +337,7 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
         content.insert(0, '\u{feff}');
     }
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
+    wrote(ctx, real, content.as_bytes());
     mark(ctx, rel.clone());
     let ends = if crlf {
         "; wrote CRLF line ends, as the file had"
@@ -330,8 +389,14 @@ fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
 }
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
+    let _lock = edit_lock(ctx)?;
     let mut f = fence::open(&ctx.root, path)?;
     let text = read_capped(&mut f, MAX_TEXT_FILE, path)?;
+    drop(f); // an open handle would keep the file from being replaced
+    let real = fence::resolve(&ctx.root, path)?;
+    if let Ok(Some(hash)) = text_hash(text.as_bytes()) {
+        changed_since_read(ctx, &real, hash, path)?;
+    }
     let (old, new) = &line_ends(&text, old, new);
     let n = if old.is_empty() {
         0
@@ -343,12 +408,9 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
             "refused: old must occur exactly once in {path}, found {n}"
         ));
     }
-    let rel = fence::write_atomic(
-        &ctx.root,
-        path,
-        text.replacen(old, new, 1).as_bytes(),
-        &ctx.imports,
-    )?;
+    let text = text.replacen(old, new, 1);
+    let rel = fence::write_atomic(&ctx.root, path, text.as_bytes(), &ctx.imports)?;
+    wrote(ctx, real, text.as_bytes());
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -1397,6 +1459,7 @@ mod tests {
                 std::fs::write(&f, old).unwrap();
             }
             let args = json!({"path": "f.txt", "content": new});
+            call(&ctx, "read_file", &json!({"path": "f.txt"}), 1000);
             let said = call(&ctx, "write_file", &args, 1000);
             assert_eq!(
                 std::fs::read_to_string(&f).unwrap(),
@@ -1406,6 +1469,18 @@ mod tests {
             assert_eq!(said.contains("line end"), want != new, "{said}");
             assert!(said.contains(&format!("({} bytes)", want.len())), "{said}");
         }
+    }
+    #[test]
+    fn no_edit_while_another_run_holds_the_lock_of_the_project() {
+        let t = crate::testutil::tmp("editlock");
+        std::fs::write(t.0.join("a.txt"), "a").unwrap();
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let ctx = Ctx::new(root, 1000, Deadline::new(60), MAX_ENTRIES, true, vec![]);
+        let args = json!({"path": "a.txt", "old": "a", "new": "b"});
+        let held = edit_lock(&ctx).unwrap();
+        assert!(call(&ctx, "edit_file", &args, 1000).contains("another run"));
+        drop(held);
+        assert_eq!(call(&ctx, "edit_file", &args, 1000), "edited a.txt");
     }
     #[test]
     fn line_ends_follow_the_matched_part() {

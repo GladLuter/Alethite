@@ -718,3 +718,62 @@ fn a_file_that_is_not_utf8_is_not_overwritten_and_a_bom_stays() {
         "\u{feff}b\n".as_bytes()
     );
 }
+
+#[test]
+fn a_file_changed_since_the_model_read_it_is_not_overwritten() {
+    let root = tmp("stale");
+    std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
+    std::fs::write(root.join("b.py"), "b = 1\n").unwrap();
+    let mut steps = vec![
+        call("write_file", json!({"path": "b.py", "content": "b = 2\n"})),
+        call("read_file", json!({"path": "a.py"})),
+        // the owner saves a.py here
+        call("write_file", json!({"path": "a.py", "content": "a = 2\n"})),
+        call(
+            "edit_file",
+            json!({"path": "a.py", "old": "a = 1", "new": "a = 2"}),
+        ),
+        call("read_file", json!({"path": "a.py"})),
+        call(
+            "edit_file",
+            json!({"path": "a.py", "old": "a = 1", "new": "a = 2"}),
+        ),
+        call("write_file", json!({"path": "a.py", "content": "a = 3\n"})),
+        call("write_file", json!({"path": "n.py", "content": "1\n"})),
+        call("write_file", json!({"path": "n.py", "content": "2\n"})),
+        say("end"),
+    ]
+    .into_iter();
+    let file = root.join("a.py");
+    let (m, mut i) = (Mock::start(), 0);
+    m.route_fn(CHAT, move |_| {
+        if i == 2 {
+            std::fs::write(&file, "a = 1\nowner = 1\n").unwrap();
+        }
+        i += 1;
+        (200, steps.next().unwrap().to_string())
+    });
+    run(&m, &root, &[], 30, 60);
+    let res = tool_results(&m);
+    assert!(
+        res[0].starts_with("refused") && res[0].contains("read_file"),
+        "{res:?}"
+    );
+    assert!(
+        res[2].contains("changed since") && res[3].contains("changed since"),
+        "{res:?}"
+    );
+    assert!(
+        res[5..].iter().all(|r| !r.starts_with("refused")),
+        "{res:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.py")).unwrap(),
+        "a = 3\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.py")).unwrap(),
+        "b = 1\n"
+    );
+    assert_eq!(std::fs::read_to_string(root.join("n.py")).unwrap(), "2\n");
+}

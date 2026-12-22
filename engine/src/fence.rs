@@ -696,16 +696,8 @@ fn temp_name() -> String {
     )
 }
 
-/// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
-/// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
-/// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
-pub fn write_atomic(
-    root: &Path,
-    rel: &str,
-    content: &[u8],
-    imports: &Imports,
-) -> Result<String, String> {
-    use std::io::Write;
+/// The real path of `rel` when the coder may write it; every refusal of a write but the last checks of the temp file.
+pub fn writable(root: &Path, rel: &str, imports: &Imports) -> Result<PathBuf, String> {
     let real = resolve(root, rel)?;
     let inside = real
         .strip_prefix(root)
@@ -720,6 +712,23 @@ pub fn write_atomic(
     if imports_of(imports, root).contains(&upper_rel(inside)) {
         return Err(no("a file that CLAUDE.md imports with @, which Claude Code loads as memory; the owner edits it"));
     }
+    Ok(real)
+}
+
+/// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
+/// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
+/// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
+pub fn write_atomic(
+    root: &Path,
+    rel: &str,
+    content: &[u8],
+    imports: &Imports,
+) -> Result<String, String> {
+    use std::io::Write;
+    let real = writable(root, rel, imports)?;
+    let inside = real
+        .strip_prefix(root)
+        .map_err(|_| no("not a path inside the project"))?;
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
     let f = std::fs::OpenOptions::new()

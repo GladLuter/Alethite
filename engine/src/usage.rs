@@ -46,6 +46,27 @@ fn count(m: &Map<String, Value>, day: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// Exclusive lock on `p` while the handle lives (Windows frees it when the process dies); None after ~2 s.
+pub(crate) fn lock_file(p: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(p)
+        {
+            Ok(f) => return Some(f),
+            Err(_) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 impl Usage {
     pub fn new(path: &str) -> Usage {
         Usage(path.into())
@@ -63,27 +84,11 @@ impl Usage {
         count(&self.load(), &today())
     }
 
-    /// Exclusive lock file next to the usage file (Windows frees it when the process dies); None after ~2 s.
+    /// Lock file next to the usage file.
     fn lock(&self) -> Option<std::fs::File> {
-        use std::os::windows::fs::OpenOptionsExt;
         let mut p = self.0.clone().into_os_string();
         p.push(".lock");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .share_mode(0)
-                .open(&p)
-            {
-                Ok(f) => return Some(f),
-                Err(_) if std::time::Instant::now() < end => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                Err(_) => return None,
-            }
-        }
+        lock_file(p.as_ref())
     }
 
     /// +1 request today. Write errors are ignored: counting must never stop the work.
