@@ -362,7 +362,7 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
             continue;
         }
         // lossy: one stray byte must not switch the guard off; `\ ` is a space inside a path, kept whole through the split
-        let text = String::from_utf8_lossy(&b).replace("\\ ", "\0");
+        let text = without_code(&String::from_utf8_lossy(&b)).replace("\\ ", "\0");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
         for w in text.split_whitespace() {
             // marks around an import (`**@x.md**`, a BOM) and the heading after `#` are no part of the file's name
@@ -430,6 +430,75 @@ fn memory_files(root: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// `text` without its fenced code blocks and code spans: Claude Code imports nothing from them. In doubt the text stays,
+/// which only refuses a write too many. shortcut: a span over two lines and a block indented by 4 spaces stay.
+fn without_code(text: &str) -> String {
+    let mut out = String::new();
+    // the open fence: its character and length, whether it is quoted, and where its text starts in `out`
+    let mut fence: Option<(char, usize, bool, usize)> = None;
+    let mut doubt = false;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let shallow = line.len() - line.trim_start_matches(' ').len() <= 3;
+        // the marks of a list or a quote may stand before an opening fence, of a quote before its end
+        let marks = match fence {
+            Some((_, _, false, _)) => " ",
+            Some(_) => " >",
+            None => " >-*+.)0123456789",
+        };
+        let t = line.trim_start_matches(|c| marks.contains(c));
+        let c = t.chars().next().filter(|&c| c == '`' || c == '~');
+        let n = c.map_or(0, |c| t.len() - t.trim_start_matches(c).len());
+        if let Some((open, len, _, start)) = fence {
+            if shallow && c == Some(open) && n >= len && t[n..].trim().is_empty() {
+                fence = None;
+                out.truncate(start);
+                continue;
+            }
+        } else if let Some(c) = c.filter(|&c| shallow && n >= 3 && (c == '~' || !t[n..].contains('`')))
+        {
+            fence = Some((c, n, line.trim_start().starts_with('>'), out.len()));
+        }
+        doubt &= !line.trim().is_empty();
+        if fence.is_some() || doubt {
+            out.push_str(line);
+        } else {
+            doubt = push_without_spans(&mut out, line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Appends `line` without its code spans; true when a run of backticks found no partner on it.
+fn push_without_spans(out: &mut String, line: &str) -> bool {
+    let b = line.as_bytes();
+    let run = |i: usize| b[i..].iter().take_while(|&&c| c == b'`').count();
+    let (mut i, mut from, mut lone) = (0, 0, false);
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let n = run(i);
+                let mut j = i + n;
+                while j < b.len() && run(j) != n {
+                    j += run(j).max(1);
+                }
+                if j < b.len() {
+                    out.push_str(&line[from..i]);
+                    out.push(' ');
+                    (i, from) = (j + n, j + n);
+                } else {
+                    lone = true;
+                    i += n;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&line[from..]);
+    lone
 }
 
 /// What the import `t`, written in a file of the folder `dir`, names inside the project: the path as written and the one
@@ -1203,6 +1272,44 @@ mod tests {
         std::fs::write(d.0.join("CLAUDE.md"), "@../../README.md").unwrap();
         assert!(write_atomic(&root, "README.md", b"z").is_ok());
     }
+    #[test]
+    fn a_path_in_a_code_block_or_span_is_no_import() {
+        let d = crate::testutil::tmp("fence-imports-code");
+        std::fs::write(d.0.join("a.md"), "x").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        // `B` stands for a backtick
+        let put = |memory: &str| {
+            std::fs::write(d.0.join("CLAUDE.md"), memory.replace('B', "\u{60}")).unwrap();
+            write_atomic(&root, "a.md", b"y")
+        };
+        for memory in [
+            "BBB\n@a.md\nBBB\n",
+            "  BBBmd\n@a.md\n  BBBB\n",
+            "~~~\nBBB\n@a.md\n~~~\n",
+            "BBB\n@a.md",
+            "see B@a.mdB here",
+            "BB B @a.md BB",
+        ] {
+            // an unclosed fence stays text: it only refuses a write too many
+            assert_eq!(put(memory).is_ok(), memory != "BBB\n@a.md", "{memory:?}");
+        }
+        // what only looks like code stays an import
+        for memory in [
+            "BBB\ncode\nBBB\n@a.md",
+            "BBBone lineBBB\n@a.md",
+            "B alone\n@a.md B",
+            "BxB @a.md ByB",
+            "\\B @a.md \\B",
+            "    BBB\n@a.md\n    BBB",
+            "BB @a.md B",
+            // a span over two lines puts the marks of the second one the other way round
+            "Bx\nyB @a.md BzB",
+            "- BBB\n  code\n  BBB\n@a.md\nBBB\nmore\nBBB",
+        ] {
+            assert!(put(memory).is_err(), "{memory:?}");
+        }
+    }
+
     #[test]
     fn a_file_imported_through_a_link_is_not_written_by_its_real_path() {
         let d = crate::testutil::tmp("fence-imports-link");
