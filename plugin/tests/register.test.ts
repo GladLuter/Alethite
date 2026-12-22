@@ -409,7 +409,7 @@ const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringif
 // A session that has started: cg.py answers `answer(argv)` and every run is recorded in `runs`; the tools and the index timer exist.
 const started = async ($: any, on: any, answer: (a: string[]) => unknown, statuses: (string | undefined)[] = [], answerUsage: () => unknown = () => ({ value: usage }), env: Record<string, string> = {}, lastTurn: () => unknown = noTurn, store = new Map<string, unknown>(), cwd = 'C:/w/plugin/scripts') => {
   mock.env(on, env) // no USERPROFILE: no settings file
-  const m = { runs: [] as { argv: string[]; timeoutMs?: number }[], langs: [] as string[][], toasts: [] as string[], specs: [] as any[], store, clock: undefined as any }
+  const m = { runs: [] as { argv: string[]; timeoutMs?: number; stdin?: string }[], langs: [] as string[][], toasts: [] as string[], specs: [] as any[], store, clock: undefined as any }
   on('ui.toast', (_: unknown, e: { text: string }) => (m.toasts.push(e.text), { value: undefined }))
   on('tool.register', (_: unknown, e: unknown) => (m.specs.push(e), { value: { tool: 'x' } }))
   on('command.register', () => ({ value: { command: 'x' } }))
@@ -417,7 +417,7 @@ const started = async ($: any, on: any, answer: (a: string[]) => unknown, status
   on('session.cwd', () => ({ value: cwd })) // by default after a shell `cd` to C:/w/plugin/scripts: must not reach the search
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   // argv: python, cg.py, --lang, <language>, then the command
-  m.clock = wire(on, statuses, answerUsage, (_, e: any) => (m.runs.push({ argv: e.argv.slice(4), timeoutMs: e.init?.timeoutMs }), m.langs.push(e.argv.slice(2, 4)), e.argv.includes('last-turn') ? lastTurn() : answer(verb(e.argv.slice(4)))), m.store)
+  m.clock = wire(on, statuses, answerUsage, (_, e: any) => (m.runs.push({ argv: e.argv.slice(4), timeoutMs: e.init?.timeoutMs, ...(e.init?.stdin !== undefined && { stdin: e.init.stdin as string }) }), m.langs.push(e.argv.slice(2, 4)), e.argv.includes('last-turn') ? lastTurn() : answer(verb(e.argv.slice(4)))), m.store)
   await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
   return m
 }
@@ -436,8 +436,9 @@ test('memory tools: all in the prompt, not behind ToolSearch', async ($, on) => 
     ['worker_later', false, T.laterDescription],
     ['background_queue', false, T.bgQueueDescription],
     ['cheap_agent', false, T.cheapAgentDescription],
+    ['sandbox', true, T.sandboxDescription],
   ])
-  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['worker_later', undefined, undefined, undefined], ['background_queue', undefined, undefined, undefined], ['cheap_agent', undefined, undefined, true]])
+  expect(m.specs.map(s => [s.name, s.isReadOnly, s.isDestructive, s.runsCode])).toEqual([['recall', true, undefined, undefined], ['recall_more', true, undefined, undefined], ['lesson_save', undefined, undefined, undefined], ['background_run', undefined, undefined, true], ['worker_later', undefined, undefined, undefined], ['background_queue', undefined, undefined, undefined], ['cheap_agent', undefined, undefined, true], ['sandbox', undefined, undefined, true]])
   // stage 4: how to search for an error is told by the parameters, the description stays short
   expect(m.specs[0].inputSchema.properties.query.description).toBe(T.recallQuery)
   expect(m.specs[0].inputSchema.properties.also).toEqual({ type: 'array', items: { type: 'string' }, maxItems: 3, description: T.recallAlso })
@@ -683,7 +684,7 @@ test('session.start: a refused registration leaves the status line, the timers a
   expect(statuses.at(-1)!.startsWith(T.statusError(''))).toBe(true) // ...and the refusal is the last word
   expect(statuses.at(-1)).toContain('schema refused')
   expect(store.get('lastError')).toMatchObject({ where: 'register', msg: expect.stringContaining('schema refused') })
-  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg', 'al-agents'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'worker_later', 'background_queue', 'cheap_agent'] }) // every tool was tried, the commands went through
+  expect(names).toEqual({ commands: ['al-band', 'al-health', 'al-index', 'al-stats', 'al-sync', 'al-lessons', 'al-job', 'al-encrypt', 'al-index-dir', 'al-cleanup', 'al-bg', 'al-agents'], tools: ['recall', 'recall_more', 'lesson_save', 'background_run', 'worker_later', 'background_queue', 'cheap_agent', 'sandbox'] }) // every tool was tried, the commands went through
   await clock.advance(30_000) // the timers run
   expect(statuses.at(-1)).toMatch(/^ctx /)
 })
@@ -966,7 +967,7 @@ test('language ru: the mod speaks Russian to the owner and to the model, and so 
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'ru'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(ru.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.laterDescription, ru.bgQueueDescription, ru.cheapAgentDescription])
+  expect(m.specs.map(s => s.description)).toEqual([ru.recallDescription, ru.recallMoreDescription, ru.lessonSaveDescription, ru.bgDescription, ru.laterDescription, ru.bgQueueDescription, ru.cheapAgentDescription, ru.sandboxDescription])
   expect((await ($ as any).prompt.compose(facts)).sections).toEqual([{ id: 'alethite:lean-agents', text: ru.leanRule, scope: 'session' }, { id: 'alethite:memory-rule', text: ru.memoryRule, scope: 'session' }])
 })
 
@@ -974,8 +975,9 @@ test('leanRule: terse prompts phrase, and the rule stays short in every language
   expect(T.leanRule).toContain('terse')
   expect(ru.leanRule).toContain('сжатым')
   expect(uk.leanRule).toContain('стислою')
-  for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule!.length).toBeLessThanOrEqual(1250)
+  for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule!.length).toBeLessThanOrEqual(1320)
   for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule).toContain('alethite:browser') // browser work has its own lean type
+  for (const rule of [T.leanRule, ru.leanRule, uk.leanRule]) expect(rule).toContain('alethite:tester')
 })
 
 test('language uk: Ukrainian to the owner and to the model, and to cg.py', { options: { language: 'uk' } }, async ($, on) => {
@@ -983,7 +985,7 @@ test('language uk: Ukrainian to the owner and to the model, and to cg.py', { opt
   await m.clock.advance(3_000)
   for (const lang of m.langs) expect(lang).toEqual(['--lang', 'uk'])
   expect((await ($ as any).command.run({ command: 'al-band', args: '' })).text).toBe(uk.cgBandOn)
-  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.laterDescription, uk.bgQueueDescription, uk.cheapAgentDescription])
+  expect(m.specs.map(s => s.description)).toEqual([uk.recallDescription, uk.recallMoreDescription, uk.lessonSaveDescription, uk.bgDescription, uk.laterDescription, uk.bgQueueDescription, uk.cheapAgentDescription, uk.sandboxDescription])
 })
 
 test('a language the mod does not know is English', { options: { language: 'xx' } }, async ($, on) => {
@@ -5605,4 +5607,81 @@ test('lessons: a compaction during a write of the stopped lessons leaves nothing
   release()
   await Promise.all([call, compaction])
   expect(store.has('lessonsStopped:id')).toBe(false)
+})
+
+// ---- the sandbox of alethite:tester ----
+const COPY = 'aaaaaaaaaaaa-111111'
+const sandboxRig = async ($: any, on: any, over: Record<string, object> = {}) => {
+  on('turn.start', () => ({ turnId: 't' }))
+  const answers: Record<string, object> = {
+    'sandbox-new': { ok: true, copy: COPY, state: 'abc', files: 3 },
+    'sandbox-run': { ok: true, exit: 1, killed: false, stdout: 'OUT', stderr: 'ERR' },
+    'sandbox-state': { ok: true, state: 'abc' },
+    ...over,
+  }
+  const spawned: any[] = [] // sandbox-run is spawned: a command of 600 s is longer than $.process.run waits
+  on('process.spawn', async function* (_: unknown, e: any) {
+    spawned.push(e)
+    yield { stream: 'stdout', text: JSON.stringify(answers['sandbox-run']) }
+    return { value: { code: 0, signal: null } } as any
+  })
+  return Object.assign(await started($, on, a => ran(JSON.stringify(answers[a[0]!] ?? {}))), { spawned })
+}
+const sbx = ($: any, input: object = {}) => $.tool.call({ tool: 'mcp__alethite__sandbox', ...input })
+const tasks = (m: { runs: { argv: string[]; stdin?: string }[] }, cmd: string) => ofCg(m, cmd).map(r => JSON.parse(r.stdin!))
+
+test('sandbox: without copy and project a copy of the chat folder, with the notes of new', async ($, on) => {
+  const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, copy: COPY, state: 'abc', files: 3, note: 'NOTE' } })
+  expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc\nNOTE` })
+  await sbx($, { project: 'C:/other', packages: ['numpy'] })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
+})
+
+test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer holds the exit code and both outputs', async ($, on) => {
+  const m = await sandboxRig($, on)
+  expect(await sbx($, { copy: COPY, command: 'python t.py scenarios', stdin: 'in', cwd: 'repo', seconds: 900 })).toEqual({ result: 'exit 1\nstdout:\nOUT\nstderr:\nERR' })
+  expect(m.spawned.map(e => [e.argv.slice(4), JSON.parse(e.input), e.timeoutMs])).toEqual([[['sandbox-run'], { copy: COPY, command: 'python t.py scenarios', stdin: 'in', seconds: 600, cwd: 'repo' }, undefined]])
+})
+
+test('sandbox: a killed command says so', async ($, on) => {
+  await sandboxRig($, on, { 'sandbox-run': { ok: true, exit: -1, killed: true, stdout: '', stderr: '' } })
+  expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ result: `exit -1 (${T.sandboxKilled})\nstdout:\n\nstderr:\n` })
+})
+
+test('sandbox: a refusal of the engine goes to the model as text, with no toast', async ($, on) => {
+  const m = await sandboxRig($, on, { 'sandbox-run': { ok: false, error: 'the sandbox is busy' } })
+  expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ deny: 'the sandbox is busy' })
+  expect(m.toasts).toEqual([])
+})
+
+test('sandbox: input that asks for nothing is refused, nothing run', async ($, on) => {
+  const m = await sandboxRig($, on)
+  for (const input of [{ command: 'x' }, { state: true }, { copy: COPY }, { copy: COPY, command: '  ' }]) expect(await sbx($, input)).toEqual({ deny: T.sandboxBadInput })
+  expect(m.runs.filter(r => r.argv[0]!.startsWith('sandbox'))).toEqual([])
+})
+
+test('sandbox: state says whether the project changed since the copy was made', async ($, on) => {
+  let now = 'abc'
+  const m = await sandboxRig($, on, { 'sandbox-state': { ok: true, get state() { return now } } })
+  expect(await sbx($, { copy: COPY, state: true })).toEqual({ deny: T.sandboxUnknownCopy })
+  await sbx($)
+  expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxSame('abc') })
+  now = 'abc+12345678'
+  expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxChanged('abc', 'abc+12345678') })
+  expect(tasks(m, 'sandbox-state')[0]).toEqual({ project: 'C:/w' })
+})
+
+test('sandbox: take goes with a new copy only when the one who got the last has ended, or asks again itself', async ($, on) => {
+  const m = await sandboxRig($, on)
+  const other = 'a'.repeat(17)
+  await $.turn.start({ text: '', turnId: 't', agentId: AG })
+  await sbx($, { agentId: AG }) // nothing known yet
+  await sbx($, { agentId: other }) // its holder is still running
+  await sbx($, { agentId: AG })
+  await ($ as any).turn.complete({ ...turn, agentId: AG })
+  await sbx($, { agentId: other }) // the holder has ended
+  await sbx($) // the holder is an agent nothing is known of
+  await sbx($) // the main chat asks again itself
+  await sbx($, { agentId: other }) // the main chat never counts as ended
+  expect(tasks(m, 'sandbox-new').map(t => t.take)).toEqual([undefined, undefined, undefined, COPY, undefined, COPY, undefined])
 })

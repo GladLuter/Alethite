@@ -93,10 +93,10 @@ const setProblem = ($: EngineInterface, text: string) => {
   showStatus($, statusLine)
 }
 
-const runCg = async ($: EngineInterface, python: string, args: string[], timeoutMs = 120_000) => {
+const runCg = async ($: EngineInterface, python: string, args: string[], timeoutMs = 120_000, stdin?: string) => {
   // run() rejects only when the child cannot start or times out; cg.py speaks the language of the mod
   if (isPythonScript(python)) throw new Error(T.pythonScript(python))
-  const r = await $.process.run([python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), ...args], { timeoutMs }).catch((err: unknown) => {
+  const r = await $.process.run([python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), ...args], { timeoutMs, stdin }).catch((err: unknown) => {
     throw new Error(`${T.pythonMissing(python)} (${message(err)})`)
   })
   if (r.isStdoutTruncated) throw new Error(T.cgTooLong) // the engine cut it at 4 MiB: what is left is no answer, and exit 0 would pass it for one
@@ -1535,6 +1535,26 @@ export const register: Register = (on, options) => {
           isDeferred: false,
           runsCode: true,
         }),
+      () =>
+        $.tool.register({
+          name: 'sandbox',
+          description: T.sandboxDescription,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              project: { type: 'string' },
+              packages: { type: 'array', items: { type: 'string' } },
+              copy: { type: 'string' },
+              command: { type: 'string' },
+              stdin: { type: 'string' },
+              cwd: { type: 'string' },
+              seconds: { type: 'integer' },
+              state: { type: 'boolean' },
+            },
+          },
+          isDeferred: true,
+          runsCode: true,
+        }),
     ]
     for (const work of registrations) await guarded($, 'register', work)
     firstRead = undefined
@@ -2083,6 +2103,50 @@ export const register: Register = (on, options) => {
       return agentResultText(result)
     }, msg => msg)
     return refusal !== undefined ? { deny: refusal } : out
+  })
+
+  // The sandbox of alethite:tester: cg.py sandbox-*, nothing asked: nothing leaves the computer and nothing is written outside the copy.
+  // By the project asked for, the last copy made for it and who got it (the main chat has no id); after a reload nothing is known.
+  const sandboxes = new Map<string, { copy: string; state: string; agent?: string }>()
+  on('tool.call', { tool: 'mcp__alethite__sandbox' }, async ($, e, next) => {
+    const input = e as unknown as { agentId?: string; project?: unknown; packages?: unknown; copy?: unknown; command?: unknown; stdin?: unknown; cwd?: unknown; seconds?: unknown; state?: unknown }
+    const { agentId, packages, copy, command, stdin, cwd } = input
+    const ask = (name: string, task: object, timeoutMs?: number) => runCg($, python, [name], timeoutMs, JSON.stringify(task))
+    try {
+      if (copy === undefined) {
+        if (command !== undefined || input.state === true) return { deny: T.sandboxBadInput }
+        const project = typeof input.project === 'string' && input.project ? input.project : await $.session.root()
+        const held = sandboxes.get(project)
+        // `take` frees the sandbox of a run that is over without the 15 minutes: its agent has ended, or it asks again itself
+        const isOver = held && (held.agent === agentId || (held.agent !== undefined && ended.has(held.agent) && !running.has(held.agent)))
+        const r = await ask('sandbox-new', { project, packages, take: isOver ? held.copy : undefined }, 600_000)
+        sandboxes.set(project, { copy: r.copy as string, state: r.state as string, agent: agentId })
+        return { result: [`copy: ${r.copy}`, `files: ${r.files}`, `state: ${r.state}`, r.note].filter(Boolean).join('\n') }
+      }
+      if (input.state === true) {
+        const made = [...sandboxes].find(([, s]) => s.copy === copy)
+        if (!made) return { deny: T.sandboxUnknownCopy }
+        const [project, { state }] = made
+        const now = (await ask('sandbox-state', { project })).state as string
+        return { result: now === state ? T.sandboxSame(now) : T.sandboxChanged(state, now) }
+      }
+      if (typeof command !== 'string' || !command.trim()) return { deny: T.sandboxBadInput }
+      const seconds = typeof input.seconds === 'number' ? Math.min(input.seconds, 600) : undefined
+      // spawn, not runCg: $.process.run waits 600 s at most, less than a command of 600 s with the start around it; cg.py stops the engine itself
+      if (isPythonScript(python)) throw new Error(T.pythonScript(python))
+      const child = $.process.spawn({ argv: [python, `${$.plugin.root}/scripts/cg.py`, '--lang', language(), 'sandbox-run'], input: JSON.stringify({ copy, command, stdin, seconds, cwd }) })
+      let out = ''
+      let stderr = ''
+      await drain(child, next.signal as AbortSignal | undefined, async ({ stream, text }) => {
+        if (stream === 'stderr') stderr = (stderr + text).slice(-300)
+        else out += text
+      })
+      const json = parseJson(out)
+      const r = parseCg({ exitCode: json && !json.error ? 0 : 1, stderr }, json)
+      return { result: [`exit ${r.exit}${r.killed ? ` (${T.sandboxKilled})` : ''}`, 'stdout:', r.stdout, 'stderr:', r.stderr].join('\n') }
+    } catch (err) {
+      return { deny: message(err) } // a refusal in words (busy, made anew) is no failure of the mod: no toast
+    }
   })
 
   on('command.run', { command: 'al-job' }, async ($, e) => {

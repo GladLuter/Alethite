@@ -27,6 +27,7 @@ class ManifestTest(unittest.TestCase):
             'researcher': 'Read, Grep, Glob, WebSearch, WebFetch',
             'resident': 'Read, Grep, Glob, Bash, PowerShell',
             'browser': 'ToolSearch, mcp__claude-in-chrome, mcp__Claude_Browser',
+            'tester': 'ToolSearch, mcp__alethite__sandbox',
         }
         models = {'scout': 'haiku'}
         for name, tools in want.items():
@@ -41,22 +42,27 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(fm['tools'], tools)
             self.assertEqual(fm['model'], models.get(name, 'sonnet'))
             self.assertEqual(fm.get('omitClaudeMd'), 'true')
-            self.assertIn('no other MCP tools' if name == 'browser' else 'no MCP tools', fm['description'])
-            self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident', 'browser'))
+            self.assertIn('no other MCP tools' if name in ('browser', 'tester') else 'no MCP tools', fm['description'])
+            self.assertEqual('foreground' in body, name in ('coder', 'reviewer', 'resident', 'browser', 'tester'))
             self.assertIn('terse', body)
             self.assertEqual('Co-Authored-By' in body, name == 'coder')
             self.assertEqual('no --no-verify' in body, name == 'coder')
             self.assertEqual('only the files it names' in body and 'signing' in body, name == 'coder')
             self.assertIn('verbatim', body)
             self.assertIn('code and quotes', body)
-            self.assertEqual('still running' in body, name in ('coder', 'reviewer', 'resident'))
-            self.assertEqual('wait for it in the foreground' in body, name in ('coder', 'reviewer', 'resident'))
+            self.assertEqual('still running' in body, name in ('coder', 'reviewer', 'resident', 'tester'))
+            self.assertEqual('wait for it in the foreground' in body, name in ('coder', 'reviewer', 'resident', 'tester'))
             self.assertEqual('report file' in body, name in ('reviewer', 'resident'))
             self.assertEqual('experimental' in fm, name == 'resident')
             self.assertEqual('cacheTtl: 1h' in head, name == 'resident')
             self.assertNotIn('effort', fm)
             if name == 'resident':
                 self.assertIn('expensive', fm['description'])
+
+            if name == 'tester':
+                for word in ('control', 'NOT CHECKED', 'never', 'select:mcp__alethite__sandbox', 't.py scenarios'):
+                    self.assertIn(word, body)
+                self.assertLessEqual(len(text.split()), 450)
 
             if name == 'browser':
                 self.assertIn('If several browsers are connected and the task names none, list them and stop.', body)
