@@ -17,7 +17,7 @@ import memdb
 import texts
 import vectors
 from compress import LEVELS, compress
-from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
+from transcripts import defused, find_session, last_usage, project_key, project_keys, claude_dir
 
 
 INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state', 'lesson-width')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
@@ -131,8 +131,8 @@ EXACT = ('tool', 'error', 'lesson')  # a command, an error message and a lesson 
 
 def _squeeze(items, field, level):
     """`items` with `field` compressed at `level` (stage 3): what the model reads of the memory. A tool call is a command, an error is the
-    trace it is found by, a lesson its own words: as they are."""
-    return [i if i.get('kind') in EXACT else dict(i, **{field: compress(i[field], level)}) for i in items]
+    trace it is found by, a lesson its own words: as they are. In every kind a tag or a mark of ours is broken (`defused`)."""
+    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], level))}) for i in items]
 
 
 def _expand(a):

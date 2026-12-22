@@ -27,6 +27,17 @@ _USAGE = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_token
 _TAIL = 256 * 1024
 
 
+# what a recalled text must not pass for when the model reads it: the tags of INJECTED and our own marks
+_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))', re.I)
+_MARKS = re.compile(r'\[/?(?:al|cg)-(?:handoff|lessons)(?=\])', re.I)
+
+
+def defused(text):
+    """`text` as it is shown: a tag or a mark in it broken by a space, the words stay; other `<` and `>` as they are. lessons.ts `plain`
+    does the same for a lesson."""
+    return _MARKS.sub(r'\g<0> ', _TAGS.sub('< ', text))
+
+
 def lp(p):
     """Absolute path; the \\\\?\\ prefix lifts the 260-char Windows limit (nested subagent paths exceed it)."""
     p = os.path.abspath(os.path.expanduser(p))

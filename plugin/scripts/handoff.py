@@ -8,7 +8,7 @@ import sys
 from compress import compress
 from redact import redact  # before every cut: a half of a secret would not be known for one
 from texts import t
-from transcripts import HANDOFF_END, HANDOFF_MARK, HANDOFF_START, find_session, read_records
+from transcripts import HANDOFF_END, HANDOFF_START, defused, find_session, read_records
 
 _CAP = 10500  # the whole text
 _STOPPED_CAP = 7000  # the "where we stopped" section
@@ -174,8 +174,8 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
 
     def render():
         parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early)] + ([t('handoff_state') + '\n' + state] if git else [])
-        # a marker quoted inside the text, of either name, would end the block early for strip_handoff
-        body = HANDOFF_MARK.sub(lambda m: m.group()[:-1] + ' ]', redact('\n\n'.join(parts)))  # masked before the cap below cuts it
+        # a marker quoted inside the text, of either name, would end the block early for strip_handoff; a quoted tag would read as Claude Code's
+        body = defused(redact('\n\n'.join(parts)))  # masked before the cap below cuts it
         return HANDOFF_START + '\n' + body + '\n' + HANDOFF_END
 
     out = render()
