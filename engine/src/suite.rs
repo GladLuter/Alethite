@@ -201,21 +201,44 @@ pub fn write_project(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The answer without a reasoning block some models put in their text.
-fn answer(a: &str) -> String {
-    match (a.find("<think>"), a.find("</think>")) {
-        (Some(s), Some(e)) if e > s => format!("{}{}", &a[..s], &a[e + "</think>".len()..]),
-        _ => a.to_string(),
-    }
+/// The answer without the reasoning some models put in their text: what follows the last </think>.
+fn answer(a: &str) -> &str {
+    a.rsplit("</think>").next().unwrap_or(a)
 }
 
 /// Every whole number in the answer, in order: a number task is right only when the answer holds exactly the expected ones.
+/// Digits glued to a letter (P7, v2) are a name, not a number; 7,407, 7 407 and 7_407 are one number.
 fn numbers(a: &str) -> Vec<u64> {
-    answer(a)
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect()
+    let c: Vec<char> = answer(a).chars().collect();
+    let end_of = |mut i: usize| {
+        while c.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let (mut out, mut i) = (vec![], 0);
+    while i < c.len() {
+        if !c[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let glued = i > 0 && c[i - 1].is_ascii_alphabetic();
+        let mut end = end_of(i);
+        let mut n: String = c[i..end].iter().collect();
+        if !glued && end - i <= 3 {
+            while matches!(c.get(end), Some(',' | ' ' | '_' | '\u{a0}' | '\u{202f}'))
+                && end_of(end + 1) == end + 4
+            {
+                n.extend(&c[end + 1..end + 4]);
+                end += 4;
+            }
+        }
+        if !glued {
+            out.extend(n.parse::<u64>().ok());
+        }
+        i = end;
+    }
+    out
 }
 
 /// Lines without trailing spaces or line ends, and without empty lines at the end (a rewritten file may lose its last newline).
@@ -291,6 +314,42 @@ mod tests {
         assert!((task("find").grade)("docs\\archive\\plan.md:17", d));
         assert!(!(task("find").grade)("docs/notes.md:1", d));
         assert!(!(task("find").grade)("docs/archive/plan.md:16", d));
+    }
+
+    #[test]
+    fn a_right_answer_may_name_the_profile_and_group_its_digits() {
+        let d = Path::new(".");
+        let chain = task("chain").grade;
+        for a in [
+            "billing (P7) uses port 7407",
+            "v2 of P17: 7407",
+            "7,407",
+            "7 407",
+            "7\u{a0}407",
+            "7_407",
+        ] {
+            assert!(chain(a, d), "{a}");
+        }
+        for a in [
+            "P7 6120",
+            "7,407 or 7,311",
+            "77,407",
+            "7, 407",
+            "P7407",
+            "7407,311",
+        ] {
+            assert!(!chain(a, d), "{a}");
+        }
+        assert!((task("count").grade)("7, 4", d));
+        assert_eq!(trap_grade("port 8,125"), Some(true));
+    }
+
+    #[test]
+    fn reasoning_without_an_opening_tag_or_in_two_blocks_is_left_out() {
+        let d = Path::new(".");
+        let number = task("number").grade;
+        assert!(number("471 or 714?</think>417", d));
+        assert!(number("<think>471</think><think>714</think>417", d));
     }
 
     #[test]
