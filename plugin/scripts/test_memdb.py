@@ -846,7 +846,7 @@ class MemdbTest(unittest.TestCase):
         os.remove(gone)
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
             s = self.update(rebuild=True)
-        self.assertEqual((s['files'], s['rows']), (1, 3))  # R's copy is replaced in place, G's leaks masked anew
+        self.assertEqual((s['files'], s['rows']), (1, 4))  # R's copy is replaced in place, G's leaks and our lesson masked anew
         rows = self.conn.execute("SELECT c.text, c.pos, c.kind, k.n, k.origin, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid "
                                  "WHERE c.conv = 'G' ORDER BY c.pos, c.rowid").fetchall()
         self.assertEqual(rows, [('ключ [скрыто] старый', pos[0], 'owner', 0, None, 0), ('ответ', pos[1], 'claude', 0, None, 1),
@@ -854,13 +854,24 @@ class MemdbTest(unittest.TestCase):
                                 ('ключ [скрыто] дважды', pos[4], 'owner', 0, None, 1),
                                 ('ключ [скрыто] старый с i3', 9000, 'owner', 0, 'HOMEPC', 1)])  # another computer's record: masked in place
         self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'R' ORDER BY pos").fetchall(), [('ключ [скрыто] старый',), ('дальше',)])
-        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'lessons-x'").fetchall(), [(lesson,)])
+        self.assertEqual(self.conn.execute("SELECT c.rowid, c.text, c.pos, k.pushed FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.conv = 'lessons-x'")
+                         .fetchall(), [(101, lesson.replace('zq-0123456789', '[скрыто]'), 1, 0)])  # its place stays, for the order of the rules
         key = lambda c, t: [c, 'owner', memdb.text_hash(t), 0]
         self.assertEqual([json.loads(l)['key'] for (l,) in self.conn.execute('SELECT line FROM outbox')],
-                         [key('R', leak), key('G', leak), key('G', 'ключ zq-0123456789 забытый'), key('G', 'ключ zq-0123456789 дважды')])
+                         [key('R', leak), key('G', leak), key('G', 'ключ zq-0123456789 забытый'), key('G', 'ключ zq-0123456789 дважды'), ['lessons-x', 'lesson', memdb.text_hash(lesson), 0]])
         self.assertEqual(memdb.meta(self.conn, 'restart_share'), '1')  # they were out in our batches
         self.assertEqual(search(self.conn, 'старый')[0]['conv'], 'G')  # the chat stays in memory
         self.assertEqual(self.update(rebuild=True)['rows'], 0)
+
+    def test_a_rebuild_masks_a_held_lesson_of_ours_and_it_stays_held(self):
+        lesson = 'Action: ключ zq-0123456789\nSymptom: s\nCause: c'
+        self.write('P/S.jsonl', [owner_line('x')])
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(101, ?, 'lessons-x', 1, ?, 'lesson')", (lesson, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(101, 'lessons-x', 'lesson', ?, 0, 1)", (memdb.text_hash(lesson),))
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.update(rebuild=True)
+        self.assertEqual(self.conn.execute("SELECT c.text, c.pos, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.conv = 'lessons-x'").fetchall(),
+                         [(lesson.replace('zq-0123456789', '[скрыто]'), 1, 1)])
 
     def test_two_lines_of_one_masked_text_an_older_copy_of_the_chat_lacks_both_stay_after_a_rebuild(self):
         # the chat is read in the rebuild, but the copy lacks both lines: the record made for the first one is no line of the transcript

@@ -507,7 +507,8 @@ def _remask(conn, read=(), clean=()):
     first such row this pass has not made or taken becomes the record instead, as `_ours` takes one (origin NULL, our place, time, kind
     and hold, its vectors gone): where another computer's record of a line of a chat we share came first, its key is the one ours would
     get, and no second record of the line stays here or goes out. In a chat whose transcript is gone no row counts: every row of ours
-    stays, as the held row it takes or under the first free occurrence of its text. Not a lesson of ours: its save filters it, and the answer to a held one is kept by its hash. A row of
+    stays, as the held row it takes or under the first free occurrence of its text. A lesson of ours goes the same way (its save filtered
+    it with the filter of that day): same rowid and pos, so the owner's order of rules still finds it, and a held one stays held. A row of
     another computer is never forgotten, which would take that computer's own record: it is masked in place, as sweep_imports did once
     (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it may be a copy of our old
     line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan runs before the write lock
@@ -518,7 +519,7 @@ def _remask(conn, read=(), clean=()):
     rows = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text, k.origin IS NULL OR k.origin IS ? FROM keys k '
                         'JOIN chunks c ON c.rowid = k.id ORDER BY k.id', (mine,))
     for rid, conv, cls, h, n, text, own in rows:  # one at a time: the texts of the whole index need not be held at once
-        if rid in clean or own and cls == 'lesson':
+        if rid in clean:
             continue
         new = redact(text)
         if new != text:
