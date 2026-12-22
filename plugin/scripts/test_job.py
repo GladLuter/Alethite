@@ -152,6 +152,15 @@ class TaskTest(unittest.TestCase):
         job._schtasks(['/Query', '/TN', 'x'], run)
         self.assertLess(seen['timeout'], 8)  # the mod kills the prompt hook after 8 s
 
+    def test_a_run_with_another_home_folder_leaves_the_owners_task_alone(self):  # a temp copy of the mod re-pointed the real task
+        s = Scheduler({'Alethite': (45, 'C:\\clone\\cg.py')})
+        with mock.patch.dict(os.environ, {'USERPROFILE': self.dir, 'HOME': self.dir}):
+            self.assertEqual(job.follow(self.dir, run=s, supported=lambda: True), [])
+            for change in (lambda: job.install(self.dir, run=s, supported=lambda: True), lambda: job.remove(s, lambda: True)):
+                with self.assertRaisesRegex(ValueError, t('job_other_home')):
+                    change()
+        self.assertEqual(s.calls, [])
+
     def test_a_scheduler_that_hangs_is_a_note_and_never_stops_follow(self):
         hung = subprocess.TimeoutExpired('schtasks', 5)
 

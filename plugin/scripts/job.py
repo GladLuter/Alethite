@@ -20,6 +20,29 @@ def is_supported():
     return os.name == 'nt'
 
 
+def own_home():
+    """Whether the home folder of this run is the logged-on user's own: the task is one per user whatever the home, and a copy of the mod run
+    with another home (a test, a temp copy) must not take it over. The profile is asked of the process token, not of the environment."""
+    if os.name != 'nt':
+        return True
+    import ctypes  # here, not on top: see task_xml
+    from ctypes import wintypes
+    kernel32, advapi32, userenv = ctypes.WinDLL('kernel32'), ctypes.WinDLL('advapi32'), ctypes.WinDLL('userenv')
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    userenv.GetUserProfileDirectoryW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    token, buf, size = wintypes.HANDLE(), ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 8, ctypes.byref(token)):  # TOKEN_QUERY
+        return False
+    try:
+        if not userenv.GetUserProfileDirectoryW(token, buf, ctypes.byref(size)):
+            return False
+    finally:
+        kernel32.CloseHandle(token)
+    return os.path.normcase(os.path.abspath(os.path.expanduser('~'))) == os.path.normcase(os.path.abspath(buf.value))
+
+
 def pythonw(python):
     """The windowless twin of `python` (pythonw.exe beside python.exe): a task that opens a console every N minutes steals the focus."""
     head, tail = os.path.split(python)
@@ -105,6 +128,8 @@ def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, 
     """Create or replace the task. The task file is kept beside the index, for the owner to look at."""
     if not supported():
         raise ValueError(t('job_windows_only'))
+    if not own_home():
+        raise ValueError(t('job_other_home'))
     if not 5 <= minutes <= 24 * 60:
         raise ValueError(t('job_minutes'))
     command = pythonw(python)
@@ -122,6 +147,8 @@ def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, 
 def remove(run=subprocess.run, supported=is_supported, task=TASK, end=False):
     if not supported():
         raise ValueError(t('job_windows_only'))
+    if not own_home():
+        raise ValueError(t('job_other_home'))
     if end:
         _schtasks(['/End', '/TN', task], run)  # a delete leaves a running instance up; with none running /End is refused, and that is fine
     code, out = _schtasks(['/Delete', '/TN', task, '/F'], run)
@@ -163,6 +190,8 @@ def follow(folder, python=sys.executable, run=subprocess.run, supported=is_suppo
     """Make the task run the cg.py of the mod that calls (on its transcript folder), with the interval it had: a task made from a plugin cache keeps running that version after
     an update. The notes for `home_notes` (none when all went well): a step that fails never stops the command."""
     try:
+        if not own_home():
+            return []
         xml = _query(run, supported, TASK)
         there, wanted = _arguments_in(xml), _arguments(projects)
         if there and os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml:
