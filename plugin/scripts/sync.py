@@ -711,14 +711,18 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
 
 def skip_batch(conn, machine, n):
     """Go on past batch `n` of `machine` without it: the owner's way out of a broken batch. Kept, and shown in /al-health. Only a computer
-    known here (its name in any case) and only the batch it is stuck at: a typo must not skip a sound batch or invent a computer."""
+    known here (its name in any case) and only the batch it is stuck at, one the last sync offered to skip: a typo must not skip a sound batch
+    (one not there yet, or that waits for an update or the network, is lost silently when it comes) or invent a computer."""
     if not isinstance(n, int) or n < 1:
         raise ValueError(t('skip_batch_bad'))
-    rows = conn.execute('SELECT machine, last_batch, skipped FROM peers').fetchall()
+    rows = conn.execute('SELECT machine, last_batch, skipped, error FROM peers').fetchall()
     row = next((r for r in rows if r[0].lower() == machine.lower()), None)
     if not row:
         raise ValueError(t('skip_batch_unknown', machine=machine, known=', '.join(sorted(r[0] for r in rows)) or '—'))
     machine, last, skipped = row[0], row[1] or 0, set(json.loads(row[2]) if row[2] else [])
+    offer = '/al-sync skip %s ' % machine  # the command as `batch_broken` and `batch_missing` name it, in every language
+    if offer not in (row[3] or ''):
+        raise ValueError(t('skip_batch_not_stuck', machine=machine, n=n))
     if n != last + 1:
         raise ValueError(t('skip_batch_not_next', machine=machine, n=n, want=last + 1))
     conn.execute('UPDATE peers SET skipped = ? WHERE machine = ?', (json.dumps(sorted(skipped | {n})), machine))

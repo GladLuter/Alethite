@@ -531,6 +531,29 @@ class SyncTest(unittest.TestCase):
         r = self.a.sync()
         self.assertEqual((r['errors'], r['peers']['NOTEBOOK']), ([], 2))
 
+    def test_a_batch_nothing_is_stuck_at_is_not_skipped(self):
+        self.ready(self.a, self.b)
+        self.b.sync()
+        self.assertEqual(self.a.sync()['errors'], [])
+        for machine, n in (('NOTEBOOK', 2), ('NOTEBOOK', 1), ('HOMEPC', 2)):  # not there yet, read already, the next one of our own
+            with self.subTest(machine=machine, n=n), self.assertRaises(ValueError) as e:
+                cgsync.skip_batch(self.a.conn, machine, n)
+            self.assertEqual(str(e.exception), t('skip_batch_not_stuck', machine=machine, n=n))
+        self.later(self.b)
+        newer = self.b.batch_lines(2)
+        newer[0]['format'] = cgsync.FORMAT + 1
+        self.b.put_batch(2, newer)
+        self.assertEqual(len(self.a.sync()['errors']), 1)
+        with self.assertRaises(ValueError):  # it waits for an update, and no skip was offered
+            cgsync.skip_batch(self.a.conn, 'NOTEBOOK', 2)
+        with mock.patch.object(cgsync, '_import', side_effect=OSError(64, 'network name no longer available')):
+            self.a.sync()
+        with self.assertRaises(ValueError):  # it waits for the network
+            cgsync.skip_batch(self.a.conn, 'NOTEBOOK', 2)
+        newer[0]['format'] = cgsync.FORMAT
+        self.b.put_batch(2, newer)
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
+
     def test_a_missing_batch_with_later_ones_is_an_error(self):
         self.ready(self.b)
         self.b.sync()
@@ -3234,7 +3257,10 @@ class SyncTest(unittest.TestCase):
         out = run(self.b, 'sync', '--sync-dir', os.path.join(self.root, 'off'), '--machine', 'NOTEBOOK')
         self.assertEqual(out['errors'], needs)  # the folder is not even looked at
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '7')
-        self.assertIn('HOMEPC ждёт на пачке 2, а не 7', out['error'])  # a typo skips nothing
+        self.assertIn(RU['skip_batch_not_stuck'].format(machine='HOMEPC', n=7), out['error'])  # a typo skips nothing
+        self.b.conn.execute("UPDATE peers SET error = ? WHERE machine = 'HOMEPC'", (RU['batch_missing'].format(machine='HOMEPC', n=2),))
+        out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '7')
+        self.assertIn('HOMEPC ждёт на пачке 2, а не 7', out['error'])
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '2')
         self.assertEqual(out['errors'], needs)
         st = run(self.b, 'status', '--machine', 'NOTEBOOK')['sync']
