@@ -581,6 +581,22 @@ class SyncTest(unittest.TestCase):
                     self.b.put_batch(1, ['not json'])
                 self.assertIn('/al-sync skip NOTEBOOK 1', self.a.sync()['errors'][0]['error'])
 
+    def test_a_pointer_is_not_appended_to_memory_md_past_what_claude_code_loads(self):
+        self.a.fact('one.md', 'first')
+        self.a.fact('two.md', 'second')
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        for old, listed in (('x\n' * 199, 1), ('x\n' * 200, 0), ('y' * 24990 + '\n', 0)):
+            with self.subTest(lines=old.count('\n'), size=len(old)):
+                for name in os.listdir(self.b.memory):
+                    os.remove(os.path.join(self.b.memory, name))
+                self.b.conn.execute('DELETE FROM mem_files')
+                with open(index, 'w', newline='\n') as f:
+                    f.write(old)
+                r = self.b.sync()
+                self.assertEqual((r['memory']['pulled'], self.b.read('MEMORY.md').count('](')), (2, listed))
+                self.assertEqual(len([w for w in r['warnings'] if 'MEMORY.md' in w]), 1)
+
     # 4. an unavailable folder
     def test_an_unavailable_folder_is_an_error_and_the_local_memory_works(self):
         self.ready(self.a)
