@@ -136,6 +136,8 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
                         conn.execute('UPDATE keys SET vec_pushed = 0')
                         conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_model', ?)", (model,))
                         conn.execute("DELETE FROM meta WHERE key IN ('embed_digest', 'embed_digest_new')")
+                        if again:  # a reader takes the first vector it meets: a new generation of our folder takes the old ones out of the share
+                            conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         if build:
                             conn.execute("INSERT INTO meta VALUES('embed_digest', ?)", (build,))
                     conn.executemany(_STORE, stored + [(0, b'', rid, text) for rid, text, *_ in bad])

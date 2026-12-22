@@ -816,6 +816,15 @@ class SyncTest(unittest.TestCase):
         # the transcripts make the very same texts: they are ours, not a batch planted in the open folder
         self.assertEqual({(h['origin'], h['open']) for h in search(self.a.conn, 'ёжик')}, {(None, False)})
 
+    def test_after_embed_again_a_new_index_takes_the_newer_vectors_not_the_old_ones(self):
+        self.ready(self.a)
+        self.a.sync()
+        embed_pending(self.a.conn, MODEL, lambda texts, model, **_: fake(['заново ' + x for x in texts]), digest=lambda m: 'two', again=True)
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.b.sync()
+        vecs = lambda c: sorted(c.conn.execute("SELECT v.vec FROM vecs v JOIN chunks x ON x.rowid = v.chunk WHERE x.conv = 'SA'").fetchall())
+        self.assertEqual(vecs(self.b), vecs(self.a))
+
     @old_version
     def test_a_record_read_back_from_our_open_folder_is_ours_only_once_a_transcript_makes_it(self):
         self.ready(self.a)
