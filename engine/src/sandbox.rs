@@ -987,7 +987,7 @@ mod tests {
 
     #[test]
     fn paths_of_260_characters_and_more_are_granted_and_taken_back() {
-        let (_t, work) = folders("sb-long");
+        let (_t, work) = folders("sb-deep");
         let below = PathBuf::from_iter(vec!["d".repeat(50); 6]);
         let (kept, gone) = (
             work.join("repo").join(&below),
