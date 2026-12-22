@@ -193,6 +193,10 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
                 continue
             mb = _mb(path)
             snapshot(conn, projects, path)
+            # asked again: the snapshot reads the whole chat and waits for the index, and the owner may have written meanwhile
+            if not (_ready(conn, path, t) and (handoffs_dir is None or _untouched(handoffs_dir, os.path.basename(path)[:-6], path))):
+                out['waiting'] += 1
+                continue
             if os.path.isdir(lp(path[:-6])):
                 shutil.rmtree(lp(path[:-6]))  # first: a folder that fails to go keeps the transcript, so the next pass is a candidate again
             os.remove(lp(path))

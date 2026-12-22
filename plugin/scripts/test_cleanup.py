@@ -447,6 +447,23 @@ class CleanupTest(unittest.TestCase):
                 out = self.maintain()
                 self.assertEqual((out['cleanup']['waiting'], out['cleanup']['why'], out['errors']), (1, t('cleanup_damaged', paths=self.path(A)), []))
 
+    def test_a_message_written_while_the_cleanup_waits_for_the_index_keeps_the_chat(self):
+        real = cleanup.snapshot
+        for late in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
+            with self.subTest(late):
+                self.setUp()
+                self.ready()
+
+                def slow(conn, projects, path):  # the write lock of the index was busy, and the owner went on in the old chat
+                    real(conn, projects, path)
+                    self.write(late, [user('go on', T)], 'a')
+
+                with mock.patch('cleanup.snapshot', slow):
+                    out = self.run_cleanup()
+                self.assertEqual((out['removed'], out['waiting'], out['errors']), (0, 1, []))
+                self.assertEqual([os.path.exists(p) for p in (self.path(A), os.path.join(self.projects, 'P', A, 'subagents', 'agent-1.jsonl'))], [True, True])
+                self.assertEqual(cleanup.removed_total(self.conn, self.projects), 0)
+
     def test_unlistable_folder_reported_not_removed(self):
         self.ready()
 
