@@ -111,10 +111,13 @@ fn trim_history(msgs: &mut Vec<Value>, budget: usize) {
     // shortcut: a script of one token a character (Chinese) can pass the model's context; count tokens when that is seen
     let size = |m: &Value| m.to_string().chars().count();
     let mut total: usize = msgs.iter().map(size).sum();
-    let last = msgs
-        .iter()
-        .rposition(|m| m["role"] == "assistant")
-        .unwrap_or(0);
+    // where the last step starts
+    let last_step = |msgs: &[Value]| {
+        msgs.iter()
+            .rposition(|m| m["role"] == "assistant")
+            .unwrap_or(0)
+    };
+    let last = last_step(msgs);
     for m in &mut msgs[..last] {
         if total <= budget {
             return;
@@ -145,10 +148,7 @@ fn trim_history(msgs: &mut Vec<Value>, budget: usize) {
     };
     let mut cut = false;
     while total > budget {
-        let last = msgs
-            .iter()
-            .rposition(|m| m["role"] == "assistant")
-            .unwrap_or(0);
+        let last = last_step(msgs);
         if first >= last || msgs[first]["role"] != "assistant" {
             break;
         }
