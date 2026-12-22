@@ -979,6 +979,40 @@ class SyncTest(unittest.TestCase):
             f.write('- мои заметки\n'.encode('utf-8'))
         self.assertEqual((self.b.sync()['errors'], self.b.read('MEMORY.md').count('](f.md)')), ([], 1))
 
+    def test_a_fact_goes_out_with_its_secrets_masked_and_does_not_travel_back(self):
+        key = 'sk-' + 'a1B2' * 8
+        self.a.fact('keys.md', 'ключ %s лежит тут' % key)
+        raw = self.a.read('keys.md')
+        self.assertEqual(self.a.sync()['memory']['pushed'], 1)
+        self.assertEqual(self.a.shared_facts(), {'keys.md': raw.replace(key, '[скрыто]')})
+        self.assertEqual(self.a.read('keys.md'), raw)  # the file here stays as it is
+        self.b.fact('same.md', 'ключ ' + key)  # one the owner copied by hand: raw on both
+        self.a.fact('same.md', 'ключ ' + key)
+        for _ in range(2):
+            ra, rb = self.a.sync(), self.b.sync()
+        still = {'pushed': 0, 'pulled': 0, 'conflicts': 0}
+        self.assertEqual((ra['errors'], ra['memory'], rb['errors'], rb['memory']), ([], still, [], still))
+        self.assertEqual(sorted(os.listdir(self.a.memory)), ['MEMORY.md', 'keys.md', 'same.md'])
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'keys.md', 'same.md'])
+        self.assertEqual((self.b.read('keys.md'), key in self.b.read('same.md')), (raw.replace(key, '[скрыто]'), True))
+        with open(os.path.join(self.a.memory, 'bytes.md'), 'wb') as f:
+            f.write(b'\xff\xfe not utf-8 \x80')
+        self.a.sync()
+        self.b.sync()
+        with open(os.path.join(self.b.memory, 'bytes.md'), 'rb') as f:
+            self.assertEqual(f.read(), b'\xff\xfe not utf-8 \x80')
+
+    def test_a_raw_fact_an_older_version_shared_is_replaced_by_the_masked_one(self):
+        key = 'sk-' + 'a1B2' * 8
+        self.a.fact('keys.md', key)
+        with mock.patch.object(cgsync, '_masked', lambda data: data):  # as 0.14 shared it
+            self.a.sync()
+        self.b.sync()
+        self.assertIn(key, self.b.read('keys.md'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['memory'], {'pushed': 0, 'pulled': 1, 'conflicts': 0})
+        self.assertNotIn(key, self.b.read('keys.md'))
+
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
         self.assertIsNone(self.a.sync(memory=False)['memory'])

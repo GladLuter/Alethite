@@ -856,6 +856,11 @@ def _carry_facts(own, machine, gen, key):
         raise bad
 
 
+def _masked(data):
+    """A fact as it goes out: what the secret filter hides is hidden, bytes that are no UTF-8 stay as they are."""
+    return memdb.redact(data.decode('utf-8', 'surrogateescape')).encode('utf-8', 'surrogateescape')
+
+
 def _pointer(name, data):
     """The line of MEMORY.md that points to a fact, in the form of Claude Code's auto-memory: its name and description from the frontmatter."""
     m = re.match(r'---\r?\n(.*?)\r?\n---', data.decode('utf-8', errors='replace'), re.S)
@@ -919,9 +924,10 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 raise
             errors.append({'where': 'memory', 'machine': who, 'error': t('memory_broken', machine=who, e='%s: %s' % (type(e).__name__, e))})
 
-    def same(path, h):  # a local file too big to read is none of the text that came
+    def same(path, h, sent=False):  # a local file too big to read is none of the text that came; `sent`: or is it as it would go out from here
         try:
-            return _hash(_read(path)) == h
+            data = _read(path)
+            return _hash(data) == h or sent and _hash(_masked(data)) == h
         except ValueError:
             return False
 
@@ -941,7 +947,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         gone |= set(rest[max(FACTS_MAX - len(ours), 0):])
         for name in ours:
             try:
-                data = _read(os.path.join(memory_dir, name))
+                data = _masked(_read(os.path.join(memory_dir, name)))  # the file here stays as it is
             except ValueError:  # one file over its limit is left out, not the whole memory sync
                 errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=os.path.join(memory_dir, name))})
                 continue
@@ -984,7 +990,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                         crypto.atomic_write(path, data)
                         added.append((local, data))
                         got = 'written'
-                    elif same(path, h):
+                    elif same(path, h, not rec):
                         if not rec:  # the same text got here otherwise (by hand, a run that died before its record): still ours to push
                             added.append((local, data))
                             return 'same'
