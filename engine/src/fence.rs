@@ -672,7 +672,16 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
                 joined.parent().ok_or_else(outside)?,
                 joined.file_name().ok_or_else(outside)?,
             );
-            parent.canonicalize().map_err(|_| outside())?.join(name)
+            parent
+                .canonicalize()
+                // said only when the nearest folder that is there lies in the project
+                .map_err(
+                    |_| match parent.ancestors().find_map(|a| a.canonicalize().ok()) {
+                        Some(a) if a.starts_with(root) => no("the folder does not exist"),
+                        _ => outside(),
+                    },
+                )?
+                .join(name)
         }
     };
     let inside = real.strip_prefix(root).map_err(|_| outside())?;

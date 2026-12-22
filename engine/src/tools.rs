@@ -442,10 +442,13 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
         changed_since_read(ctx, &real, hash, path)?;
     }
     let (old, new) = &line_ends(&text, old, new);
+    // every place it fits, the overlapping ones too: `}\n}\n` fits twice in three closing braces
     let n = if old.is_empty() {
         0
     } else {
-        text.matches(old).count()
+        text.char_indices()
+            .filter(|&(i, _)| text[i..].starts_with(old.as_str()))
+            .count()
     };
     if n != 1 {
         return Err(format!(
@@ -943,7 +946,8 @@ fn secret_value(name: &str, value: &str) -> bool {
 pub fn env_kept(name: &str, value: &str) -> bool {
     let u = name.to_uppercase();
     (ENV_NAMES.contains(&u.as_str()) || ENV_PREFIXES.iter().any(|p| u.starts_with(p)))
-        && !ENV_DENY.iter().any(|w| u.contains(w))
+        // GOPRIVATE is a list of module paths, no key
+        && (u == "GOPRIVATE" || !ENV_DENY.iter().any(|w| u.contains(w)))
         && !u.starts_with("ANTHROPIC_")
         && !u.starts_with("CLAUDE")
         && !secret_value(&u, value)
@@ -1877,6 +1881,31 @@ mod tests {
             call(&ctx, "list_files", &json!({"pattern": "*.ts"}), usize::MAX),
             ".claude/agents/a.ts\nsrc/worktrees/a.ts"
         );
+    }
+    #[test]
+    fn small_refusals_and_passes_are_right() {
+        assert!(env_kept("GOPRIVATE", "github.com/me/*"));
+        assert!(!env_kept("GOPRIVATE", "https://user:pass@host"));
+        let d = tmp("small");
+        std::fs::write(d.0.join("a.txt"), "}\n}\n}\n").unwrap();
+        let mut ctx = ctx(&d, 1000, 60, 100);
+        ctx.coder = true;
+        let run = |n: &str, a: Value| call(&ctx, n, &a, usize::MAX);
+        let r = run(
+            "edit_file",
+            json!({"path": "a.txt", "old": "}\n}\n", "new": ""}),
+        );
+        assert!(r.ends_with("found 2"), "{r}");
+        for path in ["no/b.py", "no/deeper/b.py"] {
+            let r = run("write_file", json!({"path": path, "content": "x"}));
+            assert_eq!(r, "refused: the folder does not exist", "{path}");
+        }
+        // outside the project nothing tells what exists
+        let r = run(
+            "write_file",
+            json!({"path": "../no-such/b.py", "content": "x"}),
+        );
+        assert_eq!(r, "refused: not a path inside the project");
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
