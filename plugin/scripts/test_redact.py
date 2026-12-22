@@ -78,11 +78,18 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact(ok), ok)
 
     def test_long_lines_of_the_new_rules_stay_linear(self):
-        for line in ('password=' + '1' * 100000, 'sqlcmd ' * 20000, 'htpasswd -b ' * 20000, 'ConvertTo-SecureString ' * 10000,
-                     'smbclient -U ' * 20000, 'redis-cli ' * 20000, 'az ' * 30000):
-            start = time.monotonic()
-            redact(line)
-            self.assertLess(time.monotonic() - start, 2, line[:12])
+        # a line against one twice as long, not against the clock: a busy PC slows both, only a quadratic pattern takes four times as long
+        def best(line):
+            times = []
+            for _ in range(3):
+                start = time.monotonic()
+                redact(line)
+                times.append(time.monotonic() - start)
+            return min(times)
+        for head, unit, n in (('password=', '1', 25000), ('', 'sqlcmd ', 5000), ('', 'htpasswd -b ', 2500), ('', 'ConvertTo-SecureString ', 2500),
+                              ('', 'smbclient -U ', 5000), ('', 'redis-cli ', 5000), ('', 'az ', 7500)):
+            short, long = best(head + unit * n), best(head + unit * n * 2)
+            self.assertLess(long, 3 * short + 0.1, unit)
 
     def test_prefix_tokens(self):
         for raw in ['shpat_' + 'a1' * 16, 'shpss_' + 'b2' * 16, 'hf_' + 'A' * 34, 'glpat-' + 'x' * 20, 'npm_' + 'Z' * 36,
