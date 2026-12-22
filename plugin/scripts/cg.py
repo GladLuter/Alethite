@@ -508,7 +508,11 @@ def _forget(a):
     conn = memdb.connect(a.db)
     if a.dry_run:
         return memdb.forget_preview(conn, a.conv, a.pos)
-    return {'forgotten': memdb.forget(conn, a.conv, a.pos)}
+    out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
+    backup = os.path.join(os.path.dirname(a.db), 'index.before-stage2.db')  # forget does not reach into it
+    if out['forgotten'] and os.path.exists(backup):
+        out['note'] = texts.t('forget_backup', path=backup)
+    return out
 
 
 # ---- lessons (stage 4): the model saves one with lesson_save; the mod lists them and asks which fit the owner's message

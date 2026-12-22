@@ -646,7 +646,9 @@ const forgetFrom = async ($: EngineInterface, python: string, args: string[]) =>
   const r = await runCg($, python, ['forget', ...at, '--dry-run'])
   if (!(r.texts as string[]).length) return T.cgForgetNone
   const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number), [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)
-  return yes === T.cgForgetYes ? T.cgForgotten(((await runCg($, python, ['forget', ...at])).forgotten as number)) : T.cgForgotten(0)
+  if (yes !== T.cgForgetYes) return T.cgForgotten(0)
+  const done = await runCg($, python, ['forget', ...at])
+  return T.cgForgotten(done.forgotten as number) + (done.note ? ` ${done.note}` : '')
 }
 
 // The same, with the question about new rules.
@@ -2098,10 +2100,11 @@ export const register: Register = (on, options) => {
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
-      const n = lesson ? ((await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`])).forgotten as number) : 0
+      const done = lesson ? await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`]) : undefined
+      const n = done ? (done.forgotten as number) : 0
       if (n && wasInForce) await rulesChanged($) // before the re-read: a failed read must not leave the other windows on the forgotten rule
       lessonList = await lessonsOf($, python)
-      return { text: T.cgLessonsForgotten(n) + (n && wasInForce ? ` ${T.ruleForgottenLater}` : '') }
+      return { text: T.cgLessonsForgotten(n) + (n && wasInForce ? ` ${T.ruleForgottenLater}` : '') + (done?.note ? ` ${done.note}` : '') }
     } catch (err) {
       return await failedCmd($, 'al-lessons', err)
     }
