@@ -4737,6 +4737,16 @@ test('background_queue remove: the number of the last list becomes the id; a num
   expect(await call({ action: 'list', agentId: AG })).toEqual({ deny: T.bgSubagent })
 })
 
+test('/al-bg remove goes by the list the owner saw, not by the one the model was shown after it', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = () => ({ rev: 4, waiting: wl(2, 3), stale: false })
+  await ($ as any).command.run(typedCmd('al-bg'))
+  fs.queue = () => ({ rev: 5, waiting: wl(3, 2), stale: false })
+  await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'list' })
+  await ($ as any).command.run(typedCmd('al-bg', 'remove 1'))
+  expect(bgVerbs(m).find(v => v.argv.includes('remove'))!.argv).toEqual(expect.arrayContaining(['--rev=4', '--id=2']))
+})
+
 test('background_queue order: a number with a fraction is refused like a wrong number', async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
   fs.queue = () => ({ rev: 4, waiting: wl(2, 3), stale: false })

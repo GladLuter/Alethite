@@ -1048,15 +1048,16 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
   // null: a throw or a 'failed' before /clear launched nothing, the delayed wait goes back (once, see fireDue)
   return outcome === 'failed' && !isCleared ? null : outcome !== undefined || isCleared ? true : null
 }
-// The numbers of the queue are the places in the list last shown in this chat; its rev goes to Python, which refuses a queue that changed since.
-const bgLists = new Map<string, { rev: number; waiting: BgWaiting[] }>() // by chain: a rev belongs to one queue.json and starts at 1 in each
-const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>) => {
+// The numbers of the queue are the places in the list last shown in this chat to whoever names them, the owner (/al-bg) or the model (its tool):
+// its rev goes to Python, which refuses a queue that changed since.
+const bgLists = new Map<string, { rev: number; waiting: BgWaiting[] }>() // by reader and chain: a rev belongs to one queue.json and starts at 1 in each
+const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>, reader: 'owner' | 'model' = 'owner') => {
   const id = await $.session.id()
   const rec = (await $.store.get(`bg:${id}`)) as BgChain | undefined
   if (!isChain(rec)) return T.bgNoQueue
   const ask = async (...args: string[]) => {
     const r = (await runCg($, python, ['bg-queue', `--chain=${rec.chain}`, ...args], 40_000)) as unknown as NonNullable<ReturnType<typeof bgLists.get>> & { stale: boolean }
-    bgLists.set(rec.chain, r)
+    bgLists.set(`${reader} ${rec.chain}`, r)
     return r
   }
   if (a.action === 'resume') {
@@ -1065,7 +1066,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
     return r.resumed ? T.bgResumeDone : r.alive ? T.bgResumeAlive : T.bgQueueEmpty
   }
   if (a.action === 'list') return queueText((await ask('list')).waiting)
-  const last = bgLists.get(rec.chain)
+  const last = bgLists.get(`${reader} ${rec.chain}`)
   if (!last?.waiting.length) return `${T.bgQueueNoList}\n${queueText((await ask('list')).waiting)}` // no list (or an empty one) was shown: the numbers mean nothing yet
   const stale = (r: { waiting: typeof last.waiting; stale: boolean }, head: string) => `${r.stale ? T.bgQueueStale : head}\n${queueText(r.waiting)}`
   if (a.action === 'order') {
@@ -2055,7 +2056,7 @@ export const register: Register = (on, options) => {
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const a = input.action === 'list' ? { action: 'list' as const } : input.action === 'order' ? { action: 'order' as const, nums: Array.isArray(input.order) ? (input.order as unknown[]).map(Number) : [] } : input.action === 'remove' ? { action: 'remove' as const, n: Number(input.n) } : null
     if (!a) return { deny: T.bgQueueBadAction }
-    return served($, 'background_queue', () => bgQueueDo($, python, a), msg => msg)
+    return served($, 'background_queue', () => bgQueueDo($, python, a, 'model'), msg => msg)
   })
 
   on('command.run', { command: 'al-bg' }, async ($, e) => {
