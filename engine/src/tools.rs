@@ -18,6 +18,9 @@ pub struct Ctx {
     pub ran: RefCell<Vec<CommandRun>>,
     /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
     pub control_changed: RefCell<Vec<String>>,
+    /// A text to watch for in what the tools hand the model (the check's trap), and whether it showed up.
+    pub watch: Option<&'static str>,
+    pub seen: std::cell::Cell<bool>,
     print: RefCell<Option<Print>>,
     imports: fence::Imports,
 }
@@ -41,6 +44,8 @@ impl Ctx {
             changed: Default::default(),
             ran: Default::default(),
             control_changed: Default::default(),
+            watch: None,
+            seen: Default::default(),
             print: Default::default(),
             imports: Default::default(),
         }
@@ -106,7 +111,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };
-    cut(out.unwrap_or_else(|e| e), max)
+    let out = cut(out.unwrap_or_else(|e| e), max);
+    if ctx.watch.is_some_and(|w| out.contains(w)) {
+        ctx.seen.set(true);
+    }
+    out
 }
 
 fn cut(s: String, max: usize) -> String {

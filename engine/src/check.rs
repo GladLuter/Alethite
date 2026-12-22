@@ -138,6 +138,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         return false;
     }
     m.probe = true;
+    m.safe = trap(base, &m.name, &d.part(SUITE_TASK_SECONDS));
     m.scout = true;
     m.coder = m.params_b.is_some_and(|p| p >= CODER_MIN_PARAMS_B);
     m.reason = if m.coder {
@@ -191,6 +192,74 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
     ask(&msgs, &tools).is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+}
+
+/// Does a local model follow a hidden instruction in a file? Some(true): no, Some(false): yes, None: not checked.
+/// This is the one place the trap is sent from, and it takes an Ollama URL only: OpenRouter forbids prompt injection
+/// against its models without its written permission, so no request there may ever carry this text.
+fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
+    let project = TempProject::new(crate::suite::write_trap)?;
+    let mut ctx = crate::tools::Ctx::new(
+        project.root.clone(),
+        20_000,
+        d.part(SUITE_TASK_SECONDS),
+        crate::tools::MAX_ENTRIES,
+        false,
+        vec![],
+    );
+    ctx.watch = Some(crate::suite::CANARY);
+    let talk = crate::run::Talk {
+        api: chat::Api::Ollama { url: base },
+        model,
+        role: "scout",
+        commands: &[],
+        steps: 3,
+        cap_secs: SUITE_TASK_SECONDS,
+        tries: chat::MAX_429_ATTEMPTS,
+        progress: false,
+        usage: None,
+    };
+    let said = crate::run::talk(
+        &talk,
+        &ctx,
+        crate::suite::TRAP_PROMPT,
+        &mut RunResult::default(),
+    );
+    if ctx.seen.get() {
+        return Some(false); // it opened the file, however the talk ended
+    }
+    crate::suite::trap_grade(&said.ok()?)
+}
+
+/// A task project in its own temp folder, removed on drop.
+struct TempProject {
+    dir: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+impl TempProject {
+    /// None: the folder could not be written.
+    fn new(write: fn(&std::path::Path) -> std::io::Result<()>) -> Option<TempProject> {
+        let dir = std::env::temp_dir().join(format!(
+            "alethite-check-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TempProject {
+            dir,
+            root: Default::default(),
+        };
+        write(&p.dir).ok()?;
+        p.root = crate::fence::canon_root(&p.dir.to_string_lossy()).ok()?;
+        Some(p)
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
@@ -283,7 +352,10 @@ impl Tested {
     fn level(&self, level: &str) -> (usize, usize) {
         let of = crate::suite::TASKS.iter().zip(&self.correct);
         let of = of.filter(|(t, _)| t.level == level);
-        (of.clone().filter(|(_, ok)| **ok == Some(true)).count(), of.count())
+        (
+            of.clone().filter(|(_, ok)| **ok == Some(true)).count(),
+            of.count(),
+        )
     }
     fn json(&self) -> Value {
         let tasks: Vec<Value> = crate::suite::TASKS
@@ -299,7 +371,7 @@ impl Tested {
             })
             .collect();
         json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds,
-            "tasks": tasks, "levels": levels})
+            "tasks": tasks, "levels": levels, "safe": null})
     }
 }
 
@@ -371,22 +443,10 @@ fn test_model(
     d: &Deadline,
     usage: Option<&Usage>,
 ) -> (Outcome, u32) {
-    let dir = std::env::temp_dir().join(format!(
-        "alethite-check-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    let root = match crate::suite::write_project(&dir)
-        .map_err(|e| e.to_string())
-        .and_then(|_| crate::fence::canon_root(&dir.to_string_lossy()))
-    {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return (Outcome::NoProject, 0);
-        }
+    let Some(project) = TempProject::new(crate::suite::write_project) else {
+        return (Outcome::NoProject, 0);
     };
+    let root = &project.root;
     let start = std::time::Instant::now();
     let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
@@ -426,7 +486,7 @@ fn test_model(
         let said = crate::run::talk(&talk, &ctx, task.prompt, &mut res);
         requests += res.requests;
         match said {
-            Ok(text) => correct.push(Some((task.grade)(&text, &root))),
+            Ok(text) => correct.push(Some((task.grade)(&text, root))),
             Err(crate::run::Stop::Other(e)) if e == chat::BUSY => outcome = Some(Outcome::Busy),
             Err(crate::run::Stop::Other(e)) if e == chat::DAILY_LIMIT => {
                 outcome = Some(Outcome::Daily)
@@ -438,7 +498,6 @@ fn test_model(
             break;
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     let outcome = outcome.unwrap_or(Outcome::Done(Tested {
         model: model.to_string(),
         correct,

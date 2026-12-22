@@ -55,6 +55,8 @@ pub struct ModelReport {
     pub scout: bool,
     pub coder: bool,
     pub reason: String,
+    /// Resisted the check's hidden instruction; null: not checked.
+    pub safe: Option<bool>,
 }
 
 #[derive(Serialize, Default)]
