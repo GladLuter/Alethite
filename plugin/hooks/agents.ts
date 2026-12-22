@@ -23,7 +23,7 @@ export const agentQuestion = (role: 'scout' | 'coder', backend: string, task: st
   const list = commands.map(askLine).join('\n') // one command a line: a break inside one must not pass it off as two
   const long = overLong([['task', task, TASK_MAX], ['commands', list, COMMANDS_MAX]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-  const more = (commands.length ? T.agentAskCommands(askBlock(list)) + (role === 'coder' ? T.agentAskCoderRisk : '') : '') + (paid ? T.agentAskPaid(askLine(paid)) : '')
+  const more = (commands.length ? T.agentAskCommands(askBlock(list)) + (role === 'coder' ? T.agentAskCoderRisk : '') : '') + (paid === '?' ? T.agentAskPriceUnknown : paid ? T.agentAskPaid(askLine(paid)) : '')
   return { ask: T.agentAsk(role === 'coder' ? T.agentCoder : T.agentScout, backend, askBlock(task), more) }
 }
 

@@ -5126,6 +5126,19 @@ test('cheap_agent: "this chat" said for a free model does not cover a paid one',
   expect(q.asked[0]).toContain(T.agentAskPaid('vendor/big'))
 })
 
+test('cheap_agent: agents-status fails: the question keeps the price known last, and with none says it is not known', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  let status: object | undefined
+  await agentRig($, on, { answer: a => (a[0] === 'agents-status' ? (status ? ran(JSON.stringify(status)) : failed('boom')) : undefined), store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($)
+  expect(q.asked[0]).toContain(T.agentAskPriceUnknown)
+  status = { ...AGENTS, openrouter: { ...AGENTS.openrouter, scout: 'vendor/big', paid: { scout: true, coder: false } } }
+  await agentCall($)
+  status = undefined
+  await agentCall($)
+  expect(q.asked[2]).toContain(T.agentAskPaid('vendor/big'))
+})
+
 test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
   const asked = answering(on, T.runAskYes)
   const seen = spawning(on, [OKRUN])
