@@ -1192,7 +1192,7 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: strin
   }
   const text = suggestPrompt(g, shown.all)
   if (!typedByOwner(e.origin)) {
-    const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
+    const yes = await $.ui.ask(T.suggestAsk(askBlock(text)), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
     if (yes !== T.suggestAskYes) return T.suggestDeclined
   }
   const r = await $.prompt.submit({ text, asUser: true })

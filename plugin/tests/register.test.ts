@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
-import { clip, END, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
+import { clip, END, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, suggestPrompt, tokensOf } from '../hooks/lessons'
 import { bgQuestion, progressBar, queueText } from '../hooks/bg'
 import { agentQuestion } from '../hooks/agents'
 import { askBlock, fenced } from '../hooks/quote'
@@ -5479,3 +5479,12 @@ for (const version of ['2.1.326', '2.1.325']) {
     }
   })
 }
+
+test('/al-lessons suggest <n>: the question shows the text as a block with its length', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const group = { key: 'k', sample: 'boom <!-- hidden -->', convs: 3, projects: 1, last: '2026-12-11', command: null, catalog: null, examples: [] }
+  await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : ran('{}')))
+  await ($ as any).command.run(typedCmd('al-lessons', 'suggest'))
+  expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest 1'), origin: { kind: 'sdk' } })).toEqual({ text: T.suggestDeclined })
+  expect(q.asked).toEqual([T.suggestAsk(askBlock(suggestPrompt(group, false)))])
+})
