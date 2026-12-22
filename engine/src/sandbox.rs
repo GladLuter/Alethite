@@ -1,6 +1,6 @@
 //! One program inside a Windows AppContainer: it reads what `sandbox-grant` gave the container, writes only there, has no
 //! network, and lives in a job with time, memory and process limits. Every failure to set that up means no run at all.
-use crate::tools::{clean_env, collect, cut_ends, drain, split_args, Job};
+use crate::tools::{clean_env, collect, decode, drain, split_args, Job, Kept};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
@@ -13,6 +13,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Globalization::GetOEMCP;
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
@@ -639,7 +640,9 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         return Err("the output was lost: a pipe stayed open after the program ended".into());
     };
     let max = t.result_chars.unwrap_or(20_000).clamp(200, 200_000) - 64;
-    let get = |b: Vec<u8>| cut_ends(String::from_utf8_lossy(&b).into_owned(), max);
+    // SAFETY: no arguments, no state.
+    let page = unsafe { GetOEMCP() };
+    let get = |b: Kept| b.text(max, |b| decode(b, page));
     Ok(json!({"ok": true, "exit": exit, "killed": killed, "stdout": get(out), "stderr": get(err)}))
 }
 

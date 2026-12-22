@@ -273,8 +273,74 @@ pub(crate) fn split_args(line: &str) -> Option<Vec<String>> {
     Some(v)
 }
 
+/// What `drain` kept of a stream: all of it, or its first and last bytes with `cut` bytes gone between them.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Kept {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    cut: usize,
+}
+
+impl Kept {
+    /// The text in at most about `max` characters, its start and its end, with one note that counts all that is gone.
+    pub(crate) fn text(&self, max: usize, decode: impl Fn(&[u8]) -> String) -> String {
+        if self.cut == 0 {
+            return cut_ends(decode(&[&self.head[..], &self.tail].concat()), max);
+        }
+        let half = max / 2;
+        let head: String = decode(&self.head).chars().take(half).collect();
+        // the tail may start inside a UTF-8 character
+        let from = self
+            .tail
+            .iter()
+            .take(3)
+            .take_while(|&&b| b & 0xC0 == 0x80)
+            .count();
+        let tail = decode(&self.tail[from..]);
+        let skip = tail.chars().count().saturating_sub(half);
+        let tail: String = tail.chars().skip(skip).collect();
+        let total = self.head.len() + self.cut + self.tail.len();
+        let gone = total.saturating_sub(head.len() + tail.len());
+        format!("{head}\n[... {gone} bytes cut ...]\n{tail}")
+    }
+}
+
+pub(crate) fn lossy(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages and names).
+pub(crate) fn decode(b: &[u8], page: u32) -> String {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, MB_ERR_INVALID_CHARS};
+    match std::str::from_utf8(b) {
+        Ok(s) => return s.to_owned(),
+        // only an unfinished last character (a killed program): UTF-8 all the same
+        Err(e) if e.error_len().is_none() => return lossy(b),
+        Err(_) => {}
+    }
+    let Ok(len) = i32::try_from(b.len()) else {
+        return lossy(b);
+    };
+    let mut wide = vec![0u16; b.len()]; // no code page makes more units than it has bytes
+                                        // SAFETY: both pointers come with the length of their buffer.
+    let n = unsafe {
+        MultiByteToWideChar(
+            page,
+            MB_ERR_INVALID_CHARS,
+            b.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            len,
+        )
+    };
+    match usize::try_from(n) {
+        Ok(n) if n > 0 => String::from_utf16_lossy(&wide[..n]),
+        _ => lossy(b),
+    }
+}
+
 /// Drain a pipe to its end so the child never blocks on a full pipe; keep only the first and the last 256 KB.
-pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Kept> {
     const KEEP: usize = 1 << 18;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -291,18 +357,14 @@ pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Recei
                 tail.drain(..tail.len() - KEEP);
             }
         }
-        if cut > 0 {
-            head.extend_from_slice(format!("\n[... {cut} bytes cut ...]\n").as_bytes());
-        }
-        head.extend(tail);
-        let _ = tx.send(head);
+        let _ = tx.send(Kept { head, tail, cut });
     });
     rx
 }
 
 /// Both streams of a program, on one 2 s budget: a process that outlived its job may hold a pipe open. `None` is such
 /// a stream, its output lost, which is not the same as no output.
-pub(crate) fn collect(pipes: [std::sync::mpsc::Receiver<Vec<u8>>; 2]) -> [Option<Vec<u8>>; 2] {
+pub(crate) fn collect(pipes: [std::sync::mpsc::Receiver<Kept>; 2]) -> [Option<Kept>; 2] {
     let until = Instant::now() + Duration::from_secs(2);
     pipes.map(|rx| {
         rx.recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -778,11 +840,11 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
     let each = (max.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
     out.map(|(head, o, e)| {
-        format!(
-            "{warn}{head}\nstdout:\n{}\nstderr:\n{}",
-            cut_ends(o, each),
-            cut_ends(e, each)
-        )
+        let [o, e] = [o, e].map(|s| match s {
+            Some(s) => s.text(each, lossy),
+            None => "[output lost: the pipe stayed open]".into(),
+        });
+        format!("{warn}{head}\nstdout:\n{o}\nstderr:\n{e}")
     })
     .map_err(|e| warn + &e)
 }
@@ -808,8 +870,8 @@ fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) 
     }
 }
 
-/// The head line (exit code or kill) and the two streams, uncut.
-fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), String> {
+/// The head line (exit code or kill) and the two streams, uncut; `None` is a lost one.
+fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option<Kept>), String> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty())
         .ok_or("refused: cannot split the command into arguments")?;
@@ -861,10 +923,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), Str
     };
     // Dropping the job also ends anything the command left running.
     drop(job);
-    let [out, err] = collect([out, err]).map(|b| match b {
-        Some(b) => String::from_utf8_lossy(&b).into_owned(),
-        None => "[output lost: the pipe stayed open]".into(),
-    });
+    let [out, err] = collect([out, err]);
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun {
         command: command.into(),
@@ -1355,8 +1414,29 @@ mod tests {
     fn a_pipe_still_open_is_lost_output_not_empty_output() {
         let (keep, rx) = std::sync::mpsc::channel();
         let [done, open] = collect([drain(&b"hi"[..]), rx]);
-        assert_eq!((done, open), (Some(b"hi".to_vec()), None));
+        assert_eq!((done.unwrap().text(10, lossy), open), ("hi".into(), None));
         drop(keep);
+    }
+
+    #[test]
+    fn a_cut_stream_counts_all_that_was_cut() {
+        let big = [vec![b'a'; 1 << 20], b"END".to_vec()].concat();
+        let [out, _] = collect([drain(std::io::Cursor::new(big)), drain(&b""[..])]);
+        let text = out.unwrap().text(1000, lossy);
+        assert!(text.starts_with("aaa") && text.ends_with("aEND"), "{text}");
+        let note = format!("\n[... {} bytes cut ...]\n", (1 << 20) + 3 - 1000);
+        assert!(text.contains(&note), "{note:?} in {text}");
+    }
+
+    #[test]
+    fn oem_text_that_is_no_utf8_is_read_by_the_code_page() {
+        // "привет" in cp866, as `cmd /c dir` writes it on a Russian Windows
+        let oem = [0xAF, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+        assert_eq!(decode(&oem, 866), "привет");
+        assert_eq!(decode("привет".as_bytes(), 866), "привет");
+        // cut off in the middle of a character (a killed program): still UTF-8
+        assert_eq!(decode(&"аб".as_bytes()[..3], 866), "а\u{fffd}");
+        assert_eq!(decode(&[b'a', 0xFF], 0xDEAD), "a\u{fffd}");
     }
 
     #[test]
