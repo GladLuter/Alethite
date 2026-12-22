@@ -2784,6 +2784,75 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(b.sync(key=key)['errors'], [])
         self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, key)), 2)
 
+    # a new generation goes out over several syncs: when the index is lost before it is all out, only the older one is whole
+    def half_sent(self, b, times=1):
+        """B's newest generation cut after its first batch, `times` over: a forget starts each. What B still holds."""
+        for i in range(times):
+            real, out = cgsync._write, []
+
+            def write(*a):
+                if out:
+                    raise OSError('the share went away')
+                out.append(real(*a))
+
+            self.forgot = b.q('SELECT c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.pushed = 1')  # one that is out: a restart
+            memdb.forget(b.conn, *b.conn.execute('SELECT conv, pos FROM chunks WHERE text = ?', (self.forgot,)).fetchone())
+            with mock.patch.object(cgsync, 'BATCH_BYTES', 300), mock.patch.object(cgsync, '_write', write):
+                self.assertTrue(b.sync()['errors'])
+        return b.texts()
+
+    def lost(self, b):
+        """B's index and the transcripts are gone: the sync folder is all that is left."""
+        b.close()
+        os.remove(b.db)
+        for path in glob.glob(os.path.join(b.projects, '*', '*.jsonl')):
+            os.remove(path)
+        b.open()
+
+    def long_history(self, tag):
+        a, b = self.pair(tag)
+        b.say('conv-long', *['запись номер %d' % i for i in range(12)])
+        self.ready(b)
+        self.assertEqual(b.sync()['errors'], [])
+        return a, b, os.path.join(b.share, 'NOTEBOOK')
+
+    def test_a_new_index_reads_the_older_generation_when_the_newest_was_never_all_out(self):
+        for tag, times in (('once', 1), ('twice', 2)):  # twice: the newest two are both cut short
+            with self.subTest(tag):
+                a, b, own = self.long_history('half-' + tag)
+                left = self.half_sent(b, times)
+                self.assertEqual(len(os.listdir(own)), times + 1)
+                self.lost(b)
+                self.assertEqual(b.sync()['errors'], [])
+                self.assertEqual(b.texts(), left)  # nothing lost, and the forgotten texts did not come back
+                self.assertEqual(os.listdir(own), ['gen-%04d' % (times + 1)])  # what the forget had begun is done: the old text is out
+                self.assertEqual((a.sync()['errors'], self.lacks(a, b)), ([], []))
+                self.assertNotIn(self.forgot, a.texts())
+
+    def test_a_new_index_whose_read_of_both_generations_is_cut_goes_on_and_sends_nothing_before(self):
+        a, b, own = self.long_history('half-cut')
+        left = self.half_sent(b)
+        self.lost(b)
+        for _ in range(12):  # a few batches at a time
+            ticks = iter(range(1000))
+            r = b.sync(max_seconds=5, now=lambda: next(ticks))
+            self.assertEqual(r['errors'], [])
+            if r['pushed']:
+                break
+            self.assertNotIn('gen-0003', [n for n in os.listdir(own) if cgsync._batches(os.path.join(own, n), '.aesgcm')])
+        self.assertEqual((b.sync()['errors'], b.texts(), len(os.listdir(own))), ([], left, 1))
+        self.assertEqual((a.sync()['errors'], self.lacks(a, b), self.forgot in a.texts()), ([], [], False))
+
+    def test_a_new_index_sends_nothing_again_when_the_newest_generation_was_whole(self):
+        a, b, own = self.long_history('whole')
+        cgsync.start_generation(b.conn, own, 'NOTEBOOK', SHARE['cipher'], SHARE['key'])  # as after a change of the cipher: the older one stays
+        b.sync()
+        left, was = b.texts(), b.batches()
+        self.lost(b)
+        r = b.sync()
+        self.assertEqual((r['errors'], r['pushed'], b.texts(), sorted(os.listdir(own))), ([], 0, left, ['gen-0001', 'gen-0002']))
+        self.assertEqual(b.batches(), was)
+
     # a share that is away, and a label that cannot be read, are not "nothing there"
     GONE = {'the network path': 53, 'the network name': 67, 'the drive letter': 3}
 

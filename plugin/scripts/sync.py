@@ -228,6 +228,12 @@ def give_up(conn, fingerprints):
     conn.execute("INSERT OR REPLACE INTO meta VALUES('old_keys', ?)", (json.dumps(sorted(old_keys(conn) | set(fingerprints))),))
 
 
+def unread_below(conn):
+    """The names of our older generations the index here never read and cannot (another key, no package, a broken first batch): what is in them
+    may be nowhere else, so only the owner deletes them, by hand."""
+    return set(json.loads(memdb.meta(conn, 'own_unread_below') or '[]'))
+
+
 def own_unread(conn, gen, machine):
     """Whether the index here (`conn`; None: there is none) has not read all the batches of our sealed generation `gen`."""
     row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() if conn else None
@@ -278,7 +284,7 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     (meta.restart_share), else a new one. `sync` calls this only with a key.
     A sealed generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
-    batch, the time cap); nothing starts. One we cannot read (another key, no package) and have not all read is `own_share_unread`, unless
+    batch, the time cap); nothing starts and nothing is written. One we cannot read (another key, no package) and have not all read is `own_share_unread`, unless
     its key is one the owner gave up for a new one (`old_keys`): then the new generation starts over it unread. An open
     one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
     gen = generation(own)
@@ -295,7 +301,25 @@ def _own_generation(conn, own, machine, cipher, key, pull):
         # is kept, as that read moves our mark back to `gen`
         conn.execute("INSERT OR REPLACE INTO meta VALUES('own_gen', ?), ('restart_share', '1')", (str(row[0]),))
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key)):
-        if row and row[0] < gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
+        if not row or row[0] < gen.n:
+            # a new index, or one whose mark is in an older generation: `gen` may never have been all out, and then only an older one is whole.
+            # Those are read first, the oldest first; the mark of our folder stays in the one that is not all read, and the next sync goes on there
+            older = [g for n, p in sorted(_gens(own).items()) if (row[0] if row else 1) <= n < gen.n for g in [_label(p, n)]
+                     if g and g.cipher and g.fingerprint not in old_keys(conn) and own_unread(conn, g, machine)]
+            below = [g for g in older[-OPEN_TRIES:] if g.fingerprint == gen.fingerprint and _opened(g, machine, key)]
+            closed = {os.path.basename(g.path) for g in older if g not in below}
+            if closed:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('own_unread_below', ?)", (json.dumps(sorted(closed | unread_below(conn))),))
+            for g in below:
+                pull(g)
+                if own_unread(conn, g, machine):
+                    return None
+            if below:
+                pull(gen)  # before the reset: a forget there finds its text, read from an older one, marked as sent, so the older ones are to go
+                if own_unread(conn, gen, machine):  # nothing tells the next sync what was read from the older ones: all goes out anew, once this is read
+                    conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
+                    return None
+        if row and row[0] < gen.n or not row and below:  # what is marked out is not in this generation (also a start killed after its label, before its reset)
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 _restart(conn, machine, gen.n)
@@ -1071,7 +1095,8 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                 # a forget is an erase: once the new generation holds all of ours, the older ones (never read again) leave the share
                 if memdb.meta(conn, 'restart_share') == 'old' and not pending(conn) and generation(own).n == gen.n:
                     for path in old_generations(own):
-                        delete(path)
+                        if os.path.basename(path) not in unread_below(conn):
+                            delete(path)
                     # only the value acted on: a forget during the deletes set '1', and its restart still has to come
                     conn.execute("DELETE FROM meta WHERE key = 'restart_share' AND value = 'old'")
                     conn.execute("DELETE FROM meta WHERE key = 'share_unfinished' AND value = 'old'")

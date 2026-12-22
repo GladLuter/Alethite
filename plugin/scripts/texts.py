@@ -163,6 +163,7 @@ EN = {
     'note_plain_kept': 'the unencrypted copy is still there: {path}; repeat encrypt on to delete it',
     'note_share_pending': 'the sync folder is not switched over completely yet (it was not reachable, or not everything is out); the old data there stays until then. Repeat the command',
     'note_old_share_kept': 'the old data of this computer stays in the sync folder; repeat the command to delete it',
+    'note_old_share_unread': 'the sync folder still holds older data of this computer that the index here could not read, so it may be the only whole copy, and it is not offered for deletion: {paths}. If you do not need it, delete it by hand',
     'note_index_plain': 'the key is set but the index is not encrypted yet: repeat encrypt on',
 
     # indexdir.py: where the index is
@@ -440,6 +441,7 @@ RU = {
     'note_plain_kept': 'незашифрованная копия всё ещё на месте: {path}; повторите encrypt on, чтобы удалить',
     'note_share_pending': 'папка синхронизации переключена не полностью (она была недоступна или выложено не всё); старые данные в ней остаются до тех пор. Повторите команду',
     'note_old_share_kept': 'старые данные этого компьютера остаются в папке синхронизации; повторите команду, чтобы их удалить',
+    'note_old_share_unread': 'в папке синхронизации остались старые данные этого компьютера, которые индекс здесь не смог прочитать. Это может быть единственная полная копия, поэтому удалить её не предлагается: {paths}. Если она вам не нужна, удалите её вручную',
     'note_index_plain': 'ключ задан, а индекс ещё не зашифрован: повторите encrypt on',
 
     'index_settings_unreadable': 'файл настроек не читается, поэтому неизвестно, где индекс: {path} ({e}). Исправьте файл и повторите',
@@ -715,6 +717,7 @@ UK = {
     'note_plain_kept': 'незашифрована копія все ще на місці: {path}; повторіть encrypt on, щоб видалити',
     'note_share_pending': 'тека синхронізації переключена не повністю (вона була недоступна або викладено не все); старі дані в ній лишаються до того часу. Повторіть команду',
     'note_old_share_kept': "старі дані цього комп'ютера лишаються в теці синхронізації; повторіть команду, щоб їх видалити",
+    'note_old_share_unread': "у папці синхронізації лишилися старі дані цього комп'ютера, які індекс тут не зміг прочитати. Це може бути єдина повна копія, тому видалити її не пропонується: {paths}. Якщо вона вам не потрібна, видаліть її вручну",
     'note_index_plain': 'ключ задано, а індекс ще не зашифрований: повторіть encrypt on',
 
     'index_settings_unreadable': 'файл налаштувань не читається, тому невідомо, де індекс: {path} ({e}). Виправте файл і повторіть',
