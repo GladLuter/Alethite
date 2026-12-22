@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -16,10 +17,11 @@ from test_sync import SHARE, sealing
 from test_texts import use_lang
 from test_vectors import fake, never
 from texts import t
-from transcripts import project_key
+from transcripts import project_key, project_keys
 from vectors import MODEL, embed_pending, hybrid_search, open_row
 
-CG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+HERE = os.path.dirname(os.path.abspath(__file__))
+CG = os.path.join(HERE, 'cg.py')
 A = project_key('C:\\a', 'C:\\Users\\x')
 B = project_key('C:\\b', 'C:\\Users\\x')
 RATE = {'action': 'запустил сборку ещё раз сразу после ошибки', 'symptom': 'HTTP 429: лимит 120 запросов в час',
@@ -276,6 +278,73 @@ class LessonsTest(unittest.TestCase):
         self.assertEqual(run('lessons', '--cwd', 'C:\\b')['lessons'], [])
         self.assertEqual(run('lessons-match', '--cwd', 'C:\\a', '--text', '429', '--model', 'nosuch')['lessons'], [])
         self.assertIn('уроку нужны', run('lesson-save', '--cwd', 'C:\\a', '--action', 'a', '--symptom', 's', '--cause', ' ')['error'])
+
+
+class TriggerTest(unittest.TestCase):
+    def test_the_table_of_cases_of_the_mod(self):
+        src = open(os.path.join(os.path.dirname(HERE), 'tests', 'trigger-cases.ts'), encoding='utf-8').read()
+        for name, command, trigger, stopped in json.loads(src[src.index('= [') + 2:]):
+            with self.subTest(name):
+                self.assertEqual(lessons.stops(command, trigger), stopped)
+
+    def test_a_command_of_100_kb_takes_no_time_to_speak_of(self):
+        command = 'echo "a b" <<X @\\\' # y\n' * 5000 + "x'" * 20000
+        t0 = time.monotonic()
+        lessons.bare(command)
+        self.assertLess(time.monotonic() - t0, 1)
+
+
+class WidthTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = d.name
+        self.projects = os.path.join(d.name, 'projects')
+        self.work = os.path.join(d.name, 'work')
+
+    def chat(self, name, commands, cwd=None, age=0, tool='Bash'):
+        path = os.path.join(self.projects, 'P', *name.split('/')) + '.jsonl'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=age)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        with open(path, 'a', encoding='utf-8') as f:
+            for n, command in enumerate(commands):
+                use = {'type': 'tool_use', 'id': '%s-%d' % (name, n), 'name': tool, 'input': {'command': command}}
+                f.write(json.dumps({'type': 'assistant', 'timestamp': ts, 'cwd': cwd or self.work, 'message': {'content': [use]}}) + '\n')
+
+    def width(self, trigger='npm publish', keys=True, **kw):
+        return lessons.width(self.projects, project_keys(self.work, {}) if keys else None, trigger, **kw)
+
+    def test_commands_and_chats_of_the_project_in_the_last_days_subagents_too(self):
+        self.chat('one', ['npm publish', 'echo "do not npm publish"', 'NPM PUBLISH --tag next', 'ls'])
+        self.chat('one/subagents/agent-a1', ['npm publish'], tool='PowerShell')
+        self.chat('old', ['npm publish'], age=30)
+        self.chat('other', ['npm publish'], cwd=os.path.join(self.tmp, 'elsewhere'))
+        w = self.width()
+        self.assertEqual((w['commands'], w['chats'], w['wide'], w['partial']), (3, 1, False, False))
+        self.assertEqual(self.width(keys=False)['chats'], 2)
+
+    def test_more_than_five_chats_is_wide_with_one_clipped_masked_example(self):
+        for i in range(lessons.WIDE_CHATS):
+            self.chat('c%d' % i, ['npm publish'])
+        self.assertFalse(self.width()['wide'])
+        self.chat('last', ['npm publish --token=ghp_' + 'a1B2' * 9 + ' ' + 'x' * 300])
+        os.utime(os.path.join(self.projects, 'P', 'last.jsonl'), (time.time() + 60,) * 2)
+        w = self.width()
+        self.assertTrue(w['wide'])
+        self.assertNotIn('a1B2a1B2', w['example'])
+        self.assertLessEqual(len(w['example']), 160)
+
+    def test_out_of_time_says_at_least(self):
+        self.chat('one', ['npm publish'])
+        self.assertTrue(self.width(seconds=-1)['partial'])
+
+    def test_cli(self):
+        self.chat('one', ['npm publish'])
+        args = ['--db', os.path.join(self.tmp, 'i.db'), '--projects', self.projects, 'lesson-width', '--cwd', self.work,
+                '--action', 'a', '--symptom', 's', '--cause', 'c', '--trigger', 'npm publish']
+        p = subprocess.run([sys.executable, CG, *args], capture_output=True, encoding='utf-8')
+        self.assertEqual(json.loads(p.stdout)['commands'], 1, p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'i.db')))  # the count reads the transcripts alone
 
 
 if __name__ == '__main__':

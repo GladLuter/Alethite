@@ -261,11 +261,18 @@ export const bare = (s: string, space?: string, depth = 0): string => {
 
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 
-// The lesson whose trigger the command holds (any case), if one does and it has not stopped a command in this chat yet.
+// Is the trigger in what the command runs (any case)? Both go through `bare`; a trigger with less than TRIGGER_MIN left of it is compared as
+// written. lessons.py `stops` is the same rule.
+export const stops = (command: string, trigger: string, run = () => bare(command).toLowerCase()) => {
+  const t = bare(trigger).trim()
+  return t.length >= TRIGGER_MIN ? run().includes(t.toLowerCase()) : command.toLowerCase().includes(trigger.toLowerCase())
+}
+
+// The lesson whose trigger the command holds, if one does and it has not stopped a command in this chat yet.
 export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<string>) => {
   if (typeof command !== 'string') return undefined
-  const c = command.toLowerCase()
-  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && c.includes(l.trigger.toLowerCase()))
+  let run: string | undefined // cleaned once, however many lessons
+  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && stops(command, l.trigger, () => (run ??= bare(command).toLowerCase())))
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.

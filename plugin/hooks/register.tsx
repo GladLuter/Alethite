@@ -1878,6 +1878,14 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
     served($, 'lesson_save', async () => {
       const input = e as unknown as Record<string, unknown>
+      // how wide the trigger is, before the owner is asked: a too wide one saves nothing. A count that fails says nothing and saves as before
+      let width: { commands?: number; chats?: number; wide?: boolean; partial?: boolean; example?: string | null } = {}
+      if (typeof input.trigger === 'string' && input.trigger.trim()) {
+        const args = ['lesson-width', ...lessonSaveArgs(input, await $.session.root(), embedModel).slice(1)]
+        width = await runCg($, python, args, 15_000).then(r => r as typeof width, () => ({})) // cg.py stops counting after 5 s
+        if (width.wide) return T.lessonTooWide(width.commands!, width.chats!, width.partial === true, fenced(oneLine(width.example ?? '')))
+      }
+      const howWide = width.commands !== undefined && (width.commands > 0 || !width.partial) ? ` ${T.lessonWidth(width.commands, width.chats!, width.partial === true)}` : ''
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
@@ -1895,10 +1903,10 @@ export const register: Register = (on, options) => {
       if (input.scope === 'all') {
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
-        return T.lessonSaved(String(r.text), g)
+        return T.lessonSaved(String(r.text), g) + howWide
       }
       toast($, T.lessonToast(oneLine(String(r.text))))
-      return T.lessonSaved(String(r.text))
+      return T.lessonSaved(String(r.text)) + howWide
     }, T.lessonSaveFailed),
   )
 

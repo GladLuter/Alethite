@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state', 'lesson-width')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -533,6 +533,14 @@ def _lesson_save(a):
     return out
 
 
+def _lesson_width(a):
+    """How many commands of late the lesson's trigger would have stopped: the mod asks before it saves. {} with no trigger to count."""
+    trigger = lessons.trigger_of({k: getattr(a, k) for k in lessons.FIELDS})
+    if trigger is None:
+        return {}
+    return lessons.width(a.projects, None if a.scope == 'all' else project_keys(a.cwd, _aliases(a)), trigger)
+
+
 def _lessons(a):
     import sync
     conn = memdb.connect(a.db)
@@ -942,12 +950,13 @@ def _parser():
     s.add_argument('--memory-dir')
     s.add_argument('--project-cwd')
     add('index-dir', _index_dir).add_argument('--path')  # a window chooses the folder without it
-    s = add('lesson-save', _lesson_save)
-    s.add_argument('--cwd', default=os.getcwd())
-    s.add_argument('--model', default=vectors.MODEL)
-    s.add_argument('--scope', choices=('project', 'all'), default='project')
-    for k in lessons.FIELDS:
-        s.add_argument('--' + k, required=k in lessons.REQUIRED)
+    for name, fn in (('lesson-save', _lesson_save), ('lesson-width', _lesson_width)):  # one set of flags: the mod builds both alike
+        s = add(name, fn)
+        s.add_argument('--cwd', default=os.getcwd())
+        s.add_argument('--model', default=vectors.MODEL)
+        s.add_argument('--scope', choices=('project', 'all'), default='project')
+        for k in lessons.FIELDS:
+            s.add_argument('--' + k, required=k in lessons.REQUIRED)
     s = add('lessons', _lessons)
     scope = s.add_mutually_exclusive_group()
     scope.add_argument('--cwd', default=os.getcwd())

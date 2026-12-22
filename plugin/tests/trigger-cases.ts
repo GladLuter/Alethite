@@ -1,0 +1,27 @@
+// [name, command, trigger, stops]: the one table of the rule of lessons.ts `stops` and lessons.py `stops`. Python reads the array as JSON.
+export const CASES: [string, string, string, boolean][] = [
+  ["comment", "ls # then npm publish", "npm publish", false],
+  ["a # inside a word is no comment", "echo a#b; npm publish", "npm publish", true],
+  ["any case", "npm Publish --tag next", "NPM publish", true],
+  ["the command itself, run again", "python - <<'EOF'\nprint(1)\nEOF", "python - <<'EOF'", true],
+  ["a text written to a file", "cat > x.md <<'EOF'\nnever run npm publish here\nEOF", "npm publish", false],
+  ["a heredoc that only mentions a heredoc", "cat > x.md <<'EOF'\npython - <<'PY'\nEOF\n", "python - <<'PY'", false],
+  ["after the body the command goes on", "cat > x.md <<EOF\ntext\nEOF\nnpm publish", "npm publish", true],
+  ["a tab before the closing word", "cat <<-EOF\n\tnpm publish\n\tEOF\nls", "npm publish", false],
+  ["an interpreter reads its body", "python3 - <<'EOF'\nimport shutil\nshutil.rmtree(root)\nEOF", "shutil.rmtree(", true],
+  ["bash by its full path", "/usr/bin/bash <<EOF\nnpm publish\nEOF", "npm publish", true],
+  ["a file named run.sh is no interpreter", "cat > run.sh <<EOF\nnpm publish\nEOF", "npm publish", false],
+  ["a here-string", "Set-Content x.md @'\nnever run npm publish\n'@", "npm publish", false],
+  ["a here-string piped to an interpreter", "@'\nshutil.rmtree(root)\n'@ | python -", "shutil.rmtree(", true],
+  ["a quoted message", "git commit -m \"do not npm publish yet\"", "npm publish", false],
+  ["the command before the message", "git commit -m \"do not npm publish yet\"", "git commit -m", true],
+  ["a quoted word stays without its quotes", "npm \"publish\" --tag x", "npm publish", true],
+  ["the trigger loses its quotes too", "git checkout main", "git checkout 'main'", true],
+  ["a quoted path with spaces stays", "& \"C:\\Program Files\\Git\\bin\\git.exe\" push", "git.exe push", true],
+  ["a commit message of a heredoc", "git commit -m \"$(cat <<'EOF'\nSay \"why\" npm publish failed\nEOF\n)\"", "npm publish", false],
+  ["a quote that never closes hides nothing", "echo it's npm publish", "npm publish", true],
+  ["an escaped quote opens nothing", "echo \\\" npm publish \\\"", "npm publish", true],
+  ["nothing of 8 characters left: as written", "git log --grep \"fix it now\"", "\"fix it now\"", true],
+  ["a trigger that is a comment only: as written", "ls # DO NOT SHIP", "# do not ship", true],
+  ["a shift is no heredoc end of a line that never comes", "echo $((1<<4)); npm publish", "npm publish", true]
+]

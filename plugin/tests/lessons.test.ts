@@ -1,11 +1,23 @@
 import { expect, test } from 'claude-code/testing'
 import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
 import { T } from '../hooks/text'
+import { CASES } from './trigger-cases'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
 
 test('rules yield to what the owner says or allows in this chat, not in an old one', () => {
   expect(T.rulesIntro).toContain("owner's messages or permissions in this chat")
+})
+
+test('gate: the trigger is looked for in what the shell runs (trigger-cases.ts, lessons.py reads it too)', () => {
+  for (const [name, command, trigger, isStopped] of CASES) expect([name, !!gateFor(command, [lesson(1, trigger)], new Set())]).toEqual([name, isStopped])
+})
+
+test('gate: a command of 100 KB takes no time to speak of', () => {
+  const long = `${'echo "a b" <<X @\' # y\n'.repeat(5000)}`
+  const t0 = Date.now()
+  gateFor(long + "python - <<'EOF'\n" + "x'".repeat(20_000), [lesson(1, 'npm publish')], new Set())
+  expect(Date.now() - t0 < 1000).toBe(true)
 })
 
 test('gate: the first lesson whose trigger the command holds, in any case, not one that stopped already, never one without a trigger', () => {

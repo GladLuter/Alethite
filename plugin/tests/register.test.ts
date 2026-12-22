@@ -5637,3 +5637,19 @@ test("the owner's cg.py commands are refused each time, to the main chat and to 
   expect(await run('python cg.py --db C:/u/.claude/alethite/index.db forget')).toEqual(refused)
   expect(await run('python cg.py status')).toEqual({ result: 'ran' })
 })
+
+test('lesson_save: a trigger too wide is not saved and not asked about; a narrow one is saved and says how wide it is', async ($, on) => {
+  let width: object = { commands: 40, chats: 9, wide: true, partial: false, example: 'npm publish --dry-run' }
+  const asked = answering(on, T.runAskYes)
+  const m = await started($, on, a => (a[0] === 'lesson-width' ? ran(JSON.stringify(width)) : a[0] === 'lesson-save' ? ran(JSON.stringify({ new: true, text: 'Action: a', pos: 1 })) : ran('{}')))
+  const save = () => $.tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 's', cause: 'c', trigger: 'npm publish' })
+  expect(await save()).toEqual({ result: T.lessonTooWide(40, 9, false, fenced('npm publish --dry-run')) })
+  expect(ofCg(m, 'lesson-save')).toEqual([])
+  expect(asked).toEqual([])
+
+  width = { commands: 3, chats: 2, wide: false, partial: true, example: 'x' }
+  expect(await save()).toEqual({ result: `${T.lessonSaved('Action: a')} ${T.lessonWidth(3, 2, true)}` })
+
+  width = { commands: 0, chats: 0, wide: false, partial: true, example: null } // the time ran out with nothing found: say nothing
+  expect(await save()).toEqual({ result: T.lessonSaved('Action: a') })
+})

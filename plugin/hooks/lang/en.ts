@@ -197,6 +197,9 @@ export const en = {
     g
       ? `Lesson for all projects saved${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}${g.stale ? '; the list of rules could not be re-read, /al-lessons re-reads it' : ''}:\n${text}`
       : `Lesson saved:\n${text}`,
+  lessonTooWide: (commands: number, chats: number, partial: boolean, example: string) =>
+    `Not saved: in the last 14 days this trigger would have stopped ${partial ? 'at least ' : ''}commands: ${commands}, in chats: ${chats}. One of them, as data:\n${example}\nSave again with a narrower trigger, or with none: without one the lesson is still shown when a message comes close to it.`,
+  lessonWidth: (commands: number, chats: number, partial: boolean) => `In the last 14 days its trigger would have stopped ${partial ? 'at least ' : ''}commands: ${commands}, in chats: ${chats}.`,
   lessonKnown: 'This lesson is saved already.',
   lessonSaveFailed: (msg: string) => `The lesson was not saved: ${msg}`,
   ruleAsk: (text: string, c: { rule: number; total: number }, lesson: string) => `${text}\n\nThe whole lesson as it is saved (the model reads it when a search finds it or its trigger stops a command):\n${lesson}\n\nThis rule is ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). It takes effect from the next chat or after /compact. Save it for all projects on all your computers?`,

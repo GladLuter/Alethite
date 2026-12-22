@@ -5,13 +5,16 @@ A lesson is a record like any other: it goes to the other computer in the batche
 import datetime
 import hashlib
 import json
+import os
 import re
+import time
 import unicodedata
 
 import memdb
 import vectors
 from redact import redact
 from texts import t
+from transcripts import lp, project_key
 
 KIND = 'lesson'
 GLOBAL = '*'  # the project key of a lesson for every project; no real key looks like this
@@ -161,3 +164,207 @@ def match(conn, text, project, model, min_score, limit=2, embed_fn=vectors.ollam
         best[rid] = max(best.get(rid, -1.0), float(np.frombuffer(vec, dtype='float32') @ q))
     found = sorted((rid for rid in best if best[rid] >= min_score), key=best.__getitem__, reverse=True)[:limit]
     return [{**{k: known[rid][k] for k in ('id', 'conv', 'pos', 'text', 'open', 'hash')}, 'score': round(best[rid], 3)} for rid in found], 'ok'
+
+
+# ---- the trigger in a command, and how wide a trigger is. `bare` and `stops` are the twins of lessons.ts (the mod's stop): one table of
+# cases, plugin/tests/trigger-cases.ts, is read by the tests of both.
+_RUNS_CODE = re.compile(r'(?:^|[\s;&|(/\\])(?:python[\d.]*|py|node|bash|sh|pwsh|powershell|perl|ruby)(?:\.exe)?["\']?(?=[\s;&|)<]|$)', re.I)
+_IS_PATH = re.compile(r'(?:[A-Za-z]:|[/\\~$.])')
+_HEREDOC = re.compile(r'<<(-?)[ \t]*(["\']?)\\?([A-Za-z_][A-Za-z0-9_.-]*)\2')
+_HERESTRING = re.compile(r'@(["\'])[ \t]*\r?\n')
+_SUBSTITUTED = re.compile(r'"\$\([^"\n]{0,80}<<')  # "$(cat <<'EOF' …)": a commit message, no path for all its `$`
+_SPECIAL = re.compile(r'[\\`#@<\n"\')]')  # between these a command is copied as it is: a long one must not be walked a character at a time
+
+
+def bare(s, depth=0):
+    """The command as a shell runs it: comments, here-document bodies and quoted texts out. A body an interpreter reads is code and stays."""
+    out, pending, substitutions, i, n = [], [], 0, 0, len(s)
+    line = [0, -1, False]  # start, end, does it run an interpreter
+
+    def body(text):
+        return bare(text, depth + 1) if depth < 3 else text
+
+    def runs(i):
+        if i > line[1]:
+            end = s.find('\n', i)
+            line[:] = s.rfind('\n', 0, i) + 1, n if end < 0 else end, False
+            line[2] = bool(_RUNS_CODE.search(s[line[0]:line[1]]))
+        return line[2]
+
+    while i < n:
+        special = _SPECIAL.search(s, i)
+        if not special:
+            out.append(s[i:])
+            break
+        out.append(s[i:special.start()])
+        i = special.start()
+        c, nxt = s[i], s[i + 1:i + 2]
+        if c in '\\`' and nxt and nxt in (c, '"', "'", '#', '<'):
+            out.append(c + nxt)
+            i += 2
+        elif c == '#' and (i == 0 or s[i - 1].isspace() or s[i - 1] in ';&|('):
+            end = s.find('\n', i)
+            i = n if end < 0 else end
+        elif c == '@' and (m := _HERESTRING.match(s, i)):
+            quote, start = m.group(1), m.end()
+            found = s.find('\n%s@' % quote, start - 1)
+            end = n if found < 0 else found
+            after = n if found < 0 else s.find('\n', found + 1)
+            keep = runs(i) or _RUNS_CODE.search(s[end + 3:n if after < 0 else after])  # `'@ | python -` runs it too
+            out.append('@%s\n%s%s' % (quote, body(s[start:end]) if keep else '', '' if found < 0 else '\n%s@' % quote))
+            i = n if found < 0 else found + 3
+        elif s.startswith('<<<', i):
+            out.append('<<<')
+            i += 3
+        elif c == '<' and (m := _HEREDOC.match(s, i)):
+            pending.append((m.group(1) == '-', m.group(3), runs(i)))
+            out.append(m.group().replace('"', '').replace("'", ''))
+            i = m.end()
+        elif c == '\n' and pending:
+            out.append(c)
+            i += 1
+            for dash, word, keep in pending:
+                start, end = i, n
+                while i < n:
+                    stop = s.find('\n', i)
+                    stop = n if stop < 0 else stop
+                    text = s[i:stop]
+                    if (text.lstrip('\t') if dash else text).rstrip() == word:
+                        end, i = i, stop + 1
+                        break
+                    i = stop + 1
+                if keep:
+                    out.append(body(s[start:end]))
+            pending = []
+        elif c == '"' and _SUBSTITUTED.match(s, i):
+            substitutions += 1
+            i += 1
+        elif c == ')' and nxt == '"' and substitutions:
+            substitutions -= 1
+            out.append(c)
+            i += 2
+        elif c in '"\'':
+            if c == "'":
+                j = s.find(c, i + 1)
+            else:
+                j = i + 1
+                while j < n and s[j] != c:
+                    j += 2 if s[j] in '\\`' else 1
+            if j < 0 or j >= n:
+                out.append(s[i:])  # never closed: a doubt, the rest stays as it is
+                break
+            text = s[i + 1:j]
+            if not re.search(r'\s', text) or _IS_PATH.match(text):
+                out.append(text)
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def _matcher(trigger):
+    """f(command) -> does `trigger` stop it, and the plain words of the trigger, longest first, to look for in raw bytes before a line is parsed ([b''] when it has none)."""
+    t = bare(trigger).strip()
+    cleaned = len(t) >= TRIGGER_MIN
+    t = (t if cleaned else trigger).lower()
+    words = sorted(set(re.findall(r'[a-z0-9_-]+', t)), key=len, reverse=True) or ['']  # these stand in a transcript's JSON as they are
+    return lambda command: t in (bare(command) if cleaned else command).lower(), [w.encode('ascii') for w in words]
+
+
+def stops(command, trigger):
+    return _matcher(trigger)[0](command)
+
+
+WIDE_CHATS = 5  # a trigger that would have stopped commands in more chats than this is not saved
+WIDTH_DAYS = 14
+WIDTH_SECONDS = 5
+
+
+def _transcripts(projects, since):
+    """(mtime, chat id, path) of the transcripts written since `since`, subagents' too, newest first."""
+    found = []
+    for root, _, names in os.walk(lp(projects)):
+        parts = os.path.relpath(root, lp(projects)).split(os.sep)  # <project> or <project>/<chat>/subagents/...
+        for name in names:
+            if not name.endswith('.jsonl'):
+                continue
+            path = os.path.join(root, name)
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if mtime >= since:
+                found.append((mtime, parts[1] if len(parts) > 1 else name[:-6], path))
+    return sorted(found, reverse=True)
+
+
+def _lines_with(path, words):
+    """The lines of a transcript that hold every one of `words` (lower case bytes) in any case: a jump from hit to hit, far quicker than a read by lines."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()  # shortcut: the whole file at once, fine for transcripts of hundreds of MB; read in blocks if they outgrow memory
+    except OSError:
+        return
+    low = data.lower()
+    i = low.find(words[0])
+    while 0 <= i < len(data):
+        end = low.find(b'\n', i)
+        end = len(data) if end < 0 else end
+        start = low.rfind(b'\n', 0, i) + 1
+        if all(low.find(w, start, end) >= 0 for w in words[1:]):
+            yield data[start:end]
+        i = low.find(words[0], end + 1)
+
+
+def width(projects, keys, trigger, seconds=WIDTH_SECONDS, now=None):
+    """How many Bash and PowerShell commands of the last WIDTH_DAYS days `trigger` would have stopped, of the project `keys` (None: all),
+    as the transcripts on disk tell: {'commands', 'chats', 'wide', 'partial' (the time ran out: at least so many), 'example'}."""
+    deadline = time.monotonic() + seconds
+    now = time.time() if now is None else now
+    since = now - WIDTH_DAYS * 86400
+    day = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+    matches, words = _matcher(trigger)
+    seen, chats, example, partial, in_keys = set(), set(), None, False, {}
+    for _, chat, path in _transcripts(projects, since):
+        for raw in _lines_with(path, words):
+            if time.monotonic() > deadline:
+                break
+            if b'"tool_use"' not in raw:
+                continue
+            try:
+                o = json.loads(raw)
+                if (o.get('timestamp') or day) < day:
+                    continue
+                if keys is not None:
+                    cwd = o.get('cwd') or ''
+                    if cwd not in in_keys:
+                        in_keys[cwd] = bool(cwd) and project_key(cwd) in keys
+                    if not in_keys[cwd]:
+                        continue
+                for block in o['message']['content']:
+                    if not (isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') in ('Bash', 'PowerShell')):
+                        continue
+                    command = block['input'].get('command')
+                    if block['id'] in seen or not isinstance(command, str) or not matches(command):  # a resumed chat holds copies
+                        continue
+                    seen.add(block['id'])
+                    chats.add(chat)
+                    example = example or command
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if time.monotonic() > deadline:
+            partial = True
+            break
+    if example is not None:
+        example = redact(' '.join(example.split()))  # before the cut: a half of a secret would not be known for one
+        example = example if len(example) <= 160 else example[:159] + '…'
+    return {'commands': len(seen), 'chats': len(chats), 'wide': len(chats) > WIDE_CHATS, 'partial': partial, 'example': example}
+
+
+def trigger_of(fields):
+    """The trigger as save would keep it, or None."""
+    try:
+        return fields_of(saved_text(fields)).get('trigger')
+    except ValueError:  # lesson-save says what is wrong with the fields
+        return None
