@@ -65,7 +65,7 @@ const ALWAYS = ['forget', 'index-dir', 'facts-decide', 'lesson-save', 'lessons-s
 const CHANGES: Record<string, (rest: string[]) => boolean> = {
   encrypt: r => r[0] !== 'status',
   cleanup: r => r[0] === 'on' || r[0] === 'off',
-  job: r => r[0] === 'install' || r[0] === 'remove',
+  job: r => r.includes('install') || r.includes('remove'), // argparse takes `job --minutes 5 install` too
   'bg-queue': r => r.includes('order') || r.includes('remove'),
   index: r => r.some(a => a.startsWith('--r')), // argparse takes --reb for --rebuild
   sync: r => r.some(a => a.startsWith('--sk')),

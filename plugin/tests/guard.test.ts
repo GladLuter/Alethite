@@ -125,6 +125,11 @@ test('ownerCommands: brackets around the command, another case and a runner befo
   expect(subs('npm run cg.py forget')).toEqual([])
 })
 
+test('ownerCommands: job install with an option before the word is still the owner\'s', () => {
+  expect(subs('python cg.py job --minutes 5 install')).toEqual(['job'])
+  expect(subs('python cg.py job --minutes 5 status')).toEqual([])
+})
+
 test('ownerCommands: reading the file, a text about the command and what the model needs pass', () => {
   for (const c of [
     'python cg.py recall --query "how to forget"',
