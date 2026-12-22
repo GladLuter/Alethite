@@ -115,7 +115,7 @@ fn cut(s: String, max: usize) -> String {
 }
 
 /// Like `cut` but keeps the start and the end (a build log's verdict is at its end).
-fn cut_ends(s: String, max: usize) -> String {
+pub(crate) fn cut_ends(s: String, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
         return s;
@@ -248,7 +248,7 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
 }
 
 /// Windows argv rules (CommandLineToArgvW); `None` when the line cannot be split.
-fn split_args(line: &str) -> Option<Vec<String>> {
+pub(crate) fn split_args(line: &str) -> Option<Vec<String>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
     let w: Vec<u16> = std::ffi::OsStr::new(line)
@@ -273,8 +273,136 @@ fn split_args(line: &str) -> Option<Vec<String>> {
     Some(v)
 }
 
+/// What `drain` kept of a stream: all of it, or its first and last bytes with `cut` bytes gone between them.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Kept {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    cut: usize,
+}
+
+impl Kept {
+    /// The text in at most about `max` characters, its start and its end, with one note that counts all that is gone.
+    pub(crate) fn text(&self, max: usize, decode: impl Fn(&[u8]) -> String) -> String {
+        let decode = |b: &[u8]| plain(decode(b));
+        if self.cut == 0 {
+            return cut_ends(decode(&[&self.head[..], &self.tail].concat()), max);
+        }
+        let half = max / 2;
+        let head: String = decode(&self.head).chars().take(half).collect();
+        // the tail may start inside a UTF-8 character
+        let from = self
+            .tail
+            .iter()
+            .take(3)
+            .take_while(|&&b| b & 0xC0 == 0x80)
+            .count();
+        let tail = decode(&self.tail[from..]);
+        let skip = tail.chars().count().saturating_sub(half);
+        let tail: String = tail.chars().skip(skip).collect();
+        let total = self.head.len() + self.cut + self.tail.len();
+        let gone = total.saturating_sub(head.len() + tail.len());
+        format!("{head}\n[... {gone} bytes cut ...]\n{tail}")
+    }
+}
+
+/// `s` without terminal escape sequences (ANSI, OSC): colours cost tokens, and a title or a link target is text the
+/// owner does not see on a terminal. Everything else stays as it is, and so does the text of a sequence that never ends.
+fn plain(s: String) -> String {
+    if !s.contains(['\x1b', '\u{9b}', '\u{9d}']) {
+        return s;
+    }
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let (kind, mut j) = match c[i] {
+            '\x1b' => (c.get(i + 1).copied().unwrap_or(' '), i + 2),
+            '\u{9b}' => ('[', i + 1),
+            '\u{9d}' => (']', i + 1),
+            x => {
+                out.push(x);
+                i += 1;
+                continue;
+            }
+        };
+        let skip = |mut j: usize, from: char, to: char| {
+            while c.get(j).is_some_and(|x| (from..=to).contains(x)) {
+                j += 1;
+            }
+            j
+        };
+        match kind {
+            // CSI: parameters, intermediates, one final character
+            '[' => {
+                j = skip(skip(j, '0', '?'), ' ', '/');
+                if c.get(j).is_some_and(|x| ('@'..='~').contains(x)) {
+                    j += 1;
+                }
+            }
+            // OSC, DCS, SOS, PM, APC: a string up to BEL or ST on the same line
+            ']' | 'P' | 'X' | '^' | '_' => {
+                let end = (j..c.len())
+                    .take_while(|&k| c[k] != '\n')
+                    .find_map(|k| match c[k] {
+                        '\x07' | '\u{9c}' => Some(k + 1),
+                        '\x1b' if c.get(k + 1) == Some(&'\\') => Some(k + 2),
+                        _ => None,
+                    });
+                j = end.unwrap_or(j);
+            }
+            // intermediates and a final character (`ESC ( B`)
+            ' '..='/' => {
+                j = skip(j - 1, ' ', '/');
+                if c.get(j).is_some_and(|x| ('0'..='~').contains(x)) {
+                    j += 1;
+                }
+            }
+            '0'..='~' => {}
+            // a lone ESC: what follows it is text
+            _ => j = i + 1,
+        }
+        i = j.min(c.len());
+    }
+    out
+}
+
+pub(crate) fn lossy(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages and names).
+pub(crate) fn decode(b: &[u8], page: u32) -> String {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, MB_ERR_INVALID_CHARS};
+    match std::str::from_utf8(b) {
+        Ok(s) => return s.to_owned(),
+        // only an unfinished last character (a killed program): UTF-8 all the same
+        Err(e) if e.error_len().is_none() => return lossy(b),
+        Err(_) => {}
+    }
+    let Ok(len) = i32::try_from(b.len()) else {
+        return lossy(b);
+    };
+    let mut wide = vec![0u16; b.len()]; // no code page makes more units than it has bytes
+                                        // SAFETY: both pointers come with the length of their buffer.
+    let n = unsafe {
+        MultiByteToWideChar(
+            page,
+            MB_ERR_INVALID_CHARS,
+            b.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            len,
+        )
+    };
+    match usize::try_from(n) {
+        Ok(n) if n > 0 => String::from_utf16_lossy(&wide[..n]),
+        _ => lossy(b),
+    }
+}
+
 /// Drain a pipe to its end so the child never blocks on a full pipe; keep only the first and the last 256 KB.
-fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Kept> {
     const KEEP: usize = 1 << 18;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -291,23 +419,47 @@ fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>
                 tail.drain(..tail.len() - KEEP);
             }
         }
-        if cut > 0 {
-            head.extend_from_slice(format!("\n[... {cut} bytes cut ...]\n").as_bytes());
-        }
-        head.extend(tail);
-        let _ = tx.send(head);
+        let _ = tx.send(Kept { head, tail, cut });
     });
     rx
+}
+
+/// Both streams of a program, on one 2 s budget: a process that outlived its job may hold a pipe open. `None` is such
+/// a stream, its output lost, which is not the same as no output.
+pub(crate) fn collect(pipes: [std::sync::mpsc::Receiver<Kept>; 2]) -> [Option<Kept>; 2] {
+    let until = Instant::now() + Duration::from_secs(2);
+    pipes.map(|rx| {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+    })
 }
 
 /// One Job object per command: closing it (or `kill`) ends the command and everything it started.
 /// The engine itself sits in a kill-on-close job too (`contain_self`): a grandchild started in the moment between spawn
 /// and the assignment below escapes this job's timeout kill, but not the engine's job, which ends it with the engine.
-struct Job(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct Job(windows_sys::Win32::Foundation::HANDLE);
 
 impl Job {
     /// A new job that ends every process in it when its last handle closes.
     fn kill_on_close() -> Option<Job> {
+        Job::with_limits(|_| {})
+    }
+    /// Kill-on-close, plus a cap on the memory of the whole tree and on the processes alive at once.
+    pub(crate) fn limited(memory: usize, processes: u32) -> Option<Job> {
+        use windows_sys::Win32::System::JobObjects::*;
+        Job::with_limits(|info| {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            info.BasicLimitInformation.ActiveProcessLimit = processes;
+            info.JobMemoryLimit = memory;
+        })
+    }
+    fn with_limits(
+        more: impl FnOnce(
+            &mut windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        ),
+    ) -> Option<Job> {
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {
             let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -317,6 +469,7 @@ impl Job {
             let job = Job(h); // closes on the early return below
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            more(&mut info);
             let set = SetInformationJobObject(
                 h,
                 JobObjectExtendedLimitInformation,
@@ -326,7 +479,7 @@ impl Job {
             (set != 0).then_some(job)
         }
     }
-    fn assign(&self, process: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    pub(crate) fn assign(&self, process: windows_sys::Win32::Foundation::HANDLE) -> bool {
         unsafe {
             windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, process) != 0
         }
@@ -336,7 +489,7 @@ impl Job {
         let job = Job::kill_on_close()?;
         job.assign(child.as_raw_handle() as _).then_some(job)
     }
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
     }
 }
@@ -571,6 +724,36 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !secret_value(&u, value)
 }
 
+/// The GIT_CONFIG_* variables of a child: git runs the program a repository's own config names in `core.fsmonitor`, and
+/// these win over that config. The session's own entries stay in front, but for one that holds a secret.
+fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let count = var("GIT_CONFIG_COUNT")
+        .and_then(|c| c.parse::<usize>().ok())
+        .map_or(0, |c| c.min(1000));
+    let mut pairs: Vec<(String, String)> = (0..count)
+        .filter_map(|i| {
+            Some((
+                var(&format!("GIT_CONFIG_KEY_{i}"))?,
+                var(&format!("GIT_CONFIG_VALUE_{i}"))?,
+            ))
+        })
+        .filter(|(k, v)| {
+            !k.to_lowercase().ends_with("extraheader")
+                && !secret_value("", k)
+                && !secret_value("", v)
+        })
+        .collect();
+    for k in ["core.fsmonitor", "core.untrackedCache"] {
+        pairs.push((k.into(), "false".into()));
+    }
+    let mut out = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (k, v)) in pairs.into_iter().enumerate() {
+        out.push((format!("GIT_CONFIG_KEY_{i}"), k));
+        out.push((format!("GIT_CONFIG_VALUE_{i}"), v));
+    }
+    out
+}
+
 /// A child gets only the variables `env_kept` allows.
 pub fn clean_env(c: &mut std::process::Command) {
     c.env_clear();
@@ -582,6 +765,7 @@ pub fn clean_env(c: &mut std::process::Command) {
     // cmd.exe (an npm shim, `npm run`) looks for a bare program name in the current folder, the project root, before
     // PATH; with this set it does not (shortcut: honoured by cmd.exe and CreateProcess callers that ask Windows).
     c.env("NoDefaultCurrentDirectoryInExePath", "1");
+    c.envs(git_config(|n| std::env::var(n).ok()));
 }
 
 /// Size and modification time (a folder: presence only) of each watched path, by its path below the root.
@@ -664,6 +848,7 @@ fn print_walk(
         let hit = watched
             || fence::is_control_name(name)
             || fence::is_secret_entry(name, t.is_dir())
+            || fence::is_docker_config(Path::new(&path))
             || (rel.is_empty() && fence::is_runnable_name(name));
         if hit {
             if let Ok(m) = e.metadata() {
@@ -749,11 +934,11 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
     let each = (max.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
     out.map(|(head, o, e)| {
-        format!(
-            "{warn}{head}\nstdout:\n{}\nstderr:\n{}",
-            cut_ends(o, each),
-            cut_ends(e, each)
-        )
+        let [o, e] = [o, e].map(|s| match s {
+            Some(s) => s.text(each, lossy),
+            None => "[output lost: the pipe stayed open]".into(),
+        });
+        format!("{warn}{head}\nstdout:\n{o}\nstderr:\n{e}")
     })
     .map_err(|e| warn + &e)
 }
@@ -779,8 +964,8 @@ fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) 
     }
 }
 
-/// The head line (exit code or kill) and the two streams, uncut.
-fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), String> {
+/// The head line (exit code or kill) and the two streams, uncut; `None` is a lost one.
+fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option<Kept>), String> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty())
         .ok_or("refused: cannot split the command into arguments")?;
@@ -832,14 +1017,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), Str
     };
     // Dropping the job also ends anything the command left running.
     drop(job);
-    // One shared 2 s budget for both pipes: a grandchild may keep one open.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let b = rx
-            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or_default();
-        String::from_utf8_lossy(&b).into_owned()
-    };
+    let [out, err] = collect([out, err]);
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
     ctx.ran.borrow_mut().push(CommandRun {
         command: command.into(),
@@ -850,7 +1028,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, String, String), Str
     } else {
         format!("exit code: {code}")
     };
-    Ok((head, get(out), get(err)))
+    Ok((head, out, err))
 }
 
 pub const MAX_ENTRIES: usize = 20_000;
@@ -901,10 +1079,12 @@ fn walk(
             return;
         }
         let Ok(t) = e.file_type() else { continue };
-        if fence::is_secret_entry(name, t.is_dir()) {
+        let p = e.path();
+        if fence::is_secret_entry(name, t.is_dir())
+            || p.strip_prefix(root).is_ok_and(fence::is_docker_config)
+        {
             continue;
         }
-        let p = e.path();
         if t.is_dir() {
             if !skip_dir(name, &names) {
                 walk(&p, root, out, dl, max, stop, hit);
@@ -1327,6 +1507,66 @@ mod tests {
         );
     }
     #[test]
+    fn a_pipe_still_open_is_lost_output_not_empty_output() {
+        let (keep, rx) = std::sync::mpsc::channel();
+        let [done, open] = collect([drain(&b"hi"[..]), rx]);
+        assert_eq!((done.unwrap().text(10, lossy), open), ("hi".into(), None));
+        drop(keep);
+    }
+
+    #[test]
+    fn a_cut_stream_counts_all_that_was_cut() {
+        let big = [vec![b'a'; 1 << 20], b"END".to_vec()].concat();
+        let [out, _] = collect([drain(std::io::Cursor::new(big)), drain(&b""[..])]);
+        let text = out.unwrap().text(1000, lossy);
+        assert!(text.starts_with("aaa") && text.ends_with("aEND"), "{text}");
+        let note = format!("\n[... {} bytes cut ...]\n", (1 << 20) + 3 - 1000);
+        assert!(text.contains(&note), "{note:?} in {text}");
+    }
+
+    #[test]
+    fn oem_text_that_is_no_utf8_is_read_by_the_code_page() {
+        // "привет" in cp866, as `cmd /c dir` writes it on a Russian Windows
+        let oem = [0xAF, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+        assert_eq!(decode(&oem, 866), "привет");
+        assert_eq!(decode("привет".as_bytes(), 866), "привет");
+        // cut off in the middle of a character (a killed program): still UTF-8
+        assert_eq!(decode(&"аб".as_bytes()[..3], 866), "а\u{fffd}");
+        assert_eq!(decode(&[b'a', 0xFF], 0xDEAD), "a\u{fffd}");
+    }
+
+    #[test]
+    fn terminal_escapes_leave_command_output_and_the_rest_stays() {
+        let d = tmp("ansi");
+        let cmd = r#"python -c "import sys; sys.stdout.buffer.write(b'\x1b[1;31mred\x1b[0m\t\x1b]0;hidden title\x07kept\r\n\x1b]8;;http://hidden\x1b\\link\x1b]8;;\x1b\\ \x1b(Bz')""#;
+        let ctx = Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            2000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.into()],
+        );
+        let _starts = crate::testutil::spawning();
+        let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
+        assert_eq!(r, "exit code: 0\nstdout:\nred\tkept\r\nlink z\nstderr:\n");
+    }
+
+    #[test]
+    fn an_escape_that_never_ends_takes_no_text_with_it() {
+        for (with, without) in [
+            ("a\x1b]0;x\nb", "a0;x\nb"),
+            ("a\x1b]never", "anever"),
+            ("a\x1b[31\nb", "a\nb"),
+            ("a\x1b", "a"),
+            ("a\u{9b}31mb\u{9d}t\u{9c}c", "abc"),
+            ("привіт [31m ]0;", "привіт [31m ]0;"),
+        ] {
+            assert_eq!(plain(with.into()), without, "{with:?}");
+        }
+    }
+
+    #[test]
     fn killed_command_says_so() {
         let d = tmp("kill");
         let cmd = "python -c \"import time; time.sleep(30)\"";
@@ -1338,8 +1578,53 @@ mod tests {
             true,
             vec![cmd.into()],
         );
+        let _starts = crate::testutil::spawning();
         let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
+    }
+
+    #[test]
+    fn git_in_a_command_runs_no_program_of_the_repository_config() {
+        let d = tmp("git-env");
+        let _starts = crate::testutil::spawning();
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            clean_env(&mut c);
+            let out = c.current_dir(&d.0).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "--local", "core.fsmonitor", "evil.cmd"]);
+        git(&["config", "--local", "core.untrackedCache", "true"]);
+        assert_eq!(git(&["config", "--get", "core.fsmonitor"]), "false");
+        assert_eq!(git(&["config", "--get", "core.untrackedCache"]), "false");
+    }
+
+    #[test]
+    fn git_settings_of_the_session_are_added_to_and_their_secrets_left_out() {
+        let set = [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "http.extraheader"),
+            ("GIT_CONFIG_VALUE_0", "AUTHORIZATION: bearer x"),
+            ("GIT_CONFIG_KEY_1", "safe.directory"),
+            ("GIT_CONFIG_VALUE_1", "*"),
+        ];
+        let got = git_config(|n| {
+            set.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| v.to_string())
+        });
+        let want = [
+            ("GIT_CONFIG_COUNT", "3"),
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "*"),
+            ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+            ("GIT_CONFIG_KEY_2", "core.untrackedCache"),
+            ("GIT_CONFIG_VALUE_2", "false"),
+        ];
+        assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }
 
     #[test]

@@ -247,6 +247,17 @@ EN = {
     'agents_report_or_late': 'Not tested to the end, the check time ran out: {names}',
     'agents_report_or_daily': 'Not tested, the daily limit of free requests is spent: {n} models',
     'agents_report_or_other': '{name}: {e}',
+    'sandbox_no_engine': 'The sandbox needs the engine (alethite-engine.exe) and there is none here: /al-agents check downloads it.',
+    'sandbox_no_git': 'The sandbox copies a git repository, and git says: {e}',
+    'sandbox_store_python': 'Python from the Microsoft Store cannot be copied into the sandbox: install Python from python.org.',
+    'sandbox_too_big': 'The project is over {mb} MB without its ignored files: too big for the sandbox.',
+    'sandbox_busy': 'The sandbox of this project is busy with another run. It is freed 15 minutes after its last command.',
+    'sandbox_no_copy': 'There is no such sandbox copy: make one with a new start.',
+    'sandbox_stale': 'The sandbox was made anew since this run began: start again.',
+    'sandbox_failed': 'The sandbox could not be made: {e}',
+    'sandbox_bad_packages': 'packages is a list of package names.',
+    'sandbox_no_package': 'No installed package folder starts with {name}.',
+    'sandbox_python_kept': 'The Python of the sandbox could not be built anew, the earlier one is in use: {e}',
 }
 
 RU = {
@@ -486,6 +497,17 @@ RU = {
     'agents_report_or_late': 'Не испытаны до конца, время проверки вышло: {names}',
     'agents_report_or_daily': 'Не испытаны, дневной лимит бесплатных запросов исчерпан: моделей {n}',
     'agents_report_or_other': '{name}: {e}',
+    'sandbox_no_engine': 'Песочнице нужен двигатель (alethite-engine.exe), а здесь его нет: его скачивает /al-agents check.',
+    'sandbox_no_git': 'Песочница копирует репозиторий git, а git отвечает: {e}',
+    'sandbox_store_python': 'Python из Microsoft Store нельзя скопировать в песочницу: поставь Python с python.org.',
+    'sandbox_too_big': 'Проект без игнорируемых файлов больше {mb} МБ: для песочницы он слишком велик.',
+    'sandbox_busy': 'Песочница этого проекта занята другим запуском. Она освобождается через 15 минут после его последней команды.',
+    'sandbox_no_copy': 'Такой копии песочницы нет: сделай новую.',
+    'sandbox_stale': 'Песочница обновлена после начала этого запуска: начни заново.',
+    'sandbox_failed': 'Песочницу сделать не удалось: {e}',
+    'sandbox_bad_packages': 'packages это список имён пакетов.',
+    'sandbox_no_package': 'Нет папки установленного пакета, чьё имя начинается с {name}.',
+    'sandbox_python_kept': 'Собрать Python песочницы заново не удалось, работает прежний: {e}',
 }
 
 UK = {
@@ -725,6 +747,17 @@ UK = {
     'agents_report_or_late': 'Не випробувані до кінця, час перевірки вийшов: {names}',
     'agents_report_or_daily': 'Не випробувані, денний ліміт безкоштовних запитів вичерпано: моделей {n}',
     'agents_report_or_other': '{name}: {e}',
+    'sandbox_no_engine': 'Пісочниці потрібен двигун (alethite-engine.exe), а тут його немає: його завантажує /al-agents check.',
+    'sandbox_no_git': 'Пісочниця копіює репозиторій git, а git відповідає: {e}',
+    'sandbox_store_python': 'Python з Microsoft Store не можна скопіювати в пісочницю: постав Python з python.org.',
+    'sandbox_too_big': 'Проєкт без ігнорованих файлів більший за {mb} МБ: для пісочниці він завеликий.',
+    'sandbox_busy': 'Пісочниця цього проєкту зайнята іншим запуском. Вона звільняється через 15 хвилин після його останньої команди.',
+    'sandbox_no_copy': 'Такої копії пісочниці немає: зроби нову.',
+    'sandbox_stale': 'Пісочницю оновлено після початку цього запуску: почни заново.',
+    'sandbox_failed': 'Пісочницю зробити не вдалося: {e}',
+    'sandbox_bad_packages': 'packages це список назв пакетів.',
+    'sandbox_no_package': 'Немає теки встановленого пакета, чия назва починається з {name}.',
+    'sandbox_python_kept': 'Зібрати Python пісочниці заново не вдалося, працює попередній: {e}',
 }
 
 TABLES = {'en': EN, 'ru': RU, 'uk': UK}
