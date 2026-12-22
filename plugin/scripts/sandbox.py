@@ -26,6 +26,7 @@ DAY = 86400
 MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
 MAX_PROJECT = 500 * 1024 * 1024
+KEY = 'alethite-key.json'  # in tools/python: which Python and packages it was built for, swapped together with it
 WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
 ID = r'[0-9a-f]{12}'
 # mkdir(0o700), as tempfile calls it, gives the folder an ACL of the user alone on Windows (Python 3.12.4 and later): not the container
@@ -231,10 +232,15 @@ def _copy_trees(dest, packages, copy):
         prefix = package.lower().replace('-', '_')
         for folder in filter(os.path.isdir, _site_dirs()):
             with os.scandir(folder) as it:
-                found = [e for e in it if e.is_dir() and e.name.lower().replace('-', '_').startswith(prefix)]
+                found = []
+                for e in it:
+                    name = e.name.lower().replace('-', '_')
+                    if (name.startswith(prefix) if e.is_dir() else  # a package of one file: six.py, or a compiled one
+                            name.split('.')[0] == prefix and name.endswith(('.py', '.pyd'))):
+                        found.append(e)
             for e in found:
                 if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
-                    tree(e.path, os.path.join(packed, e.name))
+                    (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))
             if found:  # from one place only: two installed versions must not mix
                 break
         else:
@@ -243,17 +249,29 @@ def _copy_trees(dest, packages, copy):
         f.write(SITECUSTOMIZE)
 
 
-def _python(root, packages, had):
-    """tools/python for these packages: (its key, a note or None). A new one is built beside and takes the place of the old whole."""
+def _built_for(target):
+    try:
+        with open(os.path.join(target, KEY), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _python(root, packages):
+    """tools/python for these packages; a note or None. A new one is built beside and takes the place of the old whole."""
     target = os.path.join(root, 'tools', 'python')
     new, old = target + '.new', target + '.old'
     key = [sys.version, sorted({p.lower() for p in packages})]
-    if had == key and os.path.isfile(os.path.join(target, 'python.exe')):
-        return key, None
+    if os.path.isdir(old) and not os.path.exists(target):  # a run killed between the two renames: the only good one
+        os.rename(old, target)
+    if _built_for(target) == key and os.path.isfile(os.path.join(target, 'python.exe')):
+        return None
     _delete(new)
     _delete(old)
     try:
         _copy_python(new, packages)
+        with open(os.path.join(new, KEY), 'w', encoding='utf-8') as f:
+            json.dump(key, f)
         if os.path.isdir(target):
             os.rename(target, old)
         os.rename(new, target)
@@ -263,9 +281,10 @@ def _python(root, packages, had):
         _delete(new)
         if not os.path.isfile(os.path.join(target, 'python.exe')):
             raise
-        return had, t('sandbox_python_kept', e=e)
-    _delete(old)
-    return key, None
+        return t('sandbox_python_kept', e=e)
+    with contextlib.suppress(OSError):  # the new one is in place: the next build removes what stays
+        _delete(old)
+    return None
 
 
 # ---- the records and the engine
@@ -397,7 +416,7 @@ def _new(project, packages, home, plugin_dir):
             victims = _victims(base, pid)
     try:
         _sweep(base, victims, home, plugin_dir)
-        return _build(os.path.join(base, pid), top, packages, record.get('python'), run, home, plugin_dir)
+        return _build(os.path.join(base, pid), top, packages, run, home, plugin_dir)
     except BaseException:
         _touch(base, pid, run, free=True)
         raise
@@ -443,7 +462,7 @@ def _copy_project(top, repo, files):
     return count, notes + ([t('sandbox_long_paths', n=long)] if long else [])
 
 
-def _build(root, top, packages, had, run, home, plugin_dir):
+def _build(root, top, packages, run, home, plugin_dir):
     os.makedirs(root, exist_ok=True)
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
@@ -458,7 +477,7 @@ def _build(root, top, packages, had, run, home, plugin_dir):
         granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
     if not granted.get('ok'):
         raise _No(granted.get('error'))
-    python, note = _python(root, packages, had)
+    note = _python(root, packages)
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     base = os.path.dirname(root)
     repo = os.path.join(root, 'repo')
@@ -477,7 +496,7 @@ def _build(root, top, packages, had, run, home, plugin_dir):
     if note:
         notes.insert(0, note)
     base, pid = os.path.split(root)
-    _touch(base, pid, run, used=_now(), python=python, bytes=_size(_long(root)))
+    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)))
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 

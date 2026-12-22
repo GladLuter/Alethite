@@ -376,6 +376,30 @@ class PythonTest(Base):
         self.assertTrue(os.path.isfile(os.path.join(tree, 'python.exe')))
         self.assertFalse(os.path.exists(tree + '.new'))
 
+    def numpy_in(self, out):
+        return os.path.isfile(os.path.join(self.python_of(out), 'Lib', 'site-packages', 'numpy', '__init__.py'))
+
+    def test_a_new_that_failed_late_does_not_leave_the_wrong_python(self):
+        self.made(packages=['numpy'])
+        with mock.patch.object(sandbox, '_state', side_effect=sandbox._No('late')):
+            self.clock += sandbox.IDLE
+            self.assertFalse(self.new()['ok'])
+        self.assertTrue(self.numpy_in(self.made(packages=['numpy'])))
+
+    def test_a_python_left_aside_by_a_killed_run_survives_a_failed_build(self):
+        tree = self.python_of(self.made())
+        os.rename(tree, tree + '.old')
+        out = self.made(packages=['absent'])
+        self.assertIn('absent', out['note'])
+        self.assertTrue(os.path.isfile(os.path.join(tree, 'python.exe')))
+
+    def test_a_package_of_one_file_is_found(self):
+        packed = os.path.join(self.python, 'Lib', 'site-packages')
+        for name in ('six.py', 'six-1.dist-info/METADATA', 'sixty.py', 'fast.cp311-win_amd64.pyd'):
+            write(os.path.join(packed, name), name)
+        inside = os.listdir(os.path.join(self.python_of(self.made(packages=['six', 'fast'])), 'Lib', 'site-packages'))
+        self.assertEqual(sorted(inside), ['fast.cp311-win_amd64.pyd', 'sitecustomize.py', 'six-1.dist-info', 'six.py'])
+
     def test_a_missing_package_with_no_old_python_is_an_error(self):
         out = self.new(packages=['absent'])
         self.assertFalse(out['ok'])
