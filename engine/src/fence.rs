@@ -115,7 +115,6 @@ fn is_key_file(n: &str) -> bool {
         "WEB.CONFIG",
         ".HTPASSWD",
         "HTPASSWD",
-        "USERSECRETS",
         ".BOTO",
         "SECRING.GPG",
         "PRIVATE.ASC",
