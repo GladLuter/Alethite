@@ -994,11 +994,17 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                     conn.execute('INSERT OR REPLACE INTO mem_files VALUES(?, ?, ?, ?, ?)', (key, local, peer, name, h))
                     return got
 
-                got = place(name)
-                if got == 'busy':  # the same name holds other text here: the other computer's version goes beside it
-                    out['conflicts'] += 1
-                    got = place(name[:-3] + '--' + peer + '.md')
-                out['pulled'] += got == 'written'
+                local = name
+                try:
+                    got = place(local)
+                    if got == 'busy':  # the same name holds other text here: the other computer's version goes beside it
+                        out['conflicts'] += 1
+                        local = name[:-3] + '--' + peer + '.md'
+                        got = place(local)
+                    out['pulled'] += got == 'written'
+                except OSError as e:  # a file in use, a name too long here: this fact only, or the marks of those written before it go with the transaction
+                    errors.append({'where': 'memory', 'machine': peer, 'error': t('fact_unwritten', path=os.path.join(memory_dir, local),
+                                                                                  e='%s: %s' % (type(e).__name__, e))})
         # a file is taken in once: its name waits here until MEMORY.md has its pointer
         k = 'unlisted:' + key
         names = list(dict.fromkeys(json.loads(memdb.meta(conn, k) or '[]') + [n for n, _ in added]))

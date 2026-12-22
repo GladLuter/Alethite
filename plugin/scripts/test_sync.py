@@ -897,6 +897,29 @@ class SyncTest(unittest.TestCase):
             r = self.b.sync()
             self.assertEqual((r['errors'], r['memory']['pulled']), ([], 3))
 
+    def test_a_fact_that_cannot_be_written_leaves_the_others_taken_in(self):
+        for name in ('one.md', 'two.md', 'three.md'):
+            self.a.fact(name, 'v1')
+        self.a.sync()
+        real = crypto.atomic_write
+
+        def busy(path, data):
+            if os.path.basename(path) == 'three.md':  # the second of the three
+                raise PermissionError(13, 'in use', path)
+            return real(path, data)
+
+        with mock.patch.object(crypto, 'atomic_write', busy):
+            r = self.b.sync()
+        path = os.path.join(self.b.memory, 'three.md')
+        self.assertEqual(r['errors'], [{'where': 'memory', 'machine': 'HOMEPC', 'error': t('fact_unwritten', path=path, e="PermissionError: [Errno 13] in use: %r" % path)}])
+        self.assertEqual((r['memory']['pulled'], self.b.read('MEMORY.md').count('](')), (2, 2))
+        self.a.fact('one.md', 'v2')  # the first one stayed the i3's: its new version replaces it, and nothing of it goes back
+        self.a.sync()
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['memory']), ([], {'pushed': 0, 'pulled': 2, 'conflicts': 0}))
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'one.md', 'three.md', 'two.md'])
+        self.assertIn('v2', self.b.read('one.md'))
+
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
         self.assertIsNone(self.a.sync(memory=False)['memory'])
