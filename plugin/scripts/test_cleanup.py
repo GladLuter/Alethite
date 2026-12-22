@@ -310,6 +310,28 @@ class CleanupTest(unittest.TestCase):
                 f.write(bad)
             self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [], bad)
 
+    def test_a_chat_that_grew_past_the_size_in_its_mark_is_kept_whatever_the_clock_says(self):
+        self.ready()
+        mark = os.path.join(self.handoffs, A + cleanup.SENT)
+        a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'handoff-sent', '--session', A])
+        kept = lambda: cleanup.candidates(self.conn, self.projects, self.handoffs) == []
+        for line in (user('work after the handoff', '2020-01-01T00:00:00.000Z'), {'type': 'assistant', 'message': {'content': 'no time'}}, 'half a li'):
+            self.ready_again = a.fn(a)
+            self.assertFalse(kept(), line)
+            size = os.path.getsize(self.path(A))
+            self.write('P/%s.jsonl' % A, [line], 'a')
+            self.assertTrue(kept(), line)
+            os.truncate(self.path(A), size)
+        a.fn(a)
+        self.write('P/%s.jsonl' % A, [{'type': 'summary', 'summary': 'x'}], 'a')  # no message: nothing of the owner's to lose
+        self.assertFalse(kept())
+        with open(mark, encoding='utf-8') as f:
+            at, size = f.read().split()
+        with open(mark, 'w', encoding='utf-8') as f:  # the clock was ahead at the handoff: the size still tells
+            f.write('2099-01-01T00:00:00+00:00\n' + size)
+        self.write('P/%s.jsonl' % A, [user('go on', T)], 'a')
+        self.assertTrue(kept())
+
     def test_the_mark_is_written_only_beside_the_mods_handoff_text(self):
         os.makedirs(self.handoffs)
         self.assertFalse(cleanup.mark_sent(self.handoffs, A))

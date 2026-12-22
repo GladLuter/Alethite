@@ -419,7 +419,8 @@ def _handoff(a):
 def _handoff_sent(a):
     """The mod's /clear and first message went through: the old chat is handed off and /al-cleanup may remove it."""
     import cleanup
-    return {'sent': cleanup.mark_sent(os.path.join(os.path.dirname(a.db), 'handoffs'), _session(a.session))}
+    sid = _session(a.session)
+    return {'sent': cleanup.mark_sent(os.path.join(os.path.dirname(a.db), 'handoffs'), sid, find_session(a.projects, sid)[0])}
 
 
 def _sync(a):
