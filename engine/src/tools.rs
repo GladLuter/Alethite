@@ -188,9 +188,17 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
+    // Models often drop the last line end of a file they rewrite; what is no text of an editable size is left alone.
+    let end = fence::open(&ctx.root, path)
+        .ok()
+        .and_then(|f| read_capped(f, MAX_TEXT_FILE, path).ok())
+        .filter(|old| old.ends_with('\n') && !content.is_empty() && !content.ends_with('\n'))
+        .map(|old| if old.ends_with("\r\n") { "\r\n" } else { "\n" });
+    let content = format!("{content}{}", end.unwrap_or(""));
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
     mark(ctx, rel.clone());
-    Ok(format!("wrote {rel} ({} bytes)", content.len()))
+    let added = end.map_or("", |_| "; added the line end the file had");
+    Ok(format!("wrote {rel} ({} bytes){added}", content.len()))
 }
 
 /// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
@@ -1266,6 +1274,39 @@ mod tests {
                 ["command"]["enum"],
             json!(cmds)
         );
+    }
+    #[test]
+    fn write_file_keeps_the_last_line_end_of_the_file_it_replaces() {
+        let t = crate::testutil::tmp("lastline");
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let ctx = Ctx::new(root, 1000, Deadline::new(60), MAX_ENTRIES, true, vec![]);
+        // (the old file, or none; the content sent; what lands on disk)
+        for (old, new, want) in [
+            (Some("a\n"), "b", "b\n"),
+            (Some("a\r\n"), "b", "b\r\n"),
+            (Some("a\n"), "b\n", "b\n"),
+            (Some("a\r\n"), "b\n", "b\n"),
+            (Some("a"), "b", "b"),
+            (Some("a"), "b\n", "b\n"),
+            (Some("a\n"), "", ""),
+            (Some(""), "b", "b"),
+            (None, "b", "b"),
+        ] {
+            let f = t.0.join("f.txt");
+            let _ = std::fs::remove_file(&f);
+            if let Some(old) = old {
+                std::fs::write(&f, old).unwrap();
+            }
+            let args = json!({"path": "f.txt", "content": new});
+            let said = call(&ctx, "write_file", &args, 1000);
+            assert_eq!(
+                std::fs::read_to_string(&f).unwrap(),
+                want,
+                "{old:?} {new:?}"
+            );
+            assert_eq!(said.contains("line end"), want != new, "{said}");
+            assert!(said.contains(&format!("({} bytes)", want.len())), "{said}");
+        }
     }
     #[test]
     fn line_ends_follow_the_matched_part() {
