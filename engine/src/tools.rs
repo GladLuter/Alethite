@@ -731,6 +731,13 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !secret_value(&u, value)
 }
 
+/// A git key that names a secret (`github.token`, `sendemail.smtpPass`): a word of `ENV_DENY` or `pass` in it.
+fn secret_key(key: &str) -> bool {
+    // an author and an address are no secrets
+    let k = key.to_uppercase().replace("AUTHOR.", "");
+    k.contains("PASS") || ENV_DENY.iter().any(|w| *w != "EMAIL" && k.contains(w))
+}
+
 /// The GIT_CONFIG_* variables of a child: git runs the program a repository's own config names in `core.fsmonitor`, and
 /// these win over that config. The session's own entries stay in front, but for one that holds a secret.
 fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
@@ -746,6 +753,7 @@ fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
         })
         .filter(|(k, v)| {
             !k.to_lowercase().ends_with("extraheader")
+                && !secret_key(k)
                 && !secret_value("", k)
                 && !secret_value("", v)
         })
@@ -1666,6 +1674,46 @@ mod tests {
             ("GIT_CONFIG_VALUE_1", "false"),
             ("GIT_CONFIG_KEY_2", "core.untrackedCache"),
             ("GIT_CONFIG_VALUE_2", "false"),
+        ];
+        assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
+    #[test]
+    fn git_settings_under_a_key_that_names_a_secret_are_left_out() {
+        let keys = [
+            "github.token",
+            "user.name",
+            "sendemail.smtppass",
+            "credential.helper",
+            "user.email",
+            "a.clientSecret",
+            "b.passwd",
+            "c.apiKey",
+            "author.name",
+        ];
+        let got = git_config(|n| {
+            if n == "GIT_CONFIG_COUNT" {
+                return Some(keys.len().to_string());
+            }
+            let (what, i) = n.strip_prefix("GIT_CONFIG_")?.split_once('_')?;
+            let i: usize = i.parse().ok()?;
+            Some(match what {
+                "KEY" => keys.get(i)?.to_string(),
+                _ => format!("v{i}"),
+            })
+        });
+        let want = [
+            ("GIT_CONFIG_COUNT", "5"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "v1"),
+            ("GIT_CONFIG_KEY_1", "user.email"),
+            ("GIT_CONFIG_VALUE_1", "v4"),
+            ("GIT_CONFIG_KEY_2", "author.name"),
+            ("GIT_CONFIG_VALUE_2", "v8"),
+            ("GIT_CONFIG_KEY_3", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_3", "false"),
+            ("GIT_CONFIG_KEY_4", "core.untrackedCache"),
+            ("GIT_CONFIG_VALUE_4", "false"),
         ];
         assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }
