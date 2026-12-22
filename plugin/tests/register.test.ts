@@ -5290,9 +5290,18 @@ test('/al-agents check: the report, then a question; Yes writes exactly the show
   expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w']])
   expect(ofCg(m, 'agents-write').map(x => x.argv)).toEqual([['agents-write', '--rec', JSON.stringify(recommend)]])
   expect(ofCg(m, 'agents-write')[0]!.timeoutMs).not.toBe(600_000)
-  expect(asked).toEqual([T.agentsWriteAsk])
+  expect(asked).toEqual([T.agentsWriteAsk(T.agentsWriteLine('openrouter', T.agentScout, 'a'))])
   expect(r.text).toContain('THE REPORT')
   expect(r.text).toContain(T.agentsWritten)
+})
+
+test('/al-agents check: the question says which model named now would be replaced', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const recommend = { ollama: { scout: 'qwen3:8b', coder: '' }, openrouter: { scout: '', coder: '' } }
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify({ ok: true, recommend, report: 'R' })) : undefined) })
+  await ($ as any).command.run(typedCmd('al-agents', 'check'))
+  expect(asked).toEqual([T.agentsWriteAsk(T.agentsWriteLine('ollama', T.agentScout, 'qwen3:8b', 'qwen3:4b'))])
+  expect(ofCg(m, 'agents-write')).toEqual([])
 })
 
 test('/al-agents check: No writes nothing', async ($, on) => {

@@ -27,6 +27,19 @@ export const agentQuestion = (role: 'scout' | 'coder', backend: string, task: st
   return { ask: T.agentAsk(role === 'coder' ? T.agentCoder : T.agentScout, backend, askBlock(task), more) }
 }
 
+// The question before the recommendations are written: each name, and the one set now that it replaces.
+export const writeQuestion = (rec: Record<string, any> | undefined, now: AgentsStatus | undefined) =>
+  T.agentsWriteAsk(
+    (['ollama', 'openrouter'] as const)
+      .flatMap(kind =>
+        (['scout', 'coder'] as const).flatMap(role => {
+          const [model, was] = [String(rec?.[kind]?.[role] ?? ''), now?.[kind]?.[role]]
+          return model ? [T.agentsWriteLine(kind, role === 'scout' ? T.agentScout : T.agentCoder, askLine(model), was && was !== model ? askLine(was) : undefined)] : []
+        }),
+      )
+      .join('\n'),
+  )
+
 const VERBS = ['check', 'key', 'status'] as const
 const SWITCHES = ['external', 'ollama', 'openrouter'] as const
 

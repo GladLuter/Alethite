@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
+import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote, writeQuestion } from './agents'
 import type { AgentsStatus } from './agents'
 import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -2086,7 +2086,8 @@ export const register: Register = (on, options) => {
         const text = String(rep.report ?? '')
         if (!hasRecommendation(rep)) return { text }
         // read whatever ok says: a failed OpenRouter probe still names free models
-        const answer = await $.ui.ask(T.agentsWriteAsk, [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
+        const now = await agentsLoad($, python).catch(() => agentsInfo)
+        const answer = await $.ui.ask(writeQuestion(rep.recommend as Record<string, any>, now), [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
         if (answer !== T.agentsWriteYes) return { text }
         await runCg($, python, ['agents-write', '--rec', JSON.stringify(rep.recommend)])
         return { text: `${text}\n${T.agentsWritten}` }
