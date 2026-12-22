@@ -461,9 +461,17 @@ def _build(root, top, packages, had, run, home, plugin_dir):
     python, note = _python(root, packages, had)
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     base = os.path.dirname(root)
-    state = _state(top, base)
-    files, left = _files(top, base)
-    count, notes = _copy_project(top, os.path.join(root, 'repo'), files)
+    repo = os.path.join(root, 'repo')
+    for _ in range(2):  # the project may be edited meanwhile: once more, then say so
+        for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
+            _delete(os.path.join(repo, name))
+        state = _state(top, base)
+        files, left = _files(top, base)  # listed right beside the state, so both speak of the same files
+        count, notes = _copy_project(top, repo, files)
+        if _state(top, base) == state:
+            break
+    else:
+        notes.append(t('sandbox_changed'))
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
     if note:

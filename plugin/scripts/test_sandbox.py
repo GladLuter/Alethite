@@ -414,6 +414,37 @@ class BusyAndStateTest(Base):
         answers = [json.loads(p.communicate(timeout=120)[0]) for p in runs]
         self.assertEqual(sorted(a['ok'] for a in answers), [False, True], answers)
 
+    def test_a_file_added_while_python_is_built_is_in_the_copy(self):
+        real = sandbox._copy_python
+
+        def build(*a):
+            write(os.path.join(self.project, 'late.txt'), 'late')
+            real(*a)
+        with mock.patch.object(sandbox, '_copy_python', build):
+            out = self.made()
+        self.assertTrue(os.path.isfile(os.path.join(self.root(out), 'repo', 'late.txt')))
+        self.assertEqual(out['state'], sandbox.state(self.project, self.home)['state'])
+
+    def edited_while_copied(self, times):
+        real, edits = shutil.copyfile, []
+
+        def copy(source, target):
+            real(source, target)
+            if source.endswith('a.txt') and len(edits) < times:
+                edits.append(1)
+                write(os.path.join(self.project, 'a.txt'), 'edit %d\n' % len(edits))
+        with mock.patch.object(shutil, 'copyfile', copy):
+            out = self.made()
+        return out, read(os.path.join(self.root(out), 'repo', 'a.txt'))
+
+    def test_an_edit_during_the_copy_is_copied_again(self):
+        out, text = self.edited_while_copied(1)
+        self.assertEqual((text, out['state'], out.get('note')), ('edit 1\n', sandbox.state(self.project, self.home)['state'], None))
+
+    def test_a_project_that_keeps_changing_is_said(self):
+        out, _ = self.edited_while_copied(9)
+        self.assertEqual(out['note'], texts.t('sandbox_changed'))
+
     def test_the_copy_id_is_checked(self):
         self.made()
         os.remove(self.log)

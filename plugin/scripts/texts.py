@@ -261,6 +261,7 @@ EN = {
     'sandbox_not_copied': 'Files of the project that could not be copied into the sandbox: {n}, the first is {name}.',
     'sandbox_long_paths': 'Files whose path in the sandbox is 260 characters or more: {n}. A program inside may not open such a path.',
     'sandbox_left_out': 'Submodules and nested repositories are not in the copy: {names}.',
+    'sandbox_changed': 'The project was changed while it was copied: the copy may mix two states of it.',
 }
 
 RU = {
@@ -514,6 +515,7 @@ RU = {
     'sandbox_not_copied': 'Файлы проекта, которые не удалось скопировать в песочницу: {n}, первый из них {name}.',
     'sandbox_long_paths': 'Файлы, чей путь в песочнице от 260 знаков: {n}. Программа внутри может такой путь не открыть.',
     'sandbox_left_out': 'Подмодулей и вложенных репозиториев в копии нет: {names}.',
+    'sandbox_changed': 'Проект менялся, пока копировался: в копии могут смешаться два его состояния.',
 }
 
 UK = {
@@ -767,6 +769,7 @@ UK = {
     'sandbox_not_copied': 'Файли проєкту, які не вдалося скопіювати в пісочницю: {n}, перший з них {name}.',
     'sandbox_long_paths': 'Файли, чий шлях у пісочниці від 260 знаків: {n}. Програма всередині може такий шлях не відкрити.',
     'sandbox_left_out': 'Підмодулів і вкладених репозиторіїв у копії немає: {names}.',
+    'sandbox_changed': 'Проєкт змінювався, поки копіювався: у копії можуть змішатися два його стани.',
 }
 
 TABLES = {'en': EN, 'ru': RU, 'uk': UK}
