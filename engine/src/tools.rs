@@ -378,8 +378,15 @@ pub(crate) fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages and names).
+/// Line by line: UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages
+/// and names). A program and `cmd` around it write into one stream.
 pub(crate) fn decode(b: &[u8], page: u32) -> String {
+    b.split_inclusive(|&c| c == b'\n')
+        .map(|line| decode_line(line, page))
+        .collect()
+}
+
+fn decode_line(b: &[u8], page: u32) -> String {
     use windows_sys::Win32::Globalization::{MultiByteToWideChar, MB_ERR_INVALID_CHARS};
     match std::str::from_utf8(b) {
         Ok(s) => return s.to_owned(),
@@ -1559,6 +1566,13 @@ mod tests {
         // cut off in the middle of a character (a killed program): still UTF-8
         assert_eq!(decode(&"аб".as_bytes()[..3], 866), "а\u{fffd}");
         assert_eq!(decode(&[b'a', 0xFF], 0xDEAD), "a\u{fffd}");
+    }
+
+    #[test]
+    fn one_line_that_is_no_utf8_leaves_the_others_as_they_are() {
+        let oem = [0xAF, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2]; // "привет" in cp866
+        let mixed = ["привіт\r\n".as_bytes(), &oem, b"\r\n", &"аб".as_bytes()[..3]].concat();
+        assert_eq!(decode(&mixed, 866), "привіт\r\nпривет\r\nа\u{fffd}");
     }
 
     #[test]
