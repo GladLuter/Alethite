@@ -1014,7 +1014,10 @@ mod tests {
         }
         assert_eq!(give(&work, &["repo", "home"]), json!({"ok": true}));
         let sid = Sid::existing(&profile_name(&work).unwrap()).unwrap();
-        assert!(!granted(&gone, sid.0).unwrap(), "the old right is still there");
+        assert!(
+            !granted(&gone, sid.0).unwrap(),
+            "the old right is still there"
+        );
     }
 
     #[test]

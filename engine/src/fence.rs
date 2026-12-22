@@ -456,7 +456,8 @@ fn without_code(text: &str) -> String {
                 out.truncate(start);
                 continue;
             }
-        } else if let Some(c) = c.filter(|&c| shallow && n >= 3 && (c == '~' || !t[n..].contains('`')))
+        } else if let Some(c) =
+            c.filter(|&c| shallow && n >= 3 && (c == '~' || !t[n..].contains('`')))
         {
             fence = Some((c, n, line.trim_start().starts_with('>'), out.len()));
         }

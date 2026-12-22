@@ -1577,7 +1577,13 @@ mod tests {
     #[test]
     fn one_line_that_is_no_utf8_leaves_the_others_as_they_are() {
         let oem = [0xAF, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2]; // "привет" in cp866
-        let mixed = ["привіт\r\n".as_bytes(), &oem, b"\r\n", &"аб".as_bytes()[..3]].concat();
+        let mixed = [
+            "привіт\r\n".as_bytes(),
+            &oem,
+            b"\r\n",
+            &"аб".as_bytes()[..3],
+        ]
+        .concat();
         assert_eq!(decode(&mixed, 866), "привіт\r\nпривет\r\nа\u{fffd}");
     }
 
