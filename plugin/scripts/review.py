@@ -21,10 +21,9 @@ def _json(path):
     return o if isinstance(o, dict) else {}
 
 
-def ponytail(home):
+def ponytail(d):
     # shortcut: only the user settings.json and any install scope count; read project settings when someone asks
-    """True when a `ponytail@...` plugin is installed (a key of installed_plugins.json, at the top or under `plugins`) and not switched off in enabledPlugins."""
-    d = os.path.join(home, '.claude')
+    """True when a `ponytail@...` plugin is installed (a key of installed_plugins.json, at the top or under `plugins`) and not switched off in enabledPlugins. `d`: Claude Code's folder."""
     installed = _json(os.path.join(d, 'plugins', 'installed_plugins.json'))
     keys = list(installed['plugins'] if isinstance(installed.get('plugins'), dict) else installed)
     enabled = _json(os.path.join(d, 'settings.json')).get('enabledPlugins')

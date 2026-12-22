@@ -46,6 +46,11 @@ def _norm(p):
     return m.normcase(m.normpath(p)), m.sep
 
 
+def claude_dir():
+    """Claude Code's own folder: CLAUDE_CONFIG_DIR when set, else ~/.claude. The mod's own folder stays ~/.claude/alethite (crypto.HOME_DIR)."""
+    return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+
+
 def project_key(cwd, home=None):
     """Same key for a project folder and for any of its worktrees. Under the home folder (`home`, by default this computer's) it starts
     with ~, so one project inside two profiles (C:\\Users\\Ann, C:\\Users\\alice) has one key on both computers."""

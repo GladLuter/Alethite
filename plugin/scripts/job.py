@@ -87,7 +87,15 @@ def _schtasks(args, run):
     return r.returncode, out.decode('oem' if os.name == 'nt' else 'utf-8', errors='replace') if isinstance(out, bytes) else out  # schtasks speaks the OEM code page; the codec is Windows-only
 
 
-def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, now=datetime.datetime.now, supported=is_supported):
+def _arguments(projects):
+    """What the task passes to python. The task has no CLAUDE_CONFIG_DIR of the chat that made it, so another transcript folder than the
+    default one is named in it."""
+    home = os.path.join(os.path.expanduser('~'), '.claude', 'projects')
+    other = projects and os.path.normcase(os.path.abspath(projects)) != os.path.normcase(home)
+    return '"%s"%s maintain' % (CG, ' --projects "%s"' % os.path.abspath(projects) if other else '')
+
+
+def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, now=datetime.datetime.now, supported=is_supported, projects=None):
     """Create or replace the task. The task file is kept beside the index, for the owner to look at."""
     if not supported():
         raise ValueError(t('job_windows_only'))
@@ -98,7 +106,7 @@ def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, 
     path = os.path.join(folder, 'job.xml')
     os.makedirs(folder, exist_ok=True)
     with open(path, 'w', encoding='utf-16') as f:  # schtasks /XML reads UTF-16
-        f.write(task_xml(command, '"%s" maintain' % CG, minutes, now().replace(microsecond=0) + datetime.timedelta(minutes=1), user))
+        f.write(task_xml(command, _arguments(projects), minutes, now().replace(microsecond=0) + datetime.timedelta(minutes=1), user))
     code, out = _schtasks(['/Create', '/TN', TASK, '/XML', path, '/F'], run)
     if code:
         raise RuntimeError(t('job_schtasks', e=' '.join(out.split())))
@@ -127,21 +135,26 @@ def installed(run=subprocess.run, supported=is_supported, task=TASK):
 
 def target(run=subprocess.run, supported=is_supported, task=TASK):
     """The cg.py the task runs (the path in its Arguments); None where there is no scheduler or no such task."""
+    m = re.match(r'"([^"]+)"', _task_arguments(run, supported, task) or '')
+    return m.group(1) if m else None
+
+
+def _task_arguments(run, supported, task):
     if not supported():
         return None
     from xml.sax.saxutils import unescape  # here, not on top: see task_xml
     code, out = _schtasks(['/Query', '/TN', task, '/XML'], run)
-    m = re.search(r'<Arguments>"([^"]+)"', out) if code == 0 else None
+    m = re.search(r'<Arguments>([^<]+)</Arguments>', out) if code == 0 else None
     return unescape(m.group(1)) if m else None
 
 
-def follow(folder, python=sys.executable, run=subprocess.run, supported=is_supported):
-    """Make the task run the cg.py of the mod that calls, with the interval it had: a task made from a plugin cache keeps running that version after
+def follow(folder, python=sys.executable, run=subprocess.run, supported=is_supported, projects=None):
+    """Make the task run the cg.py of the mod that calls (on its transcript folder), with the interval it had: a task made from a plugin cache keeps running that version after
     an update. The notes for `home_notes` (none when all went well): a step that fails never stops the command."""
     try:
-        there = target(run, supported)
-        if there and os.path.normcase(there) != os.path.normcase(CG):
-            install(folder, installed(run, supported) or MINUTES, python, run, supported=supported)
+        there = _task_arguments(run, supported, TASK)
+        if there and os.path.normcase(there) != os.path.normcase(_arguments(projects)):
+            install(folder, installed(run, supported) or MINUTES, python, run, supported=supported, projects=projects)
     except Exception as e:
         return [t('home_job_failed', e=e)]
     return []

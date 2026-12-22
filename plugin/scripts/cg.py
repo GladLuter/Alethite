@@ -17,7 +17,7 @@ import memdb
 import texts
 import vectors
 from compress import LEVELS, compress
-from transcripts import find_session, last_usage, project_key, project_keys
+from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
 
 
 INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
@@ -322,7 +322,7 @@ def _job(a):
     import job
     folder = os.path.dirname(a.db)
     if a.action == 'install':
-        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes)
+        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects)
     if a.action == 'remove':
         return job.remove()
     with contextlib.closing(memdb.connect(a.db)) as conn:
@@ -370,7 +370,7 @@ def _agent_age(a):
 
 def _review_hint(a):
     import review
-    if not review.ponytail(os.path.expanduser('~')):  # nobody to hint for: no transcript is read
+    if not review.ponytail(claude_dir()):  # nobody to hint for: no transcript is read
         return {'ponytail': False, 'edits': 0}
     main, subs = find_session(a.projects, _session(a.session))
     return {'ponytail': True, 'edits': review.edits([main, *subs] if main else subs)}
@@ -826,7 +826,7 @@ def _parser():
     p = _Parser(prog='cg.py')
     p.add_argument('--db')  # the index file; without it `main` asks indexdir.resolve (the home settings), with it they are not read at all
     p.set_defaults(where=None)  # the answer of resolve, once `main` has one
-    p.add_argument('--projects', default=os.path.join(os.path.expanduser('~'), '.claude', 'projects'))
+    p.add_argument('--projects', default=os.path.join(claude_dir(), 'projects'))
     p.add_argument('--lang', default='en')  # of the texts the owner and the model read: errors, the handoff, the note
     p.add_argument('--follow-job', action='store_true')  # the mod's calls only: the background job is made again to run this cg.py (job.follow)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -1027,10 +1027,10 @@ def _old_task_off():
     return minutes or 0
 
 
-def _new_task_on(folder, minutes):
+def _new_task_on(folder, minutes, projects):
     import job
     if not job.installed():
-        job.install(folder, minutes)
+        job.install(folder, minutes, projects=projects)
 
 
 def main(argv):
@@ -1065,10 +1065,10 @@ def main(argv):
                     crypto.INDEX_DIRS.add(crypto.norm(a.where.configured))
             finally:
                 if minutes:  # the job of the old name comes back under the new one, whatever resolve said
-                    _job_step(home_notes, 'home_job_failed', _new_task_on, os.path.dirname(a.db), minutes)
+                    _job_step(home_notes, 'home_job_failed', _new_task_on, os.path.dirname(a.db), minutes, a.projects)
         if a.follow_job:
             import job
-            home_notes += job.follow(os.path.dirname(a.db))
+            home_notes += job.follow(os.path.dirname(a.db), projects=a.projects)
         # the folder is back and the home folder has a temporary index: it is merged first, and its locks are given back before the command
         # a plain pair never reads the key (memdb._open): a key that cannot be read must not stop it
         # a merge of a big index takes seconds: not in a run that needs no index, nor in the prompt hook's lessons-match, which has eight
