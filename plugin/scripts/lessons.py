@@ -171,6 +171,8 @@ def match(conn, text, project, model, min_score, limit=2, embed_fn=vectors.ollam
 # ---- the trigger in a command, and how wide a trigger is. `bare` and `stops` are the twins of lessons.ts (the mod's stop): one table of
 # cases, plugin/tests/trigger-cases.ts, is read by the tests of both.
 _RUNS_CODE = re.compile(r'(?:^|[\s;&|(/\\])(?:python[\d.]*|py|node|bash|sh|pwsh|powershell|perl|ruby)(?:\.exe)?["\']?(?=[\s;&|)<]|$)', re.I)
+_CODE_FLAG = re.compile(r'\s-(?:c|lc|e|command)[ \t]+\Z', re.I)
+_SSH = re.compile(r'(?:^|[\s/\\(])ssh(?:\.exe)?[ \t]+(?:.*[ \t])?[^-\s]\S*[ \t]+\Z', re.I)
 _IS_PATH = re.compile(r'(?:[A-Za-z]:|[/\\~$.])')
 _HEREDOC = re.compile(r'<<(-?)[ \t]*(["\']?)\\?([A-Za-z_][A-Za-z0-9_.-]*)\2')
 _HERESTRING = re.compile(r'@(["\'])[ \t]*\r?\n')
@@ -179,7 +181,8 @@ _SPECIAL = re.compile(r'[\\`#@<\n"\')]')  # between these a command is copied as
 
 
 def bare(s, depth=0, quotes=False, lost=None):
-    """The command as a shell runs it: comments, here-document bodies and quoted texts out. A body an interpreter reads is code and stays.
+    """The command as a shell runs it: comments, here-document bodies and quoted texts out. What an interpreter reads (a body, the string
+    after -c, a command for ssh) is code and stays.
     `quotes`: every quoted string stays, as written; else `lost` (a list) is given an entry when one is dropped."""
     out, pending, substitutions, i, n = [], [], 0, 0, len(s)
     line = [0, -1, False]  # start, end, does it run an interpreter
@@ -193,6 +196,14 @@ def bare(s, depth=0, quotes=False, lost=None):
             line[:] = s.rfind('\n', 0, i) + 1, n if end < 0 else end, False
             line[2] = bool(_RUNS_CODE.search(s[line[0]:line[1]]))
         return line[2]
+
+    def is_code(i):  # shortcut: 300 characters back are looked at, a longer call before its quote is not taken for one
+        before = s[max(0, i - 300):i]
+        flag = _CODE_FLAG.search(before[-20:])
+        if not flag and 'ssh' not in before:
+            return False
+        part = before[max(before.rfind(c) for c in ';&|\n') + 1:]
+        return bool((_RUNS_CODE if flag else _SSH).search(part))
 
     while i < n:
         special = _SPECIAL.search(s, i)
@@ -259,7 +270,9 @@ def bare(s, depth=0, quotes=False, lost=None):
                 out.append(s[i:])  # never closed: a doubt, the rest stays as it is
                 break
             text = s[i + 1:j]
-            if quotes:
+            if is_code(i):
+                out.append(c + body(text) + c if quotes else body(re.sub(r'[\\`]"', '"', text) if c == '"' else text))
+            elif quotes:
                 out.append(s[i:j + 1])
             elif not re.search(r'\s', text) or _IS_PATH.match(text):
                 out.append(text)

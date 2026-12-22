@@ -31,5 +31,16 @@ export const CASES: [string, string, string, boolean][] = [
   ["code of -c: another runs", "python -c \"print(1)\"", "python -c \"import torch\"", false],
   ["a command of -Command: another runs", "powershell -Command \"Get-Date\"", "powershell -Command \"Stop-Process -Name x\"", false],
   ["a trigger with a quoted text: a comment does not count", "ls # gh pr create --title \"do not\"", "gh pr create --title \"do not\"", false],
-  ["a trigger with a quoted text: a text file does not count", "cat > x.md <<'EOF'\ngh pr create --title \"do not\"\nEOF", "gh pr create --title \"do not\"", false]
+  ["a trigger with a quoted text: a text file does not count", "cat > x.md <<'EOF'\ngh pr create --title \"do not\"\nEOF", "gh pr create --title \"do not\"", false],
+  ["code of python -c", "python -c \"import shutil; shutil.rmtree(x)\"", "shutil.rmtree(", true],
+  ["code of bash -c", "bash -c \"git stash && ls\"", "git stash", true],
+  ["code of bash -lc after another command", "cd x && wsl bash -lc 'npm publish --tag next'", "npm publish", true],
+  ["a command of powershell -Command", "powershell -NoProfile -Command \"Start-Process x\"", "Start-Process", true],
+  ["code of node -e", "node -e \"require('x'); process.exit(1)\"", "process.exit(", true],
+  ["a command given to ssh", "ssh -i k.pem ann@host \"npm publish --force\"", "npm publish", true],
+  ["a comment in the code of -c does not count", "bash -c \"ls # then npm publish\"", "npm publish", false],
+  ["a message inside the code of -c does not count", "bash -c \"git commit -m 'do not npm publish'\"", "npm publish", false],
+  ["escaped quotes inside the code of -c", "bash -c \"git commit -m \\\"do not npm publish\\\"\"", "npm publish", false],
+  ["a -c of no interpreter is no code", "git log -c \"do not npm publish\"", "npm publish", false],
+  ["a -e of no interpreter after one is no code", "python x.py | grep -e \"do not npm publish\"", "npm publish", false]
 ]

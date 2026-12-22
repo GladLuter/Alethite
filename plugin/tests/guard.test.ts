@@ -98,6 +98,9 @@ test('ownerCommands: every command of the owner, in each form a shell runs cg.py
     'bash <<EOF\npython cg.py forget\nEOF',
     'python cg.py \\\n  forget --conv a',
     './cg.py forget',
+    'bash -c "python cg.py forget"',
+    'powershell -Command "python C:/_git/cg.py forget"',
+    'ssh host "python cg.py forget"',
   ])
     expect(subs(c)).toEqual(['forget'])
 })

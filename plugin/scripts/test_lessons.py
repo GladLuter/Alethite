@@ -300,7 +300,7 @@ class TriggerTest(unittest.TestCase):
                 self.assertEqual(lessons.stops(command, trigger), stopped)
 
     def test_a_command_of_100_kb_takes_no_time_to_speak_of(self):
-        command = 'echo "a b" <<X @\\\' # y\n' * 5000 + "x'" * 20000
+        command = 'echo "a b" <<X @\\\' # y\n' * 5000 + 'ssh x "a b" python -c "c d" ' * 5000 + "x'" * 20000
         t0 = time.monotonic()
         lessons.bare(command)
         self.assertLess(time.monotonic() - t0, 1)

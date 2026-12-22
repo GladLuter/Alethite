@@ -167,8 +167,11 @@ export const lessonsView = (isOn: boolean, pinned: string | null | undefined, pr
 }
 
 // The command as a shell runs it: comments, here-document bodies and quoted texts out, for the triggers of the lessons and for the guard of
-// the owner's cg.py commands (guard.ts). One pass over the text. A body an interpreter reads is code and stays.
+// the owner's cg.py commands (guard.ts). One pass over the text. What an interpreter reads (a body, the string after -c, a command for ssh) is
+// code and stays.
 const RUNS_CODE = /(?:^|[\s;&|(\/\\])(?:python[\d.]*|py|node|bash|sh|pwsh|powershell|perl|ruby)(?:\.exe)?["']?(?=[\s;&|)<]|$)/i
+const CODE_FLAG = /\s-(?:c|lc|e|command)[ \t]+$/i
+const SSH = /(?:^|[\s\/\\(])ssh(?:\.exe)?[ \t]+(?:.*[ \t])?[^-\s]\S*[ \t]+$/i
 const IS_PATH = /^(?:[A-Za-z]:|[\/\\~$.])/
 const HEREDOC = /<<(-?)[ \t]*(["']?)\\?([A-Za-z_][\w.-]*)\2/y
 const HERESTRING = /@(["'])[ \t]*\r?\n/y
@@ -190,6 +193,14 @@ export const bare = (s: string, space?: string, depth = 0, o: { quotes?: boolean
       line = { start, end: end < 0 ? s.length : end, runs: RUNS_CODE.test(s.slice(start, end < 0 ? s.length : end)) }
     }
     return line
+  }
+  // shortcut: 300 characters back are looked at, a call that is longer than that before its quote is not taken for one
+  const isCode = (i: number) => {
+    const before = s.slice(Math.max(0, i - 300), i)
+    const flag = CODE_FLAG.test(before.slice(-20))
+    if (!flag && !before.includes('ssh')) return false
+    const part = before.slice(Math.max(...[';', '&', '|', '\n'].map(c => before.lastIndexOf(c))) + 1)
+    return flag ? RUNS_CODE.test(part) : SSH.test(part)
   }
   let i = 0
   while (i < s.length) {
@@ -254,7 +265,8 @@ export const bare = (s: string, space?: string, depth = 0, o: { quotes?: boolean
         break
       }
       const text = s.slice(i + 1, j)
-      if (o.quotes) out.push(s.slice(i, j + 1))
+      if (isCode(i)) out.push(o.quotes ? c + body(text) + c : body(c === '"' ? text.replace(/[\\`]"/g, '"') : text))
+      else if (o.quotes) out.push(s.slice(i, j + 1))
       else if (!/\s/.test(text) || IS_PATH.test(text)) out.push(space === undefined ? text : text.replace(/\s/g, space))
       else o.lost = true
       i = j + 1

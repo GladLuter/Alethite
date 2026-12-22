@@ -14,7 +14,7 @@ test('gate: the trigger is looked for in what the shell runs (trigger-cases.ts, 
 })
 
 test('gate: a command of 100 KB takes no time to speak of', () => {
-  const long = `${'echo "a b" <<X @\' # y\n'.repeat(5000)}`
+  const long = `${'echo "a b" <<X @\' # y\n'.repeat(5000)}${'ssh x "a b" python -c "c d" '.repeat(5000)}`
   const t0 = Date.now()
   gateFor(long + "python - <<'EOF'\n" + "x'".repeat(20_000), [lesson(1, 'npm publish')], new Set())
   expect(Date.now() - t0 < 1000).toBe(true)
