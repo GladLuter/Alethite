@@ -313,6 +313,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
             out['cleanup'] = dict(removed=r['removed'], mb=r['mb'], waiting=r['waiting'], errors=len(r['errors']))
             if r['waiting'] and sync_dir and sync.pending(conn) and not _key(a):  # no sync step ran: they would wait for ever, unexplained
                 out['cleanup']['why'] = texts.t('cleanup_needs_key')
+            elif r['damaged']:
+                out['cleanup']['why'] = texts.t('cleanup_damaged', paths=', '.join(r['damaged']))
             if r['errors']:
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:

@@ -167,15 +167,29 @@ def _ready(conn, path, now):
     return True
 
 
+def _damaged(path):
+    """A line of the chat does not parse (a write cut off): the index passed it over, so its words are nowhere else."""
+    for p in (p for p in _files(path) if p.endswith('.jsonl')):
+        with open(p, 'rb') as f:
+            if any(raw.strip() and _record(raw) is None for raw in f):
+                return True
+    return False
+
+
 def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     """Remove the handed-off chats that are indexed, `synced` (the caller says whether the share holds all of ours) and cold: the numbers
-    first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text and mark. What cannot be removed is in 'errors' and tried again."""
-    out = {'removed': 0, 'mb': 0.0, 'waiting': 0, 'errors': []}
+    first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text and mark. What cannot be removed is in 'errors' and tried again.
+    A chat with a damaged line waits for the owner: it is in 'damaged' too."""
+    out = {'removed': 0, 'mb': 0.0, 'waiting': 0, 'damaged': [], 'errors': []}
     t = now()
     for path in candidates(conn, projects, handoffs_dir):
         try:
             if not (synced and _ready(conn, path, t)):
                 out['waiting'] += 1
+                continue
+            if _damaged(path):
+                out['waiting'] += 1
+                out['damaged'].append(path)
                 continue
             mb = _mb(path)
             snapshot(conn, projects, path)

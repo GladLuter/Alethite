@@ -428,6 +428,25 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.run_cleanup()['waiting'], 1)
         self.assertTrue(os.path.exists(self.path(A)))
 
+    def test_a_chat_with_a_damaged_line_stays_and_the_status_says_why(self):  # the index skipped the line: its words are nowhere else
+        for name in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                path = os.path.join(self.projects, *name.split('/'))
+                with open(path, 'a') as f:
+                    f.write('\n{"type": "user", "message": {"content": "port 84{"type": "user"}\n')  # a write cut off, the next line glued to it
+                cleanup.mark_sent(self.handoffs, A, self.path(A))
+                memdb.update(self.conn, self.projects)
+                out = self.run_cleanup()
+                self.assertEqual((out['removed'], out['waiting'], out['errors']), (0, 1, []))
+                self.assertTrue(os.path.exists(self.path(A)))
+                for p in cleanup._files(self.path(A)):
+                    os.utime(p, (time.time() - 7200,) * 2)  # cold
+                crypto.set_fields(crypto.settings_path(self.db), {'deleteOldChats': True})
+                out = self.maintain()
+                self.assertEqual((out['cleanup']['waiting'], out['cleanup']['why'], out['errors']), (1, t('cleanup_damaged', paths=self.path(A)), []))
+
     def test_unlistable_folder_reported_not_removed(self):
         self.ready()
 
