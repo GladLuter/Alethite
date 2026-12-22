@@ -14,7 +14,7 @@ import memdb
 import vectors
 from redact import for_cut, redact
 from texts import t
-from transcripts import lp, project_key
+from transcripts import cwds, lp, project_key
 
 KIND = 'lesson'
 GLOBAL = '*'  # the project key of a lesson for every project; no real key looks like this
@@ -348,7 +348,19 @@ def width(projects, keys, trigger, seconds=WIDTH_SECONDS, now=None):
     since = now - WIDTH_DAYS * 86400
     day = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
     matches, words = _matcher(trigger)
-    seen, chats, example, partial, in_keys = set(), set(), None, False, {}
+    seen, chats, example, partial, in_keys, of_chat = set(), set(), None, False, {}, {}
+
+    def ours(cwd):
+        if cwd not in in_keys:
+            in_keys[cwd] = bool(cwd) and project_key(cwd) in keys
+        return in_keys[cwd]
+
+    def ours_chat(chat, path):  # the chat's project, as the index has it: any folder its main transcript was in
+        if chat not in of_chat:
+            main = os.path.join(lp(projects), os.path.relpath(path, lp(projects)).split(os.sep)[0], chat + '.jsonl')
+            of_chat[chat] = any(ours(c) for c in cwds(main))
+        return of_chat[chat]
+
     for _, chat, path in _transcripts(projects, since):
         for raw in _lines_with(path, words):
             if time.monotonic() > deadline:
@@ -359,12 +371,8 @@ def width(projects, keys, trigger, seconds=WIDTH_SECONDS, now=None):
                 o = json.loads(raw)
                 if (o.get('timestamp') or day) < day:
                     continue
-                if keys is not None:
-                    cwd = o.get('cwd') or ''
-                    if cwd not in in_keys:
-                        in_keys[cwd] = bool(cwd) and project_key(cwd) in keys
-                    if not in_keys[cwd]:
-                        continue
+                if keys is not None and not (ours(o.get('cwd') or '') or ours_chat(chat, path)):
+                    continue
                 for block in o['message']['content']:
                     if not (isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') in ('Bash', 'PowerShell')):
                         continue

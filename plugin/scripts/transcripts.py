@@ -83,6 +83,20 @@ def project_keys(cwd, aliases, home=None):
     return list(dict.fromkeys([key] + [project_key(o, home) for n, olds in aliases.items() if project_key(n, home) == key for o in olds]))
 
 
+_CWD = re.compile(rb'"cwd":\s*("(?:[^"\\]|\\.)*")')
+
+
+def cwds(path):
+    """Every folder the records of a transcript were written in: the chat belongs to the project of each (memdb, conv_projects). Raw
+    bytes, no record is parsed; a file that cannot be read has none."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return set()
+    return {json.loads(s.decode('utf-8', errors='replace')) for s in set(_CWD.findall(data))} - {''}
+
+
 def _load(raw):
     try:
         o = json.loads(raw.decode('utf-8', errors='replace'))

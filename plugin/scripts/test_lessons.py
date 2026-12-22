@@ -335,6 +335,16 @@ class WidthTest(unittest.TestCase):
         self.assertEqual((w['commands'], w['chats'], w['wide'], w['partial']), (3, 1, False, False))
         self.assertEqual(self.width(keys=False)['chats'], 2)
 
+    def test_a_chat_of_the_project_is_counted_wherever_its_commands_ran(self):
+        sub = os.path.join(self.work, 'sub')
+        for i in range(7):
+            self.chat('c%d' % i, ['ls'])  # the chat starts in the project folder, then works below it
+            self.chat('c%d' % i, ['cd sub', 'npm publish'], cwd=sub)
+        self.chat('c0/subagents/agent-a1', ['npm publish -s'], cwd=sub)
+        self.chat('elsewhere', ['npm publish'], cwd=sub)  # started below the project: another project for the index too
+        w = self.width()
+        self.assertEqual((w['chats'], w['wide']), (7, True))
+
     def test_more_than_five_chats_is_wide_with_one_clipped_masked_example(self):
         for i in range(lessons.WIDE_CHATS):
             self.chat('c%d' % i, ['npm publish'])
