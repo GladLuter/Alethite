@@ -224,6 +224,9 @@ export const en = {
     `Alethite stopped this command once: it holds the trigger of a lesson ${isGlobal ? 'for all projects' : 'of this project'}. ${lesson}. If the lesson does not apply now, run the command again and it passes.`,
   coldAgent: (minutes: number, tokens: string, usd: string) =>
     `Alethite stopped this message once: the agent finished ${minutes} min ago and its cache has gone cold, so continuing it rewrites its whole context (${tokens} tokens, about ${usd}). A new lean alethite:* agent for the next step is cheaper. If this agent is really needed, send the same message again and it goes through.`,
+  ownerSlash: (sub: string, by: string) => `Alethite: cg.py ${sub} is the owner's command and was not run. The owner types ${by} in the chat.`,
+  ownerTool: (sub: string, tool: string) => `Alethite: cg.py ${sub} is not run from the terminal. Use the ${tool} tool, it asks the owner.`,
+  ownerTerminal: (sub: string, line: string) => `Alethite: cg.py ${sub} is the owner's command and was not run. If it is needed, give the owner this line for their own terminal: ${line}`,
   bgDenied: 'Alethite: lean agents run commands in the foreground. Run it again without run_in_background, with a timeout up to 600000 ms, and read the result.',
   noLessons: 'No lessons in this project yet.',
   cgLessonsDescription: 'The lessons of this project and the ones for all projects (forget <pos>: delete one here and on the other computers; order <numbers>: the order of the rules; catalog: ready lessons; add <number>: add one of them; suggest: errors that repeat with no lesson; share <pos>: a lesson for the catalog form)',

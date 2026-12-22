@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { CACHE_MS, isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { CACHE_MS, isRealIndex, isStale, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -1254,6 +1254,26 @@ const shareLesson = async ($: EngineInterface, python: string, pos: number) => {
   return { text: formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult), lessons }
 }
 
+// Who does each of the owner's cg.py commands for the owner; one with neither goes to the owner's terminal.
+const OWNER_SLASH: Record<string, string> = {
+  forget: '/al-index forget',
+  index: '/al-index rebuild',
+  sync: '/al-sync skip',
+  encrypt: '/al-encrypt',
+  'index-dir': '/al-index-dir',
+  cleanup: '/al-cleanup on|off',
+  job: '/al-job install|remove',
+  'lessons-suggest-no': '/al-lessons suggest no',
+  'lessons-share': '/al-lessons share',
+  'catalog-add': '/al-lessons add',
+  'agents-write': '/al-agents check',
+  'agents-key': '/al-agents key',
+  'agents-external': '/al-agents external on|off',
+  'agents-set': '/al-agents',
+  'bg-resume': '/al-bg resume',
+}
+const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agents-run': 'cheap_agent', 'bg-start': 'background_run', 'bg-queue': 'background_queue' }
+
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
 type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAllows
@@ -2249,6 +2269,21 @@ export const register: Register = (on, options) => {
       }
     }
     return pass()
+  })
+
+  // The owner's cg.py commands (guard.ts) are refused each time, to the main chat and every subagent. The mod's own runs do not pass here
+  // ($.process), and a failure lets the command run.
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    let deny: string | undefined
+    try {
+      for (const { sub, db, line } of ownerCommands(e.command)) {
+        // indexDir is read from the file only now: it matters for a --db alone
+        if (db !== undefined && !isRealIndex(db, settingsFile && (await $.fs.exists(settingsFile)) ? (JSON.parse(await $.fs.read(settingsFile)) as { indexDir?: string }).indexDir : undefined)) continue
+        deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
+        break
+      }
+    } catch {}
+    return deny === undefined ? next(e) : { deny }
   })
 
   // A lean agent asking for a background command is refused with the way to run it in the foreground; the main chat, other types, unknown

@@ -5623,3 +5623,17 @@ test('lessons: a compaction during a write of the stopped lessons leaves nothing
   await Promise.all([call, compaction])
   expect(store.has('lessonsStopped:id')).toBe(false)
 })
+
+test("the owner's cg.py commands are refused each time, to the main chat and to a subagent; a copy and another command pass", async ($, on) => {
+  await bgRig($, on, 'alethite:coder')
+  const run = (command: string, agentId?: string) => bash($, { command, ...(agentId ? { agentId } : {}) })
+  const refused = { deny: T.ownerSlash('forget', '/al-index forget') }
+  expect(await run('python cg.py forget --conv a --pos 1')).toEqual(refused)
+  expect(await run('python cg.py forget --conv a --pos 1')).toEqual(refused)
+  expect(await $.tool.call({ tool: 'PowerShell', command: 'python cg.py forget', agentId: AG })).toEqual(refused)
+  expect(await run('python cg.py lesson-save --action a', AG)).toEqual({ deny: T.ownerTool('lesson-save', 'lesson_save') })
+  expect(await run('python cg.py settings-fill --values x')).toEqual({ deny: T.ownerTerminal('settings-fill', 'python cg.py settings-fill --values x') })
+  expect(await run('python cg.py --db C:/tmp/x/index.db forget')).toEqual({ result: 'ran' })
+  expect(await run('python cg.py --db C:/u/.claude/alethite/index.db forget')).toEqual(refused)
+  expect(await run('python cg.py status')).toEqual({ result: 'ran' })
+})

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isStale, lifetimeOf, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
+import { isRealIndex, isStale, lifetimeOf, ownerCommands, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
 import { setLanguage } from '../hooks/text'
 import type { Snap } from '../types'
 
@@ -81,4 +81,55 @@ test('lifetime: a write that names no lifetime counts as 5 minutes', () => {
 test('stale: a cache shorter than an hour is highlighted a minute before its end at the latest', () => {
   const lit = (min: number, idle = 55) => isStale(snap({ tokens: 120_000, at: now - min * 60_000, ttl: 300_000 }), 100_000, idle)
   expect([lit(3.9), lit(4.1), lit(3, 2)]).toEqual([false, true, true])
+})
+
+const subs = (c: string) => ownerCommands(c).map(o => o.sub)
+
+test('ownerCommands: every command of the owner, in each form a shell runs cg.py', () => {
+  for (const sub of ['forget', 'encrypt on', 'index-dir', 'cleanup on', 'cleanup off', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'job install', 'job remove', 'index --rebuild', 'index --reb', 'sync --sync-dir x --skip-batch PC 3', 'bg-start', 'bg-resume', 'bg-queue --chain c remove'])
+    expect(subs(`python cg.py ${sub}`)).toHaveLength(1)
+  for (const c of [
+    'python "C:\\Program Files\\Alethite\\plugin\\scripts\\cg.py" forget --conv a --pos 1',
+    'py -3 -X utf8 C:/_git/Alethite/plugin/scripts/cg.py --lang ru forget',
+    '& "C:\\Py 3\\python.exe" .\\cg.py forget',
+    'cd plugin/scripts && python3 ./cg.py forget',
+    '$py cg.py forget',
+    'FOO=1 python -u cg.py --projects x forget',
+    'bash <<EOF\npython cg.py forget\nEOF',
+    'python cg.py \\\n  forget --conv a',
+    './cg.py forget',
+  ])
+    expect(subs(c)).toEqual(['forget'])
+})
+
+test('ownerCommands: reading the file, a text about the command and what the model needs pass', () => {
+  for (const c of [
+    'python cg.py recall --query "how to forget"',
+    'python cg.py status; cat cg.py | grep forget',
+    'grep -n forget cg.py',
+    'python test_cg.py forget',
+    'python cg.py encrypt status',
+    'python cg.py cleanup status',
+    'python cg.py job status',
+    'python cg.py bg-queue --chain c list',
+    'python cg.py index --session abc',
+    'python cg.py forget --help',
+    'git commit -m "python cg.py forget is the owner\'s"',
+    '# python cg.py forget\nls',
+    "cat > notes.md <<'EOF'\npython cg.py forget\nEOF",
+    "$t = @'\npython cg.py forget\n'@",
+    'git commit -m "$(cat <<\'EOF\'\nThe owner\'s: python cg.py forget\nEOF\n)"',
+  ])
+    expect(subs(c)).toEqual([])
+})
+
+test('isRealIndex: a copy passes, the home index and the one of indexDir do not', () => {
+  expect(ownerCommands('python cg.py --db C:/tmp/x/index.db forget')[0]!.db).toBe('C:/tmp/x/index.db')
+  expect(ownerCommands('python cg.py --db="C:\\A B\\index.db" forget')[0]!.db).toBe('C:\\A B\\index.db')
+  expect(isRealIndex('C:/tmp/x/index.db', undefined)).toBe(false)
+  expect(isRealIndex('C:\\Users\\Ann\\.claude\\alethite\\index.db', undefined)).toBe(true)
+  expect(isRealIndex('$env:USERPROFILE\\.claude\\Alethite\\index.db', undefined)).toBe(true)
+  expect(isRealIndex('~/.claude/cacheguard/index.db', undefined)).toBe(true)
+  expect(isRealIndex('/d/mem/index.db', 'D:\\mem\\')).toBe(true)
+  expect(isRealIndex('D:\\copy\\index.db', 'D:\\mem')).toBe(false)
 })
