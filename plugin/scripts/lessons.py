@@ -178,13 +178,14 @@ _SUBSTITUTED = re.compile(r'"\$\([^"\n]{0,80}<<')  # "$(cat <<'EOF' …)": a com
 _SPECIAL = re.compile(r'[\\`#@<\n"\')]')  # between these a command is copied as it is: a long one must not be walked a character at a time
 
 
-def bare(s, depth=0):
-    """The command as a shell runs it: comments, here-document bodies and quoted texts out. A body an interpreter reads is code and stays."""
+def bare(s, depth=0, quotes=False, lost=None):
+    """The command as a shell runs it: comments, here-document bodies and quoted texts out. A body an interpreter reads is code and stays.
+    `quotes`: every quoted string stays, as written; else `lost` (a list) is given an entry when one is dropped."""
     out, pending, substitutions, i, n = [], [], 0, 0, len(s)
     line = [0, -1, False]  # start, end, does it run an interpreter
 
     def body(text):
-        return bare(text, depth + 1) if depth < 3 else text
+        return bare(text, depth + 1, quotes, lost) if depth < 3 else text
 
     def runs(i):
         if i > line[1]:
@@ -220,7 +221,7 @@ def bare(s, depth=0):
             i += 3
         elif c == '<' and (m := _HEREDOC.match(s, i)):
             pending.append((m.group(1) == '-', m.group(3), runs(i)))
-            out.append(m.group().replace('"', '').replace("'", ''))
+            out.append(m.group() if quotes else m.group().replace('"', '').replace("'", ''))
             i = m.end()
         elif c == '\n' and pending:
             out.append(c)
@@ -240,10 +241,12 @@ def bare(s, depth=0):
             pending = []
         elif c == '"' and _SUBSTITUTED.match(s, i):
             substitutions += 1
+            if quotes:
+                out.append(c)
             i += 1
         elif c == ')' and nxt == '"' and substitutions:
             substitutions -= 1
-            out.append(c)
+            out.append(')"' if quotes else c)
             i += 2
         elif c in '"\'':
             if c == "'":
@@ -256,8 +259,12 @@ def bare(s, depth=0):
                 out.append(s[i:])  # never closed: a doubt, the rest stays as it is
                 break
             text = s[i + 1:j]
-            if not re.search(r'\s', text) or _IS_PATH.match(text):
+            if quotes:
+                out.append(s[i:j + 1])
+            elif not re.search(r'\s', text) or _IS_PATH.match(text):
                 out.append(text)
+            elif lost is not None:
+                lost.append(True)
             i = j + 1
         else:
             out.append(c)
@@ -267,11 +274,12 @@ def bare(s, depth=0):
 
 def _matcher(trigger):
     """f(command) -> does `trigger` stop it, and the plain words of the trigger, longest first, to look for in raw bytes before a line is parsed ([b''] when it has none)."""
-    t = bare(trigger).strip()
-    cleaned = len(t) >= TRIGGER_MIN
-    t = (t if cleaned else trigger).lower()
+    lost = []
+    t = bare(trigger, lost=lost).strip()
+    cleaned = bool(lost) or len(t) >= TRIGGER_MIN  # a lost quoted text: as written, against the command with its quotes
+    t = (t if cleaned and not lost else trigger).lower()
     words = sorted(set(re.findall(r'[a-z0-9_-]+', t)), key=len, reverse=True) or ['']  # these stand in a transcript's JSON as they are
-    return lambda command: t in (bare(command) if cleaned else command).lower(), [w.encode('ascii') for w in words]
+    return lambda command: t in (bare(command, quotes=bool(lost)) if cleaned else command).lower(), [w.encode('ascii') for w in words]
 
 
 def stops(command, trigger):

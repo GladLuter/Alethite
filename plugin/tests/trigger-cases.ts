@@ -23,5 +23,13 @@ export const CASES: [string, string, string, boolean][] = [
   ["an escaped quote opens nothing", "echo \\\" npm publish \\\"", "npm publish", true],
   ["nothing of 8 characters left: as written", "git log --grep \"fix it now\"", "\"fix it now\"", true],
   ["a trigger that is a comment only: as written", "ls # DO NOT SHIP", "# do not ship", true],
-  ["a shift is no heredoc end of a line that never comes", "echo $((1<<4)); npm publish", "npm publish", true]
+  ["a shift is no heredoc end of a line that never comes", "echo $((1<<4)); npm publish", "npm publish", true],
+  ["a quoted text of the trigger: the same text stops", "git log --grep \"fix it now\"", "git log --grep \"fix it now\"", true],
+  ["a quoted text of the trigger: another text runs", "git log --grep \"other thing\"", "git log --grep \"fix it now\"", false],
+  ["a titled command: another title runs", "gh pr create --title \"add a test\"", "gh pr create --title \"do not\"", false],
+  ["code of -c: the same stops", "python -c \"import torch\"", "python -c \"import torch\"", true],
+  ["code of -c: another runs", "python -c \"print(1)\"", "python -c \"import torch\"", false],
+  ["a command of -Command: another runs", "powershell -Command \"Get-Date\"", "powershell -Command \"Stop-Process -Name x\"", false],
+  ["a trigger with a quoted text: a comment does not count", "ls # gh pr create --title \"do not\"", "gh pr create --title \"do not\"", false],
+  ["a trigger with a quoted text: a text file does not count", "cat > x.md <<'EOF'\ngh pr create --title \"do not\"\nEOF", "gh pr create --title \"do not\"", false]
 ]
