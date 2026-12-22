@@ -69,7 +69,7 @@ def resolve(home=None, free=None):
         d = None
     usable = isinstance(d, str) and os.path.isabs(d)
     d = crypto.moved(d) if usable else d  # written under the old name of the mod folder
-    if d is None or (usable and crypto.norm(d) == crypto.norm(home)):
+    if d is None or (usable and _same_folder(d, home)):
         return Where(db, None, False, None)
     if usable and os.path.isfile(os.path.join(d, 'index.db')):
         return Where(os.path.join(d, 'index.db'), d, False, db if os.path.isfile(mark) and os.path.isfile(db) else None)
@@ -93,6 +93,13 @@ def remark(where):
             f.write(where.configured)
 
 
+def _same_folder(a, b):
+    """Whether both paths name one folder, through a junction, an 8.3 name or a `subst` drive too: the index must never be its own old copy."""
+    with contextlib.suppress(OSError, ValueError):  # one is not there: the names are all there is to go by
+        return os.path.samefile(a, b)
+    return crypto.norm(a) == crypto.norm(b)
+
+
 def notice(where):
     """What the owner is told when the index is not where indexDir says; None when it is."""
     if where and where.fallback:
@@ -110,7 +117,7 @@ def status(conn, where):
     merge = failed and where and where.merge_from and t('index_merge_failed', dir=where.configured, home=os.path.dirname(where.merge_from), e=failed)
     done = done and json.loads(done)
     merged = done and t('index_merged', **dict(done, home=crypto.moved(done['home'])))  # the last merge, in the language of this run: merge_back stored its figures
-    notes = [n for n in (notice(where), *(t('index_old_copy', dir=d) for d in _old_copies(old)), merge, merged) if n]
+    notes = [n for n in (notice(where), *(t('index_old_copy', dir=d) for d in _old_copies(old) if not (where and _same_folder(d, os.path.dirname(where.db)))), merge, merged) if n]
     return {'configured': where and where.configured, 'fallback': bool(where and where.fallback), 'notes': notes}
 
 
@@ -272,7 +279,7 @@ def merge_back(where, key):
         _handoffs(src, db)
         with contextlib.closing(_connect(db, key)) as conn:  # a move may have left src as the old copy of db: its note goes with it
             old = _old_copies(memdb.meta(conn, 'old_copy'))
-            _set_old(conn, [d for d in old if crypto.norm(d) != crypto.norm(fields['home'])])
+            _set_old(conn, [d for d in old if not _same_folder(d, fields['home'])])
             # for /al-health: a merge done by the background job is told nowhere else
             conn.execute("INSERT OR REPLACE INTO meta VALUES('merge_done', ?)", (json.dumps(dict(fields, n=done['records'])),))
         encrypt._remove(src)
@@ -467,7 +474,7 @@ def _drop_old(olds, db, ui, notes):
     `db` itself, is no old copy to delete: only its line goes."""
     done = set()
     for old in olds:
-        if os.path.isabs(old) and crypto.norm(old) != crypto.norm(os.path.dirname(db)):
+        if os.path.isabs(old) and not _same_folder(old, os.path.dirname(db)):
             if not ui.confirm(t('dlg_delete_old_index', dir=old), t('dlg_title_index_dir')):
                 notes.append(t('index_old_kept', dir=old))
                 continue
@@ -505,16 +512,16 @@ def _switch(out, where, target, key, ui, drive_type, free):
     index that notes it) when the owner is to be asked about deleting it, else None."""
     import encrypt
     src, folder, notes = where.db, out['dir'], out['notes']
-    cur, n, home = os.path.dirname(src), crypto.norm(out['dir']), crypto.norm(crypto.HOME_DIR)
+    cur, n, at_home = os.path.dirname(src), crypto.norm(folder), _same_folder(folder, crypto.HOME_DIR)
     settings = os.path.join(crypto.HOME_DIR, 'settings.json')
     refuse(where, target, drive_type)
-    if where.fallback and n == home:  # before "here": the folder C: works in now is the home one, and this makes it the permanent one
+    if where.fallback and at_home:  # before "here": the folder C: works in now is the home one, and this makes it the permanent one
         crypto.set_fields(settings, {'indexDir': None})
         _unmark()
         out['done'] = True
         notes.append(t('index_dir_permanent', dir=folder))
         return None
-    if n == crypto.norm(cur):
+    if _same_folder(folder, cur):
         old = []
         if os.path.isfile(src):
             with contextlib.closing(memdb.connect(src)) as conn:
@@ -546,13 +553,13 @@ def _switch(out, where, target, key, ui, drive_type, free):
             raise ValueError(t('efs_failed', dir=folder, e=e)) from None
         if not supported:
             raise ValueError(t('index_dir_no_efs', dir=folder))
-        if n != home:  # the home folder is the mod's own; any other is walked whole by `encrypt on` and `off`
+        if not at_home:  # the home folder is the mod's own; any other is walked whole by `encrypt on` and `off`
             encrypt._own_only(folder)
     if not os.path.exists(new_db):  # a copy of an earlier try has taken its room already
         need, room = sum(os.path.getsize(a) for a, _ in pairs) + SPARE, free(_existing(folder))
         if room < need:
             raise ValueError(t('index_dir_no_space', dir=folder, need=-(-need // MB), free=room // MB))
-    field = None if n == home else folder  # the home folder is "no indexDir"
+    field = None if at_home else folder  # the home folder is "no indexDir"
     made, d = [], folder  # the folders this move makes, the deepest first; only under EFS, where a refused move removes them again
     while efs and not os.path.exists(d) and os.path.dirname(d) != d:
         made.append(d)
@@ -624,7 +631,7 @@ def move(where, target, key, ui, drive_type=None, free=None, locks=()):
     finally:
         for lock in locks:
             lock.close()
-    if where.fallback and out['done'] and crypto.norm(folder) not in (crypto.norm(crypto.HOME_DIR), crypto.norm(where.configured)):
+    if where.fallback and out['done'] and not any(_same_folder(folder, d) for d in (crypto.HOME_DIR, where.configured)):
         out['notes'].append(t('index_dir_left_behind', dir=where.configured))  # a third folder: what the configured one holds is left
     if old:
         with _late(out):
