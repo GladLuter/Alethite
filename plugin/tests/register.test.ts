@@ -4910,6 +4910,15 @@ test('the x on the row marks only the row\'s job as told: the result of an earli
   expect(told(log)[0]).not.toContain('"cur"')
 })
 
+test('the x marks the run that was drawn, not the one that started since', SLOW, async ($, on) => {
+  const { m, fs, ui, store } = await chainRig($, on, [jb(1, { name: 'cur', ...RUNNING }), jb(2, WAITING)])
+  await m.clock.advance(30_000)
+  await texts(ui)
+  fs.files[QF] = qs([jb(1, { name: 'cur' }), jb(2, { name: 'next', ...RUNNING })])
+  await ui.press({ key: 'bg-remove' })
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
+})
+
 test('the x on a running job: its result is not told when it ends', SLOW, async ($, on) => {
   const { m, fs, ui, log, store } = await chainRig($, on, [jb(1, { name: 'cur', report: 'now', ...RUNNING }), jb(2, WAITING)])
   await m.clock.advance(30_000)

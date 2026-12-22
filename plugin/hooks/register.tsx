@@ -2701,7 +2701,7 @@ export const register: Register = (on, options) => {
         const cur = (await $.store.get(key)) as BgChain | undefined
         // a chain: only the job of the row is told (the queue goes on, the other results stay); its result is not told again
         if (isChain(cur)) {
-          const j = rowJob(await readQueue($, cur.chain))
+          const j = rowJob(bg!.q) // the run that was drawn: by now the next one may run
           if (j) await chainTold($, key, [j.id])
         }
         await update($, bgView, () => null)
