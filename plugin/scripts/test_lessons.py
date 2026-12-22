@@ -37,6 +37,18 @@ class LessonsTest(unittest.TestCase):
         self.conn = connect(os.path.join(d.name, 'index.db'))
         self.addCleanup(self.conn.close)
 
+    def test_a_secret_is_masked_before_a_field_is_cut(self):  # a half of one is not known for one
+        key = 'ghp_' + 'C' * 36
+        cut = dict(RATE, cause='я' * (lessons.FIELD_CHARS - 20) + ' ' + key + ' конец')
+        out = lessons.save(self.conn, A, cut)
+        self.assertNotIn('ghp_', out['text'])
+        self.assertNotIn('C' * 8, out['text'])
+
+    def test_a_lesson_whose_secret_the_cut_did_not_split_keeps_its_text(self):  # saved before: found again, not doubled
+        kept = dict(RATE, cause='token=abc123xyz789 ' + 'я' * lessons.FIELD_CHARS)
+        old = lessons.redact(lessons.text_of(dict(kept, cause=kept['cause'][:lessons.FIELD_CHARS - 1] + '…')))
+        self.assertEqual(lessons.saved_text(kept), old)
+
     def test_a_lesson_is_a_record_of_its_project_with_a_key(self):
         out = lessons.save(self.conn, A, RATE)
         self.assertTrue(out['new'])

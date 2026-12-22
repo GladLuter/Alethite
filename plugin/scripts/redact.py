@@ -80,3 +80,12 @@ def redact(text):
             break
         text = new
     return text
+
+
+def for_cut(text, head, tail=0):
+    """`text` as it may be cut down to its first `head` and last `tail` characters: a half of a secret would not be known for one. As it is
+    when masking each kept piece alone shows what masking the whole shows there (what was kept before stays the same), else masked first."""
+    masked = redact(text)
+    if masked.startswith(redact(text[:head])) and (not tail or masked.endswith(redact(text[-tail:]))):
+        return text
+    return masked

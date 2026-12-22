@@ -4,6 +4,8 @@ import os
 import posixpath
 import re
 
+from redact import for_cut
+
 HANDOFF_START = '[al-handoff]'
 HANDOFF_END = '[/al-handoff]'
 # the transcripts written before the rename hold the old names, so the marks and the mod's tools are read in both
@@ -104,7 +106,10 @@ def _tool(b):
     arg = next((inp[k] for k in _ARGS if isinstance(inp.get(k), str) and inp[k].strip()), '')
     path = inp.get('file_path') or inp.get('notebook_path')
     edit = path if name in ('Edit', 'Write', 'NotebookEdit') and isinstance(path, str) and path else None
-    return 'tool', name + ': ' + ' '.join(arg.split())[:300] if arg else name, edit
+    arg = ' '.join(arg.split())
+    if len(arg) > 300:
+        arg = for_cut(arg, 300)[:300]  # masked before the cut: the index masks what is left of it
+    return 'tool', name + ': ' + arg if arg else name, edit
 
 
 ERROR_CHARS = 500
@@ -119,6 +124,8 @@ def _error(b):
     text = ' '.join(_LESSONS.sub('', _REMINDER.sub('', text)).split())  # the gate's denial is the lesson's text, not an error to find again
     if _BARE_ERROR.fullmatch(text):
         return []
+    if len(text) > ERROR_CHARS:
+        text = for_cut(text, 200, ERROR_CHARS - 200)  # masked before the cut, as above
     if len(text) > ERROR_CHARS:
         text = text[:200] + ' … ' + text[-(ERROR_CHARS - 200):]  # a traceback ends with the error itself
     return [('error', text, None)] if text else []

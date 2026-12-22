@@ -12,7 +12,7 @@ import unicodedata
 
 import memdb
 import vectors
-from redact import redact
+from redact import for_cut, redact
 from texts import t
 from transcripts import lp, project_key
 
@@ -63,7 +63,9 @@ def _clean(fields):
         if not isinstance(v, str):
             raise ValueError(t('lesson_field_type', field=k))
         v = ' '.join(''.join(c for c in v if not _hidden(c)).split())
-        out[k] = v if len(v) <= FIELD_CHARS else v[:FIELD_CHARS - 1] + '…'
+        out[k] = v if len(v) <= FIELD_CHARS else for_cut(v, FIELD_CHARS - 1)
+        if len(out[k]) > FIELD_CHARS:
+            out[k] = out[k][:FIELD_CHARS - 1] + '…'
     missing = [k for k in REQUIRED if k not in out]
     if missing:
         raise ValueError(t('lesson_missing', fields=', '.join(missing)))

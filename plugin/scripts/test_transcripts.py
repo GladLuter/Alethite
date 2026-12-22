@@ -202,6 +202,19 @@ class TranscriptsTest(unittest.TestCase):
         self.assertTrue(text.endswith('TypeError: unsupported operand'))
         self.assertIn(' … ', text)
 
+    def test_a_secret_is_masked_before_a_command_or_an_error_is_cut(self):  # a half of one is not known for one
+        key = 'ghp_' + 'C' * 36
+        command = 'echo ' + 'x' * 275 + ' ' + key
+        head = 'x' * 180 + ' ' + key + ' ' + 'y' * 900
+        tail = 'x' * 900 + ' password=' + 'hunter22' * 3 + ' ' + 'y' * 285
+        path = self.write('s.jsonl', [a([tool('Bash', command=command)])]
+                          + [u([{'type': 'tool_result', 'tool_use_id': 't1', 'content': e, 'is_error': True}]) for e in (head, tail)])
+        texts = [r['text'] for r in read_records(path)[0] if r['kind'] in ('tool', 'error')]
+        self.assertEqual(len(texts), 3)
+        for got in texts:
+            self.assertNotIn('ghp_', got)
+            self.assertNotIn('hunter22', got)
+
     def test_subagent_kinds(self):
         path = self.write('S/subagents/agent-a1.jsonl', [
             u('сделай Y'), a([text('шаг')]), u([{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ок'}]), a([text('отчёт')], mid='m2')])

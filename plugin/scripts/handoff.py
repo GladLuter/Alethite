@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from compress import compress
+from redact import redact  # before every cut: a half of a secret would not be known for one
 from texts import t
 from transcripts import HANDOFF_END, HANDOFF_MARK, HANDOFF_START, find_session, read_records
 
@@ -142,14 +143,14 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
         # by pos: the order of the conversation; the parts of one message share its pos and keep their own order (a stable sort)
         return t('handoff_stopped') + '\n' + t('handoff_old_yes') + '\n' + '\n\n'.join(s for _, s in sorted(items, key=lambda i: i[0]))
 
-    fixed = [(r['pos'], t('handoff_owner') + _clip(compress(r['text'], level), 1500)) for r in owner[-4:]]
+    fixed = [(r['pos'], t('handoff_owner') + _clip(compress(redact(r['text']), level), 1500)) for r in owner[-4:]]
     if turns and (not owner or turns[-1][0] > owner[-1]['pos']):
         pos, parts = turns.pop()
-        s = compress('\n\n'.join(parts), level)  # the tail is kept: the probe lost the decisive last paragraph by clipping the head only
+        s = compress(redact('\n\n'.join(parts)), level)  # the tail is kept: the probe lost the decisive last paragraph by clipping the head only
         fixed.append((pos, t('handoff_claude') + (s if len(s) <= 2400 else s[:1200] + '\n…\n' + s[-1000:])))
     early = []  # newest first
     for pos, parts in reversed(turns):
-        item = (pos, t('handoff_claude') + _clip(compress('\n\n'.join(parts), level), 800))
+        item = (pos, t('handoff_claude') + _clip(compress(redact('\n\n'.join(parts)), level), 800))
         if len(stopped(fixed + early + [item])) > _STOPPED_CAP:
             break
         early.append(item)
@@ -169,12 +170,12 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
 
     # what git prints comes from the repository (a commit subject, a file name), not from the owner, and this block is the owner's first
     # message of the next chat: it goes in as quoted data, each line cut short, under a line that says so
-    state = t('handoff_git_data') + '\n' + '\n>\n'.join('\n'.join('> ' + _clip(line, _LINE) for line in b.splitlines()) for b in git)
+    state = t('handoff_git_data') + '\n' + '\n>\n'.join('\n'.join('> ' + _clip(line, _LINE) for line in redact(b).splitlines()) for b in git)
 
     def render():
         parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early)] + ([t('handoff_state') + '\n' + state] if git else [])
         # a marker quoted inside the text, of either name, would end the block early for strip_handoff
-        body = HANDOFF_MARK.sub(lambda m: m.group()[:-1] + ' ]', '\n\n'.join(parts))
+        body = HANDOFF_MARK.sub(lambda m: m.group()[:-1] + ' ]', redact('\n\n'.join(parts)))  # masked before the cap below cuts it
         return HANDOFF_START + '\n' + body + '\n' + HANDOFF_END
 
     out = render()

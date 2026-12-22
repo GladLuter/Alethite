@@ -64,6 +64,21 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn('claude --resume', out)
         self.assertIn(t('handoff_removed'), out)
 
+    def test_a_secret_is_masked_before_a_text_is_cut(self):  # a half of one is not known for one
+        key = 'ghp_' + 'C' * 36
+
+        def at(n, after=2000):  # the key starts 20 characters before the cut at `n`, or ends 20 after it
+            return 'я' * (n - 20) + ' ' + key + ' ' + 'ы' * after
+        repo = self.make_repo()
+        self.git(repo, 'commit', '--allow-empty', '-m', 'x' * 130 + ' ' + key)
+        tail = 'я' * 3000 + ' ' + key + ' ' + 'ы' * 980  # the tail of the last reply starts inside the key
+        for last in (at(1200, 3000), tail):
+            self.write('P/S.jsonl', [dict(u(at(1500)), cwd=repo), a([text(at(800))]), dict(u('два'), cwd=repo), a([text(last)], mid='m2')])
+            out = self.build()
+            self.assertIn('[скрыто]', out)
+            self.assertNotIn('C' * 8, out)
+            self.assertNotIn('ghp_', out)
+
     def test_owner_messages_survive_long_replies(self):
         objs = []
         for i in range(10):
