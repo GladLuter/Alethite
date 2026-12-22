@@ -2339,7 +2339,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: ['Write', 'Edit'] }, async ($, e, next) => {
     const ran = await next(e)
     await guarded($, 'remembered', async () => {
-      if (ran.deny === undefined && !ran.isError && ran.result?.staged !== true && isMemoryFact(e.file_path)) toast($, T.remembered(e.file_path.split(/[\\/]/).pop()!.slice(0, -3)))
+      const config = await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)
+      if (ran.deny === undefined && !ran.isError && ran.result?.staged !== true && isMemoryFact(e.file_path, config)) toast($, T.remembered(e.file_path.split(/[\\/]/).pop()!.slice(0, -3)))
     })
     return ran
   })

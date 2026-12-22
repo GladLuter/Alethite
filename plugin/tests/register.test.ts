@@ -5541,3 +5541,10 @@ test('cheap_agent: a coder with no commands is asked about each time, with no "t
   await agentCall($, { role: 'coder', commands: ['npm test'] })
   expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo], [T.runAskYes, T.runAskChatAgent, T.ruleAskNo]])
 })
+
+test('remembered: a fact under CLAUDE_CONFIG_DIR is toasted too', async ($, on) => {
+  on('tool.call', { tool: 'Write' }, () => ({ result: 'ok' }))
+  const m = await started($, on, () => ran('{}'), [], undefined, { CLAUDE_CONFIG_DIR: 'D:\\cfg' })
+  await ($ as any).tool.call({ tool: 'Write', file_path: 'D:\\cfg\\projects\\X\\memory\\feedback_cache.md', content: 'x' })
+  expect(m.toasts).toEqual([T.toast(T.remembered('feedback_cache'))])
+})

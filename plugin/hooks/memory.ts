@@ -2,7 +2,14 @@
 // The hooks that use it hold `$` and so stay in register.tsx.
 const FACT = /[\\/]\.claude[\\/]projects[\\/][^\\/]+[\\/]memory[\\/](?!memory\.md$)[^\\/]+\.md$/i
 
-export const isMemoryFact = (path: string) => FACT.test(path)
+// `configDir`: CLAUDE_CONFIG_DIR, where `projects` lies when it is set (the Python side reads the same variable).
+export const isMemoryFact = (path: string, configDir?: string) => {
+  if (FACT.test(path)) return true
+  if (!configDir) return false
+  const norm = (p: string) => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const [file, dir] = [norm(path), norm(configDir)]
+  return file.startsWith(`${dir}/`) && /^projects\/[^/]+\/memory\/(?!memory\.md$)[^/]+\.md$/.test(file.slice(dir.length + 1))
+}
 
 type MemoryFile = { path: string; type: string; tokens: number }
 
