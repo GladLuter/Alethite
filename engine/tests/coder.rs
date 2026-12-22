@@ -326,7 +326,7 @@ fn command_is_killed_when_time_runs_out() {
     // The budget is spent with the kill, so the model gets no further turn: the record is the proof.
     assert_eq!(
         r["commandsRun"],
-        json!([{"command": cmd, "exitCode": -1}]),
+        json!([{"command": cmd, "exitCode": -1, "killed": true}]),
         "{r}"
     );
 }
@@ -381,7 +381,7 @@ fn timeout_kills_grandchildren() {
     let r = run(&m, &root, &["python parent.py"], 30, 8);
     assert_eq!(
         r["commandsRun"],
-        json!([{"command": "python parent.py", "exitCode": -1}]),
+        json!([{"command": "python parent.py", "exitCode": -1, "killed": true}]),
         "{r}"
     );
     std::thread::sleep(std::time::Duration::from_secs(26).saturating_sub(t.elapsed()));

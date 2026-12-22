@@ -119,6 +119,9 @@ pub struct CommandRun {
     pub command: String,
     #[serde(rename = "exitCode")]
     pub exit_code: i32,
+    /// Stopped by the time limit: `exit_code` says nothing then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub killed: bool,
 }
 
 #[derive(Serialize, Default)]

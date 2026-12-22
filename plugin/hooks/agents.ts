@@ -79,22 +79,26 @@ export const agentsStatusText = (s: AgentsStatus) =>
 export const recheckNote = (s: AgentsStatus | undefined, shownOn: unknown, today: string) =>
   s?.recheck?.due === true && shownOn !== today ? T.agentsRecheckDue(s.recheck.last ?? null, s.recheck.days ?? 0) : undefined
 
-// What a run changed or ran (the engine's filesChanged, commandsRun and controlChanged), also when it stopped half way: edits made before a limit are still on disk.
+// Who answered, and what a run changed or ran (the engine's backend, model, filesChanged, commandsRun and controlChanged), also when it stopped half way: edits made before a limit are still on disk.
 // controlChanged: control or secret files a command changed (the write tools cannot), so the owner looks before a later session runs them.
 const tailOf = (r: Record<string, unknown>) => {
   const files = Array.isArray(r.filesChanged) ? r.filesChanged.map(String) : []
-  const cmds = Array.isArray(r.commandsRun) ? r.commandsRun.length : 0
+  const cmds = Array.isArray(r.commandsRun) ? (r.commandsRun as { command?: unknown; exitCode?: unknown; killed?: unknown }[]) : []
   const control = Array.isArray(r.controlChanged) ? r.controlChanged.map(String) : []
   return [
+    ...(r.backend && r.model ? [T.agentsBy(String(r.backend), String(r.model))] : []),
     ...(files.length ? [T.agentsFiles(files.join(', '))] : []),
-    ...(cmds ? [T.agentsCommands(cmds)] : []),
+    ...(cmds.length ? [T.agentsCommands(cmds.length, cmds.map(c => (c.killed === true ? T.agentsKilled(String(c.command)) : T.agentsExit(String(c.command), Number(c.exitCode)))).join('\n'))] : []),
     ...(control.length ? [T.agentsControl(control.join(', '))] : []),
     ...(r.controlUnchecked === true ? [T.agentsUnchecked] : []),
   ]
 }
 
 // What the model reads of a finished run: the text (at most 20 000 characters) and then what it changed or ran, never cut.
-export const agentResultText = (r: Record<string, unknown>) => [String(r.text ?? '').slice(0, 20_000), ...tailOf(r)].join('\n')
+export const agentResultText = (r: Record<string, unknown>) => {
+  const text = String(r.text ?? '')
+  return [text.slice(0, 20_000), ...(text.length > 20_000 ? [T.agentsCut] : []), ...tailOf(r)].join('\n')
+}
 
 // A run that did not finish: the engine's reason, and the tail when it changed files or ran commands before it stopped.
 export const agentRefusalText = (r: Record<string, unknown>) => [String(r.error ?? T.agentsNoResult), ...tailOf(r)].join('\n')

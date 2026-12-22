@@ -1261,6 +1261,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
     ctx.ran.borrow_mut().push(CommandRun {
         command: command.into(),
         exit_code: code,
+        killed: status.is_none(),
     });
     let head = if status.is_none() {
         "killed: time limit reached".to_string()
