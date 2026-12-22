@@ -79,6 +79,15 @@ test('ok: order and message shape', async () => {
   expect(sent[0]!.endsWith('\n\nпродолжаем')).toBe(true)
 })
 
+test('fill mode: what was typed during the handoff is kept', async () => {
+  const { io, filled } = fake()
+  let box = 'first half'
+  io.draft = async () => box
+  io.clear = async () => void (box = 'first half and the second half')
+  expect(await launch(io, 'fill')).toBe('ready')
+  expect(filled[0]!.endsWith('\n\nfirst half and the second half')).toBe(true)
+})
+
 test('submit throws: handoff and draft back in the box, nothing lost', async () => {
   const { io, calls, filled, toasts } = fake({ draft: 'x', submitError: 'offline' })
   expect(await launch(io, 'send')).toBe('failed')
@@ -99,7 +108,7 @@ test('submit throws and the box refuses the text: both reasons and the saved pat
 test('fill mode: handoff and draft are left in the box for the owner to send, nothing submitted', async () => {
   const { io, calls, filled } = fake({ draft: 'продолжаем' })
   expect(await launch(io, 'fill')).toBe('ready')
-  expect(calls).toEqual(['draft', 'handoff', 'clear', 'fill', 'handedOff'])
+  expect(calls).toEqual(['draft', 'handoff', 'clear', 'draft', 'fill', 'handedOff'])
   expect(filled).toEqual(['[al-handoff]\nтело\n[/al-handoff]\n\nпродолжаем'])
 })
 

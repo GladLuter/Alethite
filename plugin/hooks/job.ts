@@ -5,7 +5,7 @@ import { T } from './text'
 export type JobRun = {
   at: string
   index: { rows: number; errors: number } | null
-  embed: { done: number; pending: number | null; errors: number } | { skipped: 'battery' | 'busy' } | null
+  embed: { done: number; pending: number | null; errors: number } | { skipped: 'battery' | 'busy' | 'settings' } | null
   sync: { pushed: number; pulled: number; errors: number } | null
   cleanup?: { removed: number; mb: number; waiting: number; errors: number; why?: string } | null
   errors: { where: string; error: string }[]
@@ -24,7 +24,7 @@ export const jobArgs = (args: string): string[] | null => {
 export const jobDid = (r: JobRun) =>
   [
     ...(r.index ? [T.jobIndex(r.index.rows)] : []),
-    ...(r.embed === null ? [] : 'skipped' in r.embed ? [r.embed.skipped === 'battery' ? T.jobOnBattery : T.jobEmbedBusy] : [T.jobEmbed(r.embed.done, r.embed.pending ?? 0)]),
+    ...(r.embed === null ? [] : 'skipped' in r.embed ? [r.embed.skipped === 'battery' ? T.jobOnBattery : r.embed.skipped === 'busy' ? T.jobEmbedBusy : T.jobEmbedUnread] : [T.jobEmbed(r.embed.done, r.embed.pending ?? 0)]),
     ...(r.sync ? [T.jobSync(r.sync.pushed, r.sync.pulled)] : []),
     ...(r.cleanup ? [T.jobCleanup(r.cleanup.removed, r.cleanup.waiting, r.cleanup.errors) + (r.cleanup.why ? `: ${r.cleanup.why}` : '')] : []),
   ].join(', ')

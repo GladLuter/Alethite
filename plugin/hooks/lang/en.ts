@@ -56,9 +56,12 @@ export const en = {
 
   // new worker launch: every failure says what was kept and where
   draftEmpty: 'New worker: the draft is empty, the chat is untouched. Type a message and press again.',
+  waitSent: 'you sent that message yourself: the delayed New worker is cancelled.',
+  waitExpired: (at: string) => `the New worker set for ${at} was not started: more than a day has passed. It is cancelled.`,
   handoffFailed: (why: string) => `New worker: the handoff was not built (${why}). The chat is untouched.`,
   clearFailed: (why: string, path: string) => `New worker: the chat was not cleared (${why}). The handoff is saved: ${path}`,
   modelSwitchFailed: (model: string, why = '') => `New worker: the model did not switch to ${model}${why ? ` (${why})` : ''}, so nothing was sent. The chat is untouched, the draft is in the box.`,
+  modelStays: (model: string) => ` The chat is on the model ${model} now.`,
   pickThenEnter: 'The chat is cleared; the handoff and the draft are in the input box. Pick the model and effort in the app menu at the bottom right and press Enter.',
   notSent: 'the handoff was not sent',
   submitFailed: (why: string, path: string) => `New worker: sending failed (${why}). The handoff and the draft are in the input box: press Enter. The handoff is saved: ${path}`,
@@ -209,9 +212,10 @@ export const en = {
   ruleSyncAsk: (text: string, c: { rule: number; total: number }, lesson: string) => `${text}\n\nThe lesson as it came (the model reads it when a search finds it or its trigger stops a command):\n${lesson}\n\nThis rule came from another computer, ≈ ${c.rule} tokens. All the rules together will be ≈ ${c.total} tokens in every request (from the cache). Apply it in the chats of this computer (from the next chat or after /compact)?`,
   ruleSyncYes: 'Yes, apply it',
   heldYes: 'Yes, accept all listed',
+  heldFactsNote: 'Of a memory fact only its pointer line is shown here; after Yes the model also reads the whole file it points to.',
   heldLine: (kind: 'rule' | 'lesson' | 'fact', from: string | null, text: string, tokens?: number) =>
     `- ${{ rule: 'rule for all projects', lesson: 'lesson of the project', fact: 'memory fact' }[kind]} from ${from ?? 'the sync folder of this computer'}: ${text}${tokens ? ` (≈ ${tokens} tokens)` : ''}`,
-  heldAsk: (lines: string, total: number | null, isOpen = true) => `${isOpen ? 'These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.' : 'These memory facts came from another computer through the encrypted sync folder, and you asked to be asked about them (askSyncedFacts). They are held back: the model does not see them.'}\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
+  heldAsk: (lines: string, total: number | null, isOpen = true, isRules = false) => `${isOpen ? 'These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.' : isRules ? 'These rules came from another computer. They are held back: the model does not see them.' : 'These memory facts came from another computer through the encrypted sync folder, and you asked to be asked about them (askSyncedFacts). They are held back: the model does not see them.'}\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
   lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
     g
@@ -291,6 +295,7 @@ export const en = {
   suggestSent: 'Sent to the agent of this chat. It saves the lesson with lesson_save.',
   suggestNotSent: (why: string) => `It was not sent: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nThe error that will not be offered again:\n\n${text}`,
+  forgetWhich: (text: string) => `\n\nThe lesson that will be forgotten for good:\n\n${text}`,
   suggestDismissed: 'This error is not offered again on this computer.',
   lessonShareHead: 'The lesson for the catalog form. Read it once more: it goes public as it is.',
   lessonShareFoot: (form: string) => `Paste it into the lesson form and send it yourself: ${form}`,
@@ -325,6 +330,7 @@ export const en = {
   jobEmbed: (done: number, left: number) => `vectors +${done} (${left} left)`,
   jobOnBattery: 'vectors wait for the mains',
   jobEmbedBusy: 'vectors: a chat was at it',
+  jobEmbedUnread: 'vectors: not computed, the settings file cannot be read',
   jobSync: (up: number, down: number) => `sync ↑${up} ↓${down}`,
   jobCleanup: (removed: number, waiting: number, failed: number) => `deleted chats ${removed} (waiting ${waiting}, failed ${failed})`,
   jobLast: (at: string, did: string, errors: number) => `Background job, last run ${at}: ${did}${errors ? `; errors: ${errors}` : ''}`,
@@ -430,6 +436,7 @@ export const en = {
   sandboxDescription:
     "For the alethite:tester agent. A copy of the project in a Windows sandbox without network. No copy: makes one (project: a git folder, default the chat's). copy + command: runs one program, no shell, up to 600 seconds. copy + state: true: has the project changed since?",
   sandboxBadInput: 'sandbox: give no copy to make one, or a copy with a command or with state: true.',
+  sandboxAsk: (project: string) => `The model wants a copy of a folder that is not this chat's project, to run commands in it:\n\n${project}\n\nMake the copy?`,
   sandboxUnknownCopy: 'The mod does not know what this copy was made of: it was reloaded, or a newer copy took its place.',
   sandboxKilled: 'stopped at the time limit',
   sandboxSame: (state: string) => `The project has not changed since the copy was made: ${state}.`,
@@ -452,7 +459,8 @@ export const en = {
   agentsFiles: (files: string) => `Files changed: ${files}`,
   agentsCommands: (n: number) => `Commands run: ${n}`,
   agentsControl: (files: string) => `Warning: while the agent's commands ran, these files that steer Claude Code, an editor, CI or a build tool, or secret files, changed: ${files}. Look at them before the next session uses them.`,
-  agentsWriteAsk: 'Write the recommended models into the settings?',
+  agentsWriteAsk: (lines: string) => `Write the recommended models into the settings?\n\n${lines}`,
+  agentsWriteLine: (kind: string, role: string, model: string, was?: string) => `- ${kind}, ${role}: ${model}${was ? ` (replaces ${was}, named in the settings now)` : ''}`,
   agentsWriteYes: 'Yes, write them',
   agentsWritten: 'The recommended models are in the settings.',
   agentsKeySaved: 'The OpenRouter key is saved.',
@@ -469,6 +477,7 @@ export const en = {
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no; nothing was done.',
   runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
+  runOther: (words: string) => `Alethite: the owner did not say yes; nothing was done. The owner wrote instead: ${JSON.stringify(words)}`,
   runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was done.',
   cmdAsk: (command: string) => `This command did not come from the input line of your terminal (it may come from the desktop app, a remote session, the SDK, another plugin or the model). It changes a setting, deletes data or sends data out. Run it?\n\n${command}`,
   cmdAskYes: 'Yes, run it',
@@ -477,6 +486,7 @@ export const en = {
   bgAskStatus: (file: string) => `\n\nStatus file: ${file}. Alethite reads it: its last line shows above the box, and its last 5 lines go into the chat as quoted data when the run ends.`,
   bgAskNewWorker: '\n\nIf the cache has gone cold when it ends: Alethite clears this chat and starts a New worker with the result as your message, without asking again.',
   bgAskShow: '\n\nIf the cache has gone cold when it ends: the result is only shown.',
+  bgOneLine: 'Alethite: the command has several lines and only the first one would run. Join them with && or write a script file; nothing was started.',
   bgStatusOutside: (cwd: string) => `Alethite: status_file must be a file inside cwd (${cwd}), as a full path; nothing was started.`,
   agentAsk: (who: string, backend: string, task: string, more: string) => `The model wants a cheap ${who} on ${backend}:\n\n${task}${more}\n\nWhat it reads may go to the model's service. Start it?`,
   agentScout: 'scout (it reads project files)',
@@ -484,13 +494,15 @@ export const en = {
   agentAskCommands: (list: string) => `\n\nCommands it may run, one a line (a line break inside a command shows as ⏎):\n${list}`,
   agentAskCoderRisk: '\n\nA command here runs project code (tests, build scripts) that the coder can change, so it can run any code the coder writes.',
   agentAskPaid: (model: string) => `\n\nThe OpenRouter model ${model} is paid: a run on it costs money.`,
+  agentAskPriceUnknown: '\n\nThe price is not known right now: a run on OpenRouter may cost money.',
   askLength: (n: number) => `(${n} characters)`,
   askTooLong: (field: string, n: number, max: number) => `Alethite: ${field} is ${n} characters, more than the ${max} the owner's question shows in full; nothing was done. Make it shorter (put the details in a file).`,
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
   lessonDeclined: 'The lesson was not saved: the owner said no.',
   lessonUnanswered: 'The lesson was not saved: the owner gave no answer (the question was closed, or it cannot be shown with -p, in headless mode or where AskUserQuestion is missing).',
+  lessonOther: (words: string) => `The lesson was not saved. The owner wrote instead of yes: ${JSON.stringify(words)}`,
   lessonFieldNames: { action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>,
-  laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
+  laterAsk: (note: string, at: string, model?: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nThis chat will be cleared then (/clear)${model ? `, and switched to the model first (/model ${model})` : ''}. Set it?`,
 }
 
 export type Texts = typeof en

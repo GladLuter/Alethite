@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Snap } from '../types'
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
-import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
+import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote, writeQuestion } from './agents'
 import type { AgentsStatus } from './agents'
 import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
@@ -184,7 +184,7 @@ let agentsInfo: AgentsStatus | undefined
 const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000) => (agentsInfo = (await runCg($, python, ['agents-status', '--cwd', await $.session.root()], timeoutMs)) as AgentsStatus)
 // The first agents-status of a session start, running beside the rest of it, and what each chat's first compose made of it: the rule is fixed then,
 // so a change of settings does not rewrite the system prompt mid-chat.
-let agentsStart: Promise<unknown> | undefined // none until this load's session.start (or, after a /reload-plugins that fires none, the first compose) asks
+let agentsStart: Promise<unknown> | undefined // none until this load's session.start (a /reload-plugins raises it too) or a compose that comes before it asks
 const agentsRuleOf = new Map<string, boolean>()
 let agentRunSeq = 0 // each cheap_agent call gets a number: the row is the latest one's, and a call touches the row only while it is its own
 
@@ -207,7 +207,7 @@ const agentsRuleOn = async ($: EngineInterface, python: string) => {
     agentsStart ??= agentsLoad($, python, 8_000).catch(() => undefined) // silent like session.start: the feature may be off
     const isDone = await Promise.race([agentsStart.then(() => true), $.clock.sleep(2_000).then(() => false)])
     const isOn = isDone && (agentsInfo?.roles?.scout === true || agentsInfo?.roles?.coder === true)
-    agentsRuleOf.set(id, isOn)
+    if (isDone) agentsRuleOf.set(id, isOn) // a timeout is not pinned: the next compose asks again
     return isOn
   } catch {
     return false
@@ -221,6 +221,20 @@ const settingsFileOf = async ($: EngineInterface, home: string) => {
   const old = oldSettingsPath(home)
   const isOld = !(await $.fs.exists(settingsPath(home))) && ((await $.fs.exists(old)) || (await $.fs.exists(old.replace(/[\\/][^\\/]+$/, ''))))
   return isOld ? old : settingsPath(home)
+}
+
+// The settings file as it is now over /config's values: a chat not reloaded after an edit holds the old ones, and its `embed` with the old
+// model would replace every vector. `why`: the file cannot be read.
+const freshSettings = async ($: EngineInterface, home: string | undefined, options: Record<string, unknown>, apply: (o: Record<string, unknown>) => void): Promise<{ file?: string; why?: string }> => {
+  if (home === undefined) return {}
+  let file = settingsPath(home) // the name for a failure below
+  try {
+    file = await settingsFileOf($, home) // cg.py may have moved the folder since the start
+    if (await $.fs.exists(file)) apply(withFile(options, await $.fs.read(file)).options)
+    return { file }
+  } catch (err) {
+    return { file, why: `${file}: ${message(err)}` }
+  }
 }
 
 // The memory files loaded in this chat, as the engine counts them.
@@ -428,6 +442,8 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
+    // a New worker now would leave the wait that is set behind, under the old chat's id: shown instead, the worker of the wait carries it
+    if (action === 'newWorker' && (await waitOf($, id)).at !== null) continue
     const tails = await Promise.all(jobs.map(j => tailOf($, j.status_file)))
     const text = batchText(jobs, tails, now)
     const name = jobs.map(j => j.name).join(', ')
@@ -475,11 +491,12 @@ const runSync = async ($: EngineInterface, python: string, syncDir: string, mode
 
 // Three seconds into a session: bring the index up to date, give the records without vectors up to 2 minutes of the embedding model
 // (the rest waits for the next start), then push our new records and take in the other computers'.
+// With the settings file unread (`isUnread`) no vectors: the model of /config would replace all of them.
 // Returns the steps that failed, if any did. The index run carries --follow-job (as /al-health's status does): cg.py points the background job at this copy of itself.
-const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string) => {
+const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string, isUnread: boolean) => {
   const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false, true), true)
   if (!isIndexed) return 'index' // the same database would fail the same way, and the first cause must stay in /al-health
-  const isEmbedded = await guarded($, 'embed', async () => {
+  const isEmbedded = isUnread || await guarded($, 'embed', async () => {
     const [first] = (await runCg($, python, ['embed', '--model', model, '--max-seconds', '120'], 180_000)).errors as { error: string }[]
     if (first) throw new Error(first.error)
   }, true)
@@ -521,11 +538,11 @@ const lessonsOr = async ($: EngineInterface, python: string, kept: Lesson[]) => 
 
 // A rule for all projects from the other computer (brought by the sync, maybe while no chat was open) that this computer has not accepted yet is
 // asked about: it becomes a standing order in every chat here and must not arrive silently. This computer's own rules are always in force.
-// The answer is true (accepted, or present before this check), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
+// The answer is true (accepted), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
 // A rule of the other computer is kept under `rulesSeen:<pos>`; anything read from an open share under `rulesSeen:<conv>:<hash>`: a writer of the share picks a pos (and can copy
 // an accepted one), but never the text of an item the owner answered, and the same text is never asked again. See `answerKey`.
-// One store key per item (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
-// The old single array `rulesSeen` is carried over into keys on its first read; the first run only stores the rules that are there.
+// One store key per item (so two chats never overwrite each other). A new store asks as any run does: the rules there before it may have been declined.
+// The old single array `rulesSeen` is carried over into keys on its first read.
 let rulesChain: Promise<void> = Promise.resolve() // one run at a time in this process: two at once would each take the other's half-written keys for news
 let askChain: Promise<void> = Promise.resolve() // the dialogs one by one, outside rulesChain: an open dialog must not hold a save or a command
 const rulesAsked = new Set<string>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
@@ -534,14 +551,15 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
   try {
     const old = (await $.store.get('rulesSeen')) as number[] | undefined
     const keys = new Set((await $.store.keys()).filter(k => k.startsWith('rulesSeen:')))
-    const isFirst = old === undefined && keys.size === 0
     const key = (pos: number) => `rulesSeen:${pos}`
     const fresh = list.filter(l => needsYes(l) && !keys.has(answerKey(l)) && (l.open || !old?.includes(l.pos))) // an old answer by pos is no answer for an item of an open share
-    const held = fresh.filter(l => l.open) // newer than this check: never taken as "there before it"
-    if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
-    for (const pos of [...(old ?? []), ...(isFirst ? fresh.filter(l => !l.open).map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
+    const held = fresh.filter(l => l.open)
+    for (const pos of old ?? []) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
-    if (!isFirst) for (const l of fresh) if (!l.open && !rulesAsked.has(answerKey(l))) (rulesAsked.add(answerKey(l)), askChain = askChain.then(() => askRule($, l, list)))
+    const synced = fresh.filter(l => !l.open && !rulesAsked.has(answerKey(l))).slice(0, HELD_MAX)
+    for (const l of synced) rulesAsked.add(answerKey(l))
+    if (synced.length === 1) askChain = askChain.then(() => askRule($, synced[0]!, list))
+    else if (synced.length) askChain = askChain.then(() => askHeld($, synced, [], list, heldFacts.python)) // one dialog, not one per rule
     const lessons = held.filter(l => !rulesAsked.has(answerKey(l))).slice(0, HELD_MAX) // the rest next time: one dialog and one command line stay small
     const facts = heldFacts.items.filter(f => !factsAsked.has(f.id)).slice(0, HELD_MAX - lessons.length)
     if (lessons.length || facts.length) {
@@ -578,12 +596,12 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
-    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.length > 0 || facts.some(f => f.sealed !== true)), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
+    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.some(l => l.open) || facts.some(f => f.sealed !== true), todo.length > 0) + (facts.length ? `\n\n${T.heldFactsNote}` : ''), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
     if (answer !== T.heldYes && answer !== T.ruleAskNo) return
     const yes = answer === T.heldYes
     for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)
-    if (facts.length) await runCg($, python, ['facts-decide', yes ? 'yes' : 'no', ...facts.map(f => f.id)])
-    if (yes && rules.length) await rulesChanged($)
+    if (yes && rules.length) await rulesChanged($) // before the facts: their failure must not keep the rules from the other windows
+    if (facts.length) await runCg($, python, ['facts-decide', yes ? 'yes' : 'no', ...facts.map(f => f.id)]).catch(err => fail($, 'facts', err))
   } catch {}
 }
 // What `foreign`, `needsYes` and `usable` judge: a lesson of the list, or one a search found (which has no `global`)
@@ -634,14 +652,16 @@ const orderOf = async ($: EngineInterface, onFail?: () => void) => {
   return Array.isArray(saved) && saved.every(n => typeof n === 'number') ? (saved as number[]) : []
 }
 const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => orderedRules(await usable($, list, onFail), await orderOf($, onFail)).map(l => l.fix!)
+// What a dialog gave back: `yes` is the labels that mean it, any other text is what the owner typed under Other.
+const saidOf = (answer: string | undefined, yes: string[]): Said => (answer === undefined || !answer.trim() ? 'none' : yes.includes(answer) ? 'yes' : answer === T.ruleAskNo ? 'no' : { words: answer })
 // The owner's yes to a new rule for all projects: its line in every request and its price, and `lesson`, the whole text the model reads of it.
 const ruleYes = async ($: EngineInterface, list: readonly Lesson[], fix: string, lesson: string) =>
-  (await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)) === T.ruleAskYes
+  saidOf(await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined), [T.ruleAskYes])
 
 // The owner typed the command, or said Yes to this very text, and the index has it already: a rule of the other computer held here (declined, or not
 // answered) is accepted now, else it would stay held for good. By the whole text: nothing else at that pos is accepted unseen. True when it was held.
 const acceptHeld = async ($: EngineInterface, list: readonly Lesson[], text: string) => {
-  const same = list.filter(l => l.global && l.text === text)
+  const same = list.filter(l => l.text === text) // a lesson of the project too
   if (!same.length || (await usable($, same)).length) return false // not listed, or in force already
   for (const l of same) await $.store.set(answerKey(l), true)
   await rulesChanged($)
@@ -714,11 +734,13 @@ const pruneTurns = ($: EngineInterface) => {
 const pruneTurnsNow = async ($: EngineInterface) => {
   const keys = (await $.store.keys()).filter(k => k.startsWith('turn:'))
   if (keys.length <= KEEP_TURNS) return
-  const ats = await Promise.all(keys.map(async k => [k, ((await $.store.get(k)) as { at: number | null } | undefined)?.at ?? 0] as const))
+  const ageOf = (r?: { at: number | null; made?: number }) => r?.at ?? r?.made ?? 0 // a chat in its first turn has no `at` yet
+  const ats = await Promise.all(keys.map(async k => [k, ageOf((await $.store.get(k)) as Parameters<typeof ageOf>[0])] as const))
   for (const [k] of ats.sort((a, b) => a[1] - b[1]).slice(0, keys.length - KEEP_TURNS)) {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
     await $.store.delete(`allowRun:${k.slice('turn:'.length)}`) // what the owner allowed for that chat
+    await $.store.delete(`delayed:${k.slice('turn:'.length)}`) // a wait of a chat that was never opened again
     await $.store.delete(`lessonsShown:${k.slice('turn:'.length)}`)
     await $.store.delete(`lessonsStopped:${k.slice('turn:'.length)}`)
     const own = `lessonCounts:${k.slice('turn:'.length)}`
@@ -742,12 +764,12 @@ const ttlOf = new Map<string, number>()
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
-  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number } | undefined
+  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number; made?: number } | undefined
   if (rec === undefined && !asked.has(id)) {
     asked.add(id)
     try {
       const last = await runCg($, python, ['last-turn', '--session', id], 30_000)
-      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined }
+      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined, ...(Date.parse(last.at as string) ? {} : { made: now }) } // `made`: what pruneTurns goes by while there is no `at`
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
       toast($, T.failed('last-turn', message(err)))
@@ -901,10 +923,10 @@ let isWorking = false
 
 // When this chat's wait comes due and the model it asks for (an old wait has none: the current one); a stored value that is not a time the clock can show counts as no wait.
 const waitOf = async ($: EngineInterface, id: string) => {
-  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown; by?: unknown } | undefined
+  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown; by?: unknown; draft?: unknown } | undefined
   const at = typeof wait?.at === 'number' && !Number.isNaN(new Date(wait.at).getTime()) ? wait.at : null
   const model: Model | undefined = wait?.model === 'opus' || wait?.model === 'sonnet' ? wait.model : undefined
-  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined }
+  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined, draft: typeof wait?.draft === 'string' ? wait.draft : undefined }
 }
 
 // The delayed New worker: the wait is a store key of its chat; the 30 s tick starts it once due. The key goes first, so it never fires twice.
@@ -913,26 +935,32 @@ const waitOf = async ($: EngineInterface, id: string) => {
 let threwAt = 0
 const fireDue = async ($: EngineInterface, python: string, compression: string) => {
   const [id, now] = await Promise.all([$.session.id(), $.clock.now()])
-  const { at, model, text, ids, by } = await waitOf($, id)
+  const { at, model, text, ids, by, draft } = await waitOf($, id)
   let shown: number | null = null
   await update($, delayedAt, v => ((shown = v), at))
+  // over a day late (the app was closed): not started, and said here, in the chat that set it (the key waits for that chat to open)
+  if (at !== null && at < now - 86_400_000) {
+    await $.store.delete(`delayed:${id}`)
+    await update($, delayedAt, () => null)
+    return toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+  }
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
   await update($, delayedAt, () => null)
   // false = nothing was launched (busy, the busy flag could not be set, or a step before /clear threw or failed): the wait goes back. A throw from startWorker's tail comes after the launch: no put-back.
-  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids)
+  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids, draft)
   if (r) return
   if (r === null) {
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
   if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
-  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}) })
+  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}), ...(draft !== undefined ? { draft } : {}) })
   await update($, delayedAt, () => at)
 }
 
 // "Новый работник": binds launch() to the engine through closures made here. One launch at a time.
-const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'fill', compression: string, model?: Model, finish?: string, finishIds?: number[]) => {
+const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'fill', compression: string, model?: Model, finish?: string, finishIds?: number[], kept?: string) => {
   let wasBusy = false
   try {
     await update($, isBusy, busy => ((wasBusy = busy), true)) // atomic: a second press before the redraw is refused here
@@ -990,9 +1018,21 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
         told = text
       },
       currentModel: () => $.session.model(),
-      switchModel: async m => (await $.command.run({ command: 'model', args: m }), (await $.session.model()).includes(m)),
+      // a worker_later note (a message with no result ids) has no other copy: into the empty box, else into the file the toast names
+      ...(finish !== undefined && finishIds === undefined && {
+        keepNote: async (text: string, path: string) => {
+          if (!(await $.prompt.read()).text.trim() && (await $.prompt.fill({ text })).isFilled) return
+          await $.fs.write(path, text)
+        },
+      }),
+      // the handoff took seconds: a turn may have started, and its chat must not change the model under it
+      switchModel: async m => {
+        if (isWorking) throw new Error(T.turnStarted)
+        await $.command.run({ command: 'model', args: m })
+        return (await $.session.model()).includes(m)
+      },
     }
-    outcome = await launch(io, mode, model, finish)
+    outcome = await launch(io, mode, model, finish, kept)
     if (from !== undefined) {
       const [to, rec] = await Promise.all([$.session.id(), $.store.get(`bg:${from}`) as Promise<BgChain | undefined>])
       if (isChain(rec)) {
@@ -1021,15 +1061,16 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
   // null: a throw or a 'failed' before /clear launched nothing, the delayed wait goes back (once, see fireDue)
   return outcome === 'failed' && !isCleared ? null : outcome !== undefined || isCleared ? true : null
 }
-// The numbers of the queue are the places in the list last shown in this chat; its rev goes to Python, which refuses a queue that changed since.
-const bgLists = new Map<string, { rev: number; waiting: BgWaiting[] }>() // by chain: a rev belongs to one queue.json and starts at 1 in each
-const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>) => {
+// The numbers of the queue are the places in the list last shown in this chat to whoever names them, the owner (/al-bg) or the model (its tool):
+// its rev goes to Python, which refuses a queue that changed since.
+const bgLists = new Map<string, { rev: number; waiting: BgWaiting[] }>() // by reader and chain: a rev belongs to one queue.json and starts at 1 in each
+const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<ReturnType<typeof bgArg>>, reader: 'owner' | 'model' = 'owner') => {
   const id = await $.session.id()
   const rec = (await $.store.get(`bg:${id}`)) as BgChain | undefined
   if (!isChain(rec)) return T.bgNoQueue
   const ask = async (...args: string[]) => {
     const r = (await runCg($, python, ['bg-queue', `--chain=${rec.chain}`, ...args], 40_000)) as unknown as NonNullable<ReturnType<typeof bgLists.get>> & { stale: boolean }
-    bgLists.set(rec.chain, r)
+    bgLists.set(`${reader} ${rec.chain}`, r)
     return r
   }
   if (a.action === 'resume') {
@@ -1038,7 +1079,7 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
     return r.resumed ? T.bgResumeDone : r.alive ? T.bgResumeAlive : T.bgQueueEmpty
   }
   if (a.action === 'list') return queueText((await ask('list')).waiting)
-  const last = bgLists.get(rec.chain)
+  const last = bgLists.get(`${reader} ${rec.chain}`)
   if (!last?.waiting.length) return `${T.bgQueueNoList}\n${queueText((await ask('list')).waiting)}` // no list (or an empty one) was shown: the numbers mean nothing yet
   const stale = (r: { waiting: typeof last.waiting; stale: boolean }, head: string) => `${r.stale ? T.bgQueueStale : head}\n${queueText(r.waiting)}`
   if (a.action === 'order') {
@@ -1075,7 +1116,7 @@ const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: st
   const forChat = grant === null ? undefined : chatLabel(grant)
   const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
   if (grant !== null && answer === forChat) await grantNow($, key, grantKey(grant)).catch(() => {})
-  return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
+  return saidOf(answer, forChat === undefined ? [T.runAskYes] : [T.runAskYes, forChat])
 }
 // The list is read again as it is written, one write at a time: another question answered "this chat" while this one was open must keep its
 // grant. The questions themselves are not queued, so one the engine never closes (an interrupted turn) does not hold every later one.
@@ -1207,13 +1248,13 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
-    if (!(await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson))))) return { text: T.ruleDeclined, lessons }
+    if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
   const { list, stale } = await afterSave($, c.python, lessons, Boolean(r.new) && r.scope === 'all')
   lessons = list
-  if (!r.new && !(r.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return { text: T.catalogKnown(id, r.pos as number), lessons }
+  if (!r.new && !(await acceptHeld($, list, String(r.text)))) return { text: T.catalogKnown(id, r.pos as number), lessons }
   const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
   return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
 }
@@ -1276,7 +1317,7 @@ const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agen
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
-type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAllows
+type Said = 'yes' | 'no' | 'none' | { words: string } // the owner's answer to a question of ownerAllows; `words`: typed under Other
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1382,7 +1423,10 @@ export const register: Register = (on, options) => {
       void guarded($, 'bg', () => bgCheck($, python))
       // roadmap 25: the vectors of what the turns indexed. Silent: Ollama off or missing is no news every 10 minutes, the session start's
       // embed tells it once already, and a busy lock (another chat, the job) or a battery only means later
-      if (isIndexEachTurn && !indexProblem) void runCg($, python, tickEmbedArgs(embedModel), 60_000).catch(() => undefined)
+      void freshSettings($, homeDir, options, apply).then(async ({ why }) => {
+        if (why) return noteFirst($, 'settings', why)
+        if (isIndexEachTurn && !indexProblem) await runCg($, python, tickEmbedArgs(embedModel), 60_000)
+      }).catch(() => undefined)
     }))
     for (const t of timers) quietly(t)
     // session.end has 1.5 s, too little to index: a closed chat is picked up here, or by the next recall. Never awaited, so session.start is not held.
@@ -1392,7 +1436,9 @@ export const register: Register = (on, options) => {
         () =>
           // with the file unread the sync is not run: its error would be a second toast of the cause just told, and would take the place of
           // an error of the vectors in /al-health. /al-sync still runs it and tells its error
-          void catchUp($, python, embedModel, isSettingsUnread ? '' : syncDir, shareCipher).then(async failed => {
+          void freshSettings($, homeDir, options, apply).then(async ({ why }) => {
+            isSettingsUnread = why !== undefined
+            const failed = await catchUp($, python, embedModel, isSettingsUnread ? '' : syncDir, shareCipher, isSettingsUnread)
             if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
             if (failed) isCatchUpToasted = true
             lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
@@ -1400,17 +1446,12 @@ export const register: Register = (on, options) => {
           }),
       ),
     )
-    await guarded($, 'session.start', () => refresh($, python), true)
+    void guarded($, 'session.start', () => refresh($, python), true) // not awaited: a slow last-turn must not hold the commands and tools back
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
     void agentsStart.then(() => guarded($, 'agents', () => remindRecheck($))) // never awaited, like the load itself
     await guarded($, 'session.start', async () => {
-      // a wait of a chat that is closed for good is never read again: drop what is over a day old
-      for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {
-        const at = ((await $.store.get(k)) as { at?: unknown } | undefined)?.at
-        if (typeof at === 'number' && at < loadedAt - 86_400_000) await $.store.delete(k)
-      }
       const live = new Set<string>() // the chains that keep a record: the toast marks of the others go
       for (const k of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
         const rec = (await $.store.get(k)) as BgChain | undefined
@@ -1426,6 +1467,9 @@ export const register: Register = (on, options) => {
       void guarded($, 'bg', () => bgCheck($, python)) // never awaited: a slow Python must not hold session.start
       const isOpen = (await $.store.get('details')) === true
       await update($, isDetails, () => isOpen)
+      // $.state outlives a reload, the old copy's `finally` does not run: a launch or a cheap agent cut by it must not stay on the band
+      await update($, isBusy, () => false)
+      await update($, agentRun, () => null)
       const { at } = await waitOf($, await $.session.id()) // a wait outlives a restart
       await update($, delayedAt, () => at)
     }, true)
@@ -1700,6 +1744,8 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'al-sync' }, async ($, e) => {
+    const { why } = await freshSettings($, homeDir, options, apply)
+    if (why) await fail($, 'settings', why) // the sync goes on: cg.py stops on the same file and says so
     if (syncDir === '') return { text: T.cgSyncOff }
     const skip = skipArgs(e.args)
     if (skip === null) return { text: T.cgSyncSkipUsage }
@@ -1723,13 +1769,10 @@ export const register: Register = (on, options) => {
   // cuts a process.run at 10 minutes (1_800_000 is refused outright), so cg.py keeps its own waits near 190 s of locks and 120 s of push
   // (ENCRYPT_WAITS, ENCRYPT_PUSH_SECONDS); a run cut all the same is safe to repeat. The state asks nothing.
   on('command.run', { command: 'al-encrypt' }, async ($, e) => {
-    try {
-      // a chat that was not reloaded after the settings were edited holds the old ciphers, and the flags below would turn the index back: the file as it is now decides
-      if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // cg.py may have moved the folder since the start
-      if (settingsFile && (await $.fs.exists(settingsFile))) apply(withFile(options, await $.fs.read(settingsFile)).options)
-    } catch (err) {
-      await fail($, 'settings', `${settingsFile}: ${message(err)}`)
-    }
+    // a chat that was not reloaded after the settings were edited holds the old ciphers, and the flags below would turn the index back: the file as it is now decides
+    const fresh = await freshSettings($, homeDir, options, apply)
+    settingsFile = fresh.file ?? settingsFile
+    if (fresh.why) await fail($, 'settings', fresh.why)
     const args = encryptArgs(e.args, syncDir, shareCipher, indexCipher, embedModel)
     if (args === null) return { text: T.cgEncryptUsage }
     const isState = args[1] === 'status'
@@ -1893,7 +1936,7 @@ export const register: Register = (on, options) => {
     }),
   )
 
-  const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
+  const refusalOf = (said: Said) => ({ deny: typeof said === 'object' ? T.runOther(said.words) : said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
     served($, 'lesson_save', async () => {
@@ -1909,17 +1952,18 @@ export const register: Register = (on, options) => {
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
-        if (!(await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))))) return T.ruleDeclined // the whole lesson, as for one of the project
+        const said = await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))) // the whole lesson, as for one of the project
+        if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : T.ruleDeclined
       } else if (input.scope !== 'all') {
         // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
         const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
-        if (said !== 'yes') return said === 'no' ? T.lessonDeclined : T.lessonUnanswered
+        if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
       if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       const { list, stale } = await afterSave($, python, lessonList, Boolean(r.new) && input.scope === 'all')
       lessonList = list
-      if (!r.new && !(input.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return T.lessonKnown
+      if (!r.new && !(await acceptHeld($, list, String(r.text)))) return T.lessonKnown
       if (input.scope === 'all') {
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
@@ -1937,6 +1981,7 @@ export const register: Register = (on, options) => {
     const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
+    if (/[\r\n]/.test(command.trim())) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
     let cwd: string
     try {
@@ -1958,7 +2003,7 @@ export const register: Register = (on, options) => {
       // a closed chain is over: the new run starts a chain of its own; any other (even one that cannot be read) is joined, Python decides
       const join = isChain(old) && !oldQueue?.closed ? [`--chain=${old.chain}`] : []
       const args = ['bg-start', `--session=${id}`, `--name=${name}`, `--cwd=${cwd}`, `--if-cold=${ifCold}`, `--command=${command}`, `--report=${report}`, ...(statusFile ? [`--status-file=${statusFile}`] : []), ...(minutes !== undefined ? [`--expected-minutes=${minutes}`] : []), ...join]
-      const r = await runCg($, python, args, 40_000) // the wrapper may wait up to 15 s for its lock
+      const r = await runCg($, python, args, 60_000) // the wrapper may take 20 s to start and wait 15 s for its lock, besides Python's own start
       const now = await $.clock.now()
       chainAlive.set(String(r.chain), true)
       let notes = ''
@@ -2005,7 +2050,7 @@ export const register: Register = (on, options) => {
       // the note goes later as the owner's own message: the owner reads all of it now, each time
       const long = overLong([['note', note, NOTE_MAX]])
       if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now)))
+      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
       if (said !== 'yes') return refusalOf(said)
       if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it sets nothing
       // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
@@ -2027,7 +2072,7 @@ export const register: Register = (on, options) => {
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const a = input.action === 'list' ? { action: 'list' as const } : input.action === 'order' ? { action: 'order' as const, nums: Array.isArray(input.order) ? (input.order as unknown[]).map(Number) : [] } : input.action === 'remove' ? { action: 'remove' as const, n: Number(input.n) } : null
     if (!a) return { deny: T.bgQueueBadAction }
-    return served($, 'background_queue', () => bgQueueDo($, python, a), msg => msg)
+    return served($, 'background_queue', () => bgQueueDo($, python, a, 'model'), msg => msg)
   })
 
   on('command.run', { command: 'al-bg' }, async ($, e) => {
@@ -2054,7 +2099,8 @@ export const register: Register = (on, options) => {
         const text = String(rep.report ?? '')
         if (!hasRecommendation(rep)) return { text }
         // read whatever ok says: a failed OpenRouter probe still names free models
-        const answer = await $.ui.ask(T.agentsWriteAsk, [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
+        const now = await agentsLoad($, python).catch(() => agentsInfo)
+        const answer = await $.ui.ask(writeQuestion(rep.recommend as Record<string, any>, now), [T.agentsWriteYes, T.ruleAskNo]).catch(() => undefined)
         if (answer !== T.agentsWriteYes) return { text }
         await runCg($, python, ['agents-write', '--rec', JSON.stringify(rep.recommend)])
         return { text: `${text}\n${T.agentsWritten}` }
@@ -2087,10 +2133,13 @@ export const register: Register = (on, options) => {
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
     commands = (commands as string[]).filter(c => c.trim()) // a blank one is no command: the engine refuses it, and it must not buy the "this chat" grant
     // read anew: a model named in settings.json by hand a moment ago is asked about as what it is
-    const or = backend === 'ollama' ? undefined : (await agentsLoad($, python).catch(() => undefined))?.openrouter
-    const q = agentQuestion(role, backend, task, commands as string[], or?.on === true && or.paid?.[role] === true ? or[role] : undefined)
+    const known = backend === 'ollama' ? undefined : await agentsLoad($, python).catch(() => agentsInfo) // a failure keeps what was said last
+    const or = known?.openrouter
+    // the paid model, '?' when nothing says whether there is one: it goes into the question and into the grant, so a yes for a free run covers no other
+    const paid = backend !== 'ollama' && !known ? '?' : or?.on === true && or.paid?.[role] === true ? or[role] : undefined
+    const q = agentQuestion(role, backend, task, commands as string[], paid)
     if ('deny' in q) return q
-    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
+    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[], paid }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
     const signal = next.signal as AbortSignal | undefined
     if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
@@ -2147,6 +2196,13 @@ export const register: Register = (on, options) => {
       if (copy === undefined) {
         if (command !== undefined || input.state === true) return { deny: T.sandboxBadInput }
         const project = typeof input.project === 'string' && input.project ? input.project : await $.session.root()
+        // a copy lets a command print the files, and no permission is asked for reading them: another folder than the chat's needs the owner
+        const folder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        if (folder(project) !== folder(await $.session.root())) {
+          if (lengthOf(project) > 1000) return { deny: T.sandboxBadInput } // no question the owner cannot read whole
+          const said = await ownerAllows($, null, T.sandboxAsk(askBlock(project)))
+          if (said !== 'yes') return refusalOf(said)
+        }
         const held = sandboxes.get(project)
         // `take` frees the sandbox of a run that is over without the 15 minutes: its agent has ended, or it asks again itself
         const isOver = held && (held.agent === agentId || (held.agent !== undefined && ended.has(held.agent) && !running.has(held.agent)))
@@ -2237,7 +2293,9 @@ export const register: Register = (on, options) => {
     const nums = orderArg(e.args)
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
-    if ((nums?.length || pos !== null) && !(await ownerTyped($, e))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    // what goes for good is shown in the question, not only its number
+    const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
+    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, gone ? T.forgetWhich(fenced(shownPreview(gone.text))) : ''))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
@@ -2284,6 +2342,15 @@ export const register: Register = (on, options) => {
     const pass = async () => {
       try {
         const r = await next(blocks.length ? { ...e, context: [...(e.context ?? []), ...blocks] } : e)
+        // the owner sent the text a wait keeps: it must not go again at the set time
+        if (isOwnerText && r.drop === undefined) {
+          const id = await $.session.id()
+          if ((await waitOf($, id)).draft?.trim() === e.text.trim()) {
+            await $.store.delete(`delayed:${id}`)
+            await update($, delayedAt, () => null)
+            toast($, T.waitSent)
+          }
+        }
         if (hint && r.drop !== undefined) (reviewDue.set(hint[0], hint[1]), reviewSaid.delete(hint[0]))
         if (chainSaid && r.drop === undefined) await chainTold($, chainSaid[0], chainSaid[1]).catch(() => {})
         return r
@@ -2547,8 +2614,9 @@ export const register: Register = (on, options) => {
       const setWait = (at: number, model?: string) =>
         guarded($, 'band', async () => {
           await disarm($)
-          if (!(await $.prompt.read()).text.trim()) return toast($, T.draftEmpty)
-          await $.store.set(`delayed:${await $.session.id()}`, model ? { at, model } : { at }) // the time printed on the button; the chat that is open now (a /clear may have come)
+          const { text: draft } = await $.prompt.read()
+          if (!draft.trim()) return toast($, T.draftEmpty)
+          await $.store.set(`delayed:${await $.session.id()}`, model ? { at, model, draft } : { at, draft }) // the time printed on the button; the chat that is open now (a /clear may have come)
           await update($, delayedAt, () => at)
         })
       const cancel = framed('cancel', T.cancel, () => disarm($))
@@ -2640,7 +2708,7 @@ export const register: Register = (on, options) => {
         const cur = (await $.store.get(key)) as BgChain | undefined
         // a chain: only the job of the row is told (the queue goes on, the other results stay); its result is not told again
         if (isChain(cur)) {
-          const j = rowJob(await readQueue($, cur.chain))
+          const j = rowJob(bg!.q) // the run that was drawn: by now the next one may run
           if (j) await chainTold($, key, [j.id])
         }
         await update($, bgView, () => null)

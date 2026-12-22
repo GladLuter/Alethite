@@ -23,9 +23,22 @@ export const agentQuestion = (role: 'scout' | 'coder', backend: string, task: st
   const list = commands.map(askLine).join('\n') // one command a line: a break inside one must not pass it off as two
   const long = overLong([['task', task, TASK_MAX], ['commands', list, COMMANDS_MAX]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-  const more = (commands.length ? T.agentAskCommands(askBlock(list)) + (role === 'coder' ? T.agentAskCoderRisk : '') : '') + (paid ? T.agentAskPaid(askLine(paid)) : '')
+  const more = (commands.length ? T.agentAskCommands(askBlock(list)) + (role === 'coder' ? T.agentAskCoderRisk : '') : '') + (paid === '?' ? T.agentAskPriceUnknown : paid ? T.agentAskPaid(askLine(paid)) : '')
   return { ask: T.agentAsk(role === 'coder' ? T.agentCoder : T.agentScout, backend, askBlock(task), more) }
 }
+
+// The question before the recommendations are written: each name, and the one set now that it replaces.
+export const writeQuestion = (rec: Record<string, any> | undefined, now: AgentsStatus | undefined) =>
+  T.agentsWriteAsk(
+    (['ollama', 'openrouter'] as const)
+      .flatMap(kind =>
+        (['scout', 'coder'] as const).flatMap(role => {
+          const [model, was] = [String(rec?.[kind]?.[role] ?? ''), now?.[kind]?.[role]]
+          return model ? [T.agentsWriteLine(kind, role === 'scout' ? T.agentScout : T.agentCoder, askLine(model), was && was !== model ? askLine(was) : undefined)] : []
+        }),
+      )
+      .join('\n'),
+  )
 
 const VERBS = ['check', 'key', 'status'] as const
 const SWITCHES = ['external', 'ollama', 'openrouter'] as const

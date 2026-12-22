@@ -273,7 +273,9 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
         out['index'] = {'rows': u['rows'], 'errors': len(u['errors'])}
     except Exception as e:
         fault('index', e)
-    if battery():
+    if broken:  # the default model would replace every vector of the owner's one
+        out['embed'] = {'skipped': 'settings'}
+    elif battery():
         out['embed'] = {'skipped': 'battery'}
     else:
         try:

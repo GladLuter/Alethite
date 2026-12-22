@@ -130,6 +130,22 @@ test('the turn size is kept for the last 200 chats: the 201st pushes out the old
   expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000 })
 })
 
+test('over 200 chats: a chat in its first turn, with no size yet, keeps what it was allowed', SLOW, async ($, on) => {
+  const store = new Map<string, unknown>()
+  for (let i = 1; i <= 200; i++) store.set(`turn:c${i}`, { at: i, tokens: i })
+  store.set('turn:new', { at: null, made: 9_999_999_999, tokens: null }).set('allowRun:new', ['lesson'])
+  wire(on, [], () => ({ value: usage }), undefined, store)
+  await ($ as any).turn.complete(turn)
+  expect([store.has('turn:new'), store.has('allowRun:new'), store.has('turn:c1')]).toEqual([true, true, false])
+})
+
+test('the size record of a chat with no turn yet keeps the time it was made', async ($, on) => {
+  const store = new Map<string, unknown>()
+  wire(on, [], noSize, () => ran('{"tokens":null,"at":null}'), store)
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(store.get('turn:id')).toMatchObject({ at: null, made: 10_000_000_000 })
+})
+
 test('python missing: one toast, the error is kept for /al-health', async ($, on) => {
   const toasts: string[] = []
   on('ui.toast', (_: unknown, e: { text: string }) => (toasts.push(e.text), { value: undefined }))
@@ -1279,7 +1295,29 @@ test('background: a settings file the start could not read is told once, not aga
   await m.clock.advance(3_000)
   expect(ofCg(m, 'sync')).toEqual([]) // cg.py would stop on the same file
   expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
-  expect(m.toasts.slice(1)).toEqual([T.toast(T.catchUpFailed('embed'))])
+  expect(m.toasts.slice(1)).toEqual([])
+  expect(ofCg(m, 'embed')).toEqual([]) // nor the vectors: with the model of /config they would replace all of them
+  await m.clock.advance(600_000)
+  expect(ofCg(m, 'embed')).toEqual([])
+})
+
+test('a chat not reloaded after settings.json was edited: the vectors and /al-sync take the file as it is now', SLOW, async ($, on) => {
+  const at = { [SETTINGS]: '{ "embedModel": "bge-m3", "syncDir": "Z:\\\\old" }' }
+  settingsRig(on, at[SETTINGS], at)
+  const m = await started($, on, a => (a[0] === 'sync' ? synced() : a[0] === 'embed' ? embedded() : indexed()), [], undefined, home)
+  await m.clock.advance(3_000)
+  at[SETTINGS] = '{ "embedModel": "nomic", "syncDir": "Z:\\\\new", "shareCipher": "cryptography" }'
+  await ($ as any).command.run(typedCmd('al-sync'))
+  expect(ofCg(m, 'sync').at(-1)!.argv).toContain('--sync-dir=Z:\\new')
+  expect(ofCg(m, 'sync').at(-1)!.argv).toContain('--share-cipher=cryptography')
+  at[SETTINGS] = '{ "embedModel": "other" }'
+  await m.clock.advance(600_000)
+  await until(() => ofCg(m, 'embed').at(-1)!.argv.includes('--on-mains'))
+  expect(ofCg(m, 'embed').at(-1)!.argv).toContain('other')
+  at[SETTINGS] = '{ broken'
+  const before = ofCg(m, 'embed').length
+  await m.clock.advance(600_000)
+  expect(ofCg(m, 'embed')).toHaveLength(before)
 })
 
 test('/al-health: the folder, the computers, their last batches, the errors', { options: { syncDir: SHARE } }, async ($, on) => {
@@ -1355,13 +1393,13 @@ const lesson = {
 }
 const listed = (list: object[] = [lesson], facts: object[] = []) => ran(JSON.stringify({ lessons: list, facts }))
 // cg.py answers the lesson commands; `found` is what lessons-match finds for any message
-const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[] } = {}) => {
+const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score: 0.81 }], list: object[] = [lesson], options: { store?: Map<string, unknown>; facts?: object[]; isLocked?: boolean } = {}) => {
   const contexts: string[][] = []
   on('prompt.submit', (_: unknown, e: { text: string; context?: readonly string[] }) => (contexts.push([...(e.context ?? [])]), { text: e.text, context: e.context }))
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
   on('prompt.compose', () => ({ sections: [] }))
   const m = await started($, on, a =>
-    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : ran('{}'),
+    a[0] === 'lessons' ? listed(list, options.facts) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: found, vector: 'ok' })) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: 9, conv: 'lessons-abc', pos: 1, text: 'Action: x\nSymptom: y\nCause: z', new: true, vector: 'ok' })) : a[0] === 'forget' ? ran('{"forgotten":1}') : a[0] === 'facts-decide' && options.isLocked ? ran('{"error":"database is locked"}') : ran('{}'),
     undefined, undefined, undefined, undefined, options.store,
   )
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
@@ -1395,6 +1433,24 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   expect(ofCg(m, 'lesson-save')).toHaveLength(2)
   expect(q.asked).toHaveLength(3) // the second save in this chat asks nothing
   expect(m.store.get('allowRun:id')).toEqual(['lesson'])
+})
+
+test('/al-lessons forget from elsewhere shows the lesson in its question', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  await lessonRig($, on)
+  await ($ as any).command.run({ origin: { kind: 'sdk' }, command: 'al-lessons', args: `forget ${lesson.pos}` })
+  expect(q.at(-1)).toContain('HTTP 429')
+})
+
+test('what the owner types under Other reaches the model as a refusal with his words', async ($, on) => {
+  const words = 'yes, but with --epochs 3'
+  answering(on, words)
+  const { m } = await lessonRig($, on)
+  expect(await bgCall($)).toEqual({ deny: T.runOther(words) })
+  expect(await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })).toMatchObject({ result: T.lessonOther(words) })
+  expect(await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'd', scope: 'all' })).toMatchObject({ result: T.lessonOther(words) })
+  expect(ofCg(m, 'lesson-save')).toEqual([])
+  expect(ofCg(m, 'bg-start')).toEqual([])
 })
 
 test('lesson_save from a subagent: the owner is asked each time, "this chat" of the main chat does not cover it and is not offered', async ($, on) => {
@@ -1794,6 +1850,17 @@ test('lesson_save scope all of a synced rule declined here accepts it after Yes 
   expect(await save()).toEqual({ result: T.lessonKnown })
 })
 
+test('lesson_save of a project lesson that is held back accepts it after Yes, not just "saved already"', async ($, on) => {
+  answering(on, T.runAskYes)
+  const held = { ...lesson, from: 'PC-2', open: true, hash: 'h1' }
+  const store = new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${held.conv}:h1`, false]])
+  await started($, on, a => (a[0] === 'lessons' ? listed([held]) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: held.id, conv: held.conv, pos: held.pos, text: held.text, new: false })) : ran('{}')), [], undefined, {}, undefined, store)
+  await ($ as any).command.run(typedCmd('al-lessons'))
+  const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })
+  expect(r).toEqual({ result: T.lessonSaved(held.text) })
+  expect(store.get(`rulesSeen:${held.conv}:h1`)).toBe(true)
+})
+
 test('/al-lessons add declined keeps the list the timer read while the question was open (review 0.14 final R1 #5)', SLOW, async ($, on) => {
   let release = () => {}
   let asked = false
@@ -1885,13 +1952,24 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
   expect(asked).toHaveLength(2)
 })
 
-test('global lessons: the first run after the update asks nothing and the rules stay in force', async ($, on) => {
+test('global lessons: a new store asks about the other computer\'s rule as any run does: a No stays a No', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   const { m } = await lessonRig($, on, [], [foreign])
   await settle()
-  expect(asked).toEqual([])
-  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
-  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+  expect(asked).toEqual([syncedAsk()])
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('global lessons: several rules of the other computer are one dialog, not one each', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const second = { ...foreign, id: 8, pos: 2, fix: 'Second rule' }
+  const { m } = await lessonRig($, on, [], [foreign, second])
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Second rule')
+  expect(asked[0]).not.toContain('unencrypted')
+  expect([m.store.get(`rulesSeen:${foreign.pos}`), m.store.get('rulesSeen:2')]).toEqual([true, true])
 })
 
 test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
@@ -1995,6 +2073,7 @@ test('held share: held facts are in the one dialog, and the answer goes to cg.py
   expect(asked).toHaveLength(1)
   expect(asked[0]).toContain('about a')
   expect(asked[0]).toContain('PC-2')
+  expect(asked[0]).toContain(T.heldFactsNote)
   expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'yes', 'f1'])
 })
 
@@ -2003,6 +2082,15 @@ test('held share: No for held facts goes to cg.py too', async ($, on) => {
   const { m } = await lessonRig($, on, [], [], { store: seen(), facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
   await settle()
   expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'no', 'f1'])
+})
+
+test('held share: an answer about facts that cannot be kept is said, and the accepted rules are told all the same', async ($, on) => {
+  answering(on, T.heldYes)
+  const store = seen()
+  await lessonRig($, on, [], [{ ...rule, hash: 'h-r', from: 'PC-2', open: true }], { store, isLocked: true, facts: [{ id: 'f1', project: 'p', peer: 'PC-2', name: 'a.md', line: '- [a](a.md)' }] })
+  await settle()
+  expect(store.get('rulesRev')).toBeDefined()
+  expect((store.get('lastError') as { where: string }).where).toBe('facts')
 })
 
 test('held share: an answer by pos is no answer for another text: a planted rule at the pos of an accepted one is held and asked about', async ($, on) => {
@@ -2531,9 +2619,9 @@ test('rules section: a store read that failed gives a text that is not fixed; th
   expect((await rulesSectionOf($))?.text).toBe(rulesSection(['Own rule', 'Answer in Ukrainian'])) // now fixed
 })
 
-test('rules section: on the first run after the update the compose waits for the notice that accepts the old rules of the other computer', async ($, on) => {
+test('rules section: the compose waits for the old answers of the other computer\'s rules to be carried over', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
-  await started($, on, a => (a[0] === 'lessons' ? listed([foreign]) : ran('{}')))
+  await started($, on, a => (a[0] === 'lessons' ? listed([foreign]) : ran('{}')), [], undefined, {}, undefined, new Map<string, unknown>([['rulesSeen', [foreign.pos]]]))
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 
@@ -2752,7 +2840,8 @@ test('/al-index-dir: a run the host stopped at its time limit says so and what t
 test('index notice: any answer of cg.py that carries one gives a toast when it differs from the last one shown, and an answer with none forgets it', async ($, on) => {
   let notice: string | undefined = 'the index of the test is not in D:/one'
   // every answer carries the notice, status and savings too: the band's background calls (refreshInfo, after /al-index) raise index-notice toasts like any other call
-  const m = await started($, on, a => (ran(JSON.stringify({ ...(a[0] === 'index' && { files: 0, rows: 0, convs: 0, seconds: 0, errors: [] }), index_notice: notice }))))
+  const says = (body: object) => ran(JSON.stringify({ ...body, index_notice: notice }))
+  const m = await started($, on, a => says({ ...(a[0] === 'index' && { files: 0, rows: 0, convs: 0, seconds: 0, errors: [] }) }), [], undefined, {}, () => says({ tokens: null, at: null }))
   const index = () => ($ as any).command.run({ command: 'al-index', args: '' })
   await index()
   await index()
@@ -3114,7 +3203,7 @@ test('after-reset needs a draft and waits', async ($, on) => {
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, draft: 'продолжаем' })
   expect(await texts(ui)).toContain(waitLabel)
   expect(await buttons(ui)).toEqual(['cancel-delay', 'details'])
 })
@@ -3135,6 +3224,70 @@ test('a wait fires once when due: the key goes before the launch', SLOW, async (
   expect(log).toHaveLength(2)
 })
 
+test('a wait keeps the draft: sent when the box is empty at its time', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'продолжаем' }]]))
+  await m.clock.advance(SOON - NOW)
+  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + 'продолжаем'])
+})
+
+test('a wait is dropped when the owner sends its draft himself, and stays for another message', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'продолжаем' }]]))
+  await typed($, 'другое')
+  expect(m.store.has('delayed:id')).toBe(true)
+  await typed($, ' продолжаем ')
+  expect(m.store.has('delayed:id')).toBe(false)
+  expect(m.toasts).toEqual([T.toast(T.waitSent)])
+  await m.clock.advance(SOON - NOW)
+  expect(log.filter(l => l === '/clear')).toEqual([])
+})
+
+test('a wait over a day past its time stays for its chat, which says so and drops it', SLOW, async ($, on) => {
+  const at = NOW - 25 * 3_600_000
+  const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at, draft: 'продолжаем' }], ['delayed:other', { at }]]))
+  expect(m.toasts).toEqual([])
+  await m.clock.advance(60_000)
+  expect(m.toasts.filter(t => t === T.toast(T.waitExpired(when(new Date(at).toISOString(), NOW))))).toHaveLength(1)
+  expect(log).toEqual([])
+  expect([m.store.has('delayed:id'), m.store.has('delayed:other')]).toEqual([false, true])
+})
+
+test('a reload in the middle of a launch does not leave "Starting..." for good', SLOW, async ($, on) => {
+  const log: string[] = []
+  box(on, 'x', log)
+  let release: (v: unknown) => void = () => {}
+  await started($, on, a => (a[0] === 'handoff' ? new Promise(r => (release = r)) : ran('{}')))
+  const ui = await mountBand($)
+  const label = async (at: any) => JSON.stringify(await at.find({ key: 'launch' }))
+  await ui.press({ key: 'launch' })
+  const press = ui.press({ key: 'send' })
+  await until(async () => (await label(ui)).includes(T.busy))
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  expect(await label(await mountBand($))).toContain(T.newWorker)
+  release(ran('{}')) // the engine waits for the old press
+  await press.catch(() => {})
+})
+
+test('a hanging last-turn does not hold the start: the commands and tools are there', SLOW, async ($, on) => {
+  let release: (v: unknown) => void = () => {}
+  const m = await started($, on, () => ran('{}'), [], noSize, {}, () => new Promise(r => (release = r)))
+  expect(m.specs).toHaveLength(8)
+  release(noTurn())
+})
+
+for (const [draft, isInBox] of [['', true], ['typed', false]] as const) {
+  test(`an agent note whose send is refused after /clear is kept ${isInBox ? 'in the empty box' : 'in the saved file'}`, SLOW, async ($, on) => {
+    const written: [string, string][] = []
+    on('fs.write', (_: unknown, e: { path: string; text: string }) => (written.push([e.path, e.text]), { value: undefined }))
+    const { m, state } = await delayed($, on, draft, new Map<string, unknown>([['delayed:id', { at: SOON, text: 'plan X', by: 'agent' }]]))
+    state.drop = 'no'
+    await m.clock.advance(SOON - NOW)
+    await until(() => m.toasts.length > 0)
+    const kept = isInBox ? state.text : (written.at(-1)?.[1] ?? '')
+    expect(kept).toContain('plan X')
+    expect(state.text === 'typed').toBe(!isInBox)
+  })
+}
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {
@@ -3142,17 +3295,17 @@ test('After reset with a model: the wait keeps it, the plain button keeps none',
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model-sonnet' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'sonnet' })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'sonnet', draft: 'продолжаем' })
   await ui.press({ key: 'cancel-delay' })
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model-opus' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'opus' })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'opus', draft: 'продолжаем' })
   await ui.press({ key: 'cancel-delay' })
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, draft: 'продолжаем' })
 })
 
 const two = (five: number, week: number) => () => ({ value: { ...usage, rateLimits: [{ kind: 'five_hour', percentUsed: five, resetsAt: new Date(NOW + 3_600_000).toISOString() }, { kind: 'seven_day', percentUsed: week, resetsAt: new Date(NOW + 3 * 86_400_000).toISOString() }] } })
@@ -3169,7 +3322,7 @@ test('after-reset asks the time when the week has room', async ($, on) => {
   await ui.press({ key: 'at-2' })
   expect(await buttons(ui)).toEqual(MODELS)
   await ui.press({ key: 'model-sonnet' })
-  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, model: 'sonnet' })
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, model: 'sonnet', draft: 'продолжаем' })
 })
 
 test('after-reset skips the time when the week is used up', async ($, on) => {
@@ -3178,7 +3331,7 @@ test('after-reset skips the time when the week is used up', async ($, on) => {
   await ui.press({ key: 'after' })
   expect(await buttons(ui)).toEqual(MODELS)
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000 })
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, draft: 'продолжаем' })
 })
 
 test('cancel on the model level returns to a plain band', async ($, on) => {
@@ -3365,7 +3518,7 @@ test('After reset and its Cancel act on the chat that is open now, with the time
   ids.now = 'other'
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:other')).toEqual({ at: AT })
+  expect(m.store.get('delayed:other')).toEqual({ at: AT, draft: 'продолжаем' })
   expect(m.store.has('delayed:id')).toBe(false)
   await ui.press({ key: 'cancel-delay' })
   expect(m.store.has('delayed:other')).toBe(false)
@@ -3886,13 +4039,6 @@ test('a chat that is pruned folds its counters into the total', async ($, on) =>
   expect(store.has('lessonCounts:c1')).toBe(false)
 })
 
-test('stale After-reset waits are removed at the start', async ($, on) => {
-  const store = new Map<string, unknown>([['delayed:x', { at: NOW - 25 * 3_600_000 }], ['delayed:y', { at: NOW + 3_600_000 }]])
-  const { m } = await delayed($, on, 'x', store)
-  expect(m.store.has('delayed:x')).toBe(false)
-  expect(m.store.get('delayed:y')).toEqual({ at: NOW + 3_600_000 })
-})
-
 test('a failed handoff puts the After-reset wait back once', async ($, on) => {
   const log: string[] = []
   const store = dueSoon()
@@ -4020,7 +4166,17 @@ test('worker_later sets an agent wait', async ($, on) => {
   expect(r.deny).toBeUndefined()
   expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, model: 'sonnet', text: 'plan X step 3', by: 'agent' })
   expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
-  expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW))]) // the owner reads the note before it is set
+  expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW), 'sonnet')]) // the owner reads the note before it is set
+})
+
+test('worker_later: the question says the chat is cleared, and names the model it switches to', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  await runRig($, on)
+  await later($, { at: IN2H, note: 'plan X', model: 'opus' })
+  await later($, { at: IN2H, note: 'plan X' })
+  expect(asked[0]).toContain('/model opus')
+  expect(asked.map(a => a.includes('/clear'))).toEqual([true, true])
+  expect(asked[1]).not.toContain('/model')
 })
 
 test('worker_later: a character that shows nothing shows as its code in the question and is not kept in the note', async ($, on) => {
@@ -4371,6 +4527,27 @@ test('a turn that starts during the handoff of a due wait: no /clear, the wait i
   expect(store.get('delayed:id')).toEqual({ at: SOON })
 })
 
+test('a turn that starts during the handoff of a due wait with a model: no /model either', async ($, on) => {
+  const log: string[] = []
+  const store = withModel('sonnet')
+  box(on, 'продолжаем', log)
+  let ui: any
+  const m = await started($, on, a => (a[0] === 'handoff' ? working($, ui).then(() => ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' }))) : ran('{}')), [], nearLimit(), {}, noTurn, store)
+  ui = await $.ui.mount(UI)
+  await m.clock.advance(SOON - NOW)
+  await until(() => store.get('delayed:id'))
+  expect(log).toEqual([])
+  expect(chat.model).toBe('claude-opus-5-5')
+})
+
+test('a /clear refused after /model: the toast says which model the chat is on', async ($, on) => {
+  const { m, log, state } = await delayed($, on, 'продолжаем', withModel('sonnet'))
+  state.clearFail = true
+  await m.clock.advance(SOON - NOW)
+  await until(() => m.toasts.some(t => t.includes(T.modelStays('sonnet'))))
+  expect(log.slice(0, 2)).toEqual(['/model sonnet', '/clear'])
+})
+
 // ---- the queue of 0.12: chains in the store, queue.json on the disk ----
 const RUNNING = { state: 'running', ended: null, code: null }
 const WAITING = { state: 'waiting', ended: null, code: null }
@@ -4384,6 +4561,12 @@ const chainRig = async ($: any, on: any, jobs: object[], o: { delivered?: number
 }
 const told = (log: string[]) => log.filter(l => l.startsWith('submit') && !l.startsWith('submit h'))
 
+test('background_run: bg-start has a minute: Python may take longer than 40 s with its own waits', async ($, on) => {
+  const { m } = await runRig($, on)
+  await bgCall($)
+  expect(bgVerbs(m).find(v => v.argv[0] === 'bg-start')).toMatchObject({ timeoutMs: 60_000 })
+})
+
 test('background_run: a second call queues behind the running one, the chain goes to cg.py, the answer is the place', async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING)])
   fs.start = { queued: true, position: 2, chain: BG_DIR, job: 3, log: `${BG_DIR}/3/log.txt`, pid: 7 }
@@ -4391,6 +4574,13 @@ test('background_run: a second call queues behind the running one, the chain goe
   expect(r).toEqual({ result: T.bgQueued('next', 2, `${BG_DIR}/3/log.txt`) })
   expect(bgVerbs(m).find(v => v.argv[0] === 'bg-start')!.argv).toEqual(expect.arrayContaining([`--chain=${BG_DIR}`, '--report=now', '--expected-minutes=30']))
   expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
+})
+
+test('background_run: a command of several lines is refused: only its first line would run', async ($, on) => {
+  const { m } = await runRig($, on)
+  expect(await bgCall($, { command: 'echo first\nexit 3' })).toEqual({ deny: T.bgOneLine })
+  expect(await bgCall($, { command: 'echo first\rexit 3' })).toEqual({ deny: T.bgOneLine })
+  expect(bgVerbs(m)).toEqual([])
 })
 
 test('background_run: a bad report or expected_minutes starts nothing', async ($, on) => {
@@ -4475,6 +4665,15 @@ test('a dropped owner message leaves the chain notes for the next one', async ($
   state.drop = undefined
   await typed($, 'again')
   expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
+})
+
+test('a new_worker run that ends cold leaves a wait that is set: no /clear now, the wait goes at its time', SLOW, async ($, on) => {
+  const { m, log, state, store } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  state.nextId = 'new'
+  store.set('delayed:id', { at: NOW + 3_600_000, model: 'opus' })
+  await m.clock.advance(3 * 30_000)
+  expect(log).toEqual([])
+  expect(store.get('delayed:id')).toEqual({ at: NOW + 3_600_000, model: 'opus' })
 })
 
 const spentRig = ($: any, on: any, o: object = {}) => chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD, usage: nearLimit(undefined, 100), ...o })
@@ -4640,6 +4839,16 @@ test('background_queue remove: the number of the last list becomes the id; a num
   expect(await call({ action: 'list', agentId: AG })).toEqual({ deny: T.bgSubagent })
 })
 
+test('/al-bg remove goes by the list the owner saw, not by the one the model was shown after it', async ($, on) => {
+  const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
+  fs.queue = () => ({ rev: 4, waiting: wl(2, 3), stale: false })
+  await ($ as any).command.run(typedCmd('al-bg'))
+  fs.queue = () => ({ rev: 5, waiting: wl(3, 2), stale: false })
+  await $.tool.call({ tool: 'mcp__alethite__background_queue', action: 'list' })
+  await ($ as any).command.run(typedCmd('al-bg', 'remove 1'))
+  expect(bgVerbs(m).find(v => v.argv.includes('remove'))!.argv).toEqual(expect.arrayContaining(['--rev=4', '--id=2']))
+})
+
 test('background_queue order: a number with a fraction is refused like a wrong number', async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING), jb(2, WAITING), jb(3, WAITING)])
   fs.queue = () => ({ rev: 4, waiting: wl(2, 3), stale: false })
@@ -4694,6 +4903,15 @@ test('the x on the row marks only the row\'s job as told: the result of an earli
   expect(told(log)).toHaveLength(1)
   expect(told(log)[0]).toContain('"first"')
   expect(told(log)[0]).not.toContain('"cur"')
+})
+
+test('the x marks the run that was drawn, not the one that started since', SLOW, async ($, on) => {
+  const { m, fs, ui, store } = await chainRig($, on, [jb(1, { name: 'cur', ...RUNNING }), jb(2, WAITING)])
+  await m.clock.advance(30_000)
+  await texts(ui)
+  fs.files[QF] = qs([jb(1, { name: 'cur' }), jb(2, { name: 'next', ...RUNNING })])
+  await ui.press({ key: 'bg-remove' })
+  expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
 })
 
 test('the x on a running job: its result is not told when it ends', SLOW, async ($, on) => {
@@ -5084,6 +5302,30 @@ test('cheap_agent: the question says paid for an OpenRouter model that is not fr
   expect(q.asked[3]).not.toContain(T.agentAskPaid('vendor/small:free'))
 })
 
+test('cheap_agent: "this chat" said for a free model does not cover a paid one', async ($, on) => {
+  const q = answeringAs(on, T.runAskChatAgent)
+  spawning(on, [OKRUN])
+  const openrouter = { ...AGENTS.openrouter, scout: 'vendor/big', paid: { scout: true, coder: false } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter } }) // AGENT_GRANTS: allowed while the model cost nothing
+  await agentCall($)
+  await agentCall($)
+  expect(q.asked).toHaveLength(1)
+  expect(q.asked[0]).toContain(T.agentAskPaid('vendor/big'))
+})
+
+test('cheap_agent: agents-status fails: the question keeps the price known last, and with none says it is not known', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  let status: object | undefined
+  await agentRig($, on, { answer: a => (a[0] === 'agents-status' ? (status ? ran(JSON.stringify(status)) : failed('boom')) : undefined), store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($)
+  expect(q.asked[0]).toContain(T.agentAskPriceUnknown)
+  status = { ...AGENTS, openrouter: { ...AGENTS.openrouter, scout: 'vendor/big', paid: { scout: true, coder: false } } }
+  await agentCall($)
+  status = undefined
+  await agentCall($)
+  expect(q.asked[2]).toContain(T.agentAskPaid('vendor/big'))
+})
+
 test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
   const asked = answering(on, T.runAskYes)
   const seen = spawning(on, [OKRUN])
@@ -5143,9 +5385,18 @@ test('/al-agents check: the report, then a question; Yes writes exactly the show
   expect(ofCg(m, 'agents-check').map(x => x.argv)).toEqual([['agents-check', '--cwd', 'C:/w']])
   expect(ofCg(m, 'agents-write').map(x => x.argv)).toEqual([['agents-write', '--rec', JSON.stringify(recommend)]])
   expect(ofCg(m, 'agents-write')[0]!.timeoutMs).not.toBe(600_000)
-  expect(asked).toEqual([T.agentsWriteAsk])
+  expect(asked).toEqual([T.agentsWriteAsk(T.agentsWriteLine('openrouter', T.agentScout, 'a'))])
   expect(r.text).toContain('THE REPORT')
   expect(r.text).toContain(T.agentsWritten)
+})
+
+test('/al-agents check: the question says which model named now would be replaced', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  const recommend = { ollama: { scout: 'qwen3:8b', coder: '' }, openrouter: { scout: '', coder: '' } }
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-check' ? ran(JSON.stringify({ ok: true, recommend, report: 'R' })) : undefined) })
+  await ($ as any).command.run(typedCmd('al-agents', 'check'))
+  expect(asked).toEqual([T.agentsWriteAsk(T.agentsWriteLine('ollama', T.agentScout, 'qwen3:8b', 'qwen3:4b'))])
+  expect(ofCg(m, 'agents-write')).toEqual([])
 })
 
 test('/al-agents check: No writes nothing', async ($, on) => {
@@ -5309,7 +5560,20 @@ test('the rule: a hanging agents-status does not hold the prompt; no section the
   expect((await composing).sections.map((s: any) => s.id)).not.toContain('alethite:cheap-agents')
 })
 
-// round 2: a compose before this load's session.start (a /reload-plugins fires none) must not pin the chat's rule off: it asks agents-status itself
+test('the rule: a first compose that only timed out does not pin the chat off', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  let release: (v: unknown) => void = () => {}
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-status' ? new Promise(r => (release = r)) : undefined) })
+  const ids = async (r: Promise<any>) => (await r).sections.map((s: any) => s.id)
+  const composing = ($ as any).prompt.compose(facts)
+  await m.clock.advance(2_100)
+  expect(await ids(composing)).not.toContain('alethite:cheap-agents')
+  release(ran(JSON.stringify(AGENTS)))
+  await settle()
+  expect(await ids(($ as any).prompt.compose(facts))).toContain('alethite:cheap-agents')
+})
+
+// round 2: a compose before this load's session.start must not pin the chat's rule off: it asks agents-status itself
 test('the rule: a compose before any session start asks for the roles itself and is not pinned off', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
   const ids = () => ($ as any).prompt.compose(facts).then((r: any) => r.sections.map((x: any) => x.id))
@@ -5661,10 +5925,21 @@ const sbx = ($: any, input: object = {}) => $.tool.call({ tool: 'mcp__alethite__
 const tasks = (m: { runs: { argv: string[]; stdin?: string }[] }, cmd: string) => ofCg(m, cmd).map(r => JSON.parse(r.stdin!))
 
 test('sandbox: without copy and project a copy of the chat folder, with the notes of new', async ($, on) => {
+  answering(on, T.runAskYes)
   const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, copy: COPY, state: 'abc', files: 3, note: 'NOTE' } })
   expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc\nNOTE` })
   await sbx($, { project: 'C:/other', packages: ['numpy'] })
   expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
+})
+
+test('sandbox: a project that is not the chat\'s is copied only after the owner\'s Yes', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  const m = await sandboxRig($, on)
+  expect(await sbx($, { project: 'D:/other' })).toEqual({ deny: T.runDeclined })
+  expect(tasks(m, 'sandbox-new')).toEqual([])
+  expect(q[0]).toContain('D:/other')
+  await sbx($, { project: 'c:\\w\\' }) // the chat's own, written another way
+  expect(q).toHaveLength(1)
 })
 
 test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer holds the exit code and both outputs', async ($, on) => {
