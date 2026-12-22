@@ -495,7 +495,7 @@ export const en = {
   lessonUnanswered: 'The lesson was not saved: the owner gave no answer (the question was closed, or it cannot be shown with -p, in headless mode or where AskUserQuestion is missing).',
   lessonOther: (words: string) => `The lesson was not saved. The owner wrote instead of yes: ${JSON.stringify(words)}`,
   lessonFieldNames: { action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>,
-  laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
+  laterAsk: (note: string, at: string, model?: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nThis chat will be cleared then (/clear)${model ? `, and switched to the model first (/model ${model})` : ''}. Set it?`,
 }
 
 export type Texts = typeof en

@@ -4064,7 +4064,17 @@ test('worker_later sets an agent wait', async ($, on) => {
   expect(r.deny).toBeUndefined()
   expect(m.store.get('delayed:id')).toEqual({ at: NOW + 7_200_000, model: 'sonnet', text: 'plan X step 3', by: 'agent' })
   expect(await texts(ui)).toContain(T.waitingAt(when(IN2H, NOW)))
-  expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW))]) // the owner reads the note before it is set
+  expect(asked).toEqual([T.laterAsk(askBlock('plan X step 3'), when(IN2H, NOW), 'sonnet')]) // the owner reads the note before it is set
+})
+
+test('worker_later: the question says the chat is cleared, and names the model it switches to', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  await runRig($, on)
+  await later($, { at: IN2H, note: 'plan X', model: 'opus' })
+  await later($, { at: IN2H, note: 'plan X' })
+  expect(asked[0]).toContain('/model opus')
+  expect(asked.map(a => a.includes('/clear'))).toEqual([true, true])
+  expect(asked[1]).not.toContain('/model')
 })
 
 test('worker_later: a character that shows nothing shows as its code in the question and is not kept in the note', async ($, on) => {

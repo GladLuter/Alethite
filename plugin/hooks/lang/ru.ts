@@ -492,5 +492,5 @@ export const ru: Partial<Texts> = {
   lessonUnanswered: 'Урок не сохранён: владелец не ответил (вопрос закрыли, или его нельзя показать с -p, в headless-режиме или без AskUserQuestion).',
   lessonOther: (words: string) => `Урок не сохранён. Вместо «да» владелец написал: ${JSON.stringify(words)}`,
   lessonFieldNames: { action: 'Действие', symptom: 'Симптом', cause: 'Причина', fix: 'Решение', trigger: 'Триггер' } as Record<string, string>,
-  laterAsk: (note: string, at: string) => `Модель хочет нового работника ${at}, который начнёт с этого сообщения от вашего имени:\n\n${note}\n\nНазначить?`,
+  laterAsk: (note: string, at: string, model?: string) => `Модель хочет нового работника ${at}, который начнёт с этого сообщения от вашего имени:\n\n${note}\n\nТогда этот чат будет очищен (/clear)${model ? `, а перед этим переключён на другую модель (/model ${model})` : ''}. Назначить?`,
 }

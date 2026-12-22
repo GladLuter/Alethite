@@ -2031,7 +2031,7 @@ export const register: Register = (on, options) => {
       // the note goes later as the owner's own message: the owner reads all of it now, each time
       const long = overLong([['note', note, NOTE_MAX]])
       if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now)))
+      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
       if (said !== 'yes') return refusalOf(said)
       if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it sets nothing
       // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
