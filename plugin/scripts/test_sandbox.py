@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -180,6 +181,7 @@ class CopyTest(Base):
             _winapi.CreateJunction(other, os.path.join(root, 'repo', 'link'))
             if gone:
                 os.rename(project, project + '.moved')
+                self.clock += 86400
             else:
                 self.clock += 31 * 86400
             repo(os.path.join(self.tmp, name + '-next'))
@@ -196,6 +198,80 @@ class CopyTest(Base):
         root = self.root(self.made())
         self.made(self.project + '2')
         self.assertTrue(os.path.isdir(root))
+
+    def unused(self, age, **record):
+        """A sandbox with a scenario whose record says `record`, `age` seconds after its use; a `new` elsewhere runs then."""
+        repo(self.project)
+        repo(self.project + '2')
+        root = self.root(self.made())
+        write(os.path.join(root, 'scenarios', 's.py'), 'keep')
+        if record:
+            sandbox._write(self.base, os.path.basename(root), dict(sandbox._record(self.base, os.path.basename(root)), **record))
+        self.clock += age - sandbox.IDLE
+        self.made(self.project + '2')
+        return os.path.isfile(os.path.join(root, 'scenarios', 's.py'))
+
+    def absent_drive(self):
+        return next(d + ':\\proj' for d in 'QRSTUVWXY' if not os.path.exists(d + ':\\'))
+
+    def test_a_project_on_a_drive_that_is_away_stays(self):
+        self.assertTrue(self.unused(40 * 86400, project=self.absent_drive()))
+
+    def test_a_gone_project_used_a_minute_ago_stays(self):
+        self.assertTrue(self.unused(60 + sandbox.IDLE, project=os.path.join(self.tmp, 'gone'), free=True))
+
+    def test_a_gone_project_that_was_busy_a_minute_ago_stays(self):
+        self.assertTrue(self.unused(60 + sandbox.IDLE, project=os.path.join(self.tmp, 'gone')))
+
+    def test_an_empty_record_deletes_nothing(self):
+        repo(self.project)
+        repo(self.project + '2')
+        root = self.root(self.made())
+        write(root + '.json', '')
+        self.clock += 40 * 86400
+        self.made(self.project + '2')
+        self.assertTrue(os.path.isdir(root))
+
+    def test_an_unreadable_record_of_its_own_project_is_busy_for_15_minutes(self):
+        repo(self.project)
+        record = self.root(self.made()) + '.json'
+        write(record, '{')
+        os.utime(record, (self.clock, self.clock))
+        self.clock += sandbox.IDLE - 1
+        self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_busy')})
+        self.clock += 1
+        self.assertTrue(self.new()['ok'])
+
+    def old_ones(self, n):
+        roots = []
+        for i in range(n):
+            repo(self.project + str(i))
+            roots.append(self.root(self.made(self.project + str(i))))
+        self.clock += 31 * 86400
+        repo(self.project)
+        return roots
+
+    def test_a_few_old_ones_go_per_new_and_outside_the_lock(self):
+        roots, free = self.old_ones(4), []
+
+        def drop(base, pid, *a):
+            thread = threading.Thread(target=lambda: sandbox._touch(base, pid, 'no such run'), daemon=True)  # takes the lock
+            thread.start()
+            thread.join(3)
+            free.append(not thread.is_alive())
+            real(base, pid, *a)
+        real = sandbox._remove
+        with mock.patch.object(sandbox, '_remove', drop):
+            self.made()
+        self.assertEqual((free, sum(map(os.path.isdir, roots))), ([True, True], 2))
+
+    def test_a_removal_that_fails_leaves_the_new_working(self):
+        roots = self.old_ones(1)
+        with mock.patch.object(sandbox, '_remove', side_effect=RuntimeError('boom')):
+            out = self.new()
+        self.assertTrue(out['ok'], out)
+        self.assertTrue(os.path.isdir(roots[0]))
+        self.assertTrue(self.new(self.project + '0')['ok'])  # its own project is not held by the failed removal
 
     def test_only_a_12_hex_folder_is_cleaned(self):
         repo(self.project)

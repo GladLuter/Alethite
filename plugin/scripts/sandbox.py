@@ -22,7 +22,9 @@ import handoff
 from texts import t
 
 IDLE = 15 * 60  # seconds a run keeps its sandbox after its last command; longer than the longest command (600 s), so a running one counts
-MONTH = 30 * 86400
+DAY = 86400
+MONTH = 30 * DAY
+MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
 MAX_PROJECT = 500 * 1024 * 1024
 WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
 ID = r'[0-9a-f]{12}'
@@ -287,17 +289,50 @@ def _remove(base, pid, home, plugin_dir):
         _delete(root + '.json')
 
 
-def _cleanup(base, own, home, plugin_dir):
-    """Removes the sandboxes whose project is gone or that nobody used for 30 days. Called under the lock."""
+def _busy(base, pid, record):
+    """Whether another run holds the sandbox, or it is being removed just now."""
+    if not record:
+        try:  # a record that is there and cannot be read may be a running one's
+            return _now() - os.path.getmtime(os.path.join(base, pid + '.json')) < IDLE
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    if _now() - record.get('removing', 0) < IDLE:
+        return True
+    return not record.get('free') and _now() - record.get('used', 0) < IDLE
+
+
+def _victims(base, own):
+    """Up to MAX_REMOVED sandboxes to remove, marked as being removed. Called under the lock. A record that cannot be read is no reason."""
+    old = []
     found = (re.fullmatch('(%s)(\\.json)?' % ID, n) for n in os.listdir(base))
     for pid in {m.group(1) for m in found if m} - {own}:
-        record = _record(base, pid)
-        idle = _now() - record.get('used', 0)
-        if record and not record.get('free') and idle < IDLE:
-            continue
-        if not os.path.isdir(record.get('project', '')) or idle > MONTH:
-            with contextlib.suppress(OSError):  # another project's leftovers must not stop this run
-                _remove(base, pid, home, plugin_dir)
+        with contextlib.suppress(Exception):  # another project's record must not stop this run
+            record = _record(base, pid)
+            project, idle = record.get('project'), _now() - record.get('used', 0)
+            # a project on a drive that is away cannot be seen: nothing says it is gone
+            if not project or _now() - record.get('removing', 0) < IDLE or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+                continue
+            gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
+            if idle > MONTH or gone and idle > DAY:
+                old.append((record.get('tried', 0), pid, record))
+    victims = []
+    for _, pid, record in sorted(old, key=lambda v: v[:2])[:MAX_REMOVED]:  # the longest not tried first
+        _write(base, pid, dict(record, run=None, removing=_now()))
+        victims.append(pid)
+    return victims
+
+
+def _sweep(base, victims, home, plugin_dir):
+    """Removes the marked ones outside the lock. One that stays is unmarked and waits for a later `new`."""
+    for pid in victims:
+        with contextlib.suppress(Exception):  # another project's leftovers must not stop this run
+            _remove(base, pid, home, plugin_dir)
+        with contextlib.suppress(Exception), bg._qlock(base):
+            record = _record(base, pid)
+            if record:
+                _write(base, pid, dict(record, removing=0, tried=_now()))
 
 
 # ---- the commands
@@ -333,11 +368,14 @@ def _new(project, packages, home, plugin_dir):
     os.makedirs(base, exist_ok=True)
     with bg._qlock(base):
         record = _record(base, pid)
-        if record and not record.get('free') and _now() - record.get('used', 0) < IDLE:
+        if _busy(base, pid, record):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False))
-        _cleanup(base, pid, home, plugin_dir)
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0))
+        victims = []
+        with contextlib.suppress(Exception):
+            victims = _victims(base, pid)
     try:
+        _sweep(base, victims, home, plugin_dir)
         return _build(os.path.join(base, pid), top, files, packages, record.get('python'), run, home, plugin_dir)
     except BaseException:
         _touch(base, pid, run, free=True)
