@@ -3,7 +3,7 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
-import { cut, HIDDEN, linesOf, oneLine } from './quote'
+import { cut, HIDDEN, linesOf, oneLine, fenced } from './quote'
 import { T } from './text'
 
 export { oneLine }
@@ -257,11 +257,14 @@ export const formatCatalog = (list: readonly CatalogEntry[], lang: string, count
 
 // What `cg.py catalog-why` gives: the records of this computer closest to one catalog record, a line each. state is 'ok', or why the search
 // used only the words.
-export type WhyHit = { ts: string; project: string; kind: string; text: string }
+export type WhyHit = { ts: string; project: string; kind: string; text: string; own?: boolean } // own false: another computer's record; absent: this one's
 export const formatWhy = (id: string, hits: readonly WhyHit[], state: string) =>
   [
     hits.length ? T.catalogWhyHead(id) : T.catalogWhyNone(id),
-    ...hits.map(h => `- ${[h.ts, h.project, h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError].filter(Boolean).join(' · ')}: ${h.text}`),
+    ...hits.map(h => {
+      const who = h.own === false ? [T.catalogWhyOther, h.kind === 'owner' ? '' : T.catalogWhyError] : [h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError]
+      return oneLine(`- ${[h.ts, h.project, ...who].filter(Boolean).join(' · ')}: ${h.text}`)
+    }),
     ...(state === 'ok' ? [] : ['', T.catalogWhyWords(state)]),
   ].join('\n')
 
@@ -320,4 +323,4 @@ export type ShareResult = { block: string | null; leaks: string[]; form: string 
 export const formatShare = (r: ShareResult) =>
   r.block === null
     ? T.lessonShareLeaks(r.leaks.map(k => T.lessonShareLeakNames[k] ?? k).join(', '))
-    : [T.lessonShareHead, '', '```', r.block.trimEnd(), '```', '', T.lessonShareFoot(r.form)].join('\n')
+    : [T.lessonShareHead, '', fenced(r.block.trimEnd()), '', T.lessonShareFoot(r.form)].join('\n')

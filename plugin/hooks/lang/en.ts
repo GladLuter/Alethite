@@ -248,6 +248,7 @@ export const en = {
   catalogWhyNone: (id: string) => `Nothing in your chats comes close to ${id}.`,
   catalogWhyOwner: 'you wrote',
   catalogWhyError: 'error',
+  catalogWhyOther: 'from the other computer',
   catalogWhyWords: (msg: string) => `Found by words only: ${msg}.`,
   catalogEmpty: 'This category has no ready lessons yet.',
   catalogNoCounts: (msg: string) => `Your chats were not counted: ${msg}.`,

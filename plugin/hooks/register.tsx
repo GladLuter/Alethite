@@ -1168,7 +1168,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
 
 // /al-lessons suggest: the groups of repeated errors with no lesson (cg.py lessons-suggest); a pick goes to the agent of this chat as the
 // owner's message, at once only when the owner typed the command, else after a Yes (another plugin or the SDK must not start the agent).
-const suggestCmd = async ($: EngineInterface, c: LessonsCtx, origin: unknown, s: NonNullable<ReturnType<typeof suggestArg>>) => {
+const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: string; args: string; origin?: unknown }, s: NonNullable<ReturnType<typeof suggestArg>>) => {
   const id = await $.session.id()
   if (s.verb === 'suggest') {
     const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
@@ -1180,11 +1180,12 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, origin: unknown, s:
   const g = shown?.groups[s.n - 1]
   if (!shown || !g) return T.suggestShowAgain
   if (s.verb === 'no') {
+    if (!(await ownerTyped($, e))) return T.cmdDeclined // no undo, as /al-lessons forget
     await runCg($, c.python, ['lessons-suggest-no', '--key', g.key])
     return T.suggestDismissed
   }
   const text = suggestPrompt(g, shown.all)
-  if (!typedByOwner(origin)) {
+  if (!typedByOwner(e.origin)) {
     const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
     if (yes !== T.suggestAskYes) return T.suggestDeclined
   }
@@ -1531,7 +1532,7 @@ export const register: Register = (on, options) => {
     }
     // roadmap 25: the main agent's turn, an interrupted one too (the owner's message is in the file already); a subagent's file is taken by the
     // next turn of the main agent. Never awaited: the reply is out, nobody waits for the index. An index that cannot be used is told elsewhere.
-    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($, python, turnIndex)
+    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($, python, turnIndex).catch(() => {})
     // a subagent's turn or one that cost nothing (interrupted, API error) does not move the cache clock
     if (e.agentId === undefined && e.usage !== undefined) {
       await guarded($, 'turn.complete', async () => {
@@ -2058,7 +2059,7 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        return { text: await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e.origin, sug) }
+        return { text: await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug) }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }

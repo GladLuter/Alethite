@@ -249,6 +249,7 @@ export const uk: Partial<Texts> = {
   catalogWhyNone: (id: string) => `У ваших чатах немає нічого близького до ${id}.`,
   catalogWhyOwner: 'ви писали',
   catalogWhyError: 'помилка',
+  catalogWhyOther: "з іншого комп'ютера",
   catalogWhyWords: (msg: string) => `Знайдено лише за словами: ${msg}.`,
   catalogEmpty: 'У цій категорії готових уроків поки немає.',
   catalogNoCounts: (msg: string) => `Ваші чати не пораховано: ${msg}.`,

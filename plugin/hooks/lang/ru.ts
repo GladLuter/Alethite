@@ -246,6 +246,7 @@ export const ru: Partial<Texts> = {
   catalogWhyNone: (id: string) => `В ваших чатах нет ничего близкого к ${id}.`,
   catalogWhyOwner: 'вы писали',
   catalogWhyError: 'ошибка',
+  catalogWhyOther: 'с другого компьютера',
   catalogWhyWords: (msg: string) => `Найдено только по словам: ${msg}.`,
   catalogEmpty: 'В этой категории готовых уроков пока нет.',
   catalogNoCounts: (msg: string) => `Ваши чаты не посчитаны: ${msg}.`,

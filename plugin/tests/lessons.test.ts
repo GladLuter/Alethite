@@ -311,3 +311,12 @@ test('catalog why lists the closest records and says when only words were used',
   expect(text.split('\n')).toEqual([T.catalogWhyHead('python-utf8-stdout'), `- 2026-12-01 · site · ${T.catalogWhyError}: UnicodeEncodeError`, `- 2026-12-02 · ${T.catalogWhyOwner}: it fails again`])
   expect(formatWhy('x', [], 'Ollama is not running')).toBe(`${T.catalogWhyNone('x')}\n\n${T.catalogWhyWords('Ollama is not running')}`)
 })
+
+test('catalog why: a record of the other computer is marked, its text on one line', () => {
+  const text = formatWhy('x', [{ ts: '2026-12-02', project: 'site', kind: 'owner', text: 'it\u202E fails\nagain', own: false }], 'ok')
+  expect(text.split('\n')).toEqual([T.catalogWhyHead('x'), `- 2026-12-02 · site · ${T.catalogWhyOther}: it fails | again`])
+})
+
+test('share: backticks inside the lesson do not end the block', () => {
+  expect(formatShare({ block: 'a\n```\nb', leaks: [], form: 'f' })).toContain('````\na\n```\nb\n````')
+})

@@ -5452,3 +5452,14 @@ test('the 10-minute tick embeds the turns, 30 s on mains power', SLOW, async ($,
   await m.clock.advance(600_000)
   expect(ofCg(m, 'embed').filter(r => r.argv.includes('--on-mains'))).toEqual([{ argv: ['embed', '--model', 'embeddinggemma', '--max-seconds', '30', '--on-mains'], timeoutMs: 60_000 }])
 })
+
+test('/al-lessons suggest no: not typed by the owner, it asks and keeps the error on the list', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const group = { key: 'k', sample: 'boom', convs: 3, projects: 1, last: '2026-12-11', command: null, catalog: null, examples: [] }
+  const m = await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : ran('{}')))
+  await ($ as any).command.run(typedCmd('al-lessons', 'suggest'))
+  expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest no 1'), origin: { kind: 'plugin', name: 'x' } })).toEqual({ text: T.cmdDeclined })
+  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-lessons suggest no 1'))])
+  expect(ofCg(m, 'lessons-suggest-no')).toHaveLength(0)
+  expect((await ($ as any).command.run(typedCmd('al-lessons', 'suggest no 1'))).text).toBe(T.suggestDismissed)
+})
