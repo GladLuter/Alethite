@@ -873,6 +873,12 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT c.text, c.pos, k.open FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.conv = 'lessons-x'").fetchall(),
                          [(lesson.replace('zq-0123456789', '[скрыто]'), 1, 1)])
 
+    def test_a_lone_surrogate_in_the_folder_of_a_line_does_not_fail_the_file(self):
+        with open(self.write('P/S.jsonl', []), 'w') as f:  # ASCII: the surrogate as the escape a transcript holds
+            f.write(json.dumps(owner_line('привет', cwd='C:\\work\\cut \ud83d')) + '\n')
+        s = self.update()
+        self.assertEqual((s['errors'], s['rows']), ([], 1))
+
     def test_two_lines_of_one_masked_text_an_older_copy_of_the_chat_lacks_both_stay_after_a_rebuild(self):
         # the chat is read in the rebuild, but the copy lacks both lines: the record made for the first one is no line of the transcript
         raw = 'ключ zq-0123456789 дважды'

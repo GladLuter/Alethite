@@ -165,8 +165,8 @@ def read_records(path, start=0, only=None):
         o = _load(raw) if only is None or only in raw else None
         for kind, text, edit in _items(o, sub) if o else ():
             # a lone surrogate (\ud83d of a cut emoji) cannot be stored or written as UTF-8 and would fail the whole file every time
-            text = text.encode('utf-8', 'replace').decode('utf-8')
-            r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': o.get('cwd') or '', 'kind': kind, 'text': text}
+            text, cwd = (s.encode('utf-8', 'replace').decode('utf-8') for s in (text, str(o.get('cwd') or '')))
+            r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': cwd, 'kind': kind, 'text': text}
             if edit:
                 r['edit'] = edit
             recs.append(r)
