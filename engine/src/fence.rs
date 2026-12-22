@@ -341,14 +341,22 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
         .map(|f| (f.to_string(), 0))
         .to_vec();
     while let Some((rel, hop)) = todo.pop() {
-        let mut text = String::new();
+        let mut b = Vec::new();
         let Ok(f) = open(root, &rel) else { continue };
-        if hop > 5 || f.take(1_000_000).read_to_string(&mut text).is_err() {
+        if hop > 5 || f.take(1_000_000).read_to_end(&mut b).is_err() {
             continue;
         }
+        // lossy: one stray byte must not switch the guard off; `\ ` is a space inside a path, kept whole through the split
+        let text = String::from_utf8_lossy(&b).replace("\\ ", "\0");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-        for t in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
-            let t = t.trim_end_matches(['.', ',', ';', ':', ')']);
+        'word: for w in text.split_whitespace() {
+            // marks around an import (`**@x.md**`, a BOM) and the heading after `#` are no part of the file's name
+            let w = w.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '@');
+            let Some(t) = w.strip_prefix('@') else {
+                continue;
+            };
+            let t = t.split('#').next().unwrap_or("").replace('\0', " ");
+            let t = t.trim_end_matches(['.', ',', ';', ':', ')', ']', '*', '_', '~']);
             if t.is_empty() || t.contains(':') || t.starts_with(['/', '\\', '~']) {
                 continue;
             }
@@ -356,8 +364,11 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
             for c in format!("{dir}/{t}").split(['/', '\\']) {
                 match c {
                     "" | "." => {}
+                    // above the root: the import names no file of the project
                     ".." => {
-                        parts.pop();
+                        if parts.pop().is_none() {
+                            continue 'word;
+                        }
                     }
                     c => parts.push(win_name(c)),
                 }
@@ -1056,6 +1067,20 @@ mod tests {
             "also @deep.md"
         );
         assert!(write_atomic(&root, "docs/other.md", b"z").is_ok());
+        // the forms Claude Code follows too: a heading after `#`, an escaped space, marks around it, a BOM, a byte that is no UTF-8
+        for (memory, file) in [
+            (&b"@docs/a.md#style"[..], "docs/a.md"),
+            (b"@docs/my\\ rules.md", "docs/my rules.md"),
+            (b"**@docs/b.md**", "docs/b.md"),
+            (b"\xef\xbb\xbf@docs/c.md", "docs/c.md"),
+            (b"\xff\n@docs/d.md", "docs/d.md"),
+        ] {
+            std::fs::write(d.0.join("CLAUDE.md"), memory).unwrap();
+            assert!(write_atomic(&root, file, b"y").is_err(), "{file}");
+        }
+        // an import that leaves the project names no file inside it
+        std::fs::write(d.0.join("CLAUDE.md"), "@../../README.md").unwrap();
+        assert!(write_atomic(&root, "README.md", b"z").is_ok());
     }
     #[test]
     fn a_file_imported_through_a_link_is_not_written_by_its_real_path() {
