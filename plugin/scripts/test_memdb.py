@@ -497,6 +497,29 @@ class MemdbTest(unittest.TestCase):
             self.assertTrue({'старый ответ', 'новый ответ подлиннее', 'ещё'} <= texts, texts)
             self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
 
+    def test_a_rebuild_that_is_the_first_to_read_a_line_ties_it_to_no_old_row_of_its_place(self):
+        # the transcript came back from an older copy, and its first new line starts at the byte where the first lost one stood
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('ответ'), owner_line('решение: выпускаем во вторник')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('ответ')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('новая строка')], 'ab')
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(sorted(r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'")),
+                         ['вопрос', 'новая строка', 'решение: выпускаем во вторник'])
+        self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
+    def test_a_rebuild_ties_a_line_to_none_of_two_old_rows_of_its_place(self):
+        # one of them is of a line no longer on the disk: which one cannot be told
+        for text in ('единственная копия плана', 'старый разбор'):
+            self.write('P/S.jsonl', [owner_line(text)])
+            self.update()
+        self.write('P/S.jsonl', [owner_line('новый разбор той же строки')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(self.rows_of('S'), 3)
+        self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
     def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
         self.write('P/S.jsonl', [owner_line('раз')])
         self.update()

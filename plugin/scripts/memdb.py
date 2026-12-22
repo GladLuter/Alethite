@@ -348,12 +348,12 @@ def forget_preview(conn, conv, pos):
     return {'texts': [r[0] for r in rows], 'copies': len(copies - ids)}
 
 
-def _records(conn, conv, recs, whole, replace, clean):
+def _records(conn, conv, recs, whole, mark, clean):
     """Insert the records of one read of a transcript that the index lacks, by key; rows added or replaced. Inside the caller's transaction.
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
     added again. A row whose key this read makes is the transcript's, in any read (`_ours`): it takes the place, time and kind the
-    transcript gives. `replace`: the same file read again (rebuild): every other row of this conv is looked at, whatever becomes of the
-    records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
+    transcript gives. `mark`: the same file read again (rebuild), up to this byte read before, else None: every other row of this conv is looked
+    at, whatever becomes of the records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
     secret filter or the parser, `_olds`) are forgotten here and on the other computers (`_drop`), a new record taking the first one's id:
     its text is replaced in place and its vectors go. Any other row of ours that the filter now changes is masked anew once every file is
     read (`_remask`). Nothing is ever deleted otherwise. `clean` takes the rowids that now hold a redacted text of the read."""
@@ -375,7 +375,7 @@ def _records(conn, conv, recs, whole, replace, clean):
         seen[(c, h)] = k + 1
         plan.append((r, kind, text, (c, h, k if whole else top.get((c, h), 0) + k)))
     mine = meta(conn, 'machine')
-    olds = _olds(conn, have, plan, mine) if replace else {}
+    olds = _olds(conn, have, plan, mine, mark) if mark is not None else {}
     added, report = 0, None
     for i, (r, kind, text, key) in enumerate(plan):
         found = olds.get(i)
@@ -428,7 +428,7 @@ def _ours(conn, rid, r, kind, text, mine):
         conn.execute('UPDATE keys SET open = 0 WHERE id = ?', (rid,))
 
 
-def _olds(conn, have, plan, mine):
+def _olds(conn, have, plan, mine, mark):
     """The rows of a conv that a rebuild's read (`plan`) did not make (orphans) and that are an old line of the transcript processed anew,
     by record of the read: {index in `plan`: [(id, key, ours), ...]}, oldest first; a new record takes the first one's id. `ours`: the old
     key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
@@ -442,14 +442,16 @@ def _olds(conn, have, plan, mine):
       under another occurrence, or our own line at another place, and ours would keep the very secret the filter now hides. One of
       another computer is its record, and stays: it was masked when it came in (sync._import), never goes out from here, may hold what
       our transcript lacks, and a forget of it would take that computer's own record.
-    - Else, for a record whose key is not here (a fix of the parser: the text tells nothing), the oldest orphan of its (pos, class) never
+    - Else, for a record whose key is not here (a fix of the parser: the text tells nothing), the orphan of its (pos, class) never
       read from an open share (keys.open 0: our transcript, or a sealed generation, where only the key holders write), one of this computer
-      (origin NULL or `mine`) before another's; it is ours too. Else the oldest, whose key goes only as one read in our own open history:
+      (origin NULL or `mine`) before another's; it is ours too. Else one read from there, whose key goes only as one read in our own open history:
       whoever can write an open share could have put a row there, under our conv, at our place and with another computer's text, and after
       a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript. Not for a record whose
       text a trusted forget took (the owner, a sealed computer, a rebuild): what stands at its place may be what replaced it. One forgotten
       only as read in our own open history (meta.history_forgets) is no such forget: anyone who can write an open share could have put it
       there. Nor for another occurrence of a text the filter tied old rows to: the first one took them all, and this is no fix of the parser.
+      Nor for a line from the old read mark (`mark`) on: read for the first time, it has no old row, and what stands at its byte is a line the
+      transcript lost. Of two orphans of the best kind none: one of them may be such a line too, and the only copy of it.
     Any other orphan of ours whose text the filter now changes is masked anew after the reads (`_remask`)."""
     made = {key for *_, key in plan}
     texts = {key[:2] for key in made}
@@ -477,10 +479,14 @@ def _olds(conn, have, plan, mine):
             tied.add(key[:2])
     for i, (r, kind, text, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or key in have or key[:2] in tied or not place or key[:2] not in heard and conn.execute(
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or key[:2] not in heard and conn.execute(
                 'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
             continue
-        rid, old, ours, _ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
+        best = max(x[2:] for x in place)
+        place = [x for x in place if x[2:] == best]
+        if len(place) > 1:
+            continue
+        rid, old, ours, _ = place[0]
         picks[i] = [(rid, old, ours)]
         taken.add(rid)
     return picks
@@ -620,7 +626,7 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
         whole = rebuild or not old or rewritten
         recs, off = read_records(path, 0 if whole else old[1])
         rids = set()
-        added = _records(conn, conv, recs, whole, rebuild and bool(old) and not rewritten, rids)
+        added = _records(conn, conv, recs, whole, old[1] if rebuild and old and not rewritten else None, rids)
         conn.executemany('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', {(conv, project_key(r['cwd'], home)) for r in recs if r['cwd']})
         ts = [r['ts'] for r in recs if r['ts']]
         if recs:
