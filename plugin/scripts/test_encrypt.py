@@ -1086,6 +1086,28 @@ class EncryptTest(unittest.TestCase):
         self.cmd(encrypt.join, a, FakeUI(), 'cryptography', index_cipher='efs')
         self.assertTrue(crypto.efs_on(folder))
 
+    def test_efs_is_off_again_on_every_way_out_before_the_key_is_saved(self):
+        a = self.a
+        folder = os.path.dirname(a.db)
+        for under in (False, True):  # a folder the owner had under EFS stays so
+            if under:
+                crypto.efs_encrypt(folder)
+            with self.assertRaises(ValueError):  # a mistyped code
+                self.cmd(encrypt.join, a, FakeUI(code='CG1-mistyped'), 'cryptography', index_cipher='efs')
+            self.assertEqual(crypto.efs_on(folder), under)
+            for fn in (encrypt.on, encrypt.join):
+                with mock.patch.object(encrypt, '_shared', side_effect=OSError('gone')), self.assertRaises(OSError):
+                    self.cmd(fn, a, FakeUI(code=crypto.make_code(bytes(32))), 'cryptography', index_cipher='efs')
+                self.assertEqual(crypto.efs_on(folder), under, fn.__name__)
+
+    def test_efs_is_off_again_after_no_at_the_last_question_of_join(self):
+        b = self.b
+        code = self.both_reinstalled()
+        b.close()
+        ui = FakeUI([False], code=code)
+        r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs', memory_dir=b.memory, project_cwd=b.cwd)
+        self.assertEqual((r['done'], len(ui.asked), crypto.efs_on(os.path.dirname(b.db))), (False, 1, False))
+
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a
         folder = os.path.dirname(a.db)

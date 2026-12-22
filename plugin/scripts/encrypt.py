@@ -188,15 +188,23 @@ def _efs_dirs(db):
     return list(dict.fromkeys((os.path.dirname(crypto.settings_path(db)), os.path.dirname(db))))
 
 
-def _probe_off_again(db, index_cipher):
-    """`_efs_probe` for indexCipher efs. It puts the folder under EFS before any question: the call returned takes it off again, for a way
-    out that changes nothing; a folder that was under EFS before stays so."""
+@contextlib.contextmanager
+def _efs_probed(db, index_cipher):
+    """`_efs_probe` for indexCipher efs. It puts the folder under EFS before any question, so whatever way the block is left before the key
+    was saved (a return, any exception) takes it off again; a folder that was under EFS before stays so. The block calls what it is given
+    once the key is saved."""
+    saved = []
     if index_cipher != 'efs':
-        return lambda: None
+        yield lambda: None
+        return
     folder = _efs_dirs(db)[0]
     was_plain = not crypto.efs_on(folder)
     _efs_probe(db)
-    return lambda: was_plain and crypto.efs_do(crypto.efs_decrypt, folder)
+    try:
+        yield lambda: saved.append(True)
+    finally:
+        if was_plain and not saved:
+            crypto.efs_do(crypto.efs_decrypt, folder)
 
 
 def _own_only(folder):
@@ -343,42 +351,38 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
     any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
     push to the sync folder."""
     _can(db, index_cipher, cipher)
-    undo = _probe_off_again(db, index_cipher)
-    settings, key = _key(db)
-    machine = machine or sync.machine_name()
-    sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
+    with _efs_probed(db, index_cipher) as key_saved:
+        settings, key = _key(db)
+        machine = machine or sync.machine_name()
+        sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
 
-    def declined(note):
-        undo()
-        return _result('on', [t(note)])
-
-    if key is not None:
-        # no second key is made here: a computer under another key holds the one key of all, or is to join ours, so it is refused; not under
-        # a key the owner gave up for this one (below): that computer is still to join this key, and our own folder under it sync starts over
-        other = {peer: gen for peer, gen in sealed.items() if gen.fingerprint != crypto.fingerprint(key)}
-        if other and _size(db):
-            with contextlib.closing(memdb.connect(db)) as conn:
-                gone = sync.old_keys(conn)
-            other = {peer: gen for peer, gen in other.items() if gen.fingerprint not in gone}
-        if other:
-            raise ValueError(t('encrypt_use_join', machine=min(other)))
-    else:
-        if sync_dir and not os.path.isdir(sync_dir):  # _shared saw nothing: another key may be in there
-            undo()
-            raise ValueError(t('encrypt_share_unreachable', dir=sync_dir))
-        # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
-        # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
-        # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
-        if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
-            return declined('new_key_declined')
-        key = secrets.token_bytes(32)
-        ui.show_code(crypto.make_code(key))
-        if not ui.confirm(t('dlg_code_saved')):
-            return declined('code_not_saved')
-        if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
-            with contextlib.closing(memdb.connect(db)) as conn:
-                sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
-    crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
+        if key is not None:
+            # no second key is made here: a computer under another key holds the one key of all, or is to join ours, so it is refused; not under
+            # a key the owner gave up for this one (below): that computer is still to join this key, and our own folder under it sync starts over
+            other = {peer: gen for peer, gen in sealed.items() if gen.fingerprint != crypto.fingerprint(key)}
+            if other and _size(db):
+                with contextlib.closing(memdb.connect(db)) as conn:
+                    gone = sync.old_keys(conn)
+                other = {peer: gen for peer, gen in other.items() if gen.fingerprint not in gone}
+            if other:
+                raise ValueError(t('encrypt_use_join', machine=min(other)))
+        else:
+            if sync_dir and not os.path.isdir(sync_dir):  # _shared saw nothing: another key may be in there
+                raise ValueError(t('encrypt_share_unreachable', dir=sync_dir))
+            # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
+            # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
+            # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
+            if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
+                return _result('on', [t('new_key_declined')])
+            key = secrets.token_bytes(32)
+            ui.show_code(crypto.make_code(key))
+            if not ui.confirm(t('dlg_code_saved')):
+                return _result('on', [t('code_not_saved')])
+            if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
+                with contextlib.closing(memdb.connect(db)) as conn:
+                    sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
+        crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
+        key_saved()
     return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
                     max_seconds=seconds, ask_facts=ask_facts)
 
@@ -390,38 +394,38 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     key is given up for ours as `on` gives one up (`meta.old_keys`), so a new generation starts over it unread and the old one goes after
     Yes like any older one. Only our own folder is so: another computer's under another key is never given up here."""
     _can(db, index_cipher, cipher)
-    undo = _probe_off_again(db, index_cipher)
-    code = ui.ask_code()
-    if code is None:
-        undo()
-        return {'action': 'join', 'done': False, 'notes': []}
-    key = crypto.parse_code(code)
-    settings = crypto.settings_path(db)
-    machine = machine or sync.machine_name()
-    shared = _shared(sync_dir)
-    fingerprints = {g.fingerprint for g in shared.values() if g.cipher}
-    if fingerprints and crypto.fingerprint(key) not in fingerprints:  # first: a stale code is wrong, whatever key this computer has
-        # unless this computer is alone under a key and its newest label lies over a generation of its own the code opens: anyone who
-        # can write the share could have put that label there, and only the code was checked against it
-        if not any(g.cipher for d, g in shared.items() if d != machine) and _opens(db, key):
-            _own_other_key(db, sync_dir, machine, key)
-        raise ValueError(t('code_other_key'))
-    try:
-        have = crypto.load_key(settings)
-    except crypto.SettingsBroken:
-        raise
-    except ValueError:  # a key that cannot be opened: the code replaces it
-        have = None
-    if have and crypto.fingerprint(have) != crypto.fingerprint(key):
-        raise ValueError(t('join_other_key_here'))
-    if crypto.is_encrypted(db):
-        crypto.open_db(db, key, page=crypto.INDEX_PAGE).close()
-    elif not fingerprints:
-        raise ValueError(t('code_unverifiable'))
-    gone = _own_other_key(db, sync_dir, machine, key)
-    if gone and not ui.confirm(t('dlg_own_other_key', path=gone.path)):
-        return {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=gone.path)]}
-    crypto.save_key(settings, key, cipher, index_cipher)
+    with _efs_probed(db, index_cipher) as key_saved:
+        code = ui.ask_code()
+        if code is None:
+            return {'action': 'join', 'done': False, 'notes': []}
+        key = crypto.parse_code(code)
+        settings = crypto.settings_path(db)
+        machine = machine or sync.machine_name()
+        shared = _shared(sync_dir)
+        fingerprints = {g.fingerprint for g in shared.values() if g.cipher}
+        if fingerprints and crypto.fingerprint(key) not in fingerprints:  # first: a stale code is wrong, whatever key this computer has
+            # unless this computer is alone under a key and its newest label lies over a generation of its own the code opens: anyone who
+            # can write the share could have put that label there, and only the code was checked against it
+            if not any(g.cipher for d, g in shared.items() if d != machine) and _opens(db, key):
+                _own_other_key(db, sync_dir, machine, key)
+            raise ValueError(t('code_other_key'))
+        try:
+            have = crypto.load_key(settings)
+        except crypto.SettingsBroken:
+            raise
+        except ValueError:  # a key that cannot be opened: the code replaces it
+            have = None
+        if have and crypto.fingerprint(have) != crypto.fingerprint(key):
+            raise ValueError(t('join_other_key_here'))
+        if crypto.is_encrypted(db):
+            crypto.open_db(db, key, page=crypto.INDEX_PAGE).close()
+        elif not fingerprints:
+            raise ValueError(t('code_unverifiable'))
+        gone = _own_other_key(db, sync_dir, machine, key)
+        if gone and not ui.confirm(t('dlg_own_other_key', path=gone.path)):
+            return {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=gone.path)]}
+        crypto.save_key(settings, key, cipher, index_cipher)
+        key_saved()
     if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
         with contextlib.closing(memdb.connect(db)) as conn:
             sync.give_up(conn, [gone.fingerprint])
