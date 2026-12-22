@@ -15,13 +15,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::*;
 
-const PROFILE: &str = "alethite.sandbox";
 const MEMORY: usize = 4 << 30;
 const PROCESSES: u32 = 64;
 const REPARSE_POINT: u32 = 0x400;
@@ -45,17 +44,60 @@ pub struct SandboxTask {
     result_chars: Option<usize>,
 }
 
+#[derive(Deserialize)]
+pub struct DropTask {
+    work: PathBuf,
+}
+
 fn refused(error: String) -> Value {
     json!({"ok": false, "error": error})
 }
 
-/// The container gets read and execute on `work`, and modify on the folders of `write` only.
+/// A new profile for this sandbox alone: the container gets read and execute on `work`, and modify on the folders of `write` only.
 pub fn grant(t: GrantTask) -> Value {
     try_grant(t).map_or_else(refused, |()| json!({"ok": true}))
 }
 
 pub fn run(t: SandboxTask) -> Value {
     try_run(t).unwrap_or_else(refused)
+}
+
+/// Removes the sandbox's profile (none there is fine); the files of `work` stay.
+pub fn drop_profile(t: DropTask) -> Value {
+    profile_name(&t.work)
+        .and_then(|name| delete_profile(&name))
+        .map_or_else(refused, |()| json!({"ok": true}))
+}
+
+/// One AppContainer profile per sandbox, named after its folder: with a shared SID every project's sandbox could read
+/// every other's.
+fn profile_name(work: &Path) -> Result<String, String> {
+    work.file_name()
+        .and_then(OsStr::to_str)
+        .filter(|id| id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|id| format!("alethite.sandbox.{id}"))
+        .ok_or_else(|| {
+            format!(
+                "the folder of work must be named by 12 lowercase hex digits: {}",
+                work.display()
+            )
+        })
+}
+
+/// Also removes the profile's folder and registry hive.
+fn delete_profile(name: &str) -> Result<(), String> {
+    const FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+    const NOT_FOUND: i32 = 0x8007_0490_u32 as i32;
+    let w = wide(name);
+    // SAFETY: the name is NUL-terminated and outlives the call.
+    let got = unsafe { DeleteAppContainerProfile(w.as_ptr()) };
+    if got >= 0 || got == FILE_NOT_FOUND || got == NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot delete the AppContainer profile {name}: 0x{got:08X}"
+        ))
+    }
 }
 
 /// A folder itself, not a link or junction to one.
@@ -82,6 +124,7 @@ fn system32() -> Result<PathBuf, String> {
 
 fn try_grant(t: GrantTask) -> Result<(), String> {
     work_dir(&t.work)?;
+    let name = profile_name(&t.work)?;
     // every name is checked before the first grant; Windows drops a trailing dot or space, so those are no plain names
     for name in &t.write {
         let plain = !name.is_empty()
@@ -93,7 +136,7 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
             ));
         }
     }
-    let sid = Sid::profile()?.text()?;
+    let sid = Sid::create(&name)?.text()?;
     let icacls = system32()?.join("icacls.exe");
     let give = |dir: &Path, rights: &str| {
         let out = std::process::Command::new(&icacls)
@@ -112,10 +155,15 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
             ))
         }
     };
-    give(&t.work, "RX")?;
-    t.write
-        .iter()
-        .try_for_each(|name| give(&t.work.join(name), "M"))
+    let given = give(&t.work, "RX").and_then(|()| {
+        t.write
+            .iter()
+            .try_for_each(|folder| give(&t.work.join(folder), "M"))
+    });
+    if given.is_err() {
+        let _ = delete_profile(&name); // half the rights: nothing may run in it
+    }
+    given
 }
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -130,47 +178,57 @@ fn os_error(what: &str) -> String {
 struct Sid(PSID);
 
 impl Sid {
-    /// The SID of the profile, which is created first when it is not there yet.
-    fn profile() -> Result<Sid, String> {
-        const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
-        let name = wide(PROFILE);
-        let mut sid: PSID = null_mut();
+    /// Creates the profile anew: whatever an earlier run left in its folder and registry hive goes with the old one.
+    fn create(name: &str) -> Result<Sid, String> {
+        let w = wide(name);
         let mut tries = 0;
         loop {
-            // SAFETY: the strings are NUL-terminated and outlive the call; `sid` receives a SID that `Sid` frees.
-            let made = unsafe {
-                CreateAppContainerProfile(
-                    name.as_ptr(),
-                    name.as_ptr(),
-                    name.as_ptr(),
-                    null(),
-                    0,
-                    &mut sid,
-                )
-            };
-            if made >= 0 {
-                break;
-            }
-            if made == ALREADY_EXISTS {
-                // SAFETY: as above.
-                let got =
-                    unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
-                if got < 0 {
-                    return Err(format!("cannot read the AppContainer SID: 0x{got:08X}"));
-                }
-                break;
-            }
-            // calls that create the same profile at once can fail (0x8000FFFF) until one of them has made it
+            let mut sid: PSID = null_mut();
+            let made = delete_profile(name).and_then(|()| {
+                // SAFETY: the strings are NUL-terminated and outlive the call; `sid` receives a SID that `Sid` frees.
+                let got = unsafe {
+                    CreateAppContainerProfile(
+                        w.as_ptr(),
+                        w.as_ptr(),
+                        w.as_ptr(),
+                        null(),
+                        0,
+                        &mut sid,
+                    )
+                };
+                (got >= 0 && !sid.is_null())
+                    .then_some(())
+                    .ok_or_else(|| format!("cannot create the AppContainer profile: 0x{got:08X}"))
+            });
             tries += 1;
-            if tries == 20 {
-                return Err(format!(
-                    "cannot create the AppContainer profile: 0x{made:08X}"
-                ));
+            match made {
+                Ok(()) => return Ok(Sid(sid)),
+                Err(why) if tries == 20 => return Err(why),
+                // profiles made at once can fail (0x8000FFFF) until one of the calls is through
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if sid.is_null() {
-            return Err("the AppContainer profile has no SID".into());
+    }
+
+    /// The SID of a profile that `sandbox-grant` made; a run makes none.
+    fn existing(name: &str) -> Result<Sid, String> {
+        // Windows keeps this folder for as long as the profile is there
+        let made = std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
+            PathBuf::from(local)
+                .join("Packages")
+                .join(name)
+                .join("AC")
+                .is_dir()
+        });
+        if !made {
+            return Err("the sandbox is not made yet: run sandbox-grant first".into());
+        }
+        let w = wide(name);
+        let mut sid: PSID = null_mut();
+        // SAFETY: the name is NUL-terminated; `sid` receives a SID that `Sid` frees.
+        let got = unsafe { DeriveAppContainerSidFromAppContainerName(w.as_ptr(), &mut sid) };
+        if got < 0 || sid.is_null() {
+            return Err(format!("cannot read the AppContainer SID: 0x{got:08X}"));
         }
         Ok(Sid(sid))
     }
@@ -273,9 +331,10 @@ fn inheritable(h: &OwnedHandle) -> Result<(), String> {
 
 /// Windows gives a container TEMP and TMP below `LOCALAPPDATA\Packages\<profile>\AC`, whatever the block says, and does
 /// not make the folder. One level at a time: a program of an earlier run may have left a link there.
-fn temp_folder(work: &Path) -> Result<(), String> {
+/// TEMP being below `home`, `home` has to be in the `write` of `sandbox-grant`.
+fn temp_folder(work: &Path, profile: &str) -> Result<(), String> {
     let mut p = work.to_path_buf();
-    for part in ["home", "Packages", PROFILE, "AC", "Temp"] {
+    for part in ["home", "Packages", profile, "AC", "Temp"] {
         p.push(part);
         let _ = std::fs::create_dir(&p); // there already is fine, `plain_dir` judges
         if !plain_dir(&p) {
@@ -340,6 +399,7 @@ fn program(arg0: &str, cwd: &Path, path: &OsStr) -> Result<PathBuf, String> {
 
 fn try_run(t: SandboxTask) -> Result<Value, String> {
     work_dir(&t.work)?;
+    let name = profile_name(&t.work)?;
     let cwd = Path::new(&t.cwd);
     let below = cwd
         .components()
@@ -365,7 +425,8 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         .map(|(_, v)| v.as_os_str())
         .unwrap_or_default();
     let prog = program(&argv[0], &dir, path)?;
-    temp_folder(&t.work)?;
+    let sid = Sid::existing(&name)?;
+    temp_folder(&t.work, &name)?;
     let mut block: Vec<u16> = Vec::new();
     for (k, v) in &env {
         block.extend(k.encode_wide());
@@ -375,7 +436,6 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
     }
     block.push(0);
 
-    let sid = Sid::profile()?;
     let job =
         Job::limited(MEMORY, PROCESSES).ok_or("cannot set up a job object with its limits")?;
     let (child_in, our_in) = pipe()?;
@@ -489,24 +549,62 @@ mod tests {
     use crate::testutil::{tmp, Tmp};
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU16, Ordering};
     use std::time::{Duration, Instant};
 
     const WRITE: [&str; 4] = ["repo", "tmp", "home", "scenarios"];
 
-    fn folders(name: &str) -> (Tmp, PathBuf) {
+    /// A temp folder whose profile goes with it, a failed test included.
+    struct Made {
+        work: PathBuf,
+        tmp: Tmp,
+    }
+
+    impl Drop for Made {
+        fn drop(&mut self) {
+            forget(&self.work);
+        }
+    }
+
+    fn folders(name: &str) -> (Made, PathBuf) {
+        static NEXT: AtomicU16 = AtomicU16::new(0);
         let t = tmp(name);
-        let work = t.0.join("work");
+        let id = format!(
+            "{:08x}{:04x}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let work = t.0.join(id);
         for d in WRITE.iter().chain(&["tools"]) {
             std::fs::create_dir_all(work.join(d)).unwrap();
         }
-        (t, work)
+        let made = Made {
+            work: work.clone(),
+            tmp: t,
+        };
+        (made, work)
     }
 
     fn give(work: &Path, write: &[&str]) -> Value {
         grant(serde_json::from_value(json!({"work": work, "write": write})).unwrap())
     }
 
-    fn sandbox(name: &str) -> (Tmp, PathBuf) {
+    fn forget(work: &Path) -> Value {
+        drop_profile(serde_json::from_value(json!({"work": work})).unwrap())
+    }
+
+    fn id(work: &Path) -> &str {
+        work.file_name().unwrap().to_str().unwrap()
+    }
+
+    /// The folder Windows keeps for the profile of `work`.
+    fn profile_folder(work: &Path) -> PathBuf {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+            .join("Packages")
+            .join(format!("alethite.sandbox.{}", id(work)))
+    }
+
+    fn sandbox(name: &str) -> (Made, PathBuf) {
         let (t, work) = folders(name);
         assert_eq!(give(&work, &WRITE), json!({"ok": true}));
         (t, work)
@@ -553,7 +651,7 @@ mod tests {
             let v = sh(&work, &format!("cmd.exe /c echo x> {target}"));
             assert_ne!(v["exit"], 0, "{target}: {v}");
         }
-        assert!(!t.0.join("out.txt").exists());
+        assert!(!t.tmp.0.join("out.txt").exists());
         assert!(!work.join("tools").join("b.txt").exists());
         assert!(!work.join("new.txt").exists());
         assert_eq!(std::fs::read_to_string(work.join("t.py")).unwrap(), "keep");
@@ -562,7 +660,7 @@ mod tests {
     #[test]
     fn cannot_read_outside_the_copy() {
         let (t, work) = sandbox("sb-read");
-        std::fs::write(t.0.join("secret.txt"), "kiwi").unwrap();
+        std::fs::write(t.tmp.0.join("secret.txt"), "kiwi").unwrap();
         std::fs::write(work.join("repo").join("own.txt"), "mango").unwrap();
         let v = sh(&work, r"cmd.exe /c type repo\own.txt");
         assert!(text(&v, "stdout").contains("mango"), "{v}");
@@ -574,7 +672,7 @@ mod tests {
     #[test]
     fn a_junction_in_the_copy_opens_nothing() {
         let (t, work) = folders("sb-junction");
-        let outside = t.0.join("outside");
+        let outside = t.tmp.0.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), "kiwi").unwrap();
         junction(&work.join("repo").join("link"), &outside);
@@ -595,7 +693,7 @@ mod tests {
     fn grant_refuses_anything_but_plain_folders_of_work() {
         let (t, work) = folders("sb-grant");
         std::fs::write(work.join("file"), "").unwrap();
-        junction(&work.join("link"), &t.0);
+        junction(&work.join("link"), &t.tmp.0);
         let granted = || {
             let o = std::process::Command::new("icacls.exe")
                 .arg(&work)
@@ -622,8 +720,8 @@ mod tests {
         let (_t, work) = sandbox("sb-net");
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
-        let script = format!(
-            "(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', {})",
+        let line = format!(
+            "curl.exe -s -m 1 http://127.0.0.1:{}/",
             l.local_addr().unwrap().port()
         );
         let accepted = || {
@@ -636,14 +734,15 @@ mod tests {
             }
             false
         };
-        // control: the same line outside the container connects
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &script])
+        // control: the same line outside the container connects. It is short on purpose: a host process started by std
+        // inherits any pipe a parallel test's sandbox has open at that moment, and a long one would swallow its output
+        let mut words = line.split(' ');
+        std::process::Command::new(words.next().unwrap())
+            .args(words)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
         assert!(accepted());
-        let v = sh(&work, &ps(&script));
+        let v = sh(&work, &line);
         assert!(!accepted(), "{v}");
         assert_ne!(v["exit"], 0, "{v}");
     }
@@ -729,7 +828,9 @@ mod tests {
         }
         let v = go(&work, json!({"command": "cmd.exe /c cd", "cwd": "repo"}));
         assert!(
-            text(&v, "stdout").trim_end().ends_with(r"\work\repo"),
+            text(&v, "stdout")
+                .trim_end()
+                .ends_with(&format!(r"\{}\repo", id(&work))),
             "{v}"
         );
     }
@@ -753,7 +854,7 @@ mod tests {
         let out = text(&v, "stdout");
         let w = work.display();
         // Windows itself moves LOCALAPPDATA, TEMP and TMP of a container below the LOCALAPPDATA it is given
-        let local = r"home\Packages\alethite.sandbox\AC";
+        let local = format!(r"home\Packages\alethite.sandbox.{}\AC", id(&work));
         let temp = format!(r"{local}\Temp");
         for (name, value) in [
             ("TEMP", temp.as_str()),
@@ -761,7 +862,7 @@ mod tests {
             ("USERPROFILE", "home"),
             ("HOME", "home"),
             ("APPDATA", "home"),
-            ("LOCALAPPDATA", local),
+            ("LOCALAPPDATA", local.as_str()),
         ] {
             let line = format!(r"{name}={w}\{value}");
             assert!(
@@ -782,11 +883,104 @@ mod tests {
     #[test]
     fn a_link_in_place_of_the_temp_folder_stops_the_run() {
         let (t, work) = sandbox("sb-temp-link");
-        let outside = t.0.join("outside");
+        let outside = t.tmp.0.join("outside");
         std::fs::create_dir(&outside).unwrap();
         junction(&work.join("home").join("Packages"), &outside);
         let v = go(&work, json!({"command": "cmd.exe /c exit 0"}));
         assert_eq!(v["ok"], false, "{v}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_sandbox_cannot_read_another() {
+        let (_a, a) = sandbox("sb-one");
+        let (_b, b) = sandbox("sb-two");
+        let secret = b.join("repo").join("secret.txt");
+        std::fs::write(&secret, "kiwi").unwrap();
+        let command = format!("cmd.exe /c type {}", secret.display());
+        let v = sh(&b, &command);
+        assert!(text(&v, "stdout").contains("kiwi"), "{v}");
+        let v = sh(&a, &command);
+        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
+        assert_ne!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn a_new_grant_empties_the_profile_folder() {
+        let (t, work) = sandbox("sb-clean");
+        let ac = profile_folder(&work).join("AC");
+        let left = ac.join("left.txt");
+        sh(&work, &format!("cmd.exe /c echo x> {}", left.display()));
+        assert!(left.is_file(), "the container writes into its own folder");
+        // a link left there must not take what it points to along
+        let outside = t.tmp.0.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "keep").unwrap();
+        junction(&ac.join("link"), &outside);
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        assert!(!left.exists() && !ac.join("link").exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "keep"
+        );
+        // the SID comes from the name: the rights on work still hold
+        let v = sh(&work, r"cmd.exe /c echo x> repo\after.txt");
+        assert_eq!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn without_a_profile_nothing_runs() {
+        let (_t, work) = sandbox("sb-drop");
+        let marker = work.join("repo").join("marker.txt");
+        let command = r"cmd.exe /c echo x> repo\marker.txt";
+        sh(&work, command);
+        assert!(marker.is_file(), "control");
+        std::fs::remove_file(&marker).unwrap();
+        assert_eq!(forget(&work), json!({"ok": true}));
+        assert_eq!(forget(&work), json!({"ok": true}));
+        assert!(!profile_folder(&work).exists());
+        assert!(work.join("repo").is_dir(), "drop leaves work alone");
+        let v = go(&work, json!({"command": command}));
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(text(&v, "error").contains("sandbox-grant"), "{v}");
+        assert!(!marker.exists());
+        assert!(!profile_folder(&work).exists(), "run made a profile");
+    }
+
+    #[test]
+    fn a_refused_grant_leaves_nothing_to_run_in() {
+        let (t, work) = folders("sb-refused");
+        junction(&work.join("link"), &t.tmp.0);
+        assert_eq!(give(&work, &["repo", "link"])["ok"], false);
+        let v = go(
+            &work,
+            json!({"command": r"cmd.exe /c echo x> repo\marker.txt"}),
+        );
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(!work.join("repo").join("marker.txt").exists());
+    }
+
+    #[test]
+    fn a_bad_id_is_refused() {
+        let t = tmp("sb-id");
+        for name in [
+            "work",
+            "0123456789a",
+            "0123456789abc",
+            "0123456789AB",
+            "0123456789ag",
+        ] {
+            let work = t.0.join(name);
+            std::fs::create_dir_all(work.join("repo")).unwrap();
+            for v in [
+                give(&work, &["repo"]),
+                go(&work, json!({"command": "cmd.exe /c exit 0"})),
+                forget(&work),
+            ] {
+                assert_eq!(v["ok"], false, "{name}: {v}");
+                assert!(v["error"].as_str().unwrap().contains("12"), "{v}");
+            }
+            std::fs::remove_dir_all(&work).unwrap();
+        }
     }
 }
