@@ -13,11 +13,16 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
-use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::Security::{
+    EqualSid, FreeSid, GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERITED_ACE,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
+};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::*;
 
@@ -134,13 +139,17 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
             ));
         }
     }
-    let sid = Sid::create(&name)?.text()?;
+    // TEMP of the container is below it (`temp_folder`)
+    if !t.write.iter().any(|w| w.eq_ignore_ascii_case("home")) {
+        return Err("write must hold the folder home".into());
+    }
+    let made = Sid::create(&name)?;
+    let sid = made.text()?;
     let icacls = system32()?.join("icacls.exe");
-    let give = |dir: &Path, rights: &str| {
+    let change = |dir: &Path, args: &[&str]| {
         let out = std::process::Command::new(&icacls)
             .arg(dir)
-            .arg("/grant:r")
-            .arg(format!("*{sid}:(OI)(CI){rights}"))
+            .args(args)
             .output()
             .map_err(|e| format!("cannot start icacls: {e}"))?;
         if out.status.success() {
@@ -153,15 +162,79 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
             ))
         }
     };
-    let given = give(&t.work, "RX").and_then(|()| {
-        t.write
-            .iter()
-            .try_for_each(|folder| give(&t.work.join(folder), "M"))
-    });
+    let give =
+        |dir: &Path, rights: &str| change(dir, &["/grant:r", &format!("*{sid}:(OI)(CI){rights}")]);
+    // the name gives the same SID as before: what an earlier grant gave it, on work or below, goes first
+    let take = |p: &Path| change(p, &["/remove", &format!("*{sid}"), "/Q"]);
+    let given = ungrant(&t.work, made.0, &take)
+        .and_then(|()| give(&t.work, "RX"))
+        .and_then(|()| {
+            t.write
+                .iter()
+                .try_for_each(|folder| give(&t.work.join(folder), "M"))
+        });
     if given.is_err() {
         let _ = delete_profile(&name); // half the rights: nothing may run in it
     }
     given
+}
+
+/// Whether `p` itself carries a grant to `sid`; an inherited one goes with its source.
+fn granted(p: &Path, sid: PSID) -> Result<bool, String> {
+    let w = wide(p);
+    let (mut acl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // SAFETY: the name is NUL-terminated; `acl` points into `descriptor`, which is freed after the last use of both.
+    unsafe {
+        let got = GetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        );
+        if got != 0 {
+            return Err(format!(
+                "cannot read the rights of {}: error {got}",
+                p.display()
+            ));
+        }
+        let count = if acl.is_null() { 0 } else { (*acl).AceCount };
+        let found = (0..u32::from(count)).any(|i| {
+            let mut ace = null_mut();
+            if GetAce(acl, i, &mut ace) == 0 {
+                return false;
+            }
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // type 0 is an allow entry, the only kind with this layout that a grant makes
+            (*ace).Header.AceType == 0
+                && u32::from((*ace).Header.AceFlags) & INHERITED_ACE == 0
+                && EqualSid(std::ptr::addr_of_mut!((*ace).SidStart).cast(), sid) != 0
+        });
+        LocalFree(descriptor);
+        Ok(found)
+    }
+}
+
+/// Runs `take` on `p` and everything below that carries a grant to `sid`. Links are not followed (`icacls /T` follows
+/// them, round and round when one leads up).
+fn ungrant(p: &Path, sid: PSID, take: &impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    if granted(p, sid)? {
+        take(p)?;
+    }
+    if !plain_dir(p) {
+        return Ok(());
+    }
+    let bad = |e: std::io::Error| format!("cannot list {}: {e}", p.display());
+    for e in std::fs::read_dir(p).map_err(bad)? {
+        let e = e.map_err(bad)?;
+        if e.metadata().map_err(bad)?.file_attributes() & REPARSE_POINT == 0 {
+            ungrant(&e.path(), sid, take)?;
+        }
+    }
+    Ok(())
 }
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -760,7 +833,7 @@ mod tests {
             "", ".", "..", r"repo\x", "repo/x", "C:repo", r"C:\", "repo.", "repo ", "none", "file",
             "link",
         ] {
-            let v = give(&work, &["repo", bad]);
+            let v = give(&work, &["home", bad]);
             assert_eq!(v["ok"], false, "{bad:?}: {v}");
         }
         assert_eq!(give(Path::new("work"), &[])["ok"], false);
@@ -880,6 +953,42 @@ mod tests {
             (&json!(7), &json!(false)),
             "{v}"
         );
+    }
+
+    #[test]
+    fn a_new_grant_takes_the_old_rights_away() {
+        let (_t, work) = sandbox("sb-regrant");
+        let deep = work.join(r"tools\deep");
+        std::fs::create_dir(&deep).unwrap();
+        let name = profile_name(&work).unwrap();
+        let rule = format!(
+            "*{}:(OI)(CI)M",
+            Sid::existing(&name).unwrap().text().unwrap()
+        );
+        let args = [deep.as_os_str(), OsStr::new("/grant"), OsStr::new(&rule)];
+        assert!(host("icacls.exe", &args).status.success());
+        let targets = [r"tmp\a.txt", r"tools\deep\a.txt"];
+        for target in targets {
+            let v = sh(&work, &format!("cmd.exe /c echo x> {target}"));
+            assert_eq!(v["exit"], 0, "control {target}: {v}");
+        }
+        assert_eq!(give(&work, &["repo", "home"]), json!({"ok": true}));
+        for target in targets {
+            let v = sh(&work, &format!("cmd.exe /c echo x> {target}"));
+            assert_ne!(v["exit"], 0, "{target}: {v}");
+        }
+    }
+
+    #[test]
+    fn a_grant_without_home_is_refused() {
+        let (_t, work) = folders("sb-nohome");
+        for write in [&[][..], &["repo", "tmp"]] {
+            let v = give(&work, write);
+            assert!(
+                v["ok"] == false && text(&v, "error").contains("home"),
+                "{v}"
+            );
+        }
     }
 
     #[test]
@@ -1058,7 +1167,7 @@ mod tests {
     fn a_refused_grant_leaves_nothing_to_run_in() {
         let (t, work) = folders("sb-refused");
         junction(&work.join("link"), &t.tmp.0);
-        assert_eq!(give(&work, &["repo", "link"])["ok"], false);
+        assert_eq!(give(&work, &["home", "link"])["ok"], false);
         let v = go(
             &work,
             json!({"command": r"cmd.exe /c echo x> repo\marker.txt"}),
