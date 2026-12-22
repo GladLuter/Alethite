@@ -45,6 +45,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
             'lean_ref_tokens': lean['ref_tokens'], 'lean_ref_since': lean['ref_since'], 'cost_main': cost, 'owner_msgs': n, 'usd_per_owner_msg': cost / n if n else None,
             'rewrite_share': rw['total']['share_of_all_cost'], 'idle60_share': rw['by_cause']['idle >= 60 min']['share_of_all_cost'],
             'median_main_context': main.get('prompt_total_median', 0), 'main_calls': main.get('calls', 0),
+            'usd_per_main_call': cost / main['calls'] if main.get('calls') else None,
             'recall_calls': load['recall_calls'], 'recall_tokens': round(load['recall_chars'] / cc_token_audit.CHARS_PER_TOKEN),
             'recall_cost': sum(c['cost_usd'] for c in tools), 'recall_share': sum(c['share'] for c in tools),
             'handoffs': load['handoffs'], 'handoff_tokens': round(load['handoff_chars'] / cc_token_audit.CHARS_PER_TOKEN)}
@@ -94,6 +95,10 @@ def _usd(x):
     return '—' if x is None else '$%.2f' % x
 
 
+def _usd3(x):  # a call costs cents: two digits would hide a half
+    return '—' if x is None else '$%.3f' % x
+
+
 def _pct(x):
     return '%.1f%%' % (100 * x)
 
@@ -119,6 +124,7 @@ def note_markdown(m, host, today, limits, rule_chars, memory_tokens=0, compressi
     week = next((l['percentUsed'] for l in limits if l.get('kind') == 'seven_day'), None)
     b = BASELINE
     rows = [(t('stats_usd'), _usd(b['usd_per_owner_msg']), _usd(m['usd_per_owner_msg'])),
+            (t('stats_usd_call'), '—', _usd3(m['usd_per_main_call'])),
             (t('stats_rewrite'), _pct(b['rewrite_share']), _pct(m['rewrite_share'])),
             (t('stats_idle'), _pct(b['idle60_share']), _pct(m['idle60_share'])),
             (t('stats_context'), _int(b['median_main_context']), _int(m['median_main_context'])),
