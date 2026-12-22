@@ -962,7 +962,7 @@ def _parser():
     scope = s.add_mutually_exclusive_group()
     scope.add_argument('--cwd', default=os.getcwd())
     scope.add_argument('--all', action='store_true')
-    s = add('facts-decide', _facts_decide)  # the owner's answer for facts held from an open share; the next sync places the accepted ones
+    s = add('facts-decide', _facts_decide)  # the owner's answer for held facts (askSyncedFacts); the next sync places the accepted ones
     s.add_argument('answer', choices=('yes', 'no'))
     s.add_argument('ids', nargs='+')
     s = add('lessons-match', _lessons_match)

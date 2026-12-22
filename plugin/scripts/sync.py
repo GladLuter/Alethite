@@ -489,6 +489,8 @@ class _Newer(Exception):
 def _lines(data, peer, gen, n, key):
     """The lines and the header of batch `n` (its bytes `data`) of generation `gen` of `peer`, opened where it lies: a sealed one only with
     the key and the aad of that place, and the header must name the same. Raises on anything else."""
+    # no sync comes here, in `_import` or in `start_generation` with an open generation (`_refusal`): kept for the tests, which make by it the
+    # indexes that an older version left with records of one
     lines = crypto.unseal(data, gen.cipher, key, _aad(peer, gen, n)) if gen.cipher else crypto.bounded_gunzip(data).decode('utf-8').split('\n')
     head = json.loads(lines[0])
     # a batch of before stage 5 has no `gen`: it is generation 0
