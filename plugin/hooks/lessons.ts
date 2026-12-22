@@ -258,10 +258,17 @@ export const formatCatalog = (list: readonly CatalogEntry[], lang: string, count
 // What `cg.py catalog-why` gives: the records of this computer closest to one catalog record, a line each. state is 'ok', or why the search
 // used only the words.
 export type WhyHit = { ts: string; project: string; kind: string; text: string; own?: boolean } // own false: another computer's record; absent: this one's
-export const formatWhy = (id: string, hits: readonly WhyHit[], state: string) =>
+// From 2.1.326 a command's text can be kept from the model (isTextDisplayOnly); older engines send it, so the texts of records are left out there.
+export const canHideText = (version: string) => {
+  const [a, b, c] = version.split('.').map(n => parseInt(n, 10))
+  return a! * 1e6 + b! * 1e3 + c! >= 2_001_326
+}
+
+export const formatWhy = (id: string, hits: readonly WhyHit[], state: string, isHidden = false) =>
   [
     hits.length ? T.catalogWhyHead(id) : T.catalogWhyNone(id),
-    ...hits.map(h => {
+    ...(isHidden ? (hits.length ? [T.catalogWhyHidden(hits.filter(h => h.kind !== 'owner').length, hits.filter(h => h.kind === 'owner').length)] : []) : hits).map(h => {
+      if (typeof h === 'string') return h
       const who = h.own === false ? [T.catalogWhyOther, h.kind === 'owner' ? '' : T.catalogWhyError] : [h.kind === 'owner' ? T.catalogWhyOwner : T.catalogWhyError]
       return oneLine(`- ${[h.ts, h.project, ...who].filter(Boolean).join(' · ')}: ${h.text}`)
     }),
@@ -286,14 +293,16 @@ export const suggestArg = (args: string): { verb: 'suggest'; all: boolean } | { 
 }
 
 // The list as the owner reads it: one numbered group each, how often and where, the command before it, and what to do with it.
-export const formatSuggest = (groups: readonly SuggestGroup[], all: boolean) => {
+export const formatSuggest = (groups: readonly SuggestGroup[], all: boolean, isHidden = false) => {
   if (!groups.length) return all ? T.suggestNoneAll : T.suggestNone
   const out = [all ? T.suggestHeadAll : T.suggestHead]
   groups.forEach((g, i) => {
-    out.push('', `${i + 1}. ${oneLine(g.sample)}`, `   ${T.suggestSeen(g.convs, g.projects, g.last)}${g.command ? ` · ${T.suggestCommand(oneLine(g.command))}` : ''}`)
+    const seen = T.suggestSeen(g.convs, g.projects, g.last)
+    if (isHidden) out.push('', `${i + 1}. ${seen}`)
+    else out.push('', `${i + 1}. ${oneLine(g.sample)}`, `   ${seen}${g.command ? ` · ${T.suggestCommand(oneLine(g.command))}` : ''}`)
     out.push(`   ${g.catalog ? T.suggestInCatalog(g.catalog) : T.suggestWrite(i + 1)}`)
   })
-  return [...out, '', T.suggestFoot].join('\n')
+  return [...out, '', ...(isHidden ? [T.textsHidden] : []), T.suggestFoot].join('\n')
 }
 
 export const SUGGEST_MARK = '[al-suggest]'

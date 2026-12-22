@@ -250,6 +250,8 @@ export const uk: Partial<Texts> = {
   catalogWhyOwner: 'ви писали',
   catalogWhyError: 'помилка',
   catalogWhyOther: "з іншого комп'ютера",
+  textsHidden: 'Тексти записів не показані: ця версія Claude Code віддала б їх і моделі. Оновіть до 2.1.326 або новішої.',
+  catalogWhyHidden: (e: number, o: number) => `Знайдено записів: помилок ${e}, ваших повідомлень ${o}. Тексти записів не показані: ця версія Claude Code віддала б їх і моделі. Оновіть до 2.1.326 або новішої.`,
   catalogWhyWords: (msg: string) => `Знайдено лише за словами: ${msg}.`,
   catalogEmpty: 'У цій категорії готових уроків поки немає.',
   catalogNoCounts: (msg: string) => `Ваші чати не пораховано: ${msg}.`,

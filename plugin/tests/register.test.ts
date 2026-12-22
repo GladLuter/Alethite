@@ -33,11 +33,12 @@ const noTurn = () => ran('{"tokens":null,"at":null,"model":null}')
 
 // stands for the engine beneath the plugin; `statuses` collects what the status line was set to, `answerRun` answers cg.py
 const ids = { now: 'id' }
-const chat = { model: 'claude-opus-5-5', switches: true } // what /model does in the mock
+const chat = { model: 'claude-opus-5-5', switches: true, version: '2.1.295' } // what /model does in the mock
 const wire = (on: any, statuses: (string | undefined)[], answerUsage: () => unknown, answerRun: (_: unknown, e: { argv: string[] }) => unknown = noTurn, store = new Map<string, unknown>()) => {
   ids.now = 'id'
   chat.model = 'claude-opus-5-5'
   chat.switches = true
+  chat.version = '2.1.295'
   const clock = mock.clock(on, { now: 10_000_000_000 })
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store.set(e.key, e.value), { value: undefined }))
@@ -46,7 +47,7 @@ const wire = (on: any, statuses: (string | undefined)[], answerUsage: () => unkn
   on('session.id', () => ({ value: ids.now }))
   on('session.model', () => ({ value: chat.model }))
   on('session.usage', answerUsage)
-  on('session.version', () => ({ value: { version: '2.1.295' } }))
+  on('session.version', () => ({ value: { version: chat.version } }))
   on('process.run', answerRun)
   on('ui.status', (_: unknown, e: { text?: string }) => (statuses.push(e.text), { value: undefined }))
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text', children: ['no band'] }))
@@ -5463,3 +5464,18 @@ test('/al-lessons suggest no: not typed by the owner, it asks and keeps the erro
   expect(ofCg(m, 'lessons-suggest-no')).toHaveLength(0)
   expect((await ($ as any).command.run(typedCmd('al-lessons', 'suggest no 1'))).text).toBe(T.suggestDismissed)
 })
+
+for (const version of ['2.1.326', '2.1.325']) {
+  test(`record texts of /al-lessons never reach the model, engine ${version}`, async ($, on) => {
+    const group = { key: 'k', sample: 'SECRET-SAMPLE', convs: 3, projects: 2, last: '2026-12-11', command: 'SECRET-COMMAND', catalog: null, examples: [] }
+    const hits = [{ ts: '2026-12-01', project: 'site', kind: 'owner', text: 'SECRET-HIT' }]
+    const m = await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : a[0] === 'catalog-why' ? ran(JSON.stringify({ hits, state: 'ok' })) : ran('{}')))
+    chat.version = version
+    const shows = version === '2.1.326'
+    for (const args of ['suggest all', 'suggest', 'catalog why python-utf8-stdout']) {
+      const r = await ($ as any).command.run(typedCmd('al-lessons', args))
+      expect(r.text.includes('SECRET')).toBe(shows)
+      expect(r.isTextDisplayOnly === true).toBe(shows)
+    }
+  })
+}

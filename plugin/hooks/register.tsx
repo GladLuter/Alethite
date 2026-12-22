@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, formatShare, lessonShareArg } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, canHideText, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, formatShare, lessonShareArg } from './lessons'
 import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -1126,7 +1126,13 @@ const catalogWhy = async ($: EngineInterface, c: LessonsCtx, ref: number | strin
   const id = typeof ref === 'number' ? c.catalogShown.get(await $.session.id())?.[ref - 1]?.id : ref
   if (!id) return T.catalogShowAgain
   const r = await runCg($, c.python, ['catalog-why', '--id', id, '--model', c.embedModel])
-  return formatWhy(id, r.hits as WhyHit[], r.state as string)
+  return await ownerText($, shows => formatWhy(id, r.hits as WhyHit[], r.state as string, !shows))
+}
+
+// A command's text that holds records of past chats: for the owner's eyes only, or without the records where the engine cannot keep it from the model.
+const ownerText = async ($: EngineInterface, build: (shows: boolean) => string) => {
+  const shows = canHideText((await $.session.version()).version)
+  return { text: build(shows), ...(shows ? { isTextDisplayOnly: true as const } : {}) }
 }
 
 // After lesson_save or /al-lessons add: the list read again, and for a new rule the rules noted and the windows told. `stale`: the read failed,
@@ -1174,7 +1180,7 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: strin
     const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
     const groups = r.groups as SuggestGroup[]
     c.suggestShown.set(id, { groups, all: s.all })
-    return formatSuggest(groups, s.all)
+    return await ownerText($, shows => formatSuggest(groups, s.all, !shows))
   }
   const shown = c.suggestShown.get(id)
   const g = shown?.groups[s.n - 1]
@@ -2059,7 +2065,8 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        return { text: await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug) }
+        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug)
+        return typeof said === 'string' ? { text: said } : said
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }
@@ -2069,7 +2076,10 @@ export const register: Register = (on, options) => {
       try {
         const c = { python, embedModel, catalogShown, suggestShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
-        if (cat.verb === 'why') return { text: await catalogWhy($, c, cat.ref) }
+        if (cat.verb === 'why') {
+          const why = await catalogWhy($, c, cat.ref)
+          return typeof why === 'string' ? { text: why } : why
+        }
         const before = lessonList
         const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
         if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
