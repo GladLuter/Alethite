@@ -337,7 +337,7 @@ def forget_preview(conn, conv, pos):
     return {'texts': [r[0] for r in rows], 'copies': len(copies - ids)}
 
 
-def _records(conn, conv, recs, whole, replace):
+def _records(conn, conv, recs, whole, replace, clean):
     """Insert the records of one read of a transcript that the index lacks, by key; rows added or replaced. Inside the caller's transaction.
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
     added again. A row whose key this read makes is the transcript's, in any read (`_ours`): it takes the place, time and kind the
@@ -345,7 +345,7 @@ def _records(conn, conv, recs, whole, replace):
     records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
     secret filter or the parser, `_olds`) are forgotten here and on the other computers (`_drop`), a new record taking the first one's id:
     its text is replaced in place and its vectors go. Any other row of ours that the filter now changes is masked anew once every file is
-    read (`_remask`). Nothing is ever deleted otherwise."""
+    read (`_remask`). Nothing is ever deleted otherwise. `clean` takes the rowids that now hold a redacted text of the read."""
     have, top = {}, {}
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
@@ -385,6 +385,7 @@ def _records(conn, conv, recs, whole, replace):
             rid = conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, r['pos'], r['ts'], kind)).lastrowid
             conn.execute('INSERT INTO keys(id, conv, cls, hash, n) VALUES(?, ?, ?, ?, ?)', (rid, conv, *key))
             added += 1
+        clean.add(rid)
         if i == last:
             report = rid
     if report is not None:
@@ -485,7 +486,7 @@ def _drop(conn, conv, old, ours):
     forget_key(conn, conv, *old, push=ours)
 
 
-def _remask(conn, read=()):
+def _remask(conn, read=(), clean=()):
     """A rebuild, once every file is read: a row of ours (origin NULL or meta.machine) whose text the filter now changes holds what the
     filter hides, and no line of a transcript made it in this rebuild (what the filter makes it leaves as it is). It is a line of a chat
     whose transcript is gone (Claude Code deletes old chats, /al-cleanup after a handoff), one that an older or shorter copy of the
@@ -503,13 +504,14 @@ def _remask(conn, read=()):
     another computer is never forgotten, which would take that computer's own record: it is masked in place, as sweep_imports did once
     (its key, and so its forget, stay; its vectors go, made of the raw text). It never goes out from here, but it may be a copy of our old
     line planted in that computer's open folder, or one taken in before the fix, and recall shows it. The scan runs before the write lock
-    is taken. The number of records added."""
+    is taken. `clean`: the rows this rebuild just redacted, not redacted again (on a big index that doubled the run past the mod's 600 s).
+    The number of records added."""
     mine = meta(conn, 'machine')
     todo = []
     rows = conn.execute('SELECT k.id, k.conv, k.cls, k.hash, k.n, c.text, k.origin IS NULL OR k.origin IS ? FROM keys k '
                         'JOIN chunks c ON c.rowid = k.id ORDER BY k.id', (mine,))
     for rid, conv, cls, h, n, text, own in rows:  # one at a time: the texts of the whole index need not be held at once
-        if own and cls == 'lesson':
+        if rid in clean or own and cls == 'lesson':
             continue
         new = redact(text)
         if new != text:
@@ -570,7 +572,7 @@ def set_report(conn, conv, rid):
     conn.execute("UPDATE chunks SET kind = 'report' WHERE rowid = ? AND kind != 'report'", (rid,))
 
 
-def _file(conn, path, conv, parent, rebuild, home):
+def _file(conn, path, conv, parent, rebuild, home, clean=None):
     """Index the new lines of one transcript in one transaction. Rows added, or None if there is nothing to read.
     Text that once got into the index never leaves it this way: a shorter (rewritten) file and a rebuild are read again from the start
     and only the records the index lacks are added."""
@@ -588,7 +590,8 @@ def _file(conn, path, conv, parent, rebuild, home):
         # shortcut: only a shorter file counts as rewritten; same-size or longer rewrites are not noticed
         whole = rebuild or not old or size < old[0]
         recs, off = read_records(path, 0 if whole else old[1])
-        added = _records(conn, conv, recs, whole, rebuild and bool(old) and size >= old[0])
+        rids = set()
+        added = _records(conn, conv, recs, whole, rebuild and bool(old) and size >= old[0], rids)
         conn.executemany('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', {(conv, project_key(r['cwd'], home)) for r in recs if r['cwd']})
         ts = [r['ts'] for r in recs if r['ts']]
         if recs:
@@ -597,6 +600,8 @@ def _file(conn, path, conv, parent, rebuild, home):
                          (conv, parent, min(ts, default=''), max(ts, default='')))
         conn.execute('INSERT OR REPLACE INTO files VALUES(?, ?, ?)', (path, size, off))
         conn.commit()
+        if clean is not None:  # after the commit: a file rolled back keeps its old texts
+            clean.update(rids)
         return added
     except BaseException:  # no half-written file is ever left in an open transaction
         conn.rollback()
@@ -611,7 +616,7 @@ def update(conn, projects, rebuild=False, home=None):
     """Index what is new in the transcripts under `projects`; with `rebuild`, re-read every file found there from the start.
     Project keys are made against `home` (this computer's home folder by default).
     A missing or unreadable `projects` raises. Files that could not be read are listed in the result's 'errors' and retried next time."""
-    t0, files, rows, errors, read = time.perf_counter(), 0, 0, [], set()
+    t0, files, rows, errors, read, clean = time.perf_counter(), 0, 0, [], set(), set()
     top = lp(projects)
 
     def walk_error(e):
@@ -627,7 +632,7 @@ def update(conn, projects, rebuild=False, home=None):
             if n.endswith('.jsonl'):
                 path, conv = os.path.join(dp, n), n[:-len('.jsonl')]
                 try:
-                    added = _file(conn, path, conv, parent, rebuild, home)
+                    added = _file(conn, path, conv, parent, rebuild, home, clean)
                 except FileNotFoundError:  # vanished between the walk and the open
                     continue
                 except Exception as e:
@@ -637,7 +642,7 @@ def update(conn, projects, rebuild=False, home=None):
                     files, rows = files + 1, rows + added
                     read.add(conv)
     if rebuild:  # what the filter now hides in a row no line made in this rebuild, a chat whose transcript is gone among them
-        rows += _remask(conn, read)
+        rows += _remask(conn, read, clean)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('last_update', ?)", (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),))
     return {'files': files, 'rows': rows, 'convs': conn.execute('SELECT count(*) FROM convs').fetchone()[0],
             'seconds': time.perf_counter() - t0, 'errors': errors}

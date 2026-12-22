@@ -523,6 +523,17 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual((s['files'], s['rows'], self.rows_of('S')), (1, 0, 2))
         self.assertEqual(self.conn.execute('SELECT * FROM vecs ORDER BY chunk').fetchall(), vecs)
 
+    def test_rebuild_redacts_each_row_of_a_transcript_once(self):  # _remask redacted them all again
+        self.write('P/A.jsonl', [owner_line('альфа zq-1'), claude_line('ответ')])
+        b = self.write('P/B.jsonl', [owner_line('бета zq-2')])
+        self.update()
+        os.remove(b)
+        seen = []
+        with mock.patch.object(memdb, 'redact', lambda t: seen.append(t) or t.replace('zq-2', '[скрыто]')):
+            self.update(rebuild=True)
+        self.assertEqual([seen.count(x) for x in ('альфа zq-1', 'ответ', 'бета zq-2')], [1, 1, 1])
+        self.assertEqual(self.conn.execute("SELECT text FROM chunks WHERE conv = 'B'").fetchone(), ('бета [скрыто]',))  # a deleted chat is masked still
+
     def test_rebuild_replaces_a_text_the_filter_now_hides(self):  # stage 2 §5.7.2: a fix of redact.py reaches the index and the batches
         self.write('P/S.jsonl', [owner_line('ключ zq-0123456789 и всё'), claude_line('ответ')])
         self.update()
