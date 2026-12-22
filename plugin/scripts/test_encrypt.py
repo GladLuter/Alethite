@@ -1252,7 +1252,7 @@ class EncryptTest(unittest.TestCase):
             self.assertTrue(how(c, share=share)['done'])
             c.close()
             os.remove(c.db)
-            res = encrypt.off(c.db, None, c.name, FakeUI(), memory_dir=c.memory, project_cwd=c.cwd)
+            res = encrypt.off(c.db)
             self.assertEqual((res['done'], self.key(c), os.path.exists(c.db)), (True, None, False), c.name)
             self.assertEqual([crypto.efs_on(p) for p in (os.path.dirname(c.db), c.db)], [False, False], c.name)
 
