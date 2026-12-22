@@ -93,6 +93,16 @@ def cls_of(kind):
     return 'sub' if kind == 'report' else kind
 
 
+_KIN = {'owner': ('owner', 'task'), 'claude': ('claude', 'sub')}
+_KIN.update(task=_KIN['owner'], sub=_KIN['claude'])
+
+
+def _kin(cls):
+    """The two classes a forget takes a text of `cls` in: a helper's transcript can start with the history of the chat, and there the
+    owner's words are a task and Claude's a reply of the helper. For any other class itself, twice."""
+    return _KIN.get(cls, (cls, cls))
+
+
 def text_hash(text):
     return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
@@ -264,11 +274,20 @@ def forget_key(conn, conv, cls, h, n, push=True):
         conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget', 'key': [conv, cls, h, n]}, ensure_ascii=False),))
 
 
+def _forgotten(conn, cls, h, *older):
+    """Whether a text is forgotten: by its own hash, or by one of `older`, the hashes of what an older filter or parser made of its line. These
+    do not count once the text itself is in the index: then a rebuild forgot the old form of the line, not the owner the line."""
+    def there(table, x):
+        return conn.execute('SELECT 1 FROM %s WHERE cls IN (?, ?) AND hash = ?' % table, (*_kin(cls), x)).fetchone() is not None
+    return there('forgotten', h) or any(there('forgotten', x) for x in older) and not there('keys', h)
+
+
 def forget_text(conn, cls, h, push=True):
-    """Forget every copy of a text (class, hash) in any conv and any occurrence. Inside the caller's transaction. The number of keys taken."""
-    keys = conn.execute('SELECT conv, n FROM keys WHERE cls = ? AND hash = ?', (cls, h)).fetchall()
-    for conv, n in keys:
-        forget_key(conn, conv, cls, h, n, push)
+    """Forget every copy of a text (class, hash) in any conv and any occurrence, a helper's too (`_kin`), each key under its own class.
+    Inside the caller's transaction. The number of keys taken."""
+    keys = conn.execute('SELECT conv, cls, n FROM keys WHERE cls IN (?, ?) AND hash = ? ORDER BY id', (*_kin(cls), h)).fetchall()
+    for conv, c, n in keys:
+        forget_key(conn, conv, c, h, n, push)
     return len(keys)
 
 
@@ -325,7 +344,7 @@ def optimize_fts(conn):
 def vacuum_forgotten(conn):
     """Once per index: what 0.13 (no secure_delete) forgot still lies in free pages and FTS segments of the file, so both are rewritten
     (VACUUM cannot run inside a transaction). With nothing forgotten only the mark is set: a later forget zeroes what it deletes. Busy,
-    locked or a full disk is no error: no mark, and the next run tries again. True when it rewrote the file."""
+    locked, a full disk or too little memory is no error: no mark, and the next run tries again. True when it rewrote the file."""
     if meta(conn, 'vacuumed') == '1':
         return False
     try:
@@ -334,27 +353,27 @@ def vacuum_forgotten(conn):
             conn.execute("INSERT INTO chunks(chunks) VALUES('optimize')")
             conn.execute('VACUUM')
         conn.execute("INSERT OR REPLACE INTO meta VALUES('vacuumed', '1')")
-    except db_errors():
+    except (*db_errors(), MemoryError):
         return False
     return dirty
 
 
 def forget_preview(conn, conv, pos):
-    """What `forget` would remove at (conv, pos), nothing deleted: the texts there and the number of other copies of them (other convs or
-    occurrences) that go with them."""
+    """What `forget` would remove at (conv, pos), nothing deleted: the texts there, the number of other copies of them (other convs or
+    occurrences) that go with them, and every conv that holds one."""
     rows = conn.execute('SELECT c.text, k.cls, k.hash, k.id FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid',
                         (conv, pos)).fetchall()
     ids = {r[3] for r in rows}
-    copies = {i for cls, h in {(r[1], r[2]) for r in rows} for (i,) in conn.execute('SELECT id FROM keys WHERE cls = ? AND hash = ?', (cls, h))}
-    return {'texts': [r[0] for r in rows], 'copies': len(copies - ids)}
+    copies = dict(x for cls, h in {(r[1], r[2]) for r in rows} for x in conn.execute('SELECT id, conv FROM keys WHERE cls IN (?, ?) AND hash = ?', (*_kin(cls), h)))
+    return {'texts': [r[0] for r in rows], 'copies': len(copies.keys() - ids), 'convs': set(copies.values())}
 
 
-def _records(conn, conv, recs, whole, replace, clean):
+def _records(conn, conv, recs, whole, mark, clean):
     """Insert the records of one read of a transcript that the index lacks, by key; rows added or replaced. Inside the caller's transaction.
     `whole`: the read starts at the beginning of the file, so the occurrences count from 0 and every record already here is matched, not
     added again. A row whose key this read makes is the transcript's, in any read (`_ours`): it takes the place, time and kind the
-    transcript gives. `replace`: the same file read again (rebuild): every other row of this conv is looked at, whatever becomes of the
-    records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
+    transcript gives. `mark`: the same file read again (rebuild), up to this byte read before, else None: every other row of this conv is looked
+    at, whatever becomes of the records of the read (new, here already or forgotten), and the ones that are an old line of the transcript processed anew (a fix of the
     secret filter or the parser, `_olds`) are forgotten here and on the other computers (`_drop`), a new record taking the first one's id:
     its text is replaced in place and its vectors go. Any other row of ours that the filter now changes is masked anew once every file is
     read (`_remask`). Nothing is ever deleted otherwise. `clean` takes the rowids that now hold a redacted text of the read."""
@@ -362,8 +381,7 @@ def _records(conn, conv, recs, whole, replace, clean):
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
         top[(c, h)] = max(top.get((c, h), 0), n + 1)
-    gone = {tuple(k) for k in conn.execute('SELECT cls, hash, n FROM forgotten WHERE conv = ?', (conv,))}
-    for c, h, n in gone:
+    for c, h, n in conn.execute('SELECT cls, hash, n FROM forgotten WHERE conv = ?', (conv,)):
         top[(c, h)] = max(top.get((c, h), 0), n + 1)
     # the last sub text of a subagent is its report; a newer one demotes the previous report
     last = max((i for i, r in enumerate(recs) if r['kind'] == 'sub'), default=None)
@@ -374,16 +392,18 @@ def _records(conn, conv, recs, whole, replace, clean):
         c, h = cls_of(kind), text_hash(text)
         k = seen.get((c, h), 0)
         seen[(c, h)] = k + 1
-        plan.append((r, kind, text, (c, h, k if whole else top.get((c, h), 0) + k)))
+        was = {r['text'], *((r['was'], redact(r['was'])) if 'was' in r else ())} - {text}
+        # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript); asked before this read forgets anything
+        out = _forgotten(conn, c, h, *map(text_hash, was))
+        plan.append((r, kind, text, out, (c, h, k if whole else top.get((c, h), 0) + k)))
     mine = meta(conn, 'machine')
-    olds = _olds(conn, have, plan, mine) if replace else {}
+    olds = _olds(conn, have, plan, mine, mark) if mark is not None else {}
     added, report = 0, None
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         found = olds.get(i)
         for _, old, ours in found or ():
             _drop(conn, conv, old, ours)
-        # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript)
-        if key in gone or conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
+        if out:
             continue
         if key in have:
             rid = have[key][0]
@@ -429,7 +449,7 @@ def _ours(conn, rid, r, kind, text, mine):
         conn.execute('UPDATE keys SET open = 0 WHERE id = ?', (rid,))
 
 
-def _olds(conn, have, plan, mine):
+def _olds(conn, have, plan, mine, mark):
     """The rows of a conv that a rebuild's read (`plan`) did not make (orphans) and that are an old line of the transcript processed anew,
     by record of the read: {index in `plan`: [(id, key, ours), ...]}, oldest first; a new record takes the first one's id. `ours`: the old
     key goes as our forget. One rule for every record, new, here already or forgotten: a forget of what the new filter or parser makes of
@@ -443,14 +463,16 @@ def _olds(conn, have, plan, mine):
       under another occurrence, or our own line at another place, and ours would keep the very secret the filter now hides. One of
       another computer is its record, and stays: it was masked when it came in (sync._import), never goes out from here, may hold what
       our transcript lacks, and a forget of it would take that computer's own record.
-    - Else, for a record whose key is not here (a fix of the parser: the text tells nothing), the oldest orphan of its (pos, class) never
+    - Else, for a record whose key is not here (a fix of the parser: the text tells nothing), the orphan of its (pos, class) never
       read from an open share (keys.open 0: our transcript, or a sealed generation, where only the key holders write), one of this computer
-      (origin NULL or `mine`) before another's; it is ours too. Else the oldest, whose key goes only as one read in our own open history:
+      (origin NULL or `mine`) before another's; it is ours too. Else one read from there, whose key goes only as one read in our own open history:
       whoever can write an open share could have put a row there, under our conv, at our place and with another computer's text, and after
       a new generation (sync._restart) a row read from our own folder has origin NULL like one of our transcript. Not for a record whose
       text a trusted forget took (the owner, a sealed computer, a rebuild): what stands at its place may be what replaced it. One forgotten
       only as read in our own open history (meta.history_forgets) is no such forget: anyone who can write an open share could have put it
       there. Nor for another occurrence of a text the filter tied old rows to: the first one took them all, and this is no fix of the parser.
+      Nor for a line from the old read mark (`mark`) on: read for the first time, it has no old row, and what stands at its byte is a line the
+      transcript lost. Of two orphans of the best kind none: one of them may be such a line too, and the only copy of it.
     Any other orphan of ours whose text the filter now changes is masked anew after the reads (`_remask`)."""
     made = {key for *_, key in plan}
     texts = {key[:2] for key in made}
@@ -470,18 +492,21 @@ def _olds(conn, have, plan, mine):
             by_text.setdefault((key[0], redact(old)), []).append(row)
         by_place.setdefault((pos, key[0]), []).append(row)
     picks, taken, tied, heard = {}, set(), set(), history_texts(conn)
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         same = by_text.pop((key[0], text), None)
         if same:
             picks[i] = [(rid, old, True) for rid, old, *_ in same]
             taken.update(x[0] for x in same)
             tied.add(key[:2])
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or key in have or key[:2] in tied or not place or key[:2] not in heard and conn.execute(
-                'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and not any((c, key[1]) in heard for c in _kin(key[0])):
             continue
-        rid, old, ours, _ = min(place, key=lambda x: (not x[2], not x[3]))  # the oldest of the best
+        best = max(x[2:] for x in place)
+        place = [x for x in place if x[2:] == best]
+        if len(place) > 1:
+            continue
+        rid, old, ours, _ = place[0]
         picks[i] = [(rid, old, ours)]
         taken.add(rid)
     return picks
@@ -546,7 +571,7 @@ def _remask(conn, read=(), clean=()):
             pos, ts, kind, opened = row
             _drop(conn, conv, key, not opened)
             h = text_hash(new)
-            if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (key[0], h)).fetchone():
+            if _forgotten(conn, key[0], h):
                 continue
             have = conn.execute('SELECT id, n, open, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ? '
                                 'ORDER BY n', (mine, opened, conv, key[0], h)).fetchall()
@@ -621,7 +646,7 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
         whole = rebuild or not old or rewritten
         recs, off = read_records(path, 0 if whole else old[1])
         rids = set()
-        added = _records(conn, conv, recs, whole, rebuild and bool(old) and not rewritten, rids)
+        added = _records(conn, conv, recs, whole, old[1] if rebuild and old and not rewritten else None, rids)
         conn.executemany('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', {(conv, project_key(r['cwd'], home)) for r in recs if r['cwd']})
         ts = [r['ts'] for r in recs if r['ts']]
         if recs:
@@ -758,23 +783,29 @@ def cut(hits, budget, limit=None):
 
 def expand(conn, conv, pos, radius=6, budget=7000, project=None):
     """The records around `pos` (±radius), in order; when over budget the ones farthest from `pos` are dropped first. `project` as in search:
-    a conversation outside those project keys gives nothing (None: every project)."""
+    a conversation outside those project keys gives nothing (None: every project). A record is cut at 1500 characters, the ones at `pos` only
+    at the budget: the words that were found may stand at the end. A cut shows …. A lesson is cut at 1500 there too: the owner's dialog
+    shows him no more of it (SHOWN_CHARS of lessons.ts)."""
     if not conn.execute('SELECT 1 FROM (SELECT :c AS conv) WHERE ' + IN_PROJECT, {'c': conv, 'p': json.dumps(project)}).fetchone():
         return []
-    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500), k.open, k.hash, k.origin FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
-                        'ORDER BY c.pos, c.rowid', (conv,)).fetchall()
+    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, CASE WHEN c.pos = ? THEN ? ELSE 1501 END), k.open, k.hash, k.origin '
+                        'FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? ORDER BY c.pos, c.rowid', (pos, max(budget, 1500) + 1, conv)).fetchall()
     hit = [i for i, r in enumerate(rows) if r[0] == pos]
     if not hit:
         return []
     lo, hi = hit[0], hit[-1]
-    keep, used = [], 0
+    keep, used = {}, 0
     for i in sorted(range(max(0, lo - radius), min(len(rows), hi + radius + 1)), key=lambda i: max(lo - i, i - hi, 0)):
-        used += len(rows[i][3])
+        text, size = rows[i][3], 1500
+        if lo <= i <= hi and rows[i][2] != 'lesson':  # the other records of the same message keep their share
+            size = max(size, budget - used - sum(min(len(r[3]), 1500) for r in rows[i + 1:hi + 1]))
+        text = text if len(text) <= size else text[:size - 1] + '…'
+        used += len(text)
         if used > budget:
             break
-        keep.append(i)
+        keep[i] = text
     # open, hash: for the mod to hide a held lesson; origin: the computer the record came from (None for ours), which the mod shows beside it
-    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i][:6]), open=bool(rows[i][4]), origin=source(conn, rows[i][4], rows[i][6])['origin'])
+    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i][:6]), text=keep[i], open=bool(rows[i][4]), origin=source(conn, rows[i][4], rows[i][6])['origin'])
             for i in sorted(keep)]
 
 

@@ -497,6 +497,29 @@ class MemdbTest(unittest.TestCase):
             self.assertTrue({'старый ответ', 'новый ответ подлиннее', 'ещё'} <= texts, texts)
             self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
 
+    def test_a_rebuild_that_is_the_first_to_read_a_line_ties_it_to_no_old_row_of_its_place(self):
+        # the transcript came back from an older copy, and its first new line starts at the byte where the first lost one stood
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('ответ'), owner_line('решение: выпускаем во вторник')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('ответ')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('новая строка')], 'ab')
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(sorted(r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner'")),
+                         ['вопрос', 'новая строка', 'решение: выпускаем во вторник'])
+        self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
+    def test_a_rebuild_ties_a_line_to_none_of_two_old_rows_of_its_place(self):
+        # one of them is of a line no longer on the disk: which one cannot be told
+        for text in ('единственная копия плана', 'старый разбор'):
+            self.write('P/S.jsonl', [owner_line(text)])
+            self.update()
+        self.write('P/S.jsonl', [owner_line('новый разбор той же строки')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
+        self.assertEqual(self.update(rebuild=True)['rows'], 1)
+        self.assertEqual(self.rows_of('S'), 3)
+        self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
     def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
         self.write('P/S.jsonl', [owner_line('раз')])
         self.update()
@@ -787,6 +810,48 @@ class MemdbTest(unittest.TestCase):
         # what stands at the place of a text forgotten for good may be what replaced it (a rebuild of an older version)
         kept, texts, out = self.forgotten_new(True, heard=False)
         self.assertEqual((kept, texts, out), (True, ['ключ zq-0123456789 и всё', 'ответ'], []))
+
+    def test_a_text_forgotten_as_an_older_version_read_it_stays_out(self):
+        key = 'ghp_' + 'A1b2C3d4E5f6' * 3
+        command = 'ssh ann@10.0.0.7 ' + 'x' * 265 + ' ' + key
+        trace = 'x' * 180 + ' ' + key + ' ' + 'y' * 900
+        lines = [owner_line('мой ключ ' + key), tool_line('Bash', command=command),
+                 dict(owner_line(''), message={'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't', 'is_error': True, 'content': trace}]})]
+        # as 0.14 kept them: the filter missed the first, the other two were cut before they were masked
+        olds = [('owner', 'мой ключ ' + key), ('tool', 'Bash: ' + command[:300]), ('error', trace[:200] + ' … ' + trace[-300:])]
+        half = [('tool', 'Bash: ' + 'echo password=hunter22 ' + 'x' * 260 + ' ' + key[:16])]  # and what it masked in the cut piece
+        lines.append(tool_line('Bash', command='echo password=hunter22 ' + 'x' * 260 + ' ' + key))
+        for cls, text in olds + [(c, memdb.redact(t)) for c, t in half]:
+            self.conn.execute("INSERT INTO forgotten VALUES('S', ?, ?, 0)", (cls, memdb.text_hash(text)))
+        self.write('P/S.jsonl', [*lines, owner_line('остаётся')])
+        self.write('P/T.jsonl', lines)  # a resumed copy
+        for rebuild in (False, True):
+            self.update(rebuild=rebuild)
+            self.assertEqual([r[0] for r in self.conn.execute('SELECT text FROM chunks')], ['остаётся'])
+
+    def test_what_stands_at_the_place_of_a_text_forgotten_as_an_older_version_read_it_stays(self):
+        # the line of a text is forgotten: a row there is of a line the transcript lost, not of this one
+        self.write('P/S.jsonl', [owner_line('единственная копия плана')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('ключ sk-abcdefghijklmnopqrstuvwx73')])
+        self.conn.execute('DELETE FROM file_tails')  # a mark of 0.14 has no hash
+        self.conn.execute("INSERT INTO forgotten VALUES('S', 'owner', ?, 0)", (memdb.text_hash('ключ sk-abcdefghijklmnopqrstuvwx73'),))
+        self.update(rebuild=True)
+        self.assertEqual([r[0] for r in self.conn.execute('SELECT text FROM chunks')], ['единственная копия плана'])
+
+    def test_a_copy_of_a_line_a_rebuild_masked_still_comes_in(self):
+        # the rebuild forgot the line as it was, not the line: its masked text is in the index
+        old = 'ключ zq-0123456789 и всё'
+        for conv in 'AB':
+            self.write('P/%s.jsonl' % conv, [owner_line(old), claude_line('ответ ' + conv)])
+        self.update()
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)
+            self.write('P/C.jsonl', [owner_line(old), owner_line(old)])  # a resumed chat
+            self.assertEqual(self.update()['rows'], 2)
+            self.assertEqual(self.update(rebuild=True)['rows'], 0)
+        self.assertEqual(self.conn.execute("SELECT conv, text FROM chunks WHERE kind = 'owner' ORDER BY conv").fetchall(),
+                         [(c, 'ключ [скрыто] и всё') for c in 'ABCC'])
 
     def test_a_fixed_filter_forgets_our_old_row_wherever_it_stands(self):
         # a fresh index of the new version never read the old row from its transcript: it stands where our open history put it
@@ -1110,6 +1175,32 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(sorted(json.loads(l)['key'][0] for (l,) in self.conn.execute('SELECT line FROM outbox')), ['S1', 'S2', 'S3'])
         self.assertFalse(self.conn.in_transaction)
 
+    def test_forget_takes_the_copy_in_the_transcript_of_a_helper(self):
+        # it starts with the history of the chat: the words of the owner are a task there, Claude's a reply of the helper
+        history = [owner_line('секрет 42'), claude_line('ответ про секрет')]
+        self.write('P/S1.jsonl', history)
+        self.write('P/S1/subagents/agent-a1.jsonl', history + [owner_line('сделай'), claude_line('готово')])
+        self.update()
+        key = lambda conv, cls, text: [conv, cls, memdb.text_hash(text), 0]
+        for text, main, helper in (('секрет 42', 'owner', 'task'), ('ответ про секрет', 'claude', 'sub')):
+            pos = self.conn.execute("SELECT pos FROM chunks WHERE conv = 'S1' AND kind = ?", (main,)).fetchone()[0]
+            self.assertEqual(memdb.forget_preview(self.conn, 'S1', pos)['copies'], 1)
+            self.assertEqual(memdb.forget(self.conn, 'S1', pos), 2)
+            self.assertEqual([json.loads(l)['key'] for (l,) in self.conn.execute('SELECT line FROM outbox ORDER BY seq DESC LIMIT 2')][::-1],
+                             [key('S1', main, text), key('agent-a1', helper, text)])  # each under its own class, as 0.14 knows it
+        self.assertEqual(search(self.conn, 'секрет'), [])
+        self.assertEqual(self.kinds_of('agent-a1'), ['task', 'report'])
+        self.write('P/S1/subagents/agent-a2.jsonl', history)  # and a helper started later
+        self.update()
+        self.update(rebuild=True)
+        self.assertEqual((search(self.conn, 'секрет'), self.rows_of('agent-a2')), ([], 0))
+        self.write('P/S2/subagents/agent-a3.jsonl', [owner_line('план 7'), claude_line('ок')])  # the other way round
+        self.update()
+        self.assertEqual(memdb.forget(self.conn, 'agent-a3', 0), 1)
+        self.write('P/S2.jsonl', [owner_line('план 7')])
+        self.update()
+        self.assertEqual(self.rows_of('S2'), 0)
+
     def test_forget_takes_both_records_of_one_pos_in_every_copy(self):  # a text block and a tool call in one assistant line
         line = claude_line('секрет 42')
         line['message']['content'].append(tool_line('Bash', command='echo секрет-77')['message']['content'][0])
@@ -1278,11 +1369,24 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual([r['pos'] for r in expand(self.conn, 'S', pos[0], radius=1)], pos[:2])
         self.assertEqual(expand(self.conn, 'S', 1), [])
         rows = expand(self.conn, 'S', pos[5], radius=5)
-        self.assertEqual(len(rows[-1]['text']), 1500)
-        rows = expand(self.conn, 'S', pos[5], radius=5, budget=1504)  # 1500 for the hit + 4 for 'пять': only the nearest neighbour fits
+        self.assertEqual((len(rows), rows[-1]['text']), (6, 'x' * 3000))  # the hit whole
+        self.assertEqual(expand(self.conn, 'S', pos[4], radius=1)[-1]['text'], 'x' * 1499 + '…')  # a neighbour cut, and it says so
+        rows = expand(self.conn, 'S', pos[5], radius=5, budget=3004)  # 3000 for the hit + 4 for 'пять': only the nearest neighbour fits
         self.assertEqual([r['pos'] for r in rows], [pos[4], pos[5]])
+        self.assertEqual([r['text'] for r in expand(self.conn, 'S', pos[5], radius=5, budget=2000)], ['x' * 1999 + '…'])
         self.assertEqual(owner_count(self.conn, '2026-10-13'), 2)
         self.assertEqual(owner_count(self.conn, '2026-10-12', '2026-10-13'), 1)
+
+    def test_expand_shows_every_record_of_a_long_message_and_no_more_of_a_lesson_than_the_owner_saw(self):
+        line = claude_line('x' * 9000)
+        line['message']['content'] += [{'type': 'text', 'text': 'y' * 9000}, tool_line('Bash', command='ls')['message']['content'][0]]
+        self.write('P/S.jsonl', [owner_line('вопрос'), line])
+        self.update()
+        self.assertEqual([(r['text'][0], len(r['text']), r['text'][-1]) for r in expand(self.conn, 'S', len(json.dumps(owner_line('вопрос'), ensure_ascii=False).encode()) + 1)],
+                         [('x', 7000 - 1500 - 8, '…'), ('y', 1500, '…'), ('B', 8, 's')])
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(99, ?, 'L', 5, ?, 'lesson')", ('z' * 3000, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n) VALUES(99, 'L', 'lesson', 'h', 0)")
+        self.assertEqual(expand(self.conn, 'L', 5)[0]['text'], 'z' * 1499 + '…')  # SHOWN_CHARS of lessons.ts: the owner's dialog shows as much
 
     def test_expand_is_scoped_to_the_project_unless_all(self):
         self.write('P1/S1.jsonl', [owner_line('свой ёжик', cwd='C:\a'), claude_line('ответ')])
@@ -1406,6 +1510,13 @@ class MemdbTest(unittest.TestCase):
         self.assertFalse(memdb.vacuum_forgotten(self.conn))  # busy: no error and no mark, the next run tries again
         self.assertIsNone(memdb.meta(self.conn, 'vacuumed'))
         reader.execute('ROLLBACK')
+
+        def small(sql, *a):  # the rewrite is done in memory (PRAGMA temp_store): a big index on a small computer
+            if sql == 'VACUUM':
+                raise MemoryError
+            return self.conn.execute(sql, *a)
+        self.assertFalse(memdb.vacuum_forgotten(mock.Mock(execute=small)))
+        self.assertIsNone(memdb.meta(self.conn, 'vacuumed'))
         self.assertTrue(memdb.vacuum_forgotten(self.conn))
         self.assert_gone()
         self.assertFalse(memdb.vacuum_forgotten(self.conn))

@@ -428,6 +428,42 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.run_cleanup()['waiting'], 1)
         self.assertTrue(os.path.exists(self.path(A)))
 
+    def test_a_chat_with_a_damaged_line_stays_and_the_status_says_why(self):  # the index skipped the line: its words are nowhere else
+        for name in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                path = os.path.join(self.projects, *name.split('/'))
+                with open(path, 'a') as f:
+                    f.write('\n{"type": "user", "message": {"content": "port 84{"type": "user"}\n')  # a write cut off, the next line glued to it
+                cleanup.mark_sent(self.handoffs, A, self.path(A))
+                memdb.update(self.conn, self.projects)
+                out = self.run_cleanup()
+                self.assertEqual((out['removed'], out['waiting'], out['errors']), (0, 1, []))
+                self.assertTrue(os.path.exists(self.path(A)))
+                for p in cleanup._files(self.path(A)):
+                    os.utime(p, (time.time() - 7200,) * 2)  # cold
+                crypto.set_fields(crypto.settings_path(self.db), {'deleteOldChats': True})
+                out = self.maintain()
+                self.assertEqual((out['cleanup']['waiting'], out['cleanup']['why'], out['errors']), (1, t('cleanup_damaged', paths=self.path(A)), []))
+
+    def test_a_message_written_while_the_cleanup_waits_for_the_index_keeps_the_chat(self):
+        real = cleanup.snapshot
+        for late in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
+            with self.subTest(late):
+                self.setUp()
+                self.ready()
+
+                def slow(conn, projects, path):  # the write lock of the index was busy, and the owner went on in the old chat
+                    real(conn, projects, path)
+                    self.write(late, [user('go on', T)], 'a')
+
+                with mock.patch('cleanup.snapshot', slow):
+                    out = self.run_cleanup()
+                self.assertEqual((out['removed'], out['waiting'], out['errors']), (0, 1, []))
+                self.assertEqual([os.path.exists(p) for p in (self.path(A), os.path.join(self.projects, 'P', A, 'subagents', 'agent-1.jsonl'))], [True, True])
+                self.assertEqual(cleanup.removed_total(self.conn, self.projects), 0)
+
     def test_unlistable_folder_reported_not_removed(self):
         self.ready()
 

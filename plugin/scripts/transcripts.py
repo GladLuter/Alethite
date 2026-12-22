@@ -16,7 +16,10 @@ HANDOFF_BLOCK = re.compile(r'%s.*?(?:%s|\Z)' % (_OPEN, _CLOSE), re.S)
 # a whole block anywhere, an unclosed one only at the start: a mention of the marker in the owner's text must not cut the rest of it
 _HANDOFF = re.compile(r'\A\s*%s.*?(?:%s|\Z)|%s(?:(?!%s).)*?%s' % (_OPEN, _CLOSE, _OPEN, _OPEN, _CLOSE), re.S)
 # user text Claude Code injects without isMeta: cc_token_audit.INJECTED plus the echo of a typed slash command
-INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|command-(?:name|message)>)')
+INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|command-(?:name|message)>|bash-(?:input|stdout|stderr)>)')
+# the echo of a slash command: its tags (the name among them), then what was typed after it
+_SLASH = re.compile(r'(?:<(?!command-args)[\w-]+>[^<]*</[\w-]+>\s*)*<command-args>(.*)</command-args>', re.S)
+_NAME = re.compile(r'<command-name>([^<]*)<')
 _REMINDER = re.compile(r'<system-reminder>(?:(?!<system-reminder>).)*?</system-reminder>', re.S)
 # the lessons the mod put beside the owner's message (stage 4), wherever the engine keeps that context: not the owner's words;
 # a closed block only (the mod writes both marks), the body never crossing a new opening mark (an unclosed run stays linear): a mention of the mark in the owner's text must not cut the rest of it
@@ -28,7 +31,7 @@ _TAIL = 256 * 1024
 
 
 # what a recalled text must not pass for when the model reads it: the tags of INJECTED and our own marks
-_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))', re.I)
+_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))', re.I)
 _MARKS = re.compile(r'\[/?(?:al|cg)-(?:handoff|lessons)(?=\])', re.I)
 
 
@@ -112,7 +115,8 @@ def _blocks(c):
 
 
 def _typed(text, kind):
-    """What a person (or, in a subagent, the parent agent) wrote, without injected parts."""
+    """What a person (or, in a subagent, the parent agent) wrote, without injected parts. Of a slash command: the command with the words
+    after it, when there are two or more; one word is a setting (/model opus)."""
     if not isinstance(text, str):
         return []
     for _ in range(3):  # a pass takes the innermost block of a nested one: a few passes, each linear
@@ -121,6 +125,9 @@ def _typed(text, kind):
             break
         text = cut
     text = text.strip()
+    slash = _SLASH.match(text)
+    if slash and len(slash[1].split()) > 1 and (name := _NAME.search(text)):
+        text = name[1].strip() + ' ' + slash[1].strip()
     text = '' if INJECTED.match(text) or text.startswith('[Request interrupted by user') else text  # what is left still starts like injected text: an unclosed reminder, a slash command, an Esc interrupt
     return [(kind, text, None)] if text else []
 
@@ -131,10 +138,10 @@ def _tool(b):
     arg = next((inp[k] for k in _ARGS if isinstance(inp.get(k), str) and inp[k].strip()), '')
     path = inp.get('file_path') or inp.get('notebook_path')
     edit = path if name in ('Edit', 'Write', 'NotebookEdit') and isinstance(path, str) and path else None
-    arg = ' '.join(arg.split())
+    arg = was = ' '.join(arg.split())
     if len(arg) > 300:
-        arg = for_cut(arg, 300)[:300]  # masked before the cut: the index masks what is left of it
-    return 'tool', name + ': ' + arg if arg else name, edit
+        arg, was = for_cut(arg, 300)[:300], arg[:300]  # masked before the cut: the index masks what is left of it
+    return 'tool', name + ': ' + arg if arg else name, edit, name + ': ' + was if was else name
 
 
 ERROR_CHARS = 500
@@ -149,15 +156,15 @@ def _error(b):
     text = ' '.join(_LESSONS.sub('', _REMINDER.sub('', text)).split())  # the gate's denial is the lesson's text, not an error to find again
     if _BARE_ERROR.fullmatch(text):
         return []
+    was = text
     if len(text) > ERROR_CHARS:
         text = for_cut(text, 200, ERROR_CHARS - 200)  # masked before the cut, as above
-    if len(text) > ERROR_CHARS:
-        text = text[:200] + ' … ' + text[-(ERROR_CHARS - 200):]  # a traceback ends with the error itself
-    return [('error', text, None)] if text else []
+    text, was = (s if len(s) <= ERROR_CHARS else s[:200] + ' … ' + s[-(ERROR_CHARS - 200):] for s in (text, was))  # a traceback ends with the error itself
+    return [('error', text, None, was)] if text else []
 
 
 def _items(o, sub):
-    """(kind, text, edit) for each indexable piece of one transcript line."""
+    """(kind, text, edit) for each indexable piece of one transcript line; a tool call and an error also give their text as 0.14 cut it."""
     t, m = o.get('type'), o.get('message')
     m = m if isinstance(m, dict) else {}
     out = []
@@ -184,7 +191,8 @@ def _items(o, sub):
 
 
 def read_records(path, start=0, only=None):
-    """Records from the whole lines at byte offset `start` on, and the offset right after the last '\\n'."""
+    """Records from the whole lines at byte offset `start` on, and the offset right after the last '\\n'. `was`: the text as 0.14 cut it, when
+    that is another one: what was forgotten then is known by it."""
     # with `only`, lines without that substring are not parsed
     with open(lp(path), 'rb') as f:
         f.seek(start)
@@ -195,12 +203,14 @@ def read_records(path, start=0, only=None):
     for raw in data[:end].split(b'\n')[:-1]:
         at, pos = pos, pos + len(raw) + 1
         o = _load(raw) if only is None or only in raw else None
-        for kind, text, edit in _items(o, sub) if o else ():
+        for kind, text, edit, *was in _items(o, sub) if o else ():
             # a lone surrogate (\ud83d of a cut emoji) cannot be stored or written as UTF-8 and would fail the whole file every time
-            text, cwd = (s.encode('utf-8', 'replace').decode('utf-8') for s in (text, str(o.get('cwd') or '')))
+            text, cwd, *was = (s.encode('utf-8', 'replace').decode('utf-8') for s in (text, str(o.get('cwd') or ''), *was))
             r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': cwd, 'kind': kind, 'text': text}
             if edit:
                 r['edit'] = edit
+            if was and was[0] != text:
+                r['was'] = was[0]
             recs.append(r)
     return recs, start + end
 

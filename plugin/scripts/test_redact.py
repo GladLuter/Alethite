@@ -83,16 +83,22 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact(ok), ok)
 
     def test_long_lines_of_the_new_rules_stay_linear(self):
-        # a line against one twice as long, not against the clock: a busy PC slows both, only a quadratic pattern takes four times as long
+        # a line against one twice as long, in the time of this process: only a quadratic pattern takes four times as long
         def best(line):
             times = []
             for _ in range(3):
-                start = time.monotonic()
+                start = time.process_time()
                 redact(line)
-                times.append(time.monotonic() - start)
+                times.append(time.process_time() - start)
             return min(times)
         for head, unit, n in (('password=', '1', 25000), ('', 'sqlcmd ', 5000), ('', 'htpasswd -b ', 2500), ('', 'ConvertTo-SecureString ', 2500),
-                              ('', 'smbclient -U ', 5000), ('', 'redis-cli ', 5000), ('', 'az ', 7500)):
+                              ('', 'smbclient -U ', 5000), ('', 'redis-cli ', 5000), ('', 'az ', 7500),
+                              ('', 'curl -u "a:', 2500), ('', 'curl -ua ', 4000), ("sshpass -p '", 'a ', 15000), ('', 'sshpass -p"', 2500), ('', 'setx ', 6000),
+                              ('setx ', 'token', 6000), ('setx ', 'api_key', 4000), ('', 'net use /user:a ', 2000), ('', 'net use ', 4000),
+                              ('schtasks ', '/r ', 10000), ('', 'schtasks /rp ', 2500), ('', 'пароль ', 5000), ('пароль ', 'a.', 15000), ('', 'пароль a b ', 3000),
+                              ('', 'password is ', 3000), ('пароль ', 'ж', 30000), ('', 'токен: ', 5000), ('', 'токен: "a ', 4000), ('', 'api_key', 6000), ('', 'xPass', 6000), ('xPass: ', 'a', 30000),
+                              ('', 'api key ', 5000), ('api key: ', 'a', 30000), ('', 'pw=', 10000), ('', '"auth": "', 3500), ('"auth": "', 'a', 30000),
+                              ('Private-Lines: 9 ', 'AbCd ', 6000), ('', 'Private-Lines: 9 ', 2000), ('', 'CG1-', 8000), ('CG1', '\n', 30000)):
             short, long = best(head + unit * n), best(head + unit * n * 2)
             self.assertLess(long, 3 * short + 0.1, unit)
 
@@ -199,6 +205,59 @@ class RedactTest(unittest.TestCase):
         self.assertNotIn('CG1-', redact('код: ' + code))
         self.assertEqual(redact('CG1-ABCD-EFGH is only a prefix'), 'CG1-ABCD-EFGH is only a prefix')
 
+    def test_secrets_the_filter_did_not_know(self):  # made up, every one
+        b64 = 'AAAAIQ' + 'Dx9k' * 14 + '=='
+        for raw, want in [
+            ('a -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nlQOY\n-----END PGP PRIVATE KEY BLOCK----- b', 'a ' + H + ' b'),
+            ('Private-Lines: 2\n%s\nAb12\nPrivate-MAC: 9f' % b64, 'Private-Lines: 2\n' + H + '\nPrivate-MAC: 9f'),
+            ('Private-Lines: 14 ' + b64 + ' Dx9', 'Private-Lines: 14 ' + H + ' Dx9'),  # a command: one line, cut short
+            ('API key: Zx81kq27', 'API key: ' + H), ('secret key = "Zx81 kq27"', 'secret key = "' + H + '"'),
+            ('access key: ' + 'qwertyuiop' * 2, 'access key: ' + H),
+            ('curl -uadmin:Zx81kq https://x', 'curl -uadmin:' + H + ' https://x'),
+            ('curl -s -u "bob:Hunter2 Hunter" https://x', 'curl -s -u "bob:' + H + ' https://x'),
+            ("curl --user='bob:Hunter2 Hunter' https://x", "curl --user='bob:" + H + ' https://x'),
+            ("sshpass -p 'Hunter2 Hunter' ssh h", 'sshpass -p ' + H + ' ssh h'), ('sshpass -p"Hunter2 Hunter" ssh h', 'sshpass -p' + H + ' ssh h'),
+            ('setx MY_TOKEN abcdefg', 'setx MY_TOKEN ' + H), ('setx /M DB_PASSWORD "a b" ', 'setx /M DB_PASSWORD "' + H + '" '),
+            ('SETX OPENAI_API_KEY Zx81 /M', 'SETX OPENAI_API_KEY ' + H + ' /M'),
+            ('net use Z: \\\\srv\\share /user:bob Zx81 /persistent:yes', 'net use Z: \\\\srv\\share /user:bob ' + H + ' /persistent:yes'),
+            ('net use \\\\srv\\x /USER:"DOM\\bob s" Zx81', 'net use \\\\srv\\x /USER:"DOM\\bob s" ' + H),
+            ('schtasks /create /tn x /tr "a && b" /ru me /rp Zx81 /f', 'schtasks /create /tn x /tr "a && b" /ru me /rp ' + H + ' /f'),
+            ('schtasks /change /RP "Zx 81"', 'schtasks /change /RP "' + H + '"'),
+            ('пароля: Zx81', 'пароля: ' + H), ('с паролем = Zx81', 'с паролем = ' + H), ('паролі: Zx81', 'паролі: ' + H),
+            ('пароль от базы: Zx81kq27', 'пароль от базы: ' + H), ('Пароль для входа туда = "Zx81 kq27!"', 'Пароль для входа туда = "' + H + '"'),
+            ('пароль от nas.local: Zx81kq27', 'пароль от nas.local: ' + H), ('password for admin: Zx81kq27', 'password for admin: ' + H),
+            ('пароль Zx81kq27, запомни', 'пароль ' + H + ', запомни'), ('под паролем Zx81kq27', 'под паролем ' + H),
+            ('пароль - Zx81kq27', 'пароль - ' + H), ('the password is Zx81kq27', 'the password is ' + H),
+            ('токен: Zx81kq27', 'токен: ' + H), ('с токеном = "Zx81kq27"', 'с токеном = "' + H + '"'),
+            ('dbPass: Zx81kq', 'dbPass: ' + H), ('"rootPass": "Zx81kq"', '"rootPass": "' + H + '"'), ('server=h;pw=Zx81;x=1', 'server=h;pw=' + H + ';x=1'),
+            ('{"auths": {"r.io": {"auth": "Ym9iOlp4ODE="}}}', '{"auths": {"r.io": {"auth": "' + H + '"}}}'),
+            ('{\\"auth\\":\\"Ym9iOlp4ODE=\\"}', '{\\"auth\\":\\"' + H + '\\"}'),
+            ('    client-key-data: LS0tLS1CRUdJTiBSU0Eg', '    client-key-data: ' + H)]:
+            with self.subTest(raw):
+                self.assertEqual(redact(raw), want)
+                self.assertEqual(redact(want), want)
+        code = crypto.make_code(bytes(range(32)))
+        for form in (code[:39] + '\n' + code[39:], code[:38] + '\r\n    ' + code[39:], code.replace('-', ' ').replace(' ', '\n', 8)):
+            self.assertEqual(redact('код: ' + form + ' всё'), 'код: ' + H + ' всё')
+
+    def test_words_about_tokens_tests_and_passwords_stay(self):
+        for ok in ['токенов: 12k', 'токены: 4096', 'токен: 12k', 'токенов: 12k-15k/день', 'token: 4096', 'tokens per day: 12k', 'tokens: 12k',
+                   'token budget for a worker: 120k/session', 'tests pass: all green', 'testsPass: true', '"allTestsPass": false', 'dbPass: 1234',
+                   'setx MAX_OUTPUT_TOKENS 64000', 'setx PATH "C:\\x1;C:\\y2"', 'пароль надо сменить', 'пароль от базы: надо сменить', 'пароль сменили: 2026',
+                   'пароль от базы: в 1Password', 'пароль сменил. Версия: 0.14.0-beta2', 'password for admin: ask Bob', 'the password is wrong', 'password is required',
+                   'the API key is in the vault', 'session key: conv and class', 'private key: see below', 'API keys: two of them',
+                   '"auth": "required"', '"auth": "optional"', '"auth": true', 'pw = sync_playwright().start()', 'with sync_playwright() as pw: go',
+                   'Private-Lines: is a field of the file', 'net use Z: \\\\srv\\x /user:bob /persistent:yes', 'net use Z: \\\\srv\\x /user:bob *',
+                   '`net use Z: \\\\srv\\x /user:bob` works', 'net use Z: \\\\srv\\x /user:bob && dir', 'schtasks /create /rp * /f', 'schtasks /query /tn x',
+                   'curl -url https://x', 'curl --url https://x', 'curl -u admin https://x:80/', 'CG1 this text goes over\nmore than just one line']:
+            with self.subTest(ok):
+                self.assertEqual(redact(ok), ok)
+
+    def test_a_row_an_older_filter_masked_loses_nothing_more(self):  # a rebuild takes a row of ours that the filter changes for one with a secret
+        for row in ['curl -u "bob:' + H + ' https://x -d "a b" -H "c: d"', "sshpass -p " + H + " Hunter' ssh h", 'пароль: ' + H + ' и дальше: abcd12345',
+                    'net use Z: \\\\srv\\x ' + H + ' /user:bob', 'password=' + H + ' for admin: abcd12345']:
+            self.assertEqual(redact(row), row)
+
     def test_what_the_filter_makes_it_leaves_as_it_is(self):
         # a rebuild forgets a row of ours that the filter changes as one that holds a secret: a row the filter made must not be one
         for raw, once in [('token=abc pass: all green', 'token=' + H + ' pass: ' + H + ' green'),  # after a value `pass` follows no word
@@ -212,7 +271,9 @@ class RedactTest(unittest.TestCase):
         self.assertTrue(redact(chain).startswith('token=' + H + ' pass: ' + H))
         frags = ['password=', 'pass: ', 'pass ', 'token=', 'secret: ', 'api_key=', '--token ', '-Password ', 'Bearer ', 'Authorization: ',
                  'Basic ', 'mysql -p', 'curl -u a:', 'sshpass -p ', 'https://u:', '@host', '?sig=', 'abc', 'hunter22', 'all green', 'ok', '12',
-                 'q' * 20, 'sk-' + 'a' * 24, H, ' ', ' ', '\n', '"', "'", ',', ';', ':', '=', '\\']
+                 'q' * 20, 'sk-' + 'a' * 24, H, ' ', ' ', 'пароль ', 'пароля: ', 'от базы: ', 'password is ', 'токен: ', 'dbPass: ', 'pw=',
+                 'API key: ', 'curl -u"a:', "sshpass -p '", 'setx A_TOKEN ', 'net use /user:a ', 'schtasks /rp ', '"auth": "', 'Private-Lines: 2 ',
+                 'Zx81kq27', 'Ym9iOlp4ODE=', '\n', '"', "'", ',', ';', ':', '=', '\\']
         rnd = random.Random(10)  # the same strings on every run
         for _ in range(20000):
             raw = ''.join(rnd.choice(frags) for _ in range(rnd.randint(2, 8)))

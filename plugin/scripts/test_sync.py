@@ -1318,7 +1318,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.b.q('SELECT count(*) FROM keys WHERE origin IS NULL AND pushed = 0'), 0)
 
     def test_a_fixed_secret_filter_replaces_the_text_on_the_laptop_too(self):
-        self.a.say('SA', 'пароль zq-0123456789 тут', 'ок')
+        self.a.say('SA', 'ключ zq-0123456789 тут', 'ок')
         self.exchange()
         self.assertTrue(search(self.b.conn, 'zq'))
         with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
@@ -1329,7 +1329,7 @@ class SyncTest(unittest.TestCase):
         r = self.b.sync()
         self.assertEqual((r['pulled'], r['forgotten'], r['vectors']['pulled']), (1, 1, 1))
         self.assertEqual(search(self.b.conn, 'zq'), [])
-        self.assertEqual(search(self.b.conn, 'пароль')[0]['snippet'].replace('«', '').replace('»', ''), 'пароль [скрыто] тут')
+        self.assertEqual(search(self.b.conn, 'ключ')[0]['snippet'].replace('«', '').replace('»', ''), 'ключ [скрыто] тут')
         self.assertEqual((self.b.rows(), self.b.vecs()), (4, 4))
 
     @old_version
@@ -2076,10 +2076,10 @@ class SyncTest(unittest.TestCase):
 
     # a finished batch never changes: only a new generation of our folder takes a forgotten text of ours out of the share (audit B2)
     def test_forget_of_pushed_record_starts_new_generation(self):
-        self.a.say('SS', 'пароль zq-0123456789 тут', 'ок')
+        self.a.say('SS', 'ключ zq-0123456789 тут', 'ок')
         self.exchange()
         own = os.path.join(self.share, 'HOMEPC')
-        pos = self.a.q("SELECT pos FROM chunks WHERE text = 'пароль zq-0123456789 тут'")
+        pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ключ zq-0123456789 тут'")
         self.assertEqual(memdb.forget(self.a.conn, 'SS', pos), 1)
         self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
         r = self.a.sync()
@@ -2137,7 +2137,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.a.sync()['errors'], [])
         self.assertEqual((os.listdir(own), memdb.meta(self.a.conn, 'restart_share')), (['gen-0002'], None))
 
-    SECRET = 'пароль zq-0123456789 тут'
+    SECRET = 'ключ zq-0123456789 тут'
 
     def test_a_forgotten_text_stays_out_under_a_new_conv(self):  # a resumed session copies its history into a new transcript
         self.a.say('SS', self.SECRET, 'ок')
@@ -3457,7 +3457,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(([p['skipped'] for p in st['peers'] if p['machine'] == 'HOMEPC'], st['last']['errors']), ([[2]], 1))
         self.assertEqual(run(self.b, 'sync', '--sync-dir', self.share, '--skip-batch', 'HOMEPC', 'x')['error'].split(':')[0], 'ValueError')
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
-        self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos)), {'forgotten': 1})
+        self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos))['forgotten'], 1)
 
 
 class ShareLinksTest(unittest.TestCase):

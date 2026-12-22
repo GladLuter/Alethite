@@ -17,7 +17,7 @@ export const START = '[al-lessons]'
 export const END = '[/al-lessons]'
 export const RULES_CONV = 'lessons-df58248c414f' // lessons.py conv_of(GLOBAL): the one conversation of the rules for all projects (test_lessons checks it)
 export const LESSON_CHARS = 600 // one lesson in the context; two at most a message: about 300 tokens when they fit, none when they do not
-export const SHOWN_CHARS = 1500 // a lesson in the owner's dialog: memdb.expand cuts at this, and after Yes recall_more lets the model read that far
+export const SHOWN_CHARS = 1500 // a lesson in the owner's dialog: memdb.expand cuts a lesson at this, and after Yes recall_more lets the model read that far
 const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
 // Each value one `--field=…` item: one starting with `-` must not be read as a flag. An empty or a non-text value is left out, and
@@ -73,7 +73,7 @@ export const clip = (s: string, max = LESSON_CHARS) => cut(s, max) // by code po
 // one can join the pieces around it into another.
 const MARKS = /\[\/?(?:al|cg)-lessons\]/g
 // A tag Claude Code injects, or a handoff mark, broken by a space so a lesson cannot pass for one (transcripts.py `defused`).
-const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))/gi
+const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))/gi
 const HANDOFF = /(\[\/?(?:al|cg)-handoff)\]/gi
 export const plain = (text: string) => {
   let t = oneLine(text).replace(TAGS, '< ').replace(HANDOFF, '$1 ]')

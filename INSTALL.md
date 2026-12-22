@@ -234,7 +234,7 @@ Repairs, only when something went wrong:
   python C:\_git\Alethite\plugin\scripts\cg.py forget --conv <conversation id> --pos <pos>
   ```
   `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it. Claude cannot start this or another owner's command of `cg.py` (encryption, moving the index, cleanup, agent settings and the like) from its terminal, a copy of the index named with `--db` excepted. Apart from that and the old text a rebuild forgets after a fix of the secret filter or the parser, nothing ever leaves the index, also not when Claude Code rewrites or deletes transcripts.
-  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later. If `index.before-stage2.db` lies next to the index, the text stays in it: delete that file if you do not need it. The answer to the forget names the file.
+  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later. Your words and Claude's replies go from the copy a subagent started with too. The handoff text the mod saved for the chat is deleted too. The text stays in the transcript of the chat while that is on the disk, in `index.before-stage2.db` if it lies next to the index, and in an old copy of the index you kept after `/al-index-dir`. The answer to the forget names them: delete what you do not need.
   If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
   Records, rules and forgets that an older version took in from an unencrypted sync folder stay in the index as they were taken: `recall` marks such a record, and a forget that came that way removed only the records that came from the computer that sent it, never another computer's own.
 
@@ -246,7 +246,7 @@ The plugin compresses what it puts into the model's context itself: the results 
   - `off`: no compression.
   - `lite`: spaces and markup.
   - `full`: plus function words.
-  - `ultra`: plus punctuation and capitals (the default).
+  - `ultra`: plus punctuation and the capital letter that opens a line or a sentence (the default).
 - **To see what a level does** on any text:
   ```powershell
   python C:\_git\Alethite\plugin\scripts\cg.py compress --level ultra --file note.txt
@@ -352,7 +352,7 @@ What else to know:
 
 Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/al-cleanup` shows the state and how many chats (and MB) are waiting.
 
-- When on, the background job deletes from disk the transcript of an old chat after a New worker handoff, once everything from it is in the index (and in the shared folder, if sync is on) and the chat has not been touched for 60 minutes. Its statistics stay in the index. The current chat is never deleted. The cleanup also starts right after a New worker. The chat you just left stays, because it was touched less than 60 minutes ago. A chat you resumed and wrote in after the handoff stays until its next New worker.
+- When on, the background job deletes from disk the transcript of an old chat after a New worker handoff, once everything from it is in the index (and in the shared folder, if sync is on) and the chat has not been touched for 60 minutes. Its statistics stay in the index. The current chat is never deleted. The cleanup also starts right after a New worker. The chat you just left stays, because it was touched less than 60 minutes ago. A chat you resumed and wrote in after the handoff stays until its next New worker. A chat with a damaged line that could not be read into the index stays too, and `/al-health` names its file.
 - Only a handoff that went through counts: the mod marks the old chat once /clear and the first message (or the text left in the box) went through. A chat whose handoff failed stays, and so does a chat handed off by an older version of the plugin.
 - Deletion is permanent. An old chat reopened with `claude --resume` and left idle for an hour is deleted too. Its text stays in the long memory.
 - `/al-health` shows the state and how many chats were deleted.
