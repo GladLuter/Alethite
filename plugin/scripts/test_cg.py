@@ -1377,7 +1377,7 @@ class CgTest(unittest.TestCase):
         Then the disk goes away. (far, home)"""
         far = os.path.join(self.tmp, 'far')
         home = self.home_dir(indexDir=far)
-        self.write('P/S1.jsonl', [owner_line('my password is hunter2xyz'), claude_line('noted')])
+        self.write('P/S1.jsonl', [owner_line('my codeword is hunter2xyz'), claude_line('noted')])
         for folder in ((home, far) if old_copy else (far,)):
             conn = memdb.connect(os.path.join(folder, 'index.db'))
             memdb.update(conn, self.projects)
@@ -1425,7 +1425,7 @@ class CgTest(unittest.TestCase):
     def test_a_forget_made_while_the_settings_are_unreadable_reaches_the_index_folder(self):
         far = os.path.join(self.tmp, 'far')
         home = self.home_dir(indexDir=far)
-        self.write('P/S1.jsonl', [owner_line('my password is hunter2xyz'), claude_line('noted')])
+        self.write('P/S1.jsonl', [owner_line('my codeword is hunter2xyz'), claude_line('noted')])
         for folder in (home, far):
             conn = memdb.connect(os.path.join(folder, 'index.db'))
             memdb.update(conn, self.projects)
