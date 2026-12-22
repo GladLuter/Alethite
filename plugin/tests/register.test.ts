@@ -5523,6 +5523,19 @@ test('the rule: a hanging agents-status does not hold the prompt; no section the
   expect((await composing).sections.map((s: any) => s.id)).not.toContain('alethite:cheap-agents')
 })
 
+test('the rule: a first compose that only timed out does not pin the chat off', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [] }))
+  let release: (v: unknown) => void = () => {}
+  const m = await agentRig($, on, { answer: a => (a[0] === 'agents-status' ? new Promise(r => (release = r)) : undefined) })
+  const ids = async (r: Promise<any>) => (await r).sections.map((s: any) => s.id)
+  const composing = ($ as any).prompt.compose(facts)
+  await m.clock.advance(2_100)
+  expect(await ids(composing)).not.toContain('alethite:cheap-agents')
+  release(ran(JSON.stringify(AGENTS)))
+  await settle()
+  expect(await ids(($ as any).prompt.compose(facts))).toContain('alethite:cheap-agents')
+})
+
 // round 2: a compose before this load's session.start (a /reload-plugins fires none) must not pin the chat's rule off: it asks agents-status itself
 test('the rule: a compose before any session start asks for the roles itself and is not pinned off', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))

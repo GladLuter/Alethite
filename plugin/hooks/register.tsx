@@ -207,7 +207,7 @@ const agentsRuleOn = async ($: EngineInterface, python: string) => {
     agentsStart ??= agentsLoad($, python, 8_000).catch(() => undefined) // silent like session.start: the feature may be off
     const isDone = await Promise.race([agentsStart.then(() => true), $.clock.sleep(2_000).then(() => false)])
     const isOn = isDone && (agentsInfo?.roles?.scout === true || agentsInfo?.roles?.coder === true)
-    agentsRuleOf.set(id, isOn)
+    if (isDone) agentsRuleOf.set(id, isOn) // a timeout is not pinned: the next compose asks again
     return isOn
   } catch {
     return false
