@@ -132,7 +132,12 @@ const recheck = async ($: EngineInterface, python: string) => {
 }
 
 // What /al-health shows as the last error; every path that reports a failure leaves it here.
-const noteError = async ($: EngineInterface, where: string, err: unknown) => $.store.set('lastError', { at: await $.clock.now(), where, msg: message(err) })
+// It never rejects: `guarded` and the background catches await it, and a bare `void guarded(...)` would leak the rejection.
+const noteError = async ($: EngineInterface, where: string, err: unknown) => {
+  try {
+    await $.store.set('lastError', { at: await $.clock.now(), where, msg: message(err) })
+  } catch {} // unloading ($.clock.now refused), or a store that fails
+}
 
 // An owner-started action failed: tell them now and keep it for /al-health.
 const fail = async ($: EngineInterface, where: string, err: unknown) => {
