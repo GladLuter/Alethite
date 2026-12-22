@@ -456,6 +456,7 @@ export const en = {
   agentsKilled: (command: string) => `- ${command}: killed at the time limit`,
   agentsBy: (service: string, model: string) => `Service: ${service}, model: ${model}`,
   agentsCut: '(The answer is longer than 20 000 characters: the rest was cut off.)',
+  agentsOtherFiles: 'A command may have changed other files too: see git status.',
   agentsControl: (files: string) => `Warning: while the agent's commands ran, these files that steer Claude Code, an editor, CI or a build tool, or secret files, changed: ${files}. Look at them before the next session uses them.`,
   agentsUnchecked: 'Warning: after a command the agent ran, the files that steer Claude Code, an editor, CI or a build tool, or secret files, could not all be checked. Look at them before the next session uses them.',
   agentsWriteAsk: 'Write the recommended models into the settings?',

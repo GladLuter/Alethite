@@ -5228,7 +5228,7 @@ test('cheap_agent: ok false is a refusal with the reason, no toast, nothing for 
 test('cheap_agent: the files changed and commands run reach the main chat, also after a run that stopped half way', async ($, on) => {
   spawning(on, [`${JSON.stringify({ ok: true, text: 'done', filesChanged: ['src/a.ts'], commandsRun: [{ command: 'npm test', exitCode: 1 }] })}\n`])
   await agentRig($, on)
-  expect(await agentCall($)).toEqual({ result: `done\n${T.agentsFiles('src/a.ts')}\n${T.agentsCommands(1, T.agentsExit('npm test', 1))}` })
+  expect(await agentCall($)).toEqual({ result: `done\n${T.agentsFiles('src/a.ts')}\n${T.agentsCommands(1, T.agentsExit('npm test', 1))}\n${T.agentsOtherFiles}` })
 })
 
 test('cheap_agent: a failed run that changed files says so in the refusal', async ($, on) => {

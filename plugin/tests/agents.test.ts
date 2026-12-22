@@ -46,26 +46,26 @@ test('feed: pieces cut in the middle of a line are joined', () => {
 test('agentResultText: the files and commands come after the text, and a long text is cut before them', () => {
   const r = { text: 'x'.repeat(30_000), filesChanged: ['a.ts', 'b.ts'], commandsRun: [{ command: 'npm test', exitCode: 0 }, { command: 'ls', exitCode: 0 }] }
   const out = agentResultText(r)
-  expect(out.endsWith(`${T.agentsFiles('a.ts, b.ts')}\n${T.agentsCommands(2, `${T.agentsExit('npm test', 0)}\n${T.agentsExit('ls', 0)}`)}`)).toBe(true)
+  expect(out.endsWith(`${T.agentsFiles('a.ts, b.ts')}\n${T.agentsCommands(2, `${T.agentsExit('npm test', 0)}\n${T.agentsExit('ls', 0)}`)}\n${T.agentsOtherFiles}`)).toBe(true)
   expect(out.startsWith('x'.repeat(20_000) + `\n${T.agentsCut}\n`)).toBe(true)
   expect(agentResultText({ text: 'hi', filesChanged: [], commandsRun: [] })).toBe('hi')
 })
 
 test('agentRefusalText: the reason, and what was changed before the run stopped', () => {
-  expect(agentRefusalText({ ok: false, error: 'step limit', filesChanged: ['a.ts'], commandsRun: [{ command: 't', exitCode: 1 }] })).toBe(`step limit\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1, T.agentsExit('t', 1))}`)
+  expect(agentRefusalText({ ok: false, error: 'step limit', filesChanged: ['a.ts'], commandsRun: [{ command: 't', exitCode: 1 }] })).toBe(`step limit\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1, T.agentsExit('t', 1))}\n${T.agentsOtherFiles}`)
   expect(agentRefusalText({ ok: false, error: 'no model' })).toBe('no model')
 })
 
 test('agentResultText and agentRefusalText: control files a command changed come last, for the owner to look at', () => {
   const r = { text: 'done', filesChanged: ['a.ts'], commandsRun: [{ command: 't', exitCode: 0 }], controlChanged: ['.mcp.json', '.claude/settings.json'] }
-  expect(agentResultText(r)).toBe(`done\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1, T.agentsExit('t', 0))}\n${T.agentsControl('.mcp.json, .claude/settings.json')}`)
+  expect(agentResultText(r)).toBe(`done\n${T.agentsFiles('a.ts')}\n${T.agentsCommands(1, T.agentsExit('t', 0))}\n${T.agentsOtherFiles}\n${T.agentsControl('.mcp.json, .claude/settings.json')}`)
   expect(agentRefusalText({ ok: false, error: 'step limit', controlChanged: ['CLAUDE.md'] })).toBe(`step limit\n${T.agentsControl('CLAUDE.md')}`)
   expect(agentResultText({ text: 'hi', controlChanged: [] })).toBe('hi')
 })
 
 test('agentResultText: the service and model, each exit code, and a killed command', () => {
   const r = { text: 'ok', backend: 'openrouter', model: 'm:free', commandsRun: [{ command: 'npm.cmd test', exitCode: 1 }, { command: 'x', exitCode: -1, killed: true }] }
-  expect(agentResultText(r)).toBe(`ok\n${T.agentsBy('openrouter', 'm:free')}\n${T.agentsCommands(2, `${T.agentsExit('npm.cmd test', 1)}\n${T.agentsKilled('x')}`)}`)
+  expect(agentResultText(r)).toBe(`ok\n${T.agentsBy('openrouter', 'm:free')}\n${T.agentsCommands(2, `${T.agentsExit('npm.cmd test', 1)}\n${T.agentsKilled('x')}`)}\n${T.agentsOtherFiles}`)
 })
 
 test('agentResultText: files that could not be checked are said so', () => {

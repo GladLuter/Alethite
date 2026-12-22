@@ -88,7 +88,7 @@ const tailOf = (r: Record<string, unknown>) => {
   return [
     ...(r.backend && r.model ? [T.agentsBy(String(r.backend), String(r.model))] : []),
     ...(files.length ? [T.agentsFiles(files.join(', '))] : []),
-    ...(cmds.length ? [T.agentsCommands(cmds.length, cmds.map(c => (c.killed === true ? T.agentsKilled(String(c.command)) : T.agentsExit(String(c.command), Number(c.exitCode)))).join('\n'))] : []),
+    ...(cmds.length ? [T.agentsCommands(cmds.length, cmds.map(c => (c.killed === true ? T.agentsKilled(String(c.command)) : T.agentsExit(String(c.command), Number(c.exitCode)))).join('\n')), T.agentsOtherFiles] : []),
     ...(control.length ? [T.agentsControl(control.join(', '))] : []),
     ...(r.controlUnchecked === true ? [T.agentsUnchecked] : []),
   ]
