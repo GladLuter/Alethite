@@ -4,8 +4,6 @@ import os
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 import memdb
 from texts import t
 
@@ -38,10 +36,13 @@ class OllamaDown(RuntimeError):
 
 def local_open(req, timeout):
     """urlopen with no proxy: what goes to Ollama, the text of the owner's conversations among it, must stay on this computer."""
+    import urllib.request  # here and in ollama_embed, not on top: cg.py imports this module on every run and urllib.request costs 0.2 s
     return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
 
 
 def ollama_embed(texts, model=MODEL, url=OLLAMA, timeout=120):
+    import urllib.error
+    import urllib.request
     req = urllib.request.Request(url + '/api/embed', json.dumps({'model': model, 'input': texts, 'keep_alive': '30m'}).encode(),
                                  {'Content-Type': 'application/json'})
     try:
