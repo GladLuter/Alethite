@@ -397,6 +397,16 @@ fn program(arg0: &str, cwd: &Path, path: &OsStr) -> Result<PathBuf, String> {
     })
 }
 
+/// What the container may do beyond reading what it was given: nothing, so no network and no user folders.
+fn capabilities(sid: PSID) -> SECURITY_CAPABILITIES {
+    SECURITY_CAPABILITIES {
+        AppContainerSid: sid,
+        Capabilities: null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    }
+}
+
 fn try_run(t: SandboxTask) -> Result<Value, String> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
@@ -444,13 +454,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
     let ends = [&child_in, &child_out, &child_err];
     ends.into_iter().try_for_each(inheritable)?;
     let handles: [HANDLE; 3] = ends.map(|h| h.as_raw_handle());
-    // no capabilities: no network and no user folders
-    let capabilities = [SECURITY_CAPABILITIES {
-        AppContainerSid: sid.0,
-        Capabilities: null_mut(),
-        CapabilityCount: 0,
-        Reserved: 0,
-    }];
+    let capabilities = [capabilities(sid.0)];
     let mut attributes = Attributes::new(2)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
@@ -482,7 +486,8 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
                 | EXTENDED_STARTUPINFO_PRESENT,
             block.as_ptr().cast(),
             at.as_ptr(),
-            &start.StartupInfo,
+            // a pointer to the whole struct: Windows reads past `StartupInfo`
+            (&start as *const STARTUPINFOEXW).cast(),
             &mut info,
         )
     };
@@ -715,6 +720,14 @@ mod tests {
         assert!(granted());
     }
 
+    /// Loopback is closed to a container even with `internetClient`, so no connect test can show that there is no
+    /// capability: this one looks at what `CreateProcessW` is given.
+    #[test]
+    fn the_container_is_given_no_capabilities() {
+        let c = capabilities(null_mut());
+        assert_eq!((c.CapabilityCount, c.Capabilities.is_null()), (0, true));
+    }
+
     #[test]
     fn cannot_reach_the_network() {
         let (_t, work) = sandbox("sb-net");
@@ -742,6 +755,9 @@ mod tests {
             .output()
             .unwrap();
         assert!(accepted());
+        // the same program starts and works inside: the refusal below is not a curl that cannot run
+        let v = sh(&work, "curl.exe --version");
+        assert!(v["exit"] == 0 && text(&v, "stdout").starts_with("curl "), "{v}");
         let v = sh(&work, &line);
         assert!(!accepted(), "{v}");
         assert_ne!(v["exit"], 0, "{v}");
