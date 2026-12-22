@@ -33,7 +33,7 @@ def blank(src):
             j = n if j < 0 else j + 2
             out.append(re.sub(r'[^\n]', ' ', src[i:j]))
             i = j
-        elif c == '/' and src[i + 1:i + 2] != '>' and _regex_may_start(out):  # `/>` closes a JSX tag
+        elif c == '/' and not _jsx_close(src, i) and _regex_may_start(out):
             j = _regex_end(src, i)
             out.append(' ' * (j - i))
             i = j
@@ -54,6 +54,12 @@ def blank(src):
             out.append(c)
             i += 1
     return ''.join(out)
+
+
+def _jsx_close(src, i):
+    """`/>` after a value (an attribute, `}`, a quote, a tag name) closes a JSX tag; after an operator or an opening bracket it opens a regex."""
+    before = src[:i].rstrip()
+    return src[i + 1:i + 2] == '>' and before[-1:] not in tuple('(,=:!&|?;[') and not before.endswith('=>')
 
 
 def _regex_may_start(out):
@@ -238,6 +244,8 @@ class DollarRuleTest(unittest.TestCase):
         # a self-closing JSX tag after `{...}` is no regex: its `/` must not hide the `}` that closes the block
         self.assertEqual(found('  await later($)', 'function C() {\n  return <V>{a && <B onPress={f} />}</V>\n}\nasync function later($: E) {}\n'), 0)
         self.assertEqual(found('  return <Text>/al-sync</Text>\n  await inner($)'), 1)
+        self.assertEqual(found('  s.replace(/>"/g, ""); await inner($)'), 1)  # a regex that starts with > is no JSX close
+        self.assertEqual(found('  await later($)', 'function C() {\n  return <V><B title="t" /></V>\n}\nasync function later($: E) {}\n'), 0)
 
 if __name__ == '__main__':
     unittest.main()
