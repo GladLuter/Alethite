@@ -77,8 +77,26 @@ class CompressTest(unittest.TestCase):
             self.assertEqual(compress(text, 'lite'), text)
         self.assertEqual(compress('**жирный** текст', 'lite'), 'жирный текст')
 
+    def test_globs_names_code_words_and_ranges_stay(self):  # each of these came out as something else
+        for text, want in [('exclude **/bin/** and **/obj/**', 'exclude **/bin/** **/obj/**'), ('Search **/*.ts and src/**, then', 'search **/*.ts src/**, then'),
+                           ('call at 9 am, not at 9 pm', 'call 9 am not 9 pm'), ('I am sure', 'I am sure'),
+                           ('…the file` then run `git log --grep in the repo`', '…the file` then run `git log --grep in the repo`'),
+                           ('``git commit -m the`` is it', '``git commit -m the``'), ('``a the b`` then the `c the d`', '``a the b`` then `c the d`'),
+                           ('range 10 – 20, ratio 3 : 4', 'range 10 – 20, ratio 3 : 4'), ('100 – 120 мс', '100 – 120 мс'), ('кэш – это память', 'кэш память'),
+                           ('Сказал Ивану и Ольге Петровой. Модель другая', 'сказал Ивану Ольге Петровой модель другая'),
+                           ('In the Counter and Dockerfile of branch Release', 'counter Dockerfile of branch Release'),
+                           ('- Пункт про Release\n1. Второй', 'пункт про Release\n1. второй'), ('см `cg.py` Release', 'см `cg.py` Release'),
+                           ('…Петров сказал', '…Петров сказал'), ('if a and b:', 'if a and b'), ('если a > b', 'если a > b'), ('а и б сидели', 'а и б сидели'),
+                           ('- в индексе и кэше', 'индексе кэше'), ('**жирный** и **два слова**', 'жирный два слова')]:
+            self.assertEqual(compress(text, 'ultra'), want, text)
+            self.assertEqual(compress(want, 'ultra'), want, text)
+        for text in ('exclude **/bin/** then **/obj/**', 'Search **/*.ts then src/**, then', '…the file` then run `git log --grep in the repo`', 'if a and b:', 'если a > b'):
+            for level in ('lite', 'full'):
+                self.assertEqual(compress(text, level), text)
+        self.assertEqual(compress('odd ` the line\nand the next', 'full'), 'odd ` the line\nnext')  # the line alone
+
     def test_long_runs_stay_linear(self):  # each of these took 7-17 s
-        for text, level in [('x' + ' ' * 40000 + 'x', 'lite'), ('**a ' * 20000, 'lite'), ('**a ' * 20000, 'ultra')]:
+        for text, level in [('`a ' * 20001, 'ultra'), ('``a ' * 20001, 'ultra'), ('a ` b\n' * 20000, 'ultra'), ('` ' * 20000 + 'x', 'ultra'), ('x' + ' ' * 40000 + 'x', 'lite'), ('**a ' * 20000, 'lite'), ('**a ' * 20000, 'ultra')]:
             start = time.monotonic()
             compress(text, level)
             self.assertLess(time.monotonic() - start, 2, level)

@@ -1,10 +1,11 @@
 """The archiver of stage 3: mechanical compression of the memory text the mod gives the model (recall hits, recall_more rows, the quotes
-of a handoff). No model calls: the same text always gives the same result. Code, paths, links, numbers and names are never touched.
+of a handoff). No model calls: the same text always gives the same result. Code in backticks, paths without spaces, links, flags and numbers
+are never touched, nor a name, but for its capital where it opens a sentence (ultra).
 
 off    nothing
 lite   runs of spaces, blank lines, markdown emphasis
 full   lite + function words (articles, copulas, fillers) of English, Russian and Ukrainian; negations and joining words stay
-ultra  full + punctuation and capital letters of plain words"""
+ultra  full + punctuation and the capital letter that opens a line or a sentence"""
 import re
 
 LEVELS = ('off', 'lite', 'full', 'ultra')
@@ -14,9 +15,9 @@ LEVELS = ('off', 'lite', 'full', 'ultra')
 # possession (have, у), the verbs do and have, which also carry meaning of their own. One set for the three languages: a function word of
 # one of them is no content word of another.
 # of and who stay: "12 of 40 failed", "who deleted it?" lose their sense without them. So do on ("compression is on"), just and просто
-# ("not just a bug" is no "not a bug"), бы, б, би (what would have happened did not) and ли (a question).
+# ("not just a bug" is no "not a bug"), бы, б, би (what would have happened did not), ли (a question) and am (at 9 am).
 STOP = frozenset('''
-a an the and is are was were be been being am in at for that this these those it its very really quite also there which
+a an the and is are was were be been being in at for that this these those it its very really quite also there which
 и а же вот ведь уж это этот эта эти этого этой этом этим этих то та тот есть был была было были в во на о об обо по для при очень
 тоже также
 і й та ж ось адже це цей ця ці цього цієї цьому цим цих той є був була було були на о об по для при дуже теж також
@@ -24,22 +25,40 @@ a an the and is are was were be been being am in at for that this these those it
 
 # shortcut: only code in backticks is safe; a path with spaces (C:\Documents and Settings) or a commit message in quotes written as
 # prose loses its function words like prose does. Teach _prose to spare quoted runs if a worker misreads one.
-_CODE = re.compile(r'```.*?(?:```|\Z)|`[^`\n]*`', re.S)  # a fence a snippet cut off runs to the end
-# around whole words only, not inside a formula or a path (x**2, src/**/*.ts); the inside never runs past another ** (a long line stays linear)
-_EMPHASIS = re.compile(r'(?<![\w*/])\*\*(?=\S)((?:(?!\*\*).)+?)(?<=\S)\*\*(?![\w*/])')
+# A fence a snippet cut off runs to the end. A line with an odd number of backticks goes whole: which side of one is code cannot be told
+_CODE = re.compile(r'```.*?(?:```|\Z)|^(?![^\n]*```)[^`\n]*`(?:[^`\n]*`[^`\n]*`)*[^`\n]*$|``[^\n]+?``|`[^`\n]*`', re.S | re.M)
+# around whole words only, not inside a formula or a path (x**2, src/**/*.ts, **/bin/**); the inside holds no * (a long line stays linear)
+_EMPHASIS = re.compile(r'(?<![\w*/])\*\*(?![\s/])([^*\n]+)(?<![\s/])\*\*(?![\w*/])')
 _SPACES = re.compile(r'[ \t]+')
 _BLANKS = re.compile(r'\n[ \t]*(?:\n[ \t]*)+')
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")  # letters only, an apostrophe or a hyphen inside: пам'ять, що-небудь
 _LEAD = '(["\'«“‘[{…'
 _TAIL = ')"\'»”’.,;:!?…]}'
+_CLOSE = ')"\'»”’]}'  # what may stand after the end of a sentence
 _DROP = ',.;:!"\'“”‘’()'  # what ultra takes off a plain word; « » (a match), … (a cut), ? and brackets ([al-handoff]) stay
 _KEEP = '…?'  # what stays of a function word that goes: a cut and a question are no function words
 _DASHES = frozenset('-–—:;,.')  # a token of these alone is no word
+_SIGNS = frozenset('+-*/=<>!&|%^')  # of an operator
+_JOIN = frozenset('and or и или і або'.split())
 _MARKERS = frozenset('-.')  # but of these alone (-, --, ., ..) it is part of a command (cd .., git checkout -) unless it opens the line: a list's dash
 
 
-def _word(tok, level, first=False):
-    """One token of prose at `level` (full or ultra): the token, changed or not, or '' when it goes. `first`: it opens its line."""
+def _tied(toks, i):
+    """Whether the tokens beside `toks[i]` make it more than a function word or a dash: 100 – 120, a > b, a and b."""
+    left, right = toks[max(0, i - 1):i], toks[i + 1:i + 2]
+    near = left + right
+    if set(toks[i]) <= _DASHES:
+        return len(near) == 2 and all(any(c.isdigit() for c in t) for t in near)
+    word, *beside = (t.strip(_LEAD + _TAIL).lower() for t in (toks[i], *near))
+    if word in _JOIN and any(len(w) == 1 and w.isalpha() for w in beside):
+        return True
+    # a sign that opens the line is the mark of a list or a quotation
+    return len(word) == 1 and (any(w in _JOIN for w in beside) or any(set(t) <= _SIGNS for t in left * (i > 1) + right))
+
+
+def _word(tok, level, first, start, tied):
+    """One token of prose at `level` (full or ultra): the token, changed or not, or '' when it goes. `first`: it opens its line; `start`: or a
+    sentence; `tied`: the tokens beside it keep it (`_tied`)."""
     i = 0
     while i < len(tok) and tok[i] in _LEAD:
         i += 1
@@ -48,31 +67,38 @@ def _word(tok, level, first=False):
         j -= 1
     lead, core, tail = tok[:i], tok[i:j], tok[j:]
     if set(tok) <= _DASHES:
-        return '' if level == 'ultra' and (first or not set(tok) <= _MARKERS) else tok
+        return '' if level == 'ultra' and not tied and (first or not set(tok) <= _MARKERS) else tok
     if not _WORD.fullmatch(core):
         return tok  # code, a path, a link, a number, a name with digits or _: as it is
     marked = '«' in lead or '»' in tail  # the word the search matched stays whatever it is
     # an abbreviation is no function word: at 9 AM, Mode: ON; nor is a capital letter inside a line (plan A or plan B)
-    if not marked and core.lower() in STOP and not (core.isupper() and (len(core) > 1 or not first)):
+    if not marked and not tied and core.lower() in STOP and not (core.isupper() and (len(core) > 1 or not first)):
         return ''.join(c for c in lead + tail if c in _KEEP)
     if level != 'ultra':
         return tok
-    if not marked and len(core) > 1 and (core == core.lower() or core == core.capitalize()):
+    if start and not marked and len(core) > 1 and core == core.capitalize():
         core = core.lower()  # not an abbreviation (API, MEMORY) nor a mixed-case name (GitHub), nor a single letter (git's M)
     return ''.join(c for c in lead if c not in _DROP) + core + ''.join(c for c in tail if c not in _DROP)
 
 
-def _prose(text, level):
+def _prose(text, level, opens):
     """A stretch of text without code: its spaces and blank lines squeezed, and at full and ultra its words; the whitespace at its two
-    ends stays, so it still parts from the code beside it."""
+    ends stays, so it still parts from the code beside it. `opens`: nothing stands before it on its first line."""
     start = len(text) - len(text.lstrip())  # slices, not a regular expression: that was quadratic on a long run of spaces
     end = max(start, len(text.rstrip()))
     pre, mid, post = text[:start], text[start:end], text[end:]
     mid = _EMPHASIS.sub(r'\1', mid)
     if level in ('full', 'ultra'):
         lines = []
-        for line in mid.split('\n'):
-            words = [w for w in (_word(tok, level, i == 0) for i, tok in enumerate(line.split())) if w]
+        for n, line in enumerate(mid.split('\n')):
+            toks, words = line.split(), []
+            begins = start = opens or '\n' in pre or n > 0
+            for i, tok in enumerate(toks):
+                start = start and '…' not in tok  # a text cut in two begins in the middle of a sentence
+                word = _word(tok, level, begins and i == 0, start, _tied(toks, i))
+                words += [word] if word else []
+                # a word that went, a number or a list's mark leaves the start to the next one
+                start = tok.rstrip(_CLOSE).endswith(('.', '!', '?')) or start and not (word and any(c.isalpha() for c in word))
             lines.append(line[:len(line) - len(line.lstrip())] + ' '.join(words))  # the indent of a list item stays
         mid = '\n'.join(lines)
     squeezed = []
@@ -92,7 +118,7 @@ def compress(text, level):
         return text  # a snippet cut a fence in two: which side is code cannot be told, so none of it is touched
     out, at = [], 0
     for m in _CODE.finditer(text):
-        out += [_prose(text[at:m.start()], level), m.group()]
+        out += [_prose(text[at:m.start()], level, at == 0), m.group()]
         at = m.end()
-    out.append(_prose(text[at:], level))
+    out.append(_prose(text[at:], level, at == 0))
     return ''.join(out).strip()
