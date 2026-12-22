@@ -33,6 +33,7 @@ export type Snap = {
   now: number
   tokens: number | null
   at: number | null
+  ttl?: number // the cache lifetime, ms; absent: not known
   cost: number | null // USD spent in this chat, when the engine says
   limits: { kind: string; percentUsed: number; resetsAt?: string }[]
 }

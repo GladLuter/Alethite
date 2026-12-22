@@ -5488,3 +5488,22 @@ test('/al-lessons suggest <n>: the question shows the text as a block with its l
   expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest 1'), origin: { kind: 'sdk' } })).toEqual({ text: T.suggestDeclined })
   expect(q.asked).toEqual([T.suggestAsk(askBlock(suggestPrompt(group, false)))])
 })
+
+const stepWrites = (on: any, writes: { m5: number; h1: number }[]) =>
+  on('turn.step', async function* () {
+    const w = writes.shift()!
+    return { turnId: 't', index: 0, answer: '', toolUses: [], stopReason: null, usage: { ...turn.usage, cache_creation_input_tokens: w.m5 + w.h1, ephemeral_5m_input_tokens: w.m5, ephemeral_1h_input_tokens: w.h1 } }
+  })
+
+test('the cache lives as long as the last request wrote it for; a request that wrote nothing keeps the known lifetime', async ($, on) => {
+  stepWrites(on, [{ m5: 1000, h1: 0 }, { m5: 0, h1: 0 }, { m5: 0, h1: 500 }])
+  const statuses: (string | undefined)[] = []
+  const m = await started($, on, () => noTurn(), statuses)
+  for (const want of [5, 5, 60]) {
+    for await (const _ of stepOf($)) void _
+    await ($ as any).turn.complete(turn)
+    await ($ as any).command.run({ command: 'al-band', args: '' })
+    expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheLeft(want)))
+  }
+  expect(m.store.get('turn:id')).toMatchObject({ ttl: 3_600_000 })
+})

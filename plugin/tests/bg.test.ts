@@ -227,3 +227,8 @@ test('isInside: below the folder by text, either slash and any case, no . or .. 
   expect(isInside('c:/w', 'c:/w')).toBe(false)
   expect(isInside('/x', '')).toBe(false)
 })
+
+test('a 5-minute cache is cold for a finished run after 3 minutes', () => {
+  const i = { ifCold: 'show' as const, now: 1_000_000, limits: [], isWorking: false, ttl: 300_000 }
+  expect([finishAction({ ...i, at: i.now - 2 * 60_000 }), finishAction({ ...i, at: i.now - 4 * 60_000 })]).toEqual(['wake', 'show'])
+})

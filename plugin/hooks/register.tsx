@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -415,7 +415,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
-    const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
+    const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
     const tails = await Promise.all(jobs.map(j => tailOf($, j.status_file)))
@@ -722,11 +722,13 @@ const asked = new Set<string>()
 
 // The start of the latest request of the main chat's turn: the cache lifetime counts from it, not from the turn's end (a few seconds on).
 let stepAt: { id: string; turn: string; at: number } | undefined
+// By chat: the cache lifetime the latest main-chat request wrote; kept in `turn:<id>` for a reload.
+const ttlOf = new Map<string, number>()
 
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
-  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null } | undefined
+  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number } | undefined
   if (rec === undefined && !asked.has(id)) {
     asked.add(id)
     try {
@@ -753,10 +755,11 @@ const refresh = async ($: EngineInterface, python: string) => {
     tokens: usage.context.tokens ?? rec?.tokens ?? null,
     // the turn's request already refreshed the cache though the turn is still running
     at: stepAt?.id === id ? Math.max(rec?.at ?? 0, stepAt.at) : rec?.at ?? null,
+    ttl: ttlOf.get(id) ?? rec?.ttl,
     cost: usage.cost?.usd ?? null,
     limits,
   }
-  showStatus($, statusText(fresh.tokens, fresh.at, now))
+  showStatus($, statusText(fresh.tokens, fresh.at, now, fresh.ttl))
   await update($, snap, () => fresh)
 }
 
@@ -1525,7 +1528,11 @@ export const register: Register = (on, options) => {
     const at = e.agentId === undefined ? Promise.all([$.session.id(), $.clock.now()]).catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
     const r = yield* next(e)
     const t = await at
-    if (t !== undefined) stepAt = { id: t[0], turn: e.turnId, at: t[1] }
+    if (t !== undefined) {
+      stepAt = { id: t[0], turn: e.turnId, at: t[1] }
+      const ttl = r.usage ? lifetimeOf(r.usage) : undefined
+      if (ttl !== undefined) ttlOf.set(t[0], ttl)
+    }
     return r
   })
 
@@ -1545,8 +1552,8 @@ export const register: Register = (on, options) => {
         // an armed picker never outlives a turn
         await disarm($)
         const [id, now, usage] = await Promise.all([$.session.id(), $.clock.now(), $.session.usage()])
-        const prev = (await $.store.get(`turn:${id}`)) as { at: number | null } | undefined
-        await $.store.set(`turn:${id}`, { at: stepAt?.turn === e.turnId ? stepAt.at : now, tokens: usage.context.tokens ?? null })
+        const prev = (await $.store.get(`turn:${id}`)) as { at: number | null; ttl?: number } | undefined
+        await $.store.set(`turn:${id}`, { at: stepAt?.turn === e.turnId ? stepAt.at : now, tokens: usage.context.tokens ?? null, ttl: ttlOf.get(id) ?? prev?.ttl })
         await pruneTurns($)
         await refresh($, python)
         if (!prev?.at) void refreshInfo($, python) // the first reply of a chat (a new worker's): only now has its transcript a call for the savings to read

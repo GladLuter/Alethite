@@ -1,7 +1,7 @@
 // Pure side of the band: the one line, the Details columns and the desktop's card, the time for the delayed worker. No `$`, so the tests call it directly.
 import type { BgView, Info, Snap } from '../types'
 import { endMark, lastEnded, minutes, progressOf } from './bg'
-import { cacheState, minutesLeft, price, size } from './guard'
+import { CACHE_MS, cacheState, minutesLeft, price, size } from './guard'
 import { clip } from './lessons'
 import type { LessonsView } from './lessons'
 import { T } from './text'
@@ -28,8 +28,8 @@ export const when = (iso: string, now: number) => {
 }
 
 const cacheText = (s: Snap) => {
-  const state = cacheState(s.at, s.now)
-  return state === 'warm' ? T.bandWarm(minutesLeft(s.at, s.now)) : T.bandCache[state]
+  const state = cacheState(s.at, s.now, s.ttl)
+  return state === 'warm' ? T.bandWarm(minutesLeft(s.at, s.now, s.ttl)) : T.bandCache[state]
 }
 
 export const money = (n: number): { text: string; tone?: Tone } => (n >= 0 ? { text: usd(n) } : { text: T.dearer(usd(-n)), tone: 'error' })
@@ -48,19 +48,20 @@ export const baseTrouble = (status: Record<string, unknown> | null, isSyncOn: bo
   )
 }
 
-// The cache token: a bar of 6 marks, 10 minutes each, and the time; the colour says how safe the cache is.
+// The cache token: a bar of 6 marks, a sixth of the lifetime each, and the time; the colour says how safe the cache is.
 const cacheToken = (s: Snap): Token => {
-  const state = cacheState(s.at, s.now)
+  const state = cacheState(s.at, s.now, s.ttl)
   if (state === 'unknown') return { key: 'cache', text: T.bandCache.unknown, dim: true }
   if (state === 'expired') return { key: 'cache', bar: '▱'.repeat(6), barTone: COLD, text: T.bandCold, tone: COLD }
-  const min = minutesLeft(s.at, s.now)
-  const on = Math.min(6, Math.max(1, Math.round(min / 10)))
+  const min = minutesLeft(s.at, s.now, s.ttl)
+  const mark = (s.ttl ?? CACHE_MS) / 360_000
+  const on = Math.min(6, Math.max(1, Math.round(min / mark)))
   const bar = '▰'.repeat(on) + '▱'.repeat(6 - on)
-  return min > 10 ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
+  return min > mark ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
 }
 
 // what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
-const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now) === 'expired' || isStaleLit))
+const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now, s.ttl) === 'expired' || isStaleLit, s.ttl))
 
 const savedToken = (n: number): Token => {
   const m = money(n)
@@ -113,8 +114,8 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
   const chat: Col = {
     key: 'chat', label: label.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
     lines: [
-      ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true))) }]),
-      { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now)) / 60 : undefined, meterTone: cache.barTone },
+      ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true, s.ttl))) }]),
+      { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now, s.ttl)) / ((s.ttl ?? CACHE_MS) / 60_000) : undefined, meterTone: cache.barTone },
       ...lines([s.tokens === null ? '' : size(s.tokens), s.cost === null ? '' : T.spent(usd(s.cost))]),
     ],
   }
