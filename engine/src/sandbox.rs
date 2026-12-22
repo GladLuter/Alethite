@@ -551,7 +551,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{tmp, Tmp};
+    use crate::testutil::{piped, spawning, tmp, Tmp};
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU16, Ordering};
@@ -591,6 +591,7 @@ mod tests {
     }
 
     fn give(work: &Path, write: &[&str]) -> Value {
+        let _starts = spawning(); // icacls
         grant(serde_json::from_value(json!({"work": work, "write": write})).unwrap())
     }
 
@@ -617,6 +618,7 @@ mod tests {
 
     fn go(work: &Path, mut task: Value) -> Value {
         task["work"] = json!(work);
+        let _alone = piped();
         run(serde_json::from_value(task).unwrap())
     }
 
@@ -634,13 +636,37 @@ mod tests {
         v[k].as_str().unwrap_or_else(|| panic!("{v}")).to_owned()
     }
 
-    fn junction(link: &Path, to: &Path) {
-        let made = std::process::Command::new("cmd.exe")
-            .args(["/c", "mklink", "/J"])
-            .args([link, to])
+    fn host(program: &str, args: &[&OsStr]) -> std::process::Output {
+        let _starts = spawning();
+        std::process::Command::new(program)
+            .args(args)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn junction(link: &Path, to: &Path) {
+        let args = ["/c", "mklink", "/J"].map(OsStr::new);
+        let made = host(
+            "cmd.exe",
+            &[&args[..], &[link.as_os_str(), to.as_os_str()]].concat(),
+        );
         assert!(made.status.success(), "{made:?}");
+    }
+
+    /// Runs `command` through cmd, which prints its exit code last: an output without that line was lost or cut short and
+    /// shows nothing by what it does not hold. Gives the exit code and the output.
+    fn marked(work: &Path, command: &str) -> (i32, String) {
+        let v = sh(
+            work,
+            &format!("cmd.exe /v:on /c {command} & echo end !errorlevel!"),
+        );
+        let out = text(&v, "stdout");
+        let code = out
+            .lines()
+            .last()
+            .and_then(|l| l.strip_prefix("end "))
+            .and_then(|c| c.trim().parse().ok());
+        (code.unwrap_or_else(|| panic!("no end marker: {v}")), out)
     }
 
     #[test]
@@ -669,9 +695,8 @@ mod tests {
         std::fs::write(work.join("repo").join("own.txt"), "mango").unwrap();
         let v = sh(&work, r"cmd.exe /c type repo\own.txt");
         assert!(text(&v, "stdout").contains("mango"), "{v}");
-        let v = sh(&work, r"cmd.exe /c type ..\secret.txt");
-        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
-        assert_ne!(v["exit"], 0, "{v}");
+        let (code, out) = marked(&work, r"type ..\secret.txt");
+        assert!(code != 0 && !out.contains("kiwi"), "{code} {out}");
     }
 
     #[test]
@@ -682,8 +707,13 @@ mod tests {
         std::fs::write(outside.join("secret.txt"), "kiwi").unwrap();
         junction(&work.join("repo").join("link"), &outside);
         assert_eq!(give(&work, &WRITE), json!({"ok": true}));
-        let v = sh(&work, r"cmd.exe /c type repo\link\secret.txt");
-        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
+        // control: outside the container the link leads to the file
+        let through = work.join(r"repo\link\secret.txt");
+        let args = [OsStr::new("/c"), OsStr::new("type"), through.as_os_str()];
+        assert!(String::from_utf8_lossy(&host("cmd.exe", &args).stdout).contains("kiwi"));
+        let (code, out) = marked(&work, r"type repo\link\secret.txt");
+        assert!(code != 0 && !out.contains("kiwi"), "{code} {out}");
+        // a redirect that fails sets no !errorlevel!, only the exit code of a plain `cmd /c`
         let v = sh(&work, r"cmd.exe /c echo x> repo\link\in.txt");
         assert_ne!(v["exit"], 0, "{v}");
         assert!(!outside.join("in.txt").exists());
@@ -700,10 +730,7 @@ mod tests {
         std::fs::write(work.join("file"), "").unwrap();
         junction(&work.join("link"), &t.tmp.0);
         let granted = || {
-            let o = std::process::Command::new("icacls.exe")
-                .arg(&work)
-                .output()
-                .unwrap();
+            let o = host("icacls.exe", &[work.as_os_str()]);
             let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
             s.contains("s-1-15-2-") || s.contains("alethite.sandbox")
         };
@@ -749,18 +776,18 @@ mod tests {
         };
         // control: the same line outside the container connects. It is short on purpose: a host process started by std
         // inherits any pipe a parallel test's sandbox has open at that moment, and a long one would swallow its output
-        let mut words = line.split(' ');
-        std::process::Command::new(words.next().unwrap())
-            .args(words)
-            .output()
-            .unwrap();
+        let words: Vec<&OsStr> = line.split(' ').map(OsStr::new).collect();
+        host("curl.exe", &words[1..]);
         assert!(accepted());
         // the same program starts and works inside: the refusal below is not a curl that cannot run
         let v = sh(&work, "curl.exe --version");
-        assert!(v["exit"] == 0 && text(&v, "stdout").starts_with("curl "), "{v}");
-        let v = sh(&work, &line);
-        assert!(!accepted(), "{v}");
-        assert_ne!(v["exit"], 0, "{v}");
+        assert!(
+            v["exit"] == 0 && text(&v, "stdout").starts_with("curl "),
+            "{v}"
+        );
+        let (code, out) = marked(&work, &line);
+        assert!(!accepted(), "{out}");
+        assert_ne!(code, 0, "{out}");
     }
 
     #[test]
@@ -786,14 +813,14 @@ mod tests {
             work.join("repo").join("child.txt").is_file(),
             "no child: {v}"
         );
-        let list = std::process::Command::new("tasklist.exe")
-            .args(["/NH", "/FI", &format!("IMAGENAME eq {name}")])
-            .output()
-            .unwrap();
+        // the whole list, so this process in it shows that the listing worked; CSV does not shorten names
+        let list = host("tasklist.exe", &["/NH", "/FO", "CSV"].map(OsStr::new));
+        let out = String::from_utf8_lossy(&list.stdout);
         assert!(
-            !String::from_utf8_lossy(&list.stdout).contains("sb-child"),
-            "the child is still running"
+            list.status.success() && out.contains(&format!("\"{}\"", std::process::id())),
+            "{list:?}"
         );
+        assert!(!out.contains(&name), "the child is still running");
     }
 
     #[test]
@@ -904,6 +931,7 @@ mod tests {
         junction(&work.join("home").join("Packages"), &outside);
         let v = go(&work, json!({"command": "cmd.exe /c exit 0"}));
         assert_eq!(v["ok"], false, "{v}");
+        assert!(text(&v, "error").contains("temp folder"), "{v}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
     }
 
@@ -916,9 +944,8 @@ mod tests {
         let command = format!("cmd.exe /c type {}", secret.display());
         let v = sh(&b, &command);
         assert!(text(&v, "stdout").contains("kiwi"), "{v}");
-        let v = sh(&a, &command);
-        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
-        assert_ne!(v["exit"], 0, "{v}");
+        let (code, out) = marked(&a, &format!("type {}", secret.display()));
+        assert!(code != 0 && !out.contains("kiwi"), "{code} {out}");
     }
 
     #[test]

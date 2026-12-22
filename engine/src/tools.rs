@@ -1357,6 +1357,7 @@ mod tests {
             true,
             vec![cmd.into()],
         );
+        let _starts = crate::testutil::spawning();
         let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
         assert!(r.starts_with("killed: time limit reached\nstdout:"), "{r}");
     }

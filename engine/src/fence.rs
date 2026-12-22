@@ -1092,6 +1092,7 @@ mod tests {
         let d = crate::testutil::tmp("fence-imports-link");
         std::fs::create_dir_all(d.0.join("docs")).unwrap();
         std::fs::write(d.0.join("docs/rules.md"), "x").unwrap();
+        let _starts = crate::testutil::spawning();
         let made = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(d.0.join("link"))
