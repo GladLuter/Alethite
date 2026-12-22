@@ -102,12 +102,14 @@ fn shorten_calls(m: &mut Value) {
 }
 
 /// Shortens the oldest tool results and call arguments, never those of the last step, until the conversation fits
-/// `budget` bytes: a local model would silently lose the start of it (the task), OpenRouter would refuse the request. A
+/// `budget` characters (the unit of a result's cut): a local model would silently lose the start of it (the task), OpenRouter would refuse the request. A
 /// shortened result keeps its first 300 characters and says how to see the rest again. When that is not enough, whole
 /// older steps go, the oldest first (a call and its results together, which the APIs require): the system prompt, the
 /// task and the last step always stay.
 fn trim_history(msgs: &mut Vec<Value>, budget: usize) {
-    let size = |m: &Value| m.to_string().len();
+    // characters, as each result is cut: in bytes two Russian files of one step filled the history and every older step went
+    // shortcut: a script of one token a character (Chinese) can pass the model's context; count tokens when that is seen
+    let size = |m: &Value| m.to_string().chars().count();
     let mut total: usize = msgs.iter().map(size).sum();
     let last = msgs
         .iter()
@@ -336,6 +338,23 @@ mod tests {
             msgs, again,
             "nothing more to cut, and the note is not repeated"
         );
+    }
+    #[test]
+    fn the_budget_counts_characters_not_bytes() {
+        // two Russian files of one step (`each` characters apiece) leave the older step in place
+        let ru = "ж".repeat(crate::limits::HISTORY_CHARS / 4);
+        let mut msgs = vec![
+            json!({"role": "system", "content": "s"}),
+            json!({"role": "user", "content": "task"}),
+            json!({"role": "assistant", "content": "", "tool_calls": []}),
+            json!({"role": "tool", "tool_call_id": "a", "content": "old"}),
+            json!({"role": "assistant", "content": "", "tool_calls": []}),
+            json!({"role": "tool", "tool_call_id": "b", "content": ru}),
+            json!({"role": "tool", "tool_call_id": "c", "content": ru}),
+        ];
+        let all = msgs.clone();
+        super::trim_history(&mut msgs, crate::limits::HISTORY_CHARS);
+        assert_eq!(msgs, all);
     }
     #[test]
     fn a_written_file_stays_as_its_path_in_an_older_call() {

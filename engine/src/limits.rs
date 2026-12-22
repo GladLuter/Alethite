@@ -1,6 +1,6 @@
 //! Every threshold of the check, in one place.
 pub const CONTEXT_TOKENS: u32 = 32768;
-/// Bytes of a run's conversation sent to the model: about half of `CONTEXT_TOKENS` at ~3.5 characters a token, so the
+/// Characters of a run's conversation sent to the model: about half of `CONTEXT_TOKENS` at ~3.5 characters a token, so the
 /// tool list and the answer still fit; older tool results are cut to stay within it.
 pub const HISTORY_CHARS: usize = 56_000;
 pub const PROBE_PROMPT_TOKENS: u32 = 2000;
