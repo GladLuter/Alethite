@@ -322,6 +322,8 @@ fn plain(s: String) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    // no string ends before this place: an earlier one looked that far, and looking again would be quadratic
+    let mut endless = 0;
     while i < c.len() {
         let (kind, mut j) = match c[i] {
             '\x1b' => (c.get(i + 1).copied().unwrap_or(' '), i + 2),
@@ -349,14 +351,18 @@ fn plain(s: String) -> String {
             }
             // OSC, DCS, SOS, PM, APC: a string up to BEL or ST on the same line
             ']' | 'P' | 'X' | '^' | '_' => {
-                let end = (j..c.len())
-                    .take_while(|&k| c[k] != '\n')
-                    .find_map(|k| match c[k] {
-                        '\x07' | '\u{9c}' => Some(k + 1),
-                        '\x1b' if c.get(k + 1) == Some(&'\\') => Some(k + 2),
-                        _ => None,
-                    });
-                j = end.unwrap_or(j);
+                let mut k = j.max(endless);
+                while k < c.len() && c[k] != '\n' {
+                    let st = c[k] == '\x1b' && c.get(k + 1) == Some(&'\\');
+                    if st || matches!(c[k], '\x07' | '\u{9c}') {
+                        j = k + 1 + usize::from(st);
+                        break;
+                    }
+                    k += 1;
+                }
+                if k >= c.len() || c[k] == '\n' {
+                    endless = k;
+                }
             }
             // intermediates and a final character (`ESC ( B`)
             ' '..='/' => {
@@ -1629,6 +1635,15 @@ mod tests {
         let _starts = crate::testutil::spawning();
         call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
         assert!(write("b.md").contains("CLAUDE.md imports"));
+    }
+
+    #[test]
+    fn many_strings_that_never_end_are_read_once() {
+        let line = "\x1b]".repeat(1 << 20); // 2 MB
+        let start = Instant::now();
+        assert_eq!(plain(line).len(), 0);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]
