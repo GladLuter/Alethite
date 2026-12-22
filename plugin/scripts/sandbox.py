@@ -2,6 +2,7 @@
 (engine/src/sandbox.rs). It lies in <mod folder>-sandbox/<12 hex of the project's path>: `scenarios` and `tools/python` stay, `repo`,
 `tmp` and `home` are made anew by each `new`, from the project as it is then. Its record (<12 hex>.json) lies beside it, out of the
 container's reach."""
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -167,20 +168,39 @@ def _site_dirs():
     return list(dict.fromkeys([sysconfig.get_paths()['purelib'], os.path.join(sys.base_prefix, 'Lib', 'site-packages'), site.getusersitepackages()]))
 
 
+def _copy_compiled(source, target):
+    """With the time of the source: the .pyc copied beside it stays good. Without them every import inside compiles again."""
+    shutil.copyfile(source, target)
+    st = os.stat(source)
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
 def _copy_python(dest, packages):
     """The interpreter and the standard library of this Python, and of site-packages only the folders whose names start with a package."""
-    skip = {'site-packages', 'test', 'idlelib', 'tkinter', 'ensurepip', '__pycache__'}
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:  # a virus scanner reads every new file: one at a time takes twice as long
+        copies = []
+        _copy_trees(dest, packages, lambda source, target: copies.append(pool.submit(_copy_compiled, source, target)))
+        for c in copies:
+            c.result()
 
-    def tree(source, target, left):
-        shutil.copytree(source, target, ignore=lambda _, names: [n for n in names if n.lower() in left], copy_function=shutil.copyfile)
+
+def _copy_trees(dest, packages, copy):
+    tag = '.%s.pyc' % sys.implementation.cache_tag  # this version's, not optimized
+
+    def tree(source, target, left=()):
+        def ignore(folder, names):
+            if os.path.basename(folder) == '__pycache__':
+                return [n for n in names if not n.endswith(tag)]
+            return [n for n in names if n.lower() in left]
+        shutil.copytree(source, target, ignore=ignore, copy_function=copy)
 
     os.makedirs(dest)
     with os.scandir(sys.base_prefix) as it:
         for e in it:
             if e.is_file() and e.name.lower().endswith(('.exe', '.dll')):
                 shutil.copyfile(e.path, os.path.join(dest, e.name))
-    tree(os.path.join(sys.base_prefix, 'DLLs'), os.path.join(dest, 'DLLs'), {'__pycache__'})
-    tree(os.path.join(sys.base_prefix, 'Lib'), os.path.join(dest, 'Lib'), skip)
+    tree(os.path.join(sys.base_prefix, 'DLLs'), os.path.join(dest, 'DLLs'))
+    tree(os.path.join(sys.base_prefix, 'Lib'), os.path.join(dest, 'Lib'), {'site-packages', 'test', 'idlelib', 'tkinter', 'ensurepip'})
     packed = os.path.join(dest, 'Lib', 'site-packages')
     os.makedirs(packed)
     for package in packages:
@@ -190,7 +210,7 @@ def _copy_python(dest, packages):
                 found = [e for e in it if e.is_dir() and e.name.lower().replace('-', '_').startswith(prefix)]
             for e in found:
                 if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
-                    tree(e.path, os.path.join(packed, e.name), {'__pycache__'})
+                    tree(e.path, os.path.join(packed, e.name))
             if found:  # from one place only: two installed versions must not mix
                 break
         else:
@@ -263,6 +283,7 @@ def _remove(base, pid, home, plugin_dir):
     root = os.path.join(base, pid)
     if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root)
+        _delete(root + '.python')
         _delete(root + '.json')
 
 
@@ -323,6 +344,27 @@ def _new(project, packages, home, plugin_dir):
         raise
 
 
+@contextlib.contextmanager
+def _aside(root):
+    """tools/python stands outside the sandbox while the rights are given: it keeps the ones it inherited (the SID comes from the name
+    of the sandbox), and giving them again over its thousands of files takes seconds."""
+    python, aside = os.path.join(root, 'tools', 'python'), root + '.python'
+    if os.path.isdir(aside):  # a run cut off between the two renames
+        if os.path.isdir(python):
+            _delete(aside)
+        else:
+            os.rename(aside, python)
+    moved = False
+    with contextlib.suppress(OSError):  # none yet, or a scanner holds it: the rights go over it then
+        os.rename(python, aside)
+        moved = True
+    try:
+        yield
+    finally:
+        if moved:
+            os.rename(aside, python)
+
+
 def _build(root, top, files, packages, had, run, home, plugin_dir):
     os.makedirs(root, exist_ok=True)
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
@@ -334,7 +376,8 @@ def _build(root, top, files, packages, had, run, home, plugin_dir):
     for name in (*WRITE, 'tools'):
         os.makedirs(os.path.join(root, name), exist_ok=True)
     # the rights first: what is copied in afterwards inherits them
-    granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
+    with _aside(root):
+        granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
     if not granted.get('ok'):
         raise _No(granted.get('error'))
     python, note = _python(root, packages, had)

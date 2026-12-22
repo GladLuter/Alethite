@@ -57,7 +57,7 @@ def repo(root, **files):
 def fake_python(folder, numpy='1'):
     """A small tree laid out as an installed Python: what is copied and what is left shows on it."""
     for name in ('python.exe', 'python3.dll', 'NEWS.txt', 'DLLs/_x.pyd', 'Lib/os.py', 'Lib/json/__init__.py', 'Lib/test/t.py',
-                 'Lib/tkinter/t.py', 'Lib/json/__pycache__/x.pyc', 'Lib/site-packages/other/o.py', 'Scripts/pip.exe',
+                 'Lib/tkinter/t.py', 'Lib/json/__pycache__/x.%s.pyc' % sys.implementation.cache_tag, 'Lib/json/__pycache__/x.cpython-30.pyc', 'Lib/site-packages/other/o.py', 'Scripts/pip.exe',
                  'Lib/site-packages/numpy/__init__.py', 'Lib/site-packages/numpy-%s.dist-info/METADATA' % numpy):
         write(os.path.join(folder, name), name)
 
@@ -217,8 +217,11 @@ class PythonTest(Base):
         for name in ('python.exe', 'python3.dll', 'DLLs/_x.pyd', 'Lib/os.py', 'Lib/json/__init__.py', 'Lib/site-packages/numpy/__init__.py',
                      'Lib/site-packages/numpy-1.dist-info/METADATA', 'Lib/site-packages/sitecustomize.py'):
             self.assertTrue(os.path.isfile(os.path.join(tree, name)), name)
-        for name in ('NEWS.txt', 'Scripts', 'Lib/test', 'Lib/tkinter', 'Lib/json/__pycache__', 'Lib/site-packages/other'):
+        for name in ('NEWS.txt', 'Scripts', 'Lib/test', 'Lib/tkinter', 'Lib/json/__pycache__/x.cpython-30.pyc', 'Lib/site-packages/other'):
             self.assertFalse(os.path.exists(os.path.join(tree, name)), name)
+        # the compiled files come along, and their sources keep their time: else they are not used
+        self.assertTrue(os.path.isfile(os.path.join(tree, 'Lib', 'json', '__pycache__', 'x.%s.pyc' % sys.implementation.cache_tag)))
+        self.assertEqual(os.stat(os.path.join(tree, 'Lib', 'os.py')).st_mtime_ns, os.stat(os.path.join(self.python, 'Lib', 'os.py')).st_mtime_ns)
 
     def test_another_version_or_package_list_builds_it_anew(self):
         mark = os.path.join(self.python_of(self.made()), 'mark')
@@ -387,6 +390,14 @@ class RealTest(unittest.TestCase):
     def test_tempfile_works_inside(self):
         r = self.inside('''python -c "import tempfile,os;d=tempfile.mkdtemp();open(os.path.join(d,'x'),'w').write('1');print('ok')"''')
         self.assertEqual(r['stdout'].strip(), 'ok', r)
+
+    def test_python_still_runs_and_stays_read_only_after_a_second_new(self):
+        with mock.patch.object(sandbox, '_now', lambda: __import__('time').time() + sandbox.IDLE):
+            type(self).out = sandbox.new(self.project, [], self.home, PLUGIN)
+        r = self.inside('python -c "import json;print(json.__cached__ is not None)"')
+        self.assertEqual(r['stdout'].strip(), 'True', r)
+        self.assertNotEqual(self.inside('python t.py write tools/python/x', stdin='x')['exit'], 0)
+        self.assertFalse(os.path.exists(sandbox.base_dir(self.home) + os.sep + self.out['copy'][:12] + '.python'))
 
     def test_tools_and_t_py_cannot_be_written(self):
         for target in ('tools/x', 'tools/python/python.exe', 't.py'):
