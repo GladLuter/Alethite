@@ -239,6 +239,9 @@ class CopyTest(Base):
     def test_a_project_on_a_drive_that_is_away_stays(self):
         self.assertTrue(self.unused(40 * 86400, project=self.absent_drive()))
 
+    def test_a_gone_project_whose_parent_is_gone_too_stays(self):
+        self.assertTrue(self.unused(2 * 86400, project=os.path.join(self.tmp, 'away', 'gone'), free=True))
+
     def test_a_gone_project_used_a_minute_ago_stays(self):
         self.assertTrue(self.unused(60 + sandbox.IDLE, project=os.path.join(self.tmp, 'gone'), free=True))
 
@@ -330,13 +333,34 @@ class LeftOutTest(Base):
         real = shutil.copyfile
 
         def copy(source, target):
-            if source.endswith(('a.txt', 'b.txt')):
+            if source.endswith('a.txt'):
                 raise FileNotFoundError(2, 'no')
+            if source.endswith('b.txt'):
+                raise PermissionError(13, 'locked')
             return real(source, target)
         with mock.patch.object(shutil, 'copyfile', copy):
             out = self.made()
         self.assertEqual(out['files'], 1)
         self.assertEqual(out['note'], texts.t('sandbox_not_copied', n=2, name='a.txt'))
+
+    def test_another_copy_error_fails_new_with_its_reason(self):
+        repo(self.project)
+        real = shutil.copyfile
+        full = OSError(28, 'No space left on device')
+
+        def copy(source, target):
+            if source.endswith('a.txt'):
+                raise full
+            return real(source, target)
+        with mock.patch.object(shutil, 'copyfile', copy):
+            self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_failed', e=full)})
+
+    def test_a_tracked_file_that_is_a_folder_now_is_not_called_a_submodule(self):
+        repo(self.project)
+        os.remove(os.path.join(self.project, 'a.txt'))
+        write(os.path.join(self.project, 'a.txt', 'in.txt'), 'x')
+        out = self.made()
+        self.assertEqual((out['files'], out.get('note')), (1, None))
 
     def test_the_sandboxes_are_never_copied(self):
         self.home = os.path.join(self.project, 'Inner')
@@ -460,8 +484,18 @@ class BusyAndStateTest(Base):
             thread.start()
             thread.join(3)
             self.assertEqual(answers, [])
+            # the busy check itself waits: nothing is taken yet (the last _touch of `new` waits too, so no answer proves nothing)
+            self.assertEqual([n for n in os.listdir(self.base) if n.endswith('.json')], [])
         thread.join(60)
         self.assertTrue(answers[0]['ok'], answers)
+
+    def test_a_sandbox_being_removed_is_busy_unless_the_mark_is_in_the_future(self):
+        root = self.root(self.made())
+        pid = os.path.basename(root)
+        for ahead, ok in ((0, False), (86400, True)):  # a clock set back after a cut-off removal
+            self.clock += sandbox.IDLE
+            sandbox._write(self.base, pid, dict(sandbox._record(self.base, pid), removing=self.clock + ahead))
+            self.assertEqual(self.new()['ok'], ok, ahead)
 
     def take(self, copy):
         return sandbox.new(self.project, [], self.home, PLUGIN, take=copy)

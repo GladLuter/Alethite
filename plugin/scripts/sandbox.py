@@ -150,13 +150,15 @@ def _files(top, base):
     # shortcut: a submodule and a nested repository are listed as a folder and only named; list them by their own git when one is tested
     out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, base))
     seen, files, left = {}, [], []
-    for name in dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0'))):
+    names = dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0')))
+    folders = {n[:i] for n in names for i, c in enumerate(n) if c == '/'}  # a tracked file that is a folder now lists what is in it
+    for name in names:
         st = _plain(top, name.rstrip('/'), seen)
         if st:
             files.append((name, st.st_size))
             continue
         folder = seen.get(os.path.join(_long(top), *name.rstrip('/').split('/')))
-        if folder and stat.S_ISDIR(folder.st_mode) and not _is_link(folder):
+        if folder and stat.S_ISDIR(folder.st_mode) and not _is_link(folder) and name not in folders:
             left.append(name.rstrip('/'))
     return files, left
 
@@ -336,6 +338,11 @@ def _remove(base, pid, home, plugin_dir):
         _delete(root + '.json')
 
 
+def _removing(record):
+    """Whether the record is marked as being removed. A mark in the future is none: a clock set back after a cut-off removal."""
+    return 0 <= _now() - record.get('removing', 0) < IDLE
+
+
 def _busy(base, pid, record, take):
     """Whether another run holds the sandbox, or it is being removed just now. `take` is the copy of a run that has ended: it holds no
     longer, unless a command of it is still running."""
@@ -346,7 +353,7 @@ def _busy(base, pid, record, take):
             return False
         except OSError:
             return True
-    if _now() - record.get('removing', 0) < IDLE:
+    if _removing(record):
         return True
     if record.get('free') or _now() - record.get('used', 0) >= IDLE:
         return False
@@ -362,7 +369,7 @@ def _victims(base, own):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not project or _now() - record.get('removing', 0) < IDLE or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not project or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
@@ -464,8 +471,8 @@ def _copy_project(top, repo, files):
         try:
             os.makedirs(_long(os.path.dirname(target)), exist_ok=True)
             shutil.copyfile(source, _long(target))
-        except OSError as e:
-            if not isinstance(e, FileNotFoundError) or os.path.lexists(source):  # else deleted since it was listed
+        except (FileNotFoundError, PermissionError):  # gone, locked or refused; anything else (a full disk) fails `new`
+            if os.path.lexists(source):  # else deleted since it was listed
                 failed.append(name)
             continue
         count += 1
