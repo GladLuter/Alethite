@@ -189,6 +189,8 @@ def start_generation(conn, machine_dir, machine, cipher, key):
         # restored from an older copy a reader of 0.14 takes the same number for the generation it has read; under the lock
         known = conn.execute("SELECT gen FROM peers WHERE machine = ? UNION SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'own_gen'", (machine,))
         n = max([*_gens(machine_dir), *(g for g, in known)], default=0) + 1
+        if n > 999999999:  # no name of a generation for any reader (`_GEN`)
+            raise ValueError(t('number_taken', path=os.path.join(machine_dir, 'gen-%d' % (n - 1))))
         gen = Gen(n, os.path.join(machine_dir, 'gen-%04d' % n), cipher, crypto.fingerprint(key) if key else None, _now())
         os.makedirs(gen.path)
         path = os.path.join(gen.path, 'generation.json')
@@ -441,7 +443,11 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
         lines, ids, vec_ids, seqs = _collect(conn)
         if not lines:
             return
-        n = max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) + 1
+        names = _batches(gen.path, crypto.EXT[gen.cipher])
+        n = max(names, default=0) + 1
+        if n > 99999999:  # nine digits: no reader takes it for a batch, and its records would count as sent
+            report['errors'].append({'where': 'sync', 'error': t('number_taken', path=os.path.join(gen.path, names[n - 1]))})
+            return
         model = memdb.meta(conn, 'embed_model')
         header = {'type': 'header', 'format': FORMAT, 'machine': machine, 'gen': gen.n, 'batch': n, 'model': model, 'dims': DIMS,
                   'digest': digest(model) if vec_ids and model else None, 'created': _now()}
@@ -658,14 +664,14 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         if not gen:
             gen = generation(machine_dir)
             above = _above(machine_dir, gen)
+        names = _batches(gen.path, crypto.EXT[gen.cipher])
     except OSError as e:  # a share that hiccups: nothing is reset, the next sync tries again
-        if not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
+        if not (gen and gen.n) and not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
             return  # a folder we cannot list and never took in is no computer to show
         return _refuse(conn, peer, t('generation_unreadable', machine=peer, e='%s: %s' % (type(e).__name__, e)), report)
     if above:
         return _refuse(conn, peer, t('batch_newer', n=1, machine=peer) if above[1]
                        else t('generation_unreadable', machine=peer, e=t('label_broken', path=above[0])), report)
-    names = _batches(gen.path, crypto.EXT[gen.cipher])
     prior = conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone()
     error = _refusal(gen, key, peer)
     if error and not gen.cipher:  # never read, and nothing of it is marked here; named when another computer still writes it

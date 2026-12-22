@@ -673,6 +673,44 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((r['errors'], r['peers']), ([], {}))
         self.assertEqual(self.a.q("SELECT count(*) FROM peers WHERE machine = 'private'"), 0)
 
+    def test_a_planted_last_number_does_not_hide_our_next_batch_while_it_counts_as_sent(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        planted = self.a.batch_path(99999999)
+        open(planted, 'w').close()
+        r = self.later(self.a)
+        self.assertIn(t('number_taken', path=planted), [e['error'] for e in r['errors']])
+        self.assertEqual((r['pushed'], cgsync.pending(self.a.conn), len(os.listdir(self.a.gen().path))), (0, True, 3))  # nothing written, nothing marked
+        os.remove(planted)  # by hand, as it says
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual((self.b.sync()['errors'], self.lacks(self.b, self.a)), ([], []))
+        os.makedirs(self.gen_dir(self.a, 999999999))  # the same for the number of a generation
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        self.assertEqual([e['error'] for e in self.a.sync()['errors']], [t('number_taken', path=self.gen_dir(self.a, 999999999))])
+        os.rmdir(self.gen_dir(self.a, 999999999))
+        self.assertEqual((self.a.sync()['errors'], self.a.gen().n), ([], 2))
+
+    def test_one_generation_folder_that_cannot_be_listed_stops_that_computer_only(self):
+        c = self.computer('THIRD')
+        c.say('SC', 'третий компьютер')
+        self.b.fact('f.md', 'v1')
+        self.ready(self.a, self.b, c)
+        c.sync()
+        self.b.sync()
+        bad, real = self.b.gen().path, os.listdir
+
+        def listdir(p='.'):
+            if os.path.normcase(os.fspath(p)) == os.path.normcase(bad):
+                raise PermissionError(13, 'Access is denied', bad)
+            return real(p)
+
+        with mock.patch.object(os, 'listdir', listdir):
+            r = self.a.sync()
+        self.assertEqual([(e['where'], e['machine']) for e in r['errors']], [('pull', 'NOTEBOOK')])
+        self.assertIn('PermissionError', r['errors'][0]['error'])
+        self.assertEqual((r['pulled'], r['pushed'], r['memory'] is not None), (1, 2, True))
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
+
     def test_a_folder_without_batches_is_no_computer(self):
         os.makedirs(os.path.join(self.share, 'notes'))
         self.ready(self.a)
