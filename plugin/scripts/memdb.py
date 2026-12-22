@@ -93,6 +93,16 @@ def cls_of(kind):
     return 'sub' if kind == 'report' else kind
 
 
+_KIN = {'owner': ('owner', 'task'), 'claude': ('claude', 'sub')}
+_KIN.update(task=_KIN['owner'], sub=_KIN['claude'])
+
+
+def _kin(cls):
+    """The two classes a forget takes a text of `cls` in: a helper's transcript can start with the history of the chat, and there the
+    owner's words are a task and Claude's a reply of the helper. For any other class itself, twice."""
+    return _KIN.get(cls, (cls, cls))
+
+
 def text_hash(text):
     return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
@@ -266,17 +276,17 @@ def forget_key(conn, conv, cls, h, n, push=True):
 def _forgotten(conn, cls, h, *older):
     """Whether a text is forgotten: by its own hash, or by one of `older`, the hashes of what an older filter or parser made of its line. These
     do not count once the text itself is in the index: then a rebuild forgot the old form of the line, not the owner the line."""
-    if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
-        return True
-    return any(conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, x)).fetchone() for x in older) and not conn.execute(
-        'SELECT 1 FROM keys WHERE cls = ? AND hash = ?', (cls, h)).fetchone()
+    def there(table, x):
+        return conn.execute('SELECT 1 FROM %s WHERE cls IN (?, ?) AND hash = ?' % table, (*_kin(cls), x)).fetchone() is not None
+    return there('forgotten', h) or any(there('forgotten', x) for x in older) and not there('keys', h)
 
 
 def forget_text(conn, cls, h, push=True):
-    """Forget every copy of a text (class, hash) in any conv and any occurrence. Inside the caller's transaction. The number of keys taken."""
-    keys = conn.execute('SELECT conv, n FROM keys WHERE cls = ? AND hash = ?', (cls, h)).fetchall()
-    for conv, n in keys:
-        forget_key(conn, conv, cls, h, n, push)
+    """Forget every copy of a text (class, hash) in any conv and any occurrence, a helper's too (`_kin`), each key under its own class.
+    Inside the caller's transaction. The number of keys taken."""
+    keys = conn.execute('SELECT conv, cls, n FROM keys WHERE cls IN (?, ?) AND hash = ? ORDER BY id', (*_kin(cls), h)).fetchall()
+    for conv, c, n in keys:
+        forget_key(conn, conv, c, h, n, push)
     return len(keys)
 
 
@@ -353,7 +363,7 @@ def forget_preview(conn, conv, pos):
     rows = conn.execute('SELECT c.text, k.cls, k.hash, k.id FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid',
                         (conv, pos)).fetchall()
     ids = {r[3] for r in rows}
-    copies = dict(x for cls, h in {(r[1], r[2]) for r in rows} for x in conn.execute('SELECT id, conv FROM keys WHERE cls = ? AND hash = ?', (cls, h)))
+    copies = dict(x for cls, h in {(r[1], r[2]) for r in rows} for x in conn.execute('SELECT id, conv FROM keys WHERE cls IN (?, ?) AND hash = ?', (*_kin(cls), h)))
     return {'texts': [r[0] for r in rows], 'copies': len(copies.keys() - ids), 'convs': set(copies.values())}
 
 
@@ -489,7 +499,7 @@ def _olds(conn, have, plan, mine, mark):
             tied.add(key[:2])
     for i, (r, kind, text, out, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and key[:2] not in heard:
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and not any((c, key[1]) in heard for c in _kin(key[0])):
             continue
         best = max(x[2:] for x in place)
         place = [x for x in place if x[2:] == best]
@@ -560,7 +570,7 @@ def _remask(conn, read=(), clean=()):
             pos, ts, kind, opened = row
             _drop(conn, conv, key, not opened)
             h = text_hash(new)
-            if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (key[0], h)).fetchone():
+            if _forgotten(conn, key[0], h):
                 continue
             have = conn.execute('SELECT id, n, open, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ? '
                                 'ORDER BY n', (mine, opened, conv, key[0], h)).fetchall()

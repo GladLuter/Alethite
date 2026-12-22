@@ -1175,6 +1175,32 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual(sorted(json.loads(l)['key'][0] for (l,) in self.conn.execute('SELECT line FROM outbox')), ['S1', 'S2', 'S3'])
         self.assertFalse(self.conn.in_transaction)
 
+    def test_forget_takes_the_copy_in_the_transcript_of_a_helper(self):
+        # it starts with the history of the chat: the words of the owner are a task there, Claude's a reply of the helper
+        history = [owner_line('секрет 42'), claude_line('ответ про секрет')]
+        self.write('P/S1.jsonl', history)
+        self.write('P/S1/subagents/agent-a1.jsonl', history + [owner_line('сделай'), claude_line('готово')])
+        self.update()
+        key = lambda conv, cls, text: [conv, cls, memdb.text_hash(text), 0]
+        for text, main, helper in (('секрет 42', 'owner', 'task'), ('ответ про секрет', 'claude', 'sub')):
+            pos = self.conn.execute("SELECT pos FROM chunks WHERE conv = 'S1' AND kind = ?", (main,)).fetchone()[0]
+            self.assertEqual(memdb.forget_preview(self.conn, 'S1', pos)['copies'], 1)
+            self.assertEqual(memdb.forget(self.conn, 'S1', pos), 2)
+            self.assertEqual([json.loads(l)['key'] for (l,) in self.conn.execute('SELECT line FROM outbox ORDER BY seq DESC LIMIT 2')][::-1],
+                             [key('S1', main, text), key('agent-a1', helper, text)])  # each under its own class, as 0.14 knows it
+        self.assertEqual(search(self.conn, 'секрет'), [])
+        self.assertEqual(self.kinds_of('agent-a1'), ['task', 'report'])
+        self.write('P/S1/subagents/agent-a2.jsonl', history)  # and a helper started later
+        self.update()
+        self.update(rebuild=True)
+        self.assertEqual((search(self.conn, 'секрет'), self.rows_of('agent-a2')), ([], 0))
+        self.write('P/S2/subagents/agent-a3.jsonl', [owner_line('план 7'), claude_line('ок')])  # the other way round
+        self.update()
+        self.assertEqual(memdb.forget(self.conn, 'agent-a3', 0), 1)
+        self.write('P/S2.jsonl', [owner_line('план 7')])
+        self.update()
+        self.assertEqual(self.rows_of('S2'), 0)
+
     def test_forget_takes_both_records_of_one_pos_in_every_copy(self):  # a text block and a tool call in one assistant line
         line = claude_line('секрет 42')
         line['message']['content'].append(tool_line('Bash', command='echo секрет-77')['message']['content'][0])
