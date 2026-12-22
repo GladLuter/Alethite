@@ -809,3 +809,28 @@ fn a_command_starts_in_the_project_folder_as_the_task_named_it() {
         "{res:?}"
     );
 }
+
+#[test]
+fn the_progress_lines_name_the_files_changed_so_far() {
+    let root = tmp("progress");
+    let m = Mock::start();
+    script(
+        &m,
+        vec![call("write_file", json!({"path": "n.txt", "content": "s"}))],
+    );
+    let t = task("coder", "ollama", &m.url, &root, &[], 30, 60);
+    let out = engine("run", t.to_string(), &[], None);
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v.get("progress").is_some())
+        .map(|v| v["progress"].clone())
+        .collect();
+    assert!(lines[0].get("filesChanged").is_none(), "{lines:?}");
+    // said at once after the write, before the next request: that one may never come back
+    assert_eq!(
+        lines[1],
+        json!({"step": 1, "of": 30, "filesChanged": ["n.txt"]})
+    );
+    assert_eq!(lines[2]["filesChanged"], json!(["n.txt"]));
+}

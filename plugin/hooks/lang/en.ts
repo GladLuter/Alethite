@@ -440,6 +440,7 @@ export const en = {
   agentsSubagent: 'Alethite: cheap agents start from the main chat only, not from a subagent.',
   agentsBadInput: 'cheap_agent needs role (scout or coder), a non-empty task, commands as a list of strings and backend auto, ollama or openrouter.',
   agentsNoResult: 'The cheap agent ended without a result (the turn was interrupted or the engine stopped).',
+  agentsLookDiff: 'It may have changed files: look at the diff.',
   agentsRow: (role: string, model: string, step: number, of: number, min: number) => `${role} · ${model} · ${step}/${of} · ${min} min`,
   agentsToday: (n: number) => `OpenRouter today: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Agent engine: ${e.version || '?'} (${e.source}), ${e.path}` : 'Agent engine: not installed'),

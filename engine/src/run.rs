@@ -177,9 +177,18 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             return Err(Stop::Time);
         }
         res.steps = step;
-        if a.progress {
-            crate::out(&json!({"progress": {"step": step, "of": a.steps}}).to_string());
-        }
+        // the files changed so far go along: a run cut from outside (Esc, a kill) ends with no result line
+        let progress = || {
+            if a.progress {
+                let mut p = json!({"step": step, "of": a.steps});
+                let files = ctx.changed.borrow();
+                if !files.is_empty() {
+                    p["filesChanged"] = json!(*files);
+                }
+                crate::out(&json!({ "progress": p }).to_string());
+            }
+        };
+        progress();
         trim_history(&mut msgs, HISTORY_CHARS);
         let m = chat::complete_tries(
             a.api,
@@ -230,7 +239,12 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
                     looped = true;
                     break;
                 }
-                tools::call(ctx, name, &args, each)
+                let before = ctx.changed.borrow().len();
+                let out = tools::call(ctx, name, &args, each);
+                if ctx.changed.borrow().len() > before {
+                    progress();
+                }
+                out
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }

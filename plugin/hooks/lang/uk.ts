@@ -441,6 +441,7 @@ export const uk: Partial<Texts> = {
   agentsSubagent: 'Alethite: дешеві агенти запускаються лише з основного чату, не із субагента.',
   agentsBadInput: 'cheap_agent потрібні role (scout або coder), непорожній task, commands — список рядків і backend auto, ollama або openrouter.',
   agentsNoResult: 'Дешевий агент закінчив без результату (хід перервано або рушій зупинено).',
+  agentsLookDiff: 'Він міг змінити файли: перегляньте diff.',
   agentsRow: (role: string, model: string, step: number, of: number, min: number) => `${role} · ${model} · ${step}/${of} · ${min} хв`,
   agentsToday: (n: number) => `OpenRouter сьогодні: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Рушій агентів: ${e.version || '?'} (${e.source}), ${e.path}` : 'Рушій агентів: не встановлений'),
