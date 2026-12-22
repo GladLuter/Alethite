@@ -45,6 +45,8 @@ pub enum Stop {
     Time,
     /// Every step was used up.
     Steps,
+    /// The same call of the tool named here came three times in a row.
+    Loop(String),
     /// The model request failed (its text; `chat::BUSY` and `chat::DAILY_LIMIT` among them).
     Other(String),
 }
@@ -168,6 +170,8 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         json!({"role": "system", "content": system(a.role, &tools::unique(a.commands))}),
         json!({"role": "user", "content": task}),
     ];
+    // the last call run, as name and arguments, and how often it came in a row
+    let (mut last, mut times) = ((String::new(), Value::Null), 0);
     for step in 1..=a.steps {
         if deadline.expired() {
             return Err(Stop::Time);
@@ -201,22 +205,29 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         let each = HISTORY_CHARS / 2 / calls.len().min(16);
         // At most 16 calls per step run, none after the deadline; every call still gets an answer,
         // since OpenAI-compatible APIs refuse a request where a tool call has no tool message.
+        let mut looped = false;
         for (i, c) in calls.into_iter().enumerate() {
+            let name = c["function"]["name"].as_str().unwrap_or("");
+            let raw = c["function"]["arguments"].as_str().unwrap_or("{}");
             let out = if i >= 16 {
                 "refused: more than 16 tool calls in one step, repeat it in the next step"
                     .to_string()
             } else if deadline.expired() {
                 "refused: the time limit is reached".to_string()
             } else {
-                let args: Value =
-                    serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
-                        .unwrap_or(Value::Null);
-                tools::call(
-                    ctx,
-                    c["function"]["name"].as_str().unwrap_or(""),
-                    &args,
-                    each,
-                )
+                let args: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+                // compared as parsed, so spacing or key order is no new call; what does not parse, as written
+                let call = (
+                    name.to_string(),
+                    serde_json::from_str(raw).unwrap_or_else(|_| json!(raw)),
+                );
+                times = if call == last { times + 1 } else { 1 };
+                last = call;
+                if times == 3 {
+                    looped = true;
+                    break;
+                }
+                tools::call(ctx, name, &args, each)
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
@@ -225,6 +236,9 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             ctx.ran.borrow().clone(),
             ctx.control_changed.borrow().clone(),
         );
+        if looped {
+            return Err(Stop::Loop(last.0));
+        }
     }
     Err(Stop::Steps)
 }
@@ -272,6 +286,9 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     talk(&talk_with, &ctx, &t.task, res).map_err(|s| match s {
         Stop::Time => time_err(),
         Stop::Steps => format!("step limit of {} reached", t.limits.steps),
+        Stop::Loop(name) => format!(
+            "the model hangs in a loop: it called {name} three times in a row with the same arguments, so the run was stopped"
+        ),
         Stop::Other(_) if ctx.deadline.expired() => time_err(),
         Stop::Other(e) => e,
     })

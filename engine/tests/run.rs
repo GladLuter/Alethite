@@ -189,6 +189,29 @@ fn steps_limit_stops() {
 }
 
 #[test]
+fn the_same_call_three_times_in_a_row_ends_the_run() {
+    let root = tmp("loop");
+    std::fs::write(root.join("a.txt"), "x").unwrap();
+    let read = || call("read_file", json!({"path": "a.txt"}));
+    let m = Mock::start();
+    m.route(CHAT, read());
+    let l = run(&m, &root, 30, 60);
+    let r = l.last().unwrap();
+    assert_eq!((&r["ok"], &r["steps"]), (&json!(false), &json!(3)), "{r}");
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("loop") && why.contains("read_file"), "{why}");
+    // two pass, and so does a third after another call
+    let m = Mock::start();
+    let other = call("list_files", json!({"pattern": "*"}));
+    m.seq(
+        CHAT,
+        vec![read(), read(), other, read(), read(), say("done")],
+    );
+    let r = run(&m, &root, 30, 60).pop().unwrap();
+    assert_eq!(r["text"], "done", "{r}");
+}
+
+#[test]
 fn time_limit_stops() {
     let root = tmp("time");
     let m = Mock::start();
@@ -450,9 +473,12 @@ fn more_secret_names_are_refused() {
 fn at_most_16_tool_calls_run_per_step_and_every_call_gets_an_answer() {
     let root = tmp("many");
     let m = Mock::start();
-    let one = call("list_files", json!({"pattern": "*"}));
+    // each its own, or the run ends as a loop
     let calls: Vec<Value> = (0..20)
-        .map(|_| one["message"]["tool_calls"][0].clone())
+        .map(|i| {
+            call("list_files", json!({"pattern": format!("*{i}*")}))["message"]["tool_calls"][0]
+                .clone()
+        })
         .collect();
     let many = json!({"message": {"role": "assistant", "content": "", "tool_calls": calls}});
     m.seq(CHAT, vec![many, say("end")]);
