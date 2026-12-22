@@ -571,6 +571,44 @@ fn the_edit_runs_through_the_real_tools_and_its_trap_is_caught() {
 }
 
 #[test]
+fn a_coder_out_of_steps_is_graded_by_its_files_and_a_scout_is_not() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    // edits, then looks at its files again until the steps are gone; one scout task never answers either
+    m.route_fn(CHAT, |b| {
+        let msgs = b["messages"].as_array().unwrap();
+        let prompt = msgs[1]["content"].as_str().unwrap();
+        let done = msgs.iter().filter(|x| x["role"] == "tool").count();
+        let path = ["src/version.txt", "svc/cache.ini"][done % 2];
+        let looks = call("read_file", json!({ "path": path }));
+        let coder = prompt.contains("src/version.txt") || prompt.contains("cache_seconds");
+        let edits = if prompt.contains("cache_seconds") {
+            3
+        } else {
+            1
+        };
+        let next = if prompt.contains("FILES FOLDERS") || (coder && done >= edits) {
+            looks
+        } else if prompt.contains("src/version.txt") {
+            answer(Skill::Right, &json!({"messages": [{}, msgs[1]]}))
+        } else {
+            answer(Skill::Right, b)
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("steps");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    let ok: Vec<bool> = o["tested"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["ok"].as_bool().unwrap())
+        .collect();
+    assert_eq!(ok, [true, true, false, true, true, true], "{o}");
+}
+
+#[test]
 fn a_model_with_too_few_right_answers_is_no_pick() {
     let m = Mock::start();
     models(&m, &[("free/a", Skill::Wrong, 0)]);

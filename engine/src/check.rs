@@ -491,6 +491,10 @@ fn test_model(
             Err(crate::run::Stop::Other(e)) if e == chat::DAILY_LIMIT => {
                 outcome = Some(Outcome::Daily)
             }
+            // a coder may have done the work and then looked at it until the steps ran out: its files say
+            Err(crate::run::Stop::Steps) if task.role == "coder" => {
+                correct.push(Some((task.grade)("", root)))
+            }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
             Err(_) => correct.push(Some(false)), // steps used up, the task's own time, a refused or broken request: a wrong answer
         }
