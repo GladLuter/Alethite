@@ -1266,13 +1266,13 @@ test('background: with no key the sync fails nothing at the start, and the error
   expect(m.toasts).toEqual([T.toast(T.catchUpFailed('embed'))])
 })
 
-test('background: a settings file the start could not read is told once, not again by the sync, and the error of the vectors stays the last one', { options: { syncDir: SHARE } }, async ($, on) => {
+test('background: a settings file the start could not read is told once, not again by the sync, and stays the error of this start in /al-health', { options: { syncDir: SHARE } }, async ($, on) => {
   settingsRig(on, '{ "language": ')
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : a[0] === 'embed' ? failed('Ollama is not answering: x') : indexed()), [], undefined, home)
   expect(m.toasts).toHaveLength(1) // the file, at the start
   await m.clock.advance(3_000)
   expect(ofCg(m, 'sync')).toEqual([]) // cg.py would stop on the same file
-  expect(m.store.get('lastError')).toMatchObject({ where: 'embed' })
+  expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
   expect(m.toasts.slice(1)).toEqual([T.toast(T.catchUpFailed('embed'))])
 })
 

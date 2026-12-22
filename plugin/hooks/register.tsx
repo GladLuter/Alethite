@@ -139,6 +139,13 @@ const noteError = async ($: EngineInterface, where: string, err: unknown) => {
   } catch {} // unloading ($.clock.now refused), or a store that fails
 }
 
+let loadedAt = 0 // when the latest start of the mod began: an error older than that is not this start's first cause
+// For what fails at a start or because of it: an error noted since then stays, it is the first cause.
+const noteFirst = async ($: EngineInterface, where: string, err: unknown) => {
+  const last = (await $.store.get('lastError').catch(() => undefined)) as LastError | undefined
+  if (!last || last.at < loadedAt) await noteError($, where, err)
+}
+
 // An owner-started action failed: tell them now and keep it for /al-health.
 const fail = async ($: EngineInterface, where: string, err: unknown) => {
   toast($, T.failed(where, message(err)))
@@ -146,12 +153,14 @@ const fail = async ($: EngineInterface, where: string, err: unknown) => {
 }
 
 // cg.py skips transcripts it cannot read and retries them next time, but the owner must hear of it: on the status line when nobody asked, in a toast when they did.
-const indexErrors = async ($: EngineInterface, where: string, errors: IndexError[], isAsked: boolean) => {
+const indexErrors = async ($: EngineInterface, where: string, errors: IndexError[], isAsked: boolean, isStart = false) => {
   if (errors.length === 0) return
   const text = T.indexErrors(errors.length)
   if (isAsked) toast($, text)
   else showStatus($, text)
-  await noteError($, where, T.indexErrorFirst(errors.length, errors[0]!.path, errors[0]!.error))
+  const why = T.indexErrorFirst(errors.length, errors[0]!.path, errors[0]!.error)
+  if (isStart) await noteFirst($, where, why)
+  else await noteError($, where, why)
 }
 
 // An owner-started command failed: the reason in a toast and /al-health, and in the reply too.
@@ -220,13 +229,14 @@ const memoryFiles = async ($: EngineInterface) => (await $.session.usage({ break
 const memoryDir = async ($: EngineInterface) => autoMemDir(await memoryFiles($))
 
 // The periodic and background paths: the error goes to the status line (a toast every 30 s would be spam) and is kept for /al-health.
-const guarded = async ($: EngineInterface, where: string, work: () => Promise<unknown>) => {
+const guarded = async ($: EngineInterface, where: string, work: () => Promise<unknown>, isStart = false) => {
   try {
     await work()
     return true
   } catch (err) {
     showStatus($, T.statusError(message(err)))
-    await noteError($, where, err)
+    if (isStart) await noteFirst($, where, err)
+    else await noteError($, where, err)
     return false
   }
 }
@@ -467,19 +477,19 @@ const runSync = async ($: EngineInterface, python: string, syncDir: string, mode
 // (the rest waits for the next start), then push our new records and take in the other computers'.
 // Returns the steps that failed, if any did. The index run carries --follow-job (as /al-health's status does): cg.py points the background job at this copy of itself.
 const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string) => {
-  const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false))
+  const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false, true), true)
   if (!isIndexed) return 'index' // the same database would fail the same way, and the first cause must stay in /al-health
   const isEmbedded = await guarded($, 'embed', async () => {
     const [first] = (await runCg($, python, ['embed', '--model', model, '--max-seconds', '120'], 180_000)).errors as { error: string }[]
     if (first) throw new Error(first.error)
-  })
+  }, true)
   // records without vectors go out all the same, and their vectors with a later batch
   const isSynced =
     syncDir === '' ||
     (await guarded($, 'sync', async () => {
       const failure = syncFailure(await runSync($, python, syncDir, model, shareCipher))
       if (failure) throw new Error(failure)
-    }))
+    }, true))
   const failed = [...(isEmbedded ? [] : ['embed']), ...(isSynced ? [] : ['sync'])]
   return failed.length ? failed.join(', ') : null
 }
@@ -862,15 +872,13 @@ const runShare = async ($: EngineInterface, python: string, days: number, instal
 // What the band's «База» and «сэкономлено» draw from: asked of cg.py when something changes, never while drawing. A field that did not come is null;
 // the first failure of a load goes to /al-health, no toast (a broken index would repeat it every 10 minutes).
 let isInfoNoted = false
-let loadedAt = 0 // when this load of the mod started: an error older than that is not this load's first cause
 let isSyncOn = false // the sync folder is set: a stored sync error means something only then
 let infoSeq = 0 // an older, slower answer must not replace a newer one
 // The flag goes up before anything is awaited (two failures at once note one); an error of this load stays, it is the first cause (a broken index fails these too).
 const noteInfoOnce = async ($: EngineInterface, err: unknown) => {
   if (isInfoNoted) return
   isInfoNoted = true
-  const last = (await $.store.get('lastError')) as LastError | undefined
-  if (!last || last.at < loadedAt) await noteError($, 'band', err)
+  await noteFirst($, 'band', err)
 }
 const refreshInfo = async ($: EngineInterface, python: string) => {
   const seq = ++infoSeq
