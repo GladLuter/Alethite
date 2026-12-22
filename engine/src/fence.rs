@@ -327,16 +327,13 @@ fn write_refusal(inside: &Path) -> Option<&'static str> {
     None
 }
 
-/// Files that the project's CLAUDE.md files import with `@path` (relative to the importing file, up to 5 hops), as upper-case
-/// paths below the root, each also as the canonical path it resolves to: Claude Code loads them as memory too.
-/// shortcut: only the root's CLAUDE.md files are read and absolute or `~` imports are not followed; extend when a project is
-/// seen to import from a nested CLAUDE.md.
+/// Files of the project that its CLAUDE.md files, nested ones too, import with `@path` (relative to the importing file,
+/// absolute or `~`, up to 5 hops), as upper-case paths below the root, each also as the canonical path it resolves to:
+/// Claude Code loads them as memory too. shortcut: an import outside the project is not read for imports back into it.
 pub fn memory_imports(root: &Path) -> Vec<String> {
     use std::io::Read;
     let mut found: Vec<String> = Vec::new();
-    let mut todo: Vec<(String, usize)> = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"]
-        .map(|f| (f.to_string(), 0))
-        .to_vec();
+    let mut todo: Vec<(String, usize)> = memory_files(root).into_iter().map(|f| (f, 0)).collect();
     while let Some((rel, hop)) = todo.pop() {
         let mut b = Vec::new();
         let Ok(f) = open(root, &rel) else { continue };
@@ -346,7 +343,7 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
         // lossy: one stray byte must not switch the guard off; `\ ` is a space inside a path, kept whole through the split
         let text = String::from_utf8_lossy(&b).replace("\\ ", "\0");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-        'word: for w in text.split_whitespace() {
+        for w in text.split_whitespace() {
             // marks around an import (`**@x.md**`, a BOM) and the heading after `#` are no part of the file's name
             let w = w.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '@');
             let Some(t) = w.strip_prefix('@') else {
@@ -354,36 +351,102 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
             };
             let t = t.split('#').next().unwrap_or("").replace('\0', " ");
             let t = t.trim_end_matches(['.', ',', ';', ':', ')', ']', '*', '_', '~']);
-            if t.is_empty() || t.contains(':') || t.starts_with(['/', '\\', '~']) {
-                continue;
-            }
-            let mut parts: Vec<String> = Vec::new();
-            for c in format!("{dir}/{t}").split(['/', '\\']) {
-                match c {
-                    "" | "." => {}
-                    // above the root: the import names no file of the project
-                    ".." => {
-                        if parts.pop().is_none() {
-                            continue 'word;
-                        }
-                    }
-                    c => parts.push(win_name(c)),
+            for p in imported(root, dir, t) {
+                if !found.contains(&p) && found.len() < 1000 {
+                    found.push(p.clone());
+                    todo.push((p, hop + 1));
                 }
-            }
-            let p = parts.join("/");
-            if !parts.is_empty() && !found.contains(&p) && found.len() < 200 {
-                found.push(p.clone());
-                // a write target is compared in its canonical form, so a link or 8.3 name in the import must match it
-                found.extend(
-                    resolve(root, &p)
-                        .ok()
-                        .and_then(|r| r.strip_prefix(root).ok().map(upper_rel)),
-                );
-                todo.push((p, hop + 1));
             }
         }
     }
     found
+}
+
+/// The root's memory files and every CLAUDE.md below it. Links and `skip_dir` folders are not entered.
+/// shortcut: the walk stops after 200 000 entries; a project that large loses the guard of the folders not reached.
+fn memory_files(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"]
+        .map(String::from)
+        .to_vec();
+    let mut dirs = vec![String::new()];
+    let mut left = 200_000u32;
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else {
+            continue;
+        };
+        let entries: Vec<_> = entries.flatten().collect();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        for (e, name) in entries.iter().zip(&names) {
+            let Some(n) = left.checked_sub(1) else {
+                return out;
+            };
+            left = n;
+            let path = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if !crate::tools::skip_dir(name, &names) && win_name(name) != ".GIT" {
+                    dirs.push(path);
+                }
+            } else if ["CLAUDE.MD", "CLAUDE.LOCAL.MD"].contains(&win_name(name).as_str()) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// What the import `t`, written in a file of the folder `dir`, names inside the project: the path as written and the one
+/// it resolves to (a write target is compared in its canonical form, so a link or 8.3 name must match it).
+fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
+    let text = root.to_string_lossy();
+    let base = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let drive = |p: &str| p.as_bytes().get(1) == Some(&b':');
+    let full = if let Some(rest) = t.strip_prefix("~/").or_else(|| t.strip_prefix("~\\")) {
+        match std::env::var("USERPROFILE") {
+            Ok(home) => format!("{home}/{rest}"),
+            Err(_) => return Vec::new(),
+        }
+    } else if drive(t) {
+        t.to_owned()
+    } else if t.is_empty() || t.contains(':') || t.starts_with('~') {
+        return Vec::new();
+    } else if t.starts_with(['/', '\\']) {
+        // from the root of the project's drive
+        format!("{}{t}", base.get(..2).filter(|_| drive(base)).unwrap_or(""))
+    } else {
+        format!("{base}/{dir}/{t}")
+    };
+    let parts = |p: &str| {
+        let mut out: Vec<String> = Vec::new();
+        for c in p.split(['/', '\\']) {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    out.pop();
+                }
+                c => out.push(win_name(c)),
+            }
+        }
+        out
+    };
+    let (there, here) = (parts(&full), parts(base));
+    let written = there
+        .strip_prefix(&here[..])
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| rest.join("/"));
+    // only a path on a disk is looked up: a share named in a file is never asked
+    let real = drive(&full)
+        .then(|| Path::new(&full).canonicalize().ok())
+        .flatten()
+        .and_then(|r| r.strip_prefix(root).ok().map(upper_rel))
+        .filter(|r| !r.is_empty());
+    written.into_iter().chain(real).collect()
 }
 
 /// `inside` in the form `memory_imports` gives.
@@ -1111,6 +1174,40 @@ mod tests {
             "x"
         );
     }
+    #[test]
+    fn files_imported_by_absolute_path_home_or_a_nested_claude_md_are_not_written() {
+        let d = crate::testutil::tmp("fence-imports-far");
+        for f in [
+            "docs/abs.md",
+            "docs/home.md",
+            "sub/deep/nested.md",
+            "sub/own.md",
+        ] {
+            std::fs::create_dir_all(d.0.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.0.join(f), "x").unwrap();
+        }
+        let path = |p: &Path| p.display().to_string().replace(' ', "\\ ");
+        // the temp folder is below the profile on Windows
+        let home = std::env::var_os("USERPROFILE").unwrap();
+        let from_home = d.0.strip_prefix(home).unwrap().join("docs/home.md");
+        std::fs::write(
+            d.0.join("CLAUDE.md"),
+            format!(
+                "@{}\n@~/{}\n",
+                path(&d.0.join("docs/abs.md")),
+                path(&from_home)
+            ),
+        )
+        .unwrap();
+        std::fs::write(d.0.join("sub/CLAUDE.md"), "@deep/nested.md\n").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        for f in ["docs/abs.md", "docs/home.md", "sub/deep/nested.md"] {
+            let got = write_atomic(&root, f, b"planted");
+            assert!(got.is_err_and(|e| e.contains("CLAUDE.md imports")), "{f}");
+        }
+        assert!(write_atomic(&root, "sub/own.md", b"y").is_ok());
+    }
+
     #[test]
     fn unc_and_device_refused_before_any_file_call() {
         // check_prefix is a pure string check and resolve calls it first, so these never reach the file system.

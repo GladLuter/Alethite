@@ -433,7 +433,7 @@ The coder cannot write, at any depth, files that steer Claude Code, another codi
 - Installed packages: nothing inside `node_modules`, since an installed package runs together with its tool.
 - Programs and scripts at the project root (`.cmd`, `.bat`, `.com`, `.exe`, `.ps1`, `.vbs`, `.wsf` and the like): cmd.exe could find one there before a real tool of the same name.
 
-The coder cannot write the files that `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` at the project root pull in with a relative `@path` either. It does not see an import by an absolute path, through `~` or from a `CLAUDE.md` in a subfolder: check such files after a coder run, or keep them inside `.claude`.
+The coder cannot write the files of the project that a `CLAUDE.md` or `CLAUDE.local.md` (at the root or in a subfolder, `.claude/CLAUDE.md` too) pulls in with `@path`, whether the path is relative, absolute or starts with `~`. An import that goes through a file outside the project is not followed.
 
 What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter, to an Ollama on a public host or to Ollama's cloud (models with `:cloud` or `-cloud`), and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
 
