@@ -748,7 +748,8 @@ const refresh = async ($: EngineInterface, python: string) => {
       rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null }
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
-      await fail($, 'last-turn', err)
+      toast($, T.failed('last-turn', message(err)))
+      await noteFirst($, 'last-turn', err)
     }
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
@@ -1312,7 +1313,7 @@ export const register: Register = (on, options) => {
           // the keys of a later version: the job reads this file only, cg.py adds them under the lock the other writers take; never awaited
           if (file.missing.length) {
             const values = JSON.stringify(Object.fromEntries(file.missing.map(k => [k, options[k]])))
-            void runCg($, python, ['settings-fill', `--values=${values}`], 20_000).catch(err => noteError($, 'settings', err))
+            void runCg($, python, ['settings-fill', `--values=${values}`], 20_000).catch(err => noteFirst($, 'settings', err))
           }
         } else await $.fs.write(settingsFile, `${JSON.stringify(options, null, 2)}\n`)
       } catch (err) {
@@ -1359,7 +1360,7 @@ export const register: Register = (on, options) => {
           }),
       ),
     )
-    await guarded($, 'session.start', () => refresh($, python))
+    await guarded($, 'session.start', () => refresh($, python), true)
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
@@ -1387,7 +1388,7 @@ export const register: Register = (on, options) => {
       await update($, isDetails, () => isOpen)
       const { at } = await waitOf($, await $.session.id()) // a wait outlives a restart
       await update($, delayedAt, () => at)
-    })
+    }, true)
 
     // after the status line and the timers: a refusal of one schema must not leave the owner without the rest
     // two short schemas in every request cost less than the extra ToolSearch turn a deferred tool needs in each new chat

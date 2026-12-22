@@ -5548,3 +5548,10 @@ test('remembered: a fact under CLAUDE_CONFIG_DIR is toasted too', async ($, on) 
   await ($ as any).tool.call({ tool: 'Write', file_path: 'D:\\cfg\\projects\\X\\memory\\feedback_cache.md', content: 'x' })
   expect(m.toasts).toEqual([T.toast(T.remembered('feedback_cache'))])
 })
+
+test('a settings file the start could not read stays the error of /al-health when last-turn fails too', async ($, on) => {
+  settingsRig(on, '{ "language": ')
+  const m = await started($, on, () => ran('{}'), [], undefined, home, () => failed('OperationalError: x'))
+  expect(m.toasts).toHaveLength(2)
+  expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
+})
