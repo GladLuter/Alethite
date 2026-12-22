@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sqlite3
 import tempfile
 import unittest
@@ -962,6 +963,27 @@ class MoveTest(unittest.TestCase):
         self.assertIsNone(self.old_copy(self.new_db()))
         self.move(where=where)  # nothing is left to ask about
         self.assertEqual(self.ui.asked, [])
+
+    def test_another_name_of_the_folder_in_use_is_here_and_the_index_is_no_old_copy_of_itself(self):
+        self.full_home()
+        link = os.path.join(self.root, 'link')
+        if subprocess.run(['cmd', '/c', 'mklink', '/J', link, self.home], capture_output=True).returncode:
+            self.skipTest('no junction here')
+        self.addCleanup(os.rmdir, link)
+        shutil.rmtree(os.path.join(self.home, 'handoffs'))  # with a file to copy onto itself 0.14.1 stopped before the harm
+        os.remove(os.path.join(self.home, 'job.xml'))
+        was, had = self.fields(), counts(self.src)
+        out = self.move(link)  # Yes to every question
+        self.assertEqual((out.get('here'), self.ui.asked, self.fields()), (True, [], was))
+        self.assertEqual(counts(self.src), had)
+        # as 0.14.1 left it when the answer was No: the setting names the junction, the note the folder itself
+        crypto.set_fields(os.path.join(self.home, 'settings.json'), {'indexDir': link})
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", (self.home,))
+            where = resolve(self.home, self.free)
+            self.assertEqual(indexdir.status(conn, where)['notes'], [])  # nobody is told to delete the live index
+        self.move(link, where=where)
+        self.assertEqual((self.ui.asked, counts(self.src), self.old_copy(self.src)), ([], had, None))
 
     def test_a_note_that_names_the_folder_in_use_or_no_full_path_deletes_nothing_and_only_goes(self):  # the index must never be its own old copy
         self.full_home()
