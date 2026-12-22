@@ -303,8 +303,9 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
     _flag(conn, None)
 
 
-def _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, **kw):
+def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw):
     """What `on` and `join` do once the key is in the settings: the index files, then the sync folder."""
+    notes = []
     if index_cipher == 'efs':
         _efs_all(db, crypto.efs_encrypt, True)  # all of it first: what _to_efs writes beside a file is born encrypted
         for path in _files(db):
@@ -317,6 +318,7 @@ def _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, **kw):
     if sync_dir:
         with contextlib.closing(memdb.connect(db)) as conn:
             _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw)
+    return _result(action, notes)
 
 
 # ---- the commands
@@ -361,10 +363,8 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
             with contextlib.closing(memdb.connect(db)) as conn:
                 sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
     crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
-    notes = []
-    _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
-             max_seconds=seconds, ask_facts=ask_facts)
-    return _result('on', notes)
+    return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
+                    max_seconds=seconds, ask_facts=ask_facts)
 
 
 def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
@@ -409,10 +409,8 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
         with contextlib.closing(memdb.connect(db)) as conn:
             sync.give_up(conn, [gone.fingerprint])
-    notes = []
-    _encrypt(db, sync_dir, cipher, machine, ui, key, notes, index_cipher, model=model, memory_dir=memory_dir,
-             project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
-    return _result('join', notes)
+    return _encrypt('join', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir,
+                    project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
 
 
 def _opens(db, key):
