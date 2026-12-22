@@ -177,7 +177,7 @@ Turn it on on each computer: in a chat, `/al-job on` (or `/al-job on 15` for eve
 - It runs the `cg.py` of the installed plugin. After the plugin is updated, the task is pointed at the new copy by itself at the start of a session.
 - `/al-job` shows the state and the last run. `/al-job off` removes the task.
 - If the task does not run, check that Python is installed from python.org (`pythonw.exe` must lie beside `python.exe`).
-- If you set `CLAUDE_CONFIG_DIR`, the mod reads Claude Code's conversations from that folder, and the task is made with the same folder. The mod's own files stay in `%USERPROFILE%\.claude\alethite`.
+- If you set `CLAUDE_CONFIG_DIR`, the mod reads Claude Code's conversations from that folder, and the task is made with the same folder. The mod's own files stay in `%USERPROFILE%\.claude\alethite`. With chats that have different `CLAUDE_CONFIG_DIR` folders, the task reads only the folder of the chat started last, and the other chats index their own folders themselves.
 
 ### Lessons
 
