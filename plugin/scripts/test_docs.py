@@ -1,4 +1,5 @@
 """README, INSTALL and CATALOG come in English, Russian and Ukrainian, written by hand: the three must keep one structure."""
+import ast
 import os
 import re
 import unittest
@@ -48,6 +49,15 @@ class DocsTest(unittest.TestCase):
                 # run.rs gives the results of one step half of HISTORY_CHARS together
                 for n in (one, history // 2):
                     self.assertIn(f'{n:,}'.replace(',', ' '), text)
+
+    def test_the_scripts_run_on_the_python_install_promises(self):
+        folder = os.path.join(ROOT, 'plugin', 'scripts')
+        names = [n for n in sorted(os.listdir(folder)) if n.endswith('.py') and not n.startswith('test_')]
+        self.assertIn('cg.py', names)
+        for n in names:
+            with self.subTest(file=n), open(os.path.join(folder, n), encoding='utf-8') as f:
+                tree = ast.parse(f.read(), n, feature_version=(3, 8))  # the syntax; of the library only the two str methods of 3.9 that got in once
+                self.assertEqual([x.lineno for x in ast.walk(tree) if isinstance(x, ast.Attribute) and x.attr in ('removeprefix', 'removesuffix')], [])
 
 
 if __name__ == '__main__':
