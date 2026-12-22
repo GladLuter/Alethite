@@ -19,6 +19,7 @@ pub struct Ctx {
     /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
     pub control_changed: RefCell<Vec<String>>,
     print: RefCell<Option<Print>>,
+    imports: fence::Imports,
 }
 
 impl Ctx {
@@ -41,6 +42,7 @@ impl Ctx {
             ran: Default::default(),
             control_changed: Default::default(),
             print: Default::default(),
+            imports: Default::default(),
         }
     }
 }
@@ -186,7 +188,7 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes())?;
+    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
     mark(ctx, rel.clone());
     Ok(format!("wrote {rel} ({} bytes)", content.len()))
 }
@@ -242,7 +244,12 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
             "refused: old must occur exactly once in {path}, found {n}"
         ));
     }
-    let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes())?;
+    let rel = fence::write_atomic(
+        &ctx.root,
+        path,
+        text.replacen(old, new, 1).as_bytes(),
+        &ctx.imports,
+    )?;
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -783,16 +790,21 @@ const PRINT_SECONDS: u64 = 3;
 /// `hooks/` count, of `.hg` only `hgrc`, the parts that run code (the rest changes with any git or hg command). Files that
 /// CLAUDE.md imports count too.
 /// `None` when the walk was cut short by `max` entries or by `until`.
-pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
+pub fn fingerprint(
+    root: &Path,
+    max: usize,
+    until: Instant,
+    imports: &fence::Imports,
+) -> Option<Print> {
     let mut out = Print::new();
     let mut left = max;
     if !print_walk(root, "", false, &mut out, &mut left, until) {
         return None;
     }
     // what CLAUDE.md imports is memory too, whatever its name
-    for p in fence::memory_imports(root) {
-        if let Ok(m) = std::fs::symlink_metadata(root.join(&p)) {
-            out.insert(p, stamp(&m));
+    for p in fence::imports_of(imports, root).iter() {
+        if let Ok(m) = std::fs::symlink_metadata(root.join(p)) {
+            out.insert(p.clone(), stamp(&m));
         }
     }
     Some(out)
@@ -895,7 +907,7 @@ pub fn print_diff(a: &Print, b: &Print) -> Vec<String> {
 
 fn take_print(ctx: &Ctx) -> Option<Print> {
     let t = ctx.deadline.left().min(Duration::from_secs(PRINT_SECONDS));
-    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t)
+    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t, &ctx.imports)
 }
 
 /// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
@@ -908,6 +920,7 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     }
     let before = ctx.print.borrow_mut().take().or_else(|| take_print(ctx));
     let out = run_watched(ctx, command);
+    *ctx.imports.borrow_mut() = None;
     let after = take_print(ctx);
     let warn = match (&before, &after) {
         (Some(a), Some(b)) => {
@@ -1200,6 +1213,11 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A print that walks for the imports itself.
+    fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
+        super::fingerprint(root, max, until, &Default::default())
+    }
+
     #[test]
     fn run_command_lists_the_commands_as_written() {
         let cmds = vec![
@@ -1564,6 +1582,31 @@ mod tests {
         ] {
             assert_eq!(plain(with.into()), without, "{with:?}");
         }
+    }
+
+    #[test]
+    fn imports_are_found_once_and_again_after_a_command() {
+        let d = tmp("imports-once");
+        let cmd = "cmd /c exit 0";
+        let ctx = Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            2000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.into()],
+        );
+        let write = |path: &str| {
+            let args = json!({"path": path, "content": "x"});
+            call(&ctx, "write_file", &args, 1000)
+        };
+        assert!(write("a.md").starts_with("wrote"));
+        // from outside the run: no write of the coder's can do this
+        std::fs::write(d.0.join("CLAUDE.md"), "@b.md").unwrap();
+        assert!(write("b.md").starts_with("wrote"), "walked again");
+        let _starts = crate::testutil::spawning();
+        call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
+        assert!(write("b.md").contains("CLAUDE.md imports"));
     }
 
     #[test]

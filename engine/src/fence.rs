@@ -383,6 +383,16 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
     found
 }
 
+/// The imports of a run, walked for once: the coder's writes change no CLAUDE.md and no imported file (both refused), a
+/// command may, so it empties this.
+pub type Imports = std::cell::RefCell<Option<Vec<String>>>;
+
+pub fn imports_of<'a>(cache: &'a Imports, root: &Path) -> std::cell::RefMut<'a, Vec<String>> {
+    std::cell::RefMut::map(cache.borrow_mut(), |c| {
+        c.get_or_insert_with(|| memory_imports(root))
+    })
+}
+
 /// The root's memory files and every CLAUDE.md below it. Links and `skip_dir` folders are not entered.
 /// shortcut: the walk stops after 200 000 entries; a project that large loses the guard of the folders not reached.
 fn memory_files(root: &Path) -> Vec<String> {
@@ -675,7 +685,12 @@ fn temp_name() -> String {
 /// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
 /// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
 /// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
-pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
+pub fn write_atomic(
+    root: &Path,
+    rel: &str,
+    content: &[u8],
+    imports: &Imports,
+) -> Result<String, String> {
     use std::io::Write;
     let real = resolve(root, rel)?;
     let inside = real
@@ -688,7 +703,7 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
         return Err(no(why));
     }
     // an imported file plants instructions in a later session just as CLAUDE.md itself would
-    if memory_imports(root).contains(&upper_rel(inside)) {
+    if imports_of(imports, root).contains(&upper_rel(inside)) {
         return Err(no("a file that CLAUDE.md imports with @, which Claude Code loads as memory; the owner edits it"));
     }
     let tmp = real.with_file_name(temp_name());
@@ -742,6 +757,12 @@ fn final_path(f: &std::fs::File) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write that walks for the imports itself, as the first write of a run does.
+    fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
+        super::write_atomic(root, rel, content, &Imports::default())
+    }
+
     #[test]
     fn temp_names_are_unique_per_write() {
         assert_ne!(temp_name(), temp_name());
