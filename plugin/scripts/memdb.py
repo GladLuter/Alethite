@@ -773,8 +773,9 @@ def expand(conn, conv, pos, radius=6, budget=7000, project=None):
 
 def owner_count(conn, since, until=None, machine=None, convs=None):
     """Counts this computer's owner messages only, because the cost it is divided by comes from this computer's transcripts. origin is NULL for our own rows, or our name when a peer sent them back.
-    `convs`: only these chats, the ones whose cost is counted; the index keeps the messages of a chat deleted from the disk."""
-    return conn.execute("SELECT count(*) FROM chunks JOIN keys k ON k.id = chunks.rowid WHERE chunks.kind = 'owner' AND chunks.ts >= ? "
+    `convs`: only these chats, the ones whose cost is counted; the index keeps the messages of a chat deleted from the disk.
+    One time and text is one message: a resumed or forked chat holds a copy of the old lines."""
+    return conn.execute("SELECT count(DISTINCT chunks.ts || k.hash) FROM chunks JOIN keys k ON k.id = chunks.rowid WHERE chunks.kind = 'owner' AND chunks.ts >= ? "
                         "AND (? IS NULL OR chunks.ts < ?) AND (k.origin IS NULL OR k.origin = ?) "
                         "AND (? IS NULL OR chunks.conv IN (SELECT value FROM json_each(?)))",
                         (since, until, until, machine, convs is not None or None, json.dumps(sorted(convs or ())))).fetchone()[0]

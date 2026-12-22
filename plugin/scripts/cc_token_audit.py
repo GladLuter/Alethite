@@ -214,7 +214,7 @@ def run_chain(ev, ch, kind, A, since, until=None):
         vis = out - think
         pt = inp + cci + cr
         day = c['ts'][:10]
-        counted = (not since or day >= since) and (not until or day < until)
+        counted = (not since or day >= since) and (not until or day < until) and not (A['once'] and c.get('dup'))
         if isinstance(u.get('iterations'), list) and len(u['iterations']) > 1:
             A['odd']['calls_with_multiple_iterations (usage = last iteration only)'] += 1
         added = Counter()
@@ -350,10 +350,10 @@ def missing(projects, saved):
     return [s for s in saved or () if not os.path.exists(_rel_path(root, s))]
 
 
-def analyze(projects, since=None, until=None, visit=None, saved=None):
+def analyze(projects, since=None, until=None, visit=None, saved=None, once=False):
     """visit(path, obj) is called for every parsed line of every transcript read (not for files older than `since`).
     `saved` are the chains of removed chats whose file is gone (the caller picks them with `missing`): they go through the same loop,
-    in order of path among the files, without reading."""
+    in order of path among the files, without reading. `once`: a call copied into a resumed or forked chat counts in the first chain only."""
     t0 = time.time()
     root = lp(projects)
     if not os.path.isdir(root):
@@ -361,7 +361,7 @@ def analyze(projects, since=None, until=None, visit=None, saved=None):
     kept = {_rel_path(root, s): s for s in saved or ()}
     files = sorted([os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith('.jsonl')] + list(kept))
     A = {'calls': 0, 'cost': 0.0, 'dup_cost': 0.0, 'first': '', 'last': '', 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
-         'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(),
+         'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(), 'once': once,
          'rw': {c: {'main': [0, 0.0], 'subagent': [0, 0.0], 'gaps': []} for c in REWRITE_CAUSES},
          'g': {k: defaultdict(lambda: {'chains': 0, 'calls': 0, 'cost_usd': 0.0, 'prompt_tokens': 0, 'cache_read_tokens': 0,
                                       'output_tokens': 0, 'cost_by_category': Counter()})
