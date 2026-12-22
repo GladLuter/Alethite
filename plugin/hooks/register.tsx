@@ -921,10 +921,10 @@ let isWorking = false
 
 // When this chat's wait comes due and the model it asks for (an old wait has none: the current one); a stored value that is not a time the clock can show counts as no wait.
 const waitOf = async ($: EngineInterface, id: string) => {
-  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown; by?: unknown } | undefined
+  const wait = (await $.store.get(`delayed:${id}`)) as { at?: unknown; model?: unknown; text?: unknown; ids?: unknown; by?: unknown; draft?: unknown } | undefined
   const at = typeof wait?.at === 'number' && !Number.isNaN(new Date(wait.at).getTime()) ? wait.at : null
   const model: Model | undefined = wait?.model === 'opus' || wait?.model === 'sonnet' ? wait.model : undefined
-  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined }
+  return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined, draft: typeof wait?.draft === 'string' ? wait.draft : undefined }
 }
 
 // The delayed New worker: the wait is a store key of its chat; the 30 s tick starts it once due. The key goes first, so it never fires twice.
@@ -933,26 +933,26 @@ const waitOf = async ($: EngineInterface, id: string) => {
 let threwAt = 0
 const fireDue = async ($: EngineInterface, python: string, compression: string) => {
   const [id, now] = await Promise.all([$.session.id(), $.clock.now()])
-  const { at, model, text, ids, by } = await waitOf($, id)
+  const { at, model, text, ids, by, draft } = await waitOf($, id)
   let shown: number | null = null
   await update($, delayedAt, v => ((shown = v), at))
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
   await update($, delayedAt, () => null)
   // false = nothing was launched (busy, the busy flag could not be set, or a step before /clear threw or failed): the wait goes back. A throw from startWorker's tail comes after the launch: no put-back.
-  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids)
+  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids, draft)
   if (r) return
   if (r === null) {
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
   if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
-  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}) })
+  await $.store.set(`delayed:${id}`, { at, ...(model ? { model } : {}), ...(text !== undefined ? { text } : {}), ...(ids ? { ids } : {}), ...(by ? { by } : {}), ...(draft !== undefined ? { draft } : {}) })
   await update($, delayedAt, () => at)
 }
 
 // "Новый работник": binds launch() to the engine through closures made here. One launch at a time.
-const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'fill', compression: string, model?: Model, finish?: string, finishIds?: number[]) => {
+const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'fill', compression: string, model?: Model, finish?: string, finishIds?: number[], kept?: string) => {
   let wasBusy = false
   try {
     await update($, isBusy, busy => ((wasBusy = busy), true)) // atomic: a second press before the redraw is refused here
@@ -1012,7 +1012,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
       currentModel: () => $.session.model(),
       switchModel: async m => (await $.command.run({ command: 'model', args: m }), (await $.session.model()).includes(m)),
     }
-    outcome = await launch(io, mode, model, finish)
+    outcome = await launch(io, mode, model, finish, kept)
     if (from !== undefined) {
       const [to, rec] = await Promise.all([$.session.id(), $.store.get(`bg:${from}`) as Promise<BgChain | undefined>])
       if (isChain(rec)) {
@@ -2313,6 +2313,15 @@ export const register: Register = (on, options) => {
     const pass = async () => {
       try {
         const r = await next(blocks.length ? { ...e, context: [...(e.context ?? []), ...blocks] } : e)
+        // the owner sent the text a wait keeps: it must not go again at the set time
+        if (isOwnerText && r.drop === undefined) {
+          const id = await $.session.id()
+          if ((await waitOf($, id)).draft?.trim() === e.text.trim()) {
+            await $.store.delete(`delayed:${id}`)
+            await update($, delayedAt, () => null)
+            toast($, T.waitSent)
+          }
+        }
         if (hint && r.drop !== undefined) (reviewDue.set(hint[0], hint[1]), reviewSaid.delete(hint[0]))
         if (chainSaid && r.drop === undefined) await chainTold($, chainSaid[0], chainSaid[1]).catch(() => {})
         return r
@@ -2576,8 +2585,9 @@ export const register: Register = (on, options) => {
       const setWait = (at: number, model?: string) =>
         guarded($, 'band', async () => {
           await disarm($)
-          if (!(await $.prompt.read()).text.trim()) return toast($, T.draftEmpty)
-          await $.store.set(`delayed:${await $.session.id()}`, model ? { at, model } : { at }) // the time printed on the button; the chat that is open now (a /clear may have come)
+          const { text: draft } = await $.prompt.read()
+          if (!draft.trim()) return toast($, T.draftEmpty)
+          await $.store.set(`delayed:${await $.session.id()}`, model ? { at, model, draft } : { at, draft }) // the time printed on the button; the chat that is open now (a /clear may have come)
           await update($, delayedAt, () => at)
         })
       const cancel = framed('cancel', T.cancel, () => disarm($))

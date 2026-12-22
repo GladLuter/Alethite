@@ -57,6 +57,7 @@ export const uk: Partial<Texts> = {
 
   // new worker launch: every failure says what was kept and where
   draftEmpty: 'Новий працівник: чернетка порожня, чат не зачеплено. Наберіть повідомлення й натисніть знову.',
+  waitSent: 'ви надіслали це повідомлення самі: відкладеного «Нового працівника» скасовано.',
   handoffFailed: (why: string) => `Новий працівник: передачу справ не зібрано (${why}). Чат не зачеплено.`,
   clearFailed: (why: string, path: string) => `Новий працівник: чат не очистився (${why}). Передачу збережено: ${path}`,
   modelSwitchFailed: (model: string, why = '') => `Новий працівник: модель не перемкнулась на ${model}${why ? ` (${why})` : ''}, тому нічого не надіслано. Чат не зачеплено, чернетка в полі.`,

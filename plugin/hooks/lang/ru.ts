@@ -57,6 +57,7 @@ export const ru: Partial<Texts> = {
 
   // new worker launch: every failure says what was kept and where
   draftEmpty: 'Новый работник: черновик пуст, чат не тронут. Набери сообщение и нажми снова.',
+  waitSent: 'вы отправили это сообщение сами: отложенный «Новый работник» отменён.',
   handoffFailed: (why: string) => `Новый работник: передача не собрана (${why}). Чат не тронут.`,
   clearFailed: (why: string, path: string) => `Новый работник: чат не очистился (${why}). Передача сохранена: ${path}`,
   modelSwitchFailed: (model: string, why = '') => `Новый работник: модель не переключилась на ${model}${why ? ` (${why})` : ''}, поэтому ничего не отправлено. Чат не тронут, черновик в поле.`,

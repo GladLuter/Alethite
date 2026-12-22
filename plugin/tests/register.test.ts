@@ -3158,7 +3158,7 @@ test('after-reset needs a draft and waits', async ($, on) => {
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, draft: 'продолжаем' })
   expect(await texts(ui)).toContain(waitLabel)
   expect(await buttons(ui)).toEqual(['cancel-delay', 'details'])
 })
@@ -3179,6 +3179,23 @@ test('a wait fires once when due: the key goes before the launch', SLOW, async (
   expect(log).toHaveLength(2)
 })
 
+test('a wait keeps the draft: sent when the box is empty at its time', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'продолжаем' }]]))
+  await m.clock.advance(SOON - NOW)
+  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + 'продолжаем'])
+})
+
+test('a wait is dropped when the owner sends its draft himself, and stays for another message', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'продолжаем' }]]))
+  await typed($, 'другое')
+  expect(m.store.has('delayed:id')).toBe(true)
+  await typed($, ' продолжаем ')
+  expect(m.store.has('delayed:id')).toBe(false)
+  expect(m.toasts).toEqual([T.toast(T.waitSent)])
+  await m.clock.advance(SOON - NOW)
+  expect(log.filter(l => l === '/clear')).toEqual([])
+})
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {
@@ -3186,17 +3203,17 @@ test('After reset with a model: the wait keeps it, the plain button keeps none',
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model-sonnet' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'sonnet' })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'sonnet', draft: 'продолжаем' })
   await ui.press({ key: 'cancel-delay' })
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model-opus' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'opus' })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, model: 'opus', draft: 'продолжаем' })
   await ui.press({ key: 'cancel-delay' })
   await ui.press({ key: 'launch' })
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: AT })
+  expect(m.store.get('delayed:id')).toEqual({ at: AT, draft: 'продолжаем' })
 })
 
 const two = (five: number, week: number) => () => ({ value: { ...usage, rateLimits: [{ kind: 'five_hour', percentUsed: five, resetsAt: new Date(NOW + 3_600_000).toISOString() }, { kind: 'seven_day', percentUsed: week, resetsAt: new Date(NOW + 3 * 86_400_000).toISOString() }] } })
@@ -3213,7 +3230,7 @@ test('after-reset asks the time when the week has room', async ($, on) => {
   await ui.press({ key: 'at-2' })
   expect(await buttons(ui)).toEqual(MODELS)
   await ui.press({ key: 'model-sonnet' })
-  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, model: 'sonnet' })
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, model: 'sonnet', draft: 'продолжаем' })
 })
 
 test('after-reset skips the time when the week is used up', async ($, on) => {
@@ -3222,7 +3239,7 @@ test('after-reset skips the time when the week is used up', async ($, on) => {
   await ui.press({ key: 'after' })
   expect(await buttons(ui)).toEqual(MODELS)
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000 })
+  expect(m.store.get('delayed:id')).toEqual({ at: NOW + 3 * 86_400_000 + 300_000, draft: 'продолжаем' })
 })
 
 test('cancel on the model level returns to a plain band', async ($, on) => {
@@ -3409,7 +3426,7 @@ test('After reset and its Cancel act on the chat that is open now, with the time
   ids.now = 'other'
   await ui.press({ key: 'after' })
   await ui.press({ key: 'model' })
-  expect(m.store.get('delayed:other')).toEqual({ at: AT })
+  expect(m.store.get('delayed:other')).toEqual({ at: AT, draft: 'продолжаем' })
   expect(m.store.has('delayed:id')).toBe(false)
   await ui.press({ key: 'cancel-delay' })
   expect(m.store.has('delayed:other')).toBe(false)

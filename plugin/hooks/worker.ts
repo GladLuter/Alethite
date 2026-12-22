@@ -21,8 +21,10 @@ export type LaunchIO = {
 // Until /clear the chat is untouched; after it, a failed step puts handoff + draft back in the box so nothing is lost.
 // 'send' submits them as the first message; 'fill' leaves them in the box ('ready') for the owner to pick model and effort in the app and send.
 // A model (After reset) is switched after the handoff, before /clear, and holds through /clear; one that did not switch stops the launch with the chat and the draft untouched.
-export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model, message?: string): Promise<'empty' | 'failed' | 'dropped' | 'sent' | 'ready'> => {
-  const draft = message === undefined ? await io.draft() : '' // with a message the draft is never read
+// `kept`: the draft a wait was set with, sent when the box is empty at its time.
+export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model, message?: string, kept?: string): Promise<'empty' | 'failed' | 'dropped' | 'sent' | 'ready'> => {
+  const box = message === undefined ? await io.draft() : '' // with a message the draft is never read
+  const draft = box.trim() ? box : (kept ?? box)
   if (message === undefined && draft.trim() === '') {
     io.toast(T.draftEmpty)
     return 'empty'
