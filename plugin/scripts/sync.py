@@ -407,6 +407,10 @@ def _sound(vec):
     return n == 0 or abs(n - 1) < 1e-3
 
 
+class _Newer(Exception):
+    """A batch of a later format: its unknown lines would be passed over and the batch never read again, so it waits for an update here."""
+
+
 def _lines(data, peer, gen, n, key):
     """The lines and the header of batch `n` (its bytes `data`) of generation `gen` of `peer`, opened where it lies: a sealed one only with
     the key and the aad of that place, and the header must name the same. Raises on anything else."""
@@ -430,6 +434,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     heard = []  # texts of forget_open lines of ours
     lines, head = _lines(data, peer, gen, n, key)
+    if isinstance(head.get('format'), int) and head['format'] > FORMAT:
+        raise _Newer
     counts = {'chunks': 0, 'forgets': 0}
     skipped, unsound = set(), set()
     conn.execute('BEGIN IMMEDIATE')
@@ -605,6 +611,9 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         elif n in names:
             try:
                 _import(conn, os.path.join(gen.path, names[n]), peer, gen, n, own, key, model, digest, report)
+            except _Newer:  # no skip is offered: what is in it would be lost
+                error = t('batch_newer', n=n, machine=peer)
+                break
             except Exception as e:
                 # a share that hiccups or an index held by another run is no broken batch: no skip is offered, the next sync tries again
                 error = t('batch_unreadable' if _passing(e) else 'batch_broken', n=n, machine=peer, e='%s: %s' % (type(e).__name__, e))

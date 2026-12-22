@@ -538,6 +538,24 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((r['errors'][0]['batch'], r['pulled']), (1, 0))
         self.assertIn('/al-sync skip NOTEBOOK 1', r['errors'][0]['error'])
 
+    def test_a_batch_of_a_newer_format_waits_with_every_later_one_and_offers_no_skip(self):
+        self.ready(self.b)
+        self.b.sync()
+        self.b.say('SB2', 'вторая пачка ноутбука')
+        self.ready(self.b)
+        self.b.sync()
+        first = self.b.batch_lines(1)
+        first[0]['format'] = cgsync.FORMAT + 1
+        self.b.put_batch(1, first)
+        for _ in range(2):
+            r = self.a.sync()
+            self.assertEqual((r['peers'], r['pulled'], len(r['errors'])), ({'NOTEBOOK': 0}, 0, 1))
+            self.assertIn('newer version of Alethite', r['errors'][0]['error'])
+            self.assertNotIn('skip', r['errors'][0]['error'])
+        first[0]['format'] = cgsync.FORMAT  # as this computer reads it once updated: nothing was skipped
+        self.b.put_batch(1, first)
+        self.assertEqual(self.a.sync()['peers'], {'NOTEBOOK': 2})
+
     def test_a_hiccup_of_the_share_or_a_locked_index_is_no_broken_batch_and_offers_no_skip(self):  # the next sync simply tries again
         import sqlcipher3  # an encrypted index raises its own class, once it is loaded
         self.ready(self.b)
