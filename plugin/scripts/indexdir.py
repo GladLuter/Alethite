@@ -201,6 +201,9 @@ def _absorb(conn):
     # the owner's answers for facts of an open share (yes, no) come over where main has none or still holds the fact
     conn.execute("INSERT OR REPLACE INTO main.meta SELECT t.key, t.value FROM tmp.meta t LEFT JOIN main.meta m ON m.key = t.key "
                  "WHERE t.key LIKE 'fact:%' AND (m.key IS NULL OR json_extract(m.value, '$.state') = 'held')")
+    # a forget of a text that index had put into the sync folder. Not 'old' as it may stand there: what of main went out before is marked as sent,
+    # though the new generation may not have all of it yet, so all goes out once more before the older ones are deleted
+    conn.execute("INSERT OR REPLACE INTO main.meta SELECT key, '1' FROM tmp.meta WHERE key = 'restart_share'")
     for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%'").fetchall():  # facts that wait for their pointer
         had = conn.execute('SELECT value FROM main.meta WHERE key = ?', (k,)).fetchone()
         both = dict.fromkeys(json.loads(had[0] if had else '[]') + json.loads(v))

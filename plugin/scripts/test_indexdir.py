@@ -1702,6 +1702,45 @@ class OwnBatchTest(unittest.TestCase):
         self.assertEqual(b.sync(memory=False)['errors'], [])
         self.assertEqual(b.texts(), sorted(r[0] for r in rows))
 
+    def test_a_forget_made_on_the_temporary_index_still_cleans_the_sync_folder_after_the_merge(self):
+        for state in ('1', 'old'):  # its restart not begun, or begun and not all out
+            with self.subTest(state), tempfile.TemporaryDirectory() as root, sealing():
+                share = os.path.join(root, 'share')
+                os.makedirs(share)
+                c = Computer(root, share, 'HOMEPC')  # the standard folder: its index is the temporary one
+                far = os.path.join(root, 'far', 'index.db')
+                go = lambda conn, **kw: cgsync.sync(conn, share, c.name, MODEL, 60, None, c.cwd, c.home, digest=lambda m: None, **SHARE)
+                c.say('conv-a', *['line %d' % i for i in range(6)])
+                with contextlib.closing(memdb.connect(far, home=c.home)) as main:
+                    memdb.update(main, c.projects, home=c.home)
+                    self.assertEqual(go(main)['errors'], [])
+                c.say('conv-b', 'the secret', 'answer')  # the disk is away
+                c.index()
+                self.assertEqual(c.sync(memory=False)['errors'], [])
+                memdb.forget(c.conn, 'conv-b', c.q("SELECT pos FROM chunks WHERE text = 'the secret'"))
+                if state == 'old':
+                    real, sent = cgsync._write, []
+
+                    def write(*a):
+                        if sent:
+                            raise OSError('the share went away')
+                        sent.append(real(*a) or 1)
+
+                    with mock.patch.object(cgsync, 'BATCH_BYTES', 200), mock.patch.object(cgsync, '_write', write):
+                        self.assertTrue(c.sync(memory=False)['errors'])
+                self.assertEqual(memdb.meta(c.conn, 'restart_share'), state)
+                c.close()
+                self.assertGreater(indexdir.absorb(far, c.db, None)['records'], 0)
+                with contextlib.closing(memdb.connect(far, home=c.home)) as main:
+                    for _ in range(2):
+                        self.assertEqual(go(main)['errors'], [])
+                    left = sorted(r[0] for r in main.execute('SELECT text FROM chunks'))
+                self.assertEqual(os.listdir(os.path.join(share, 'HOMEPC')), ['gen-0002' if state == '1' else 'gen-0003'])  # the batch with the secret is gone
+                b = Computer(root, share, 'NOTEBOOK')
+                self.assertEqual(b.sync(memory=False)['errors'], [])
+                self.assertEqual((b.texts(), 'the secret' in left), (left, False))  # and all the rest is in what stayed
+                b.close()
+
 
 if __name__ == '__main__':
     unittest.main()
