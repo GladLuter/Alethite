@@ -782,23 +782,29 @@ def cut(hits, budget, limit=None):
 
 def expand(conn, conv, pos, radius=6, budget=7000, project=None):
     """The records around `pos` (±radius), in order; when over budget the ones farthest from `pos` are dropped first. `project` as in search:
-    a conversation outside those project keys gives nothing (None: every project)."""
+    a conversation outside those project keys gives nothing (None: every project). A record is cut at 1500 characters, the ones at `pos` only
+    at the budget: the words that were found may stand at the end. A cut shows …. A lesson is cut at 1500 there too: the owner's dialog
+    shows him no more of it (SHOWN_CHARS of lessons.ts)."""
     if not conn.execute('SELECT 1 FROM (SELECT :c AS conv) WHERE ' + IN_PROJECT, {'c': conv, 'p': json.dumps(project)}).fetchone():
         return []
-    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, 1500), k.open, k.hash, k.origin FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? '
-                        'ORDER BY c.pos, c.rowid', (conv,)).fetchall()
+    rows = conn.execute('SELECT c.pos, c.ts, c.kind, substr(c.text, 1, CASE WHEN c.pos = ? THEN ? ELSE 1501 END), k.open, k.hash, k.origin '
+                        'FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? ORDER BY c.pos, c.rowid', (pos, max(budget, 1500) + 1, conv)).fetchall()
     hit = [i for i, r in enumerate(rows) if r[0] == pos]
     if not hit:
         return []
     lo, hi = hit[0], hit[-1]
-    keep, used = [], 0
+    keep, used = {}, 0
     for i in sorted(range(max(0, lo - radius), min(len(rows), hi + radius + 1)), key=lambda i: max(lo - i, i - hi, 0)):
-        used += len(rows[i][3])
+        text, size = rows[i][3], 1500
+        if lo <= i <= hi and rows[i][2] != 'lesson':  # the other records of the same message keep their share
+            size = max(size, budget - used - sum(min(len(r[3]), 1500) for r in rows[i + 1:hi + 1]))
+        text = text if len(text) <= size else text[:size - 1] + '…'
+        used += len(text)
         if used > budget:
             break
-        keep.append(i)
+        keep[i] = text
     # open, hash: for the mod to hide a held lesson; origin: the computer the record came from (None for ours), which the mod shows beside it
-    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i][:6]), open=bool(rows[i][4]), origin=source(conn, rows[i][4], rows[i][6])['origin'])
+    return [dict(zip(('pos', 'ts', 'kind', 'text', 'open', 'hash'), rows[i][:6]), text=keep[i], open=bool(rows[i][4]), origin=source(conn, rows[i][4], rows[i][6])['origin'])
             for i in sorted(keep)]
 
 

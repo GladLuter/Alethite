@@ -1369,11 +1369,24 @@ class MemdbTest(unittest.TestCase):
         self.assertEqual([r['pos'] for r in expand(self.conn, 'S', pos[0], radius=1)], pos[:2])
         self.assertEqual(expand(self.conn, 'S', 1), [])
         rows = expand(self.conn, 'S', pos[5], radius=5)
-        self.assertEqual(len(rows[-1]['text']), 1500)
-        rows = expand(self.conn, 'S', pos[5], radius=5, budget=1504)  # 1500 for the hit + 4 for 'пять': only the nearest neighbour fits
+        self.assertEqual((len(rows), rows[-1]['text']), (6, 'x' * 3000))  # the hit whole
+        self.assertEqual(expand(self.conn, 'S', pos[4], radius=1)[-1]['text'], 'x' * 1499 + '…')  # a neighbour cut, and it says so
+        rows = expand(self.conn, 'S', pos[5], radius=5, budget=3004)  # 3000 for the hit + 4 for 'пять': only the nearest neighbour fits
         self.assertEqual([r['pos'] for r in rows], [pos[4], pos[5]])
+        self.assertEqual([r['text'] for r in expand(self.conn, 'S', pos[5], radius=5, budget=2000)], ['x' * 1999 + '…'])
         self.assertEqual(owner_count(self.conn, '2026-10-13'), 2)
         self.assertEqual(owner_count(self.conn, '2026-10-12', '2026-10-13'), 1)
+
+    def test_expand_shows_every_record_of_a_long_message_and_no_more_of_a_lesson_than_the_owner_saw(self):
+        line = claude_line('x' * 9000)
+        line['message']['content'] += [{'type': 'text', 'text': 'y' * 9000}, tool_line('Bash', command='ls')['message']['content'][0]]
+        self.write('P/S.jsonl', [owner_line('вопрос'), line])
+        self.update()
+        self.assertEqual([(r['text'][0], len(r['text']), r['text'][-1]) for r in expand(self.conn, 'S', len(json.dumps(owner_line('вопрос'), ensure_ascii=False).encode()) + 1)],
+                         [('x', 7000 - 1500 - 8, '…'), ('y', 1500, '…'), ('B', 8, 's')])
+        self.conn.execute("INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(99, ?, 'L', 5, ?, 'lesson')", ('z' * 3000, TS))
+        self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n) VALUES(99, 'L', 'lesson', 'h', 0)")
+        self.assertEqual(expand(self.conn, 'L', 5)[0]['text'], 'z' * 1499 + '…')  # SHOWN_CHARS of lessons.ts: the owner's dialog shows as much
 
     def test_expand_is_scoped_to_the_project_unless_all(self):
         self.write('P1/S1.jsonl', [owner_line('свой ёжик', cwd='C:\a'), claude_line('ответ')])
