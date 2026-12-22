@@ -781,11 +781,13 @@ fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
                 var(&format!("GIT_CONFIG_VALUE_{i}"))?,
             ))
         })
+        // an empty value holds no secret and switches something off (`credential.helper=`, the owner's stored login)
         .filter(|(k, v)| {
-            !k.to_lowercase().ends_with("extraheader")
-                && !secret_key(k)
-                && !secret_value("", k)
-                && !secret_value("", v)
+            !secret_value("", k)
+                && (v.is_empty()
+                    || (!k.to_lowercase().ends_with("extraheader")
+                        && !secret_key(k)
+                        && !secret_value("", v)))
         })
         .collect();
     for k in ["core.fsmonitor", "core.untrackedCache"] {
@@ -1761,6 +1763,19 @@ mod tests {
             ("GIT_CONFIG_VALUE_2", "false"),
         ];
         assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
+    #[test]
+    fn an_empty_git_setting_under_a_secret_key_stays() {
+        // `credential.helper=` switches the owner's stored login off
+        let got = git_config(|n| match n {
+            "GIT_CONFIG_COUNT" => Some("1".into()),
+            "GIT_CONFIG_KEY_0" => Some("credential.helper".into()),
+            "GIT_CONFIG_VALUE_0" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(got[1].1, "credential.helper");
+        assert_eq!(got[2].1, "");
     }
 
     #[test]
