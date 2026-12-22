@@ -433,13 +433,15 @@ fn memory_files(root: &Path) -> Vec<String> {
     out
 }
 
-/// Whether both name the same drive; a string check, no file-system call.
+/// Whether `full`, a path on a drive, may lie in `base`: the same drive, or a `base` that is a share (the root of a
+/// project on a mapped drive reads `UNC\...`). A string check, no file-system call.
 fn on_drive(full: &str, base: &str) -> bool {
     full.as_bytes().get(1) == Some(&b':')
-        && full
-            .get(..2)
-            .zip(base.get(..2))
-            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        && (base.starts_with("UNC\\")
+            || full
+                .get(..2)
+                .zip(base.get(..2))
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
 }
 
 /// What the import `t`, written in a file of the folder `dir`, names inside the project: the path as written and the one
@@ -481,8 +483,8 @@ fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
         .strip_prefix(&here[..])
         .filter(|rest| !rest.is_empty())
         .map(|rest| rest.join("/"));
-    // only a path on the project's drive is looked up: no other can lie inside it, and a share or a mapped drive named in
-    // a file is never asked. shortcut: an import through a `subst` drive or a folder another drive is mounted in that leads
+    // only a path on the project's drive is looked up (any drive for a project on a share): no other can lie inside it,
+    // and a share named in a file is never asked, nor a mapped drive while the project is on a local one. shortcut: an import through a `subst` drive or a folder another drive is mounted in that leads
     // into the project is seen as written only; resolve those if anyone links a project so
     let real = on_drive(&full, base)
         .then(|| Path::new(&full).canonicalize().ok())
@@ -1295,7 +1297,9 @@ mod tests {
         assert!(on_drive("c:/p/a.md", "C:/p"));
         assert!(!on_drive("Z:/p/a.md", "C:/p"));
         assert!(!on_drive("//server/share/a.md", "C:/p"));
-        assert!(!on_drive("C:/p/a.md", "UNC/server/share"));
+        // a project on a mapped drive has a UNC root: `Z:/proj/a.md` may lie inside it
+        assert!(on_drive("Z:/proj/a.md", r"UNC\server\share\proj"));
+        assert!(!on_drive("//server/share/a.md", r"UNC\server\share"));
     }
 
     #[test]
