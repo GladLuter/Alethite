@@ -734,7 +734,8 @@ const pruneTurns = ($: EngineInterface) => {
 const pruneTurnsNow = async ($: EngineInterface) => {
   const keys = (await $.store.keys()).filter(k => k.startsWith('turn:'))
   if (keys.length <= KEEP_TURNS) return
-  const ats = await Promise.all(keys.map(async k => [k, ((await $.store.get(k)) as { at: number | null } | undefined)?.at ?? 0] as const))
+  const ageOf = (r?: { at: number | null; made?: number }) => r?.at ?? r?.made ?? 0 // a chat in its first turn has no `at` yet
+  const ats = await Promise.all(keys.map(async k => [k, ageOf((await $.store.get(k)) as Parameters<typeof ageOf>[0])] as const))
   for (const [k] of ats.sort((a, b) => a[1] - b[1]).slice(0, keys.length - KEEP_TURNS)) {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
@@ -763,12 +764,12 @@ const ttlOf = new Map<string, number>()
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
-  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number } | undefined
+  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number; made?: number } | undefined
   if (rec === undefined && !asked.has(id)) {
     asked.add(id)
     try {
       const last = await runCg($, python, ['last-turn', '--session', id], 30_000)
-      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined }
+      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined, ...(Date.parse(last.at as string) ? {} : { made: now }) } // `made`: what pruneTurns goes by while there is no `at`
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
       toast($, T.failed('last-turn', message(err)))

@@ -130,6 +130,22 @@ test('the turn size is kept for the last 200 chats: the 201st pushes out the old
   expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000 })
 })
 
+test('over 200 chats: a chat in its first turn, with no size yet, keeps what it was allowed', SLOW, async ($, on) => {
+  const store = new Map<string, unknown>()
+  for (let i = 1; i <= 200; i++) store.set(`turn:c${i}`, { at: i, tokens: i })
+  store.set('turn:new', { at: null, made: 9_999_999_999, tokens: null }).set('allowRun:new', ['lesson'])
+  wire(on, [], () => ({ value: usage }), undefined, store)
+  await ($ as any).turn.complete(turn)
+  expect([store.has('turn:new'), store.has('allowRun:new'), store.has('turn:c1')]).toEqual([true, true, false])
+})
+
+test('the size record of a chat with no turn yet keeps the time it was made', async ($, on) => {
+  const store = new Map<string, unknown>()
+  wire(on, [], noSize, () => ran('{"tokens":null,"at":null}'), store)
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(store.get('turn:id')).toMatchObject({ at: null, made: 10_000_000_000 })
+})
+
 test('python missing: one toast, the error is kept for /al-health', async ($, on) => {
   const toasts: string[] = []
   on('ui.toast', (_: unknown, e: { text: string }) => (toasts.push(e.text), { value: undefined }))
