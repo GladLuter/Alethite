@@ -115,7 +115,7 @@ fn cut(s: String, max: usize) -> String {
 }
 
 /// Like `cut` but keeps the start and the end (a build log's verdict is at its end).
-fn cut_ends(s: String, max: usize) -> String {
+pub(crate) fn cut_ends(s: String, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
         return s;
@@ -248,7 +248,7 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
 }
 
 /// Windows argv rules (CommandLineToArgvW); `None` when the line cannot be split.
-fn split_args(line: &str) -> Option<Vec<String>> {
+pub(crate) fn split_args(line: &str) -> Option<Vec<String>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
     let w: Vec<u16> = std::ffi::OsStr::new(line)
@@ -274,7 +274,7 @@ fn split_args(line: &str) -> Option<Vec<String>> {
 }
 
 /// Drain a pipe to its end so the child never blocks on a full pipe; keep only the first and the last 256 KB.
-fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+pub(crate) fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
     const KEEP: usize = 1 << 18;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -303,11 +303,29 @@ fn drain(mut r: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>
 /// One Job object per command: closing it (or `kill`) ends the command and everything it started.
 /// The engine itself sits in a kill-on-close job too (`contain_self`): a grandchild started in the moment between spawn
 /// and the assignment below escapes this job's timeout kill, but not the engine's job, which ends it with the engine.
-struct Job(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct Job(windows_sys::Win32::Foundation::HANDLE);
 
 impl Job {
     /// A new job that ends every process in it when its last handle closes.
     fn kill_on_close() -> Option<Job> {
+        Job::with_limits(|_| {})
+    }
+    /// Kill-on-close, plus a cap on the memory of the whole tree and on the processes alive at once.
+    pub(crate) fn limited(memory: usize, processes: u32) -> Option<Job> {
+        use windows_sys::Win32::System::JobObjects::*;
+        Job::with_limits(|info| {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            info.BasicLimitInformation.ActiveProcessLimit = processes;
+            info.JobMemoryLimit = memory;
+        })
+    }
+    fn with_limits(
+        more: impl FnOnce(
+            &mut windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        ),
+    ) -> Option<Job> {
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {
             let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -317,6 +335,7 @@ impl Job {
             let job = Job(h); // closes on the early return below
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            more(&mut info);
             let set = SetInformationJobObject(
                 h,
                 JobObjectExtendedLimitInformation,
@@ -326,7 +345,7 @@ impl Job {
             (set != 0).then_some(job)
         }
     }
-    fn assign(&self, process: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    pub(crate) fn assign(&self, process: windows_sys::Win32::Foundation::HANDLE) -> bool {
         unsafe {
             windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, process) != 0
         }
@@ -336,7 +355,7 @@ impl Job {
         let job = Job::kill_on_close()?;
         job.assign(child.as_raw_handle() as _).then_some(job)
     }
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
     }
 }

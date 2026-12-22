@@ -1,0 +1,792 @@
+//! One program inside a Windows AppContainer: it reads what `sandbox-grant` gave the container, writes only there, has no
+//! network, and lives in a job with time, memory and process limits. Every failure to set that up means no run at all.
+use crate::tools::{clean_env, cut_ends, drain, split_args, Job};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Component, Path, PathBuf};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{
+    LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
+use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::*;
+
+const PROFILE: &str = "alethite.sandbox";
+const MEMORY: usize = 4 << 30;
+const PROCESSES: u32 = 64;
+const REPARSE_POINT: u32 = 0x400;
+
+#[derive(Deserialize)]
+pub struct GrantTask {
+    work: PathBuf,
+    write: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxTask {
+    work: PathBuf,
+    command: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    stdin: String,
+    seconds: Option<u64>,
+    result_chars: Option<usize>,
+}
+
+fn refused(error: String) -> Value {
+    json!({"ok": false, "error": error})
+}
+
+/// The container gets read and execute on `work`, and modify on the folders of `write` only.
+pub fn grant(t: GrantTask) -> Value {
+    try_grant(t).map_or_else(refused, |()| json!({"ok": true}))
+}
+
+pub fn run(t: SandboxTask) -> Value {
+    try_run(t).unwrap_or_else(refused)
+}
+
+/// A folder itself, not a link or junction to one.
+fn plain_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| m.is_dir() && m.file_attributes() & REPARSE_POINT == 0)
+}
+
+fn work_dir(work: &Path) -> Result<(), String> {
+    if work.is_absolute() && plain_dir(work) {
+        Ok(())
+    } else {
+        Err(format!(
+            "work must be the absolute path of a folder: {}",
+            work.display()
+        ))
+    }
+}
+
+fn system32() -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    Ok(PathBuf::from(root).join("System32"))
+}
+
+fn try_grant(t: GrantTask) -> Result<(), String> {
+    work_dir(&t.work)?;
+    // every name is checked before the first grant; Windows drops a trailing dot or space, so those are no plain names
+    for name in &t.write {
+        let plain = !name.is_empty()
+            && !name.contains(['/', '\\', ':', '*', '?'])
+            && !name.ends_with(['.', ' ']);
+        if !plain || !plain_dir(&t.work.join(name)) {
+            return Err(format!(
+                "write takes names of folders directly in work, not links: {name:?}"
+            ));
+        }
+    }
+    let sid = Sid::profile()?.text()?;
+    let icacls = system32()?.join("icacls.exe");
+    let give = |dir: &Path, rights: &str| {
+        let out = std::process::Command::new(&icacls)
+            .arg(dir)
+            .arg("/grant:r")
+            .arg(format!("*{sid}:(OI)(CI){rights}"))
+            .output()
+            .map_err(|e| format!("cannot start icacls: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "icacls failed on {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    give(&t.work, "RX")?;
+    t.write
+        .iter()
+        .try_for_each(|name| give(&t.work.join(name), "M"))
+}
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+fn os_error(what: &str) -> String {
+    format!("{what} failed: {}", std::io::Error::last_os_error())
+}
+
+/// The container's SID, freed on drop.
+struct Sid(PSID);
+
+impl Sid {
+    /// The SID of the profile, which is created first when it is not there yet.
+    fn profile() -> Result<Sid, String> {
+        const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
+        let name = wide(PROFILE);
+        let mut sid: PSID = null_mut();
+        let mut tries = 0;
+        loop {
+            // SAFETY: the strings are NUL-terminated and outlive the call; `sid` receives a SID that `Sid` frees.
+            let made = unsafe {
+                CreateAppContainerProfile(
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    null(),
+                    0,
+                    &mut sid,
+                )
+            };
+            if made >= 0 {
+                break;
+            }
+            if made == ALREADY_EXISTS {
+                // SAFETY: as above.
+                let got =
+                    unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+                if got < 0 {
+                    return Err(format!("cannot read the AppContainer SID: 0x{got:08X}"));
+                }
+                break;
+            }
+            // calls that create the same profile at once can fail (0x8000FFFF) until one of them has made it
+            tries += 1;
+            if tries == 20 {
+                return Err(format!(
+                    "cannot create the AppContainer profile: 0x{made:08X}"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if sid.is_null() {
+            return Err("the AppContainer profile has no SID".into());
+        }
+        Ok(Sid(sid))
+    }
+
+    fn text(&self) -> Result<String, String> {
+        let mut p: *mut u16 = null_mut();
+        // SAFETY: `self.0` is a valid SID; `p` receives a string that is freed below.
+        if unsafe { ConvertSidToStringSidW(self.0, &mut p) } == 0 {
+            return Err(os_error("ConvertSidToStringSid"));
+        }
+        // SAFETY: `p` is NUL-terminated, read up to the NUL and freed once.
+        unsafe {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            let s = OsString::from_wide(std::slice::from_raw_parts(p, len));
+            LocalFree(p.cast());
+            Ok(s.to_string_lossy().into_owned())
+        }
+    }
+}
+
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: the SID came from the profile calls, which ask for FreeSid; freed once.
+        unsafe { FreeSid(self.0) };
+    }
+}
+
+/// A process attribute list in a buffer of its own; what `set` points to must outlive the CreateProcess call.
+struct Attributes(Vec<u64>);
+
+impl Attributes {
+    fn new(count: u32) -> Result<Attributes, String> {
+        let mut size = 0;
+        // SAFETY: the first call only reports the size; the second initializes a buffer of that size, aligned as u64.
+        unsafe {
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
+            let mut buf = vec![0u64; size.div_ceil(8)];
+            if InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(), count, 0, &mut size) == 0
+            {
+                return Err(os_error("InitializeProcThreadAttributeList"));
+            }
+            Ok(Attributes(buf))
+        }
+    }
+
+    fn ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
+    }
+
+    fn set<T>(&mut self, attribute: u32, value: &[T]) -> Result<(), String> {
+        // SAFETY: the list is initialized; the pointer and the byte size describe `value`.
+        let ok = unsafe {
+            UpdateProcThreadAttribute(
+                self.ptr(),
+                0,
+                attribute as usize,
+                value.as_ptr().cast(),
+                std::mem::size_of_val(value),
+                null_mut(),
+                null(),
+            )
+        };
+        (ok != 0)
+            .then_some(())
+            .ok_or_else(|| os_error("UpdateProcThreadAttribute"))
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: a list exists only after a successful initialization.
+        unsafe { DeleteProcThreadAttributeList(self.ptr()) };
+    }
+}
+
+/// A pipe as (read end, write end), neither inheritable.
+fn pipe() -> Result<(OwnedHandle, OwnedHandle), String> {
+    let (mut r, mut w): (HANDLE, HANDLE) = (null_mut(), null_mut());
+    // SAFETY: on success both handles are new and owned by nothing else.
+    unsafe {
+        if CreatePipe(&mut r, &mut w, null(), 0) == 0 {
+            return Err(os_error("CreatePipe"));
+        }
+        Ok((
+            OwnedHandle::from_raw_handle(r),
+            OwnedHandle::from_raw_handle(w),
+        ))
+    }
+}
+
+fn inheritable(h: &OwnedHandle) -> Result<(), String> {
+    // SAFETY: the handle is open.
+    let ok = unsafe {
+        SetHandleInformation(h.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+    };
+    (ok != 0)
+        .then_some(())
+        .ok_or_else(|| os_error("SetHandleInformation"))
+}
+
+/// Windows gives a container TEMP and TMP below `LOCALAPPDATA\Packages\<profile>\AC`, whatever the block says, and does
+/// not make the folder. One level at a time: a program of an earlier run may have left a link there.
+fn temp_folder(work: &Path) -> Result<(), String> {
+    let mut p = work.to_path_buf();
+    for part in ["home", "Packages", PROFILE, "AC", "Temp"] {
+        p.push(part);
+        let _ = std::fs::create_dir(&p); // there already is fine, `plain_dir` judges
+        if !plain_dir(&p) {
+            return Err(format!("cannot make the temp folder: {}", p.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The host's variables that `clean_env` keeps, with the user's folders moved into the copy.
+fn environment(work: &Path) -> Result<Vec<(OsString, OsString)>, String> {
+    let mut c = std::process::Command::new("unused");
+    clean_env(&mut c);
+    let system = system32()?;
+    let mut path = OsString::from(work.join(r"tools\python"));
+    for dir in [system.clone(), system.join(r"WindowsPowerShell\v1.0")] {
+        path.push(";");
+        path.push(dir);
+    }
+    if let Some(old) = std::env::var_os("PATH") {
+        path.push(";");
+        path.push(old);
+    }
+    c.env("PATH", path).env("PYTHONUTF8", "1");
+    // they point at the host's Python, which the container cannot read
+    c.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+    for name in ["TEMP", "TMP"] {
+        c.env(name, work.join("tmp"));
+    }
+    for name in ["USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"] {
+        c.env(name, work.join("home"));
+    }
+    // std keeps them sorted without regard to case, as an environment block wants
+    Ok(c.get_envs()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+        .collect())
+}
+
+/// The program file of `arg0`: a name with a folder is below `cwd`, a bare one is looked up on the sandbox PATH.
+fn program(arg0: &str, cwd: &Path, path: &OsStr) -> Result<PathBuf, String> {
+    let mut name = PathBuf::from(arg0);
+    if name.extension().is_none() {
+        name.set_extension("exe");
+    }
+    let script = !name
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
+    let found = if arg0.contains(['/', '\\', ':']) {
+        Some(cwd.join(&name)).filter(|p| p.is_file())
+    } else {
+        std::env::split_paths(path)
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join(&name))
+            .find(|p| p.is_file())
+    };
+    found.filter(|_| !script).ok_or_else(|| {
+        format!(
+            "cannot start {arg0}: only an .exe or .com is started directly; for a .cmd or .bat script use cmd /c {arg0}"
+        )
+    })
+}
+
+fn try_run(t: SandboxTask) -> Result<Value, String> {
+    work_dir(&t.work)?;
+    let cwd = Path::new(&t.cwd);
+    let below = cwd
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let dir: PathBuf = t.work.components().chain(cwd.components()).collect();
+    // a junction inside the copy may lead out of it
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let inside = below
+        && dir.is_dir()
+        && real(&dir)
+            .zip(real(&t.work))
+            .is_some_and(|(d, w)| d.starts_with(w));
+    if !inside {
+        return Err(format!("cwd must be a folder inside work: {:?}", t.cwd));
+    }
+    let argv = split_args(&t.command)
+        .filter(|a| !a.is_empty() && !t.command.trim().is_empty())
+        .ok_or("cannot split the command into arguments")?;
+    let env = environment(&t.work)?;
+    let path = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_os_str())
+        .unwrap_or_default();
+    let prog = program(&argv[0], &dir, path)?;
+    temp_folder(&t.work)?;
+    let mut block: Vec<u16> = Vec::new();
+    for (k, v) in &env {
+        block.extend(k.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+
+    let sid = Sid::profile()?;
+    let job =
+        Job::limited(MEMORY, PROCESSES).ok_or("cannot set up a job object with its limits")?;
+    let (child_in, our_in) = pipe()?;
+    let (our_out, child_out) = pipe()?;
+    let (our_err, child_err) = pipe()?;
+    let ends = [&child_in, &child_out, &child_err];
+    ends.into_iter().try_for_each(inheritable)?;
+    let handles: [HANDLE; 3] = ends.map(|h| h.as_raw_handle());
+    // no capabilities: no network and no user folders
+    let capabilities = [SECURITY_CAPABILITIES {
+        AppContainerSid: sid.0,
+        Capabilities: null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    }];
+    let mut attributes = Attributes::new(2)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+
+    let app = wide(&prog);
+    let mut line = wide(&t.command); // the program reads its arguments as they were written
+    let at = wide(&dir);
+    // SAFETY: two plain C structs for which all zeroes is valid.
+    let (mut start, mut info): (STARTUPINFOEXW, PROCESS_INFORMATION) =
+        unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    start.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    start.StartupInfo.hStdInput = handles[0];
+    start.StartupInfo.hStdOutput = handles[1];
+    start.StartupInfo.hStdError = handles[2];
+    start.lpAttributeList = attributes.ptr();
+    // SAFETY: every pointer is to a NUL-terminated buffer or a struct that lives past the call, and so do the SID and
+    // the handle array the attribute list points to.
+    let made = unsafe {
+        CreateProcessW(
+            app.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT,
+            block.as_ptr().cast(),
+            at.as_ptr(),
+            &start.StartupInfo,
+            &mut info,
+        )
+    };
+    if made == 0 {
+        return Err(os_error(&format!("starting {} in the sandbox", argv[0])));
+    }
+    // SAFETY: CreateProcessW succeeded, so both handles are new and ours.
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
+    };
+    // still suspended: it runs in the job from its first instruction or never
+    // SAFETY: the thread handle is open.
+    let started = job.assign(process.as_raw_handle())
+        && unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX;
+    if !started {
+        let why = os_error("putting the program in its job");
+        // SAFETY: the process handle is open.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err(why);
+    }
+    drop((child_in, child_out, child_err)); // or the pipes never end
+
+    let (out, err) = (
+        drain(std::fs::File::from(our_out)),
+        drain(std::fs::File::from(our_err)),
+    );
+    let input = t.stdin.into_bytes();
+    std::thread::spawn(move || {
+        // a program that does not read its input breaks the pipe, which is its right
+        let _ = std::fs::File::from(our_in).write_all(&input);
+    });
+    let millis = t.seconds.unwrap_or(120).clamp(1, 600) as u32 * 1000;
+    // SAFETY: the process handle is open.
+    let killed = unsafe { WaitForSingleObject(process.as_raw_handle(), millis) } != WAIT_OBJECT_0;
+    let mut code = u32::MAX;
+    if !killed {
+        // SAFETY: the process handle is open and `code` is a u32.
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+            code = u32::MAX;
+        }
+    }
+    job.kill(); // the program, or what it left running
+    drop(job);
+    // one shared 2 s budget for both pipes
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let max = t.result_chars.unwrap_or(20_000).clamp(200, 200_000) - 64;
+    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let b = rx
+            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_default();
+        cut_ends(String::from_utf8_lossy(&b).into_owned(), max)
+    };
+    Ok(
+        json!({"ok": true, "exit": code as i32, "killed": killed, "stdout": get(out), "stderr": get(err)}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{tmp, Tmp};
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    const WRITE: [&str; 4] = ["repo", "tmp", "home", "scenarios"];
+
+    fn folders(name: &str) -> (Tmp, PathBuf) {
+        let t = tmp(name);
+        let work = t.0.join("work");
+        for d in WRITE.iter().chain(&["tools"]) {
+            std::fs::create_dir_all(work.join(d)).unwrap();
+        }
+        (t, work)
+    }
+
+    fn give(work: &Path, write: &[&str]) -> Value {
+        grant(serde_json::from_value(json!({"work": work, "write": write})).unwrap())
+    }
+
+    fn sandbox(name: &str) -> (Tmp, PathBuf) {
+        let (t, work) = folders(name);
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        (t, work)
+    }
+
+    fn go(work: &Path, mut task: Value) -> Value {
+        task["work"] = json!(work);
+        run(serde_json::from_value(task).unwrap())
+    }
+
+    fn sh(work: &Path, command: &str) -> Value {
+        let v = go(work, json!({"command": command}));
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    }
+
+    fn ps(script: &str) -> String {
+        format!("powershell.exe -NoProfile -Command \"{script}\"")
+    }
+
+    fn text(v: &Value, k: &str) -> String {
+        v[k].as_str().unwrap_or_else(|| panic!("{v}")).to_owned()
+    }
+
+    fn junction(link: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .args([link, to])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn writes_only_inside_the_copy() {
+        let (t, work) = sandbox("sb-write");
+        std::fs::write(work.join("t.py"), "keep").unwrap();
+        for d in WRITE {
+            let v = sh(&work, &format!(r"cmd.exe /c echo x> {d}\a.txt"));
+            assert_eq!(v["exit"], 0, "{d}: {v}");
+            assert!(work.join(d).join("a.txt").is_file(), "{d}");
+        }
+        for target in [r"..\out.txt", r"tools\b.txt", "new.txt", "t.py"] {
+            let v = sh(&work, &format!("cmd.exe /c echo x> {target}"));
+            assert_ne!(v["exit"], 0, "{target}: {v}");
+        }
+        assert!(!t.0.join("out.txt").exists());
+        assert!(!work.join("tools").join("b.txt").exists());
+        assert!(!work.join("new.txt").exists());
+        assert_eq!(std::fs::read_to_string(work.join("t.py")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn cannot_read_outside_the_copy() {
+        let (t, work) = sandbox("sb-read");
+        std::fs::write(t.0.join("secret.txt"), "kiwi").unwrap();
+        std::fs::write(work.join("repo").join("own.txt"), "mango").unwrap();
+        let v = sh(&work, r"cmd.exe /c type repo\own.txt");
+        assert!(text(&v, "stdout").contains("mango"), "{v}");
+        let v = sh(&work, r"cmd.exe /c type ..\secret.txt");
+        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
+        assert_ne!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn a_junction_in_the_copy_opens_nothing() {
+        let (t, work) = folders("sb-junction");
+        let outside = t.0.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "kiwi").unwrap();
+        junction(&work.join("repo").join("link"), &outside);
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        let v = sh(&work, r"cmd.exe /c type repo\link\secret.txt");
+        assert!(!text(&v, "stdout").contains("kiwi"), "{v}");
+        let v = sh(&work, r"cmd.exe /c echo x> repo\link\in.txt");
+        assert_ne!(v["exit"], 0, "{v}");
+        assert!(!outside.join("in.txt").exists());
+        let v = go(
+            &work,
+            json!({"command": "cmd.exe /c cd", "cwd": r"repo\link"}),
+        );
+        assert_eq!(v["ok"], false, "{v}");
+    }
+
+    #[test]
+    fn grant_refuses_anything_but_plain_folders_of_work() {
+        let (t, work) = folders("sb-grant");
+        std::fs::write(work.join("file"), "").unwrap();
+        junction(&work.join("link"), &t.0);
+        let granted = || {
+            let o = std::process::Command::new("icacls.exe")
+                .arg(&work)
+                .output()
+                .unwrap();
+            let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            s.contains("s-1-15-2-") || s.contains("alethite.sandbox")
+        };
+        for bad in [
+            "", ".", "..", r"repo\x", "repo/x", "C:repo", r"C:\", "repo.", "repo ", "none", "file",
+            "link",
+        ] {
+            let v = give(&work, &["repo", bad]);
+            assert_eq!(v["ok"], false, "{bad:?}: {v}");
+        }
+        assert_eq!(give(Path::new("work"), &[])["ok"], false);
+        assert!(!granted(), "a refused grant granted something");
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        assert!(granted());
+    }
+
+    #[test]
+    fn cannot_reach_the_network() {
+        let (_t, work) = sandbox("sb-net");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let script = format!(
+            "(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', {})",
+            l.local_addr().unwrap().port()
+        );
+        let accepted = || {
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                if l.accept().is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        // control: the same line outside the container connects
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(accepted());
+        let v = sh(&work, &ps(&script));
+        assert!(!accepted(), "{v}");
+        assert_ne!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn a_time_limit_ends_the_whole_tree() {
+        let (_t, work) = sandbox("sb-time");
+        // a copy of cmd.exe under a name of its own, so the process list tells the child apart
+        let name = format!("sb-child-{}.exe", std::process::id());
+        std::fs::copy(
+            system32().unwrap().join("cmd.exe"),
+            work.join("tools").join(&name),
+        )
+        .unwrap();
+        let forever = "for /l %i in (1,0,2) do @rem";
+        let command = format!(
+            r#"cmd.exe /c echo start& start /b tools\{name} /c "echo x>repo\child.txt& {forever}" & {forever}"#
+        );
+        let began = Instant::now();
+        let v = go(&work, json!({"command": command, "seconds": 5}));
+        assert!(began.elapsed() < Duration::from_secs(10), "{v}");
+        assert_eq!(v["killed"], true, "{v}");
+        assert!(text(&v, "stdout").contains("start"), "{v}");
+        assert!(
+            work.join("repo").join("child.txt").is_file(),
+            "no child: {v}"
+        );
+        let list = std::process::Command::new("tasklist.exe")
+            .args(["/NH", "/FI", &format!("IMAGENAME eq {name}")])
+            .output()
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&list.stdout).contains("sb-child"),
+            "the child is still running"
+        );
+    }
+
+    #[test]
+    fn long_output_is_cut() {
+        let (_t, work) = sandbox("sb-long");
+        let script = "$s = 'x' * 1MB; [Console]::Out.Write('BEGIN'); \
+            1..50 | ForEach-Object { [Console]::Out.Write($s) }; [Console]::Out.Write('END')";
+        let v = go(&work, json!({"command": ps(script), "resultChars": 2000}));
+        let out = text(&v, "stdout");
+        assert!(out.chars().count() <= 2000, "{}", out.len());
+        assert!(out.starts_with("BEGIN") && out.ends_with("END"), "{out}");
+    }
+
+    #[test]
+    fn stdin_reaches_the_program() {
+        let (_t, work) = sandbox("sb-stdin");
+        let v = go(
+            &work,
+            json!({"command": "cmd.exe /c findstr .", "stdin": "papaya\r\n"}),
+        );
+        assert!(text(&v, "stdout").contains("papaya"), "{v}");
+    }
+
+    #[test]
+    fn exit_code_comes_back() {
+        let (_t, work) = sandbox("sb-exit");
+        let v = sh(&work, "cmd.exe /c exit 7");
+        assert_eq!(
+            (&v["exit"], &v["killed"]),
+            (&json!(7), &json!(false)),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn cwd_outside_the_copy_is_refused() {
+        let (_t, work) = sandbox("sb-cwd");
+        for bad in [
+            "..",
+            r"repo\..\..",
+            r"C:\Windows",
+            r"\Windows",
+            "C:x",
+            "none",
+        ] {
+            let v = go(&work, json!({"command": "cmd.exe /c cd", "cwd": bad}));
+            assert_eq!(v["ok"], false, "{bad}: {v}");
+        }
+        let v = go(&work, json!({"command": "cmd.exe /c cd", "cwd": "repo"}));
+        assert!(
+            text(&v, "stdout").trim_end().ends_with(r"\work\repo"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn a_bare_name_is_found_on_the_sandbox_path() {
+        let (_t, work) = sandbox("sb-name");
+        std::fs::write(work.join("tools").join("npm.cmd"), "@echo off").unwrap();
+        assert_eq!(sh(&work, "cmd /c echo hi")["exit"], 0);
+        for command in ["npm install", r"tools\npm.cmd"] {
+            let v = go(&work, json!({"command": command}));
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(text(&v, "error").contains("cmd /c"), "{v}");
+        }
+    }
+
+    #[test]
+    fn the_environment_points_into_the_copy() {
+        let (_t, work) = sandbox("sb-env");
+        let v = sh(&work, "cmd.exe /c set");
+        let out = text(&v, "stdout");
+        let w = work.display();
+        // Windows itself moves LOCALAPPDATA, TEMP and TMP of a container below the LOCALAPPDATA it is given
+        let local = r"home\Packages\alethite.sandbox\AC";
+        let temp = format!(r"{local}\Temp");
+        for (name, value) in [
+            ("TEMP", temp.as_str()),
+            ("TMP", temp.as_str()),
+            ("USERPROFILE", "home"),
+            ("HOME", "home"),
+            ("APPDATA", "home"),
+            ("LOCALAPPDATA", local),
+        ] {
+            let line = format!(r"{name}={w}\{value}");
+            assert!(
+                out.lines().any(|l| l.eq_ignore_ascii_case(&line)),
+                "{line}\n{out}"
+            );
+        }
+        let path = format!(r"PATH={w}\tools\python;").to_lowercase();
+        assert!(
+            out.lines().any(|l| l.to_lowercase().starts_with(&path)),
+            "{out}"
+        );
+        assert!(out.lines().any(|l| l == "PYTHONUTF8=1"), "{out}");
+        let v = sh(&work, r"cmd.exe /c echo x> %TEMP%\t.txt");
+        assert_eq!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_temp_folder_stops_the_run() {
+        let (t, work) = sandbox("sb-temp-link");
+        let outside = t.0.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        junction(&work.join("home").join("Packages"), &outside);
+        let v = go(&work, json!({"command": "cmd.exe /c exit 0"}));
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    }
+}

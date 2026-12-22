@@ -6,6 +6,7 @@ mod limits;
 mod ollama;
 mod proto;
 mod run;
+mod sandbox;
 mod suite;
 #[cfg(test)]
 mod testutil;
@@ -52,7 +53,9 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("check") => serve("CheckTask", check::run),
         Some("run") => serve("RunTask", run::run),
+        Some("sandbox") => serve("SandboxTask", sandbox::run),
+        Some("sandbox-grant") => serve("GrantTask", sandbox::grant),
         Some(c) => fail(&format!("unknown command: {c}")),
-        None => fail("usage: alethite-engine check|run"),
+        None => fail("usage: alethite-engine check|run|sandbox|sandbox-grant"),
     }
 }
