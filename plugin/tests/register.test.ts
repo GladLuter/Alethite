@@ -3196,6 +3196,16 @@ test('a wait is dropped when the owner sends its draft himself, and stays for an
   expect(log.filter(l => l === '/clear')).toEqual([])
 })
 
+test('a wait over a day past its time stays for its chat, which says so and drops it', SLOW, async ($, on) => {
+  const at = NOW - 25 * 3_600_000
+  const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at, draft: 'продолжаем' }], ['delayed:other', { at }]]))
+  expect(m.toasts).toEqual([])
+  await m.clock.advance(60_000)
+  expect(m.toasts.filter(t => t === T.toast(T.waitExpired(when(new Date(at).toISOString(), NOW))))).toHaveLength(1)
+  expect(log).toEqual([])
+  expect([m.store.has('delayed:id'), m.store.has('delayed:other')]).toEqual([false, true])
+})
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {

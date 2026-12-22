@@ -57,6 +57,7 @@ export const en = {
   // new worker launch: every failure says what was kept and where
   draftEmpty: 'New worker: the draft is empty, the chat is untouched. Type a message and press again.',
   waitSent: 'you sent that message yourself: the delayed New worker is cancelled.',
+  waitExpired: (at: string) => `the New worker set for ${at} was not started: more than a day has passed. It is cancelled.`,
   handoffFailed: (why: string) => `New worker: the handoff was not built (${why}). The chat is untouched.`,
   clearFailed: (why: string, path: string) => `New worker: the chat was not cleared (${why}). The handoff is saved: ${path}`,
   modelSwitchFailed: (model: string, why = '') => `New worker: the model did not switch to ${model}${why ? ` (${why})` : ''}, so nothing was sent. The chat is untouched, the draft is in the box.`,

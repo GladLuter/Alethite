@@ -739,6 +739,7 @@ const pruneTurnsNow = async ($: EngineInterface) => {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
     await $.store.delete(`allowRun:${k.slice('turn:'.length)}`) // what the owner allowed for that chat
+    await $.store.delete(`delayed:${k.slice('turn:'.length)}`) // a wait of a chat that was never opened again
     await $.store.delete(`lessonsShown:${k.slice('turn:'.length)}`)
     await $.store.delete(`lessonsStopped:${k.slice('turn:'.length)}`)
     const own = `lessonCounts:${k.slice('turn:'.length)}`
@@ -936,6 +937,12 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   const { at, model, text, ids, by, draft } = await waitOf($, id)
   let shown: number | null = null
   await update($, delayedAt, v => ((shown = v), at))
+  // over a day late (the app was closed): not started, and said here, in the chat that set it (the key waits for that chat to open)
+  if (at !== null && at < now - 86_400_000) {
+    await $.store.delete(`delayed:${id}`)
+    await update($, delayedAt, () => null)
+    return toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+  }
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
   await update($, delayedAt, () => null)
@@ -1431,11 +1438,6 @@ export const register: Register = (on, options) => {
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
     void agentsStart.then(() => guarded($, 'agents', () => remindRecheck($))) // never awaited, like the load itself
     await guarded($, 'session.start', async () => {
-      // a wait of a chat that is closed for good is never read again: drop what is over a day old
-      for (const k of (await $.store.keys()).filter(k => k.startsWith('delayed:'))) {
-        const at = ((await $.store.get(k)) as { at?: unknown } | undefined)?.at
-        if (typeof at === 'number' && at < loadedAt - 86_400_000) await $.store.delete(k)
-      }
       const live = new Set<string>() // the chains that keep a record: the toast marks of the others go
       for (const k of (await $.store.keys()).filter(k => k.startsWith('bg:'))) {
         const rec = (await $.store.get(k)) as BgChain | undefined
