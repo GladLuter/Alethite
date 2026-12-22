@@ -252,7 +252,7 @@ class CatalogAddTest(unittest.TestCase):
         self.assertEqual((out['scope'], out['text'], out['conv']), ('project', catalog.text_of(e), lessons.conv_of(project_key('C:\\a'))))
         self.assertEqual(self.listed()[0]['trigger'], 'gh release create')
 
-    def test_catalog_match_gives_the_exact_text_catalog_add_saves(self):  # the mod tells an added record by it
+    def test_catalog_match_gives_the_exact_text_catalog_add_saves(self):  # the mod shows it in the rule question
         env = {k: v for k, v in os.environ.items() if k not in ('PYTHONIOENCODING', 'PYTHONUTF8')}
         cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
         out = json.loads(subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', 'catalog-match'], capture_output=True, env=env).stdout.decode('utf-8'))
