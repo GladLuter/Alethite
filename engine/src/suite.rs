@@ -390,7 +390,8 @@ mod tests {
             .unwrap()
             .ends_with('\n'));
         // one of the three left, everything replaced, a neighbour touched, a line end changed
-        let spoil: [(&str, fn(String) -> String); 7] = [
+        type Change = fn(String) -> String;
+        let spoil: [(&str, Change); 7] = [
             ("svc/worker.py", |s| {
                 s.replace("cache_seconds =", "cache_ttl =")
             }),
