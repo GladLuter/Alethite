@@ -188,6 +188,17 @@ def connect(path=None, home=None):
     return conn  # no sweep_imports here: index, maintain and sync run it
 
 
+def _mask(conn, rid, text, new, mine):
+    """Row `rid` of another computer masked in place, if it still holds `text`: its key, and so its forget, stay; its vectors go, made of
+    the raw text. Inside the caller's transaction. False when it changed since the scan."""
+    if not conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ? AND rowid IN '
+                        '(SELECT id FROM keys WHERE origin IS NOT NULL AND origin IS NOT ?)', (new, rid, text, mine)).rowcount:
+        return False
+    conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
+    fts_dirty(conn)
+    return True
+
+
 def sweep_imports(conn, machine):
     """0.11, once: text taken in from another computer before imports went through redact is masked in place. Keys and vectors stay, so the
     sender's forget still finds the row. Own rows (origin NULL, or our name when read back from our folder: meta.machine, which an index synced by 0.9.1 or older
@@ -206,13 +217,9 @@ def sweep_imports(conn, machine):
     with conn:
         if meta(conn, 'import_sweep') == '1':  # another process got here first
             return
-        skipped = 0
+        mine, skipped = meta(conn, 'machine'), 0
         for new, rid, text in masked:
-            if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ?', (new, rid, text)).rowcount:  # not changed since the scan
-                conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-                fts_dirty(conn)
-            else:
-                skipped += 1
+            skipped += not _mask(conn, rid, text, new, mine)
         if not skipped:  # else the next open scans again
             conn.execute("INSERT OR REPLACE INTO meta VALUES('import_sweep', '1')")
 
@@ -523,10 +530,7 @@ def _remask(conn, read=(), clean=()):
     try:
         for rid, conv, key, text, new, own in todo:
             if not own:
-                if conn.execute('UPDATE chunks SET text = ? WHERE rowid = ? AND text = ? AND rowid IN '
-                                '(SELECT id FROM keys WHERE origin IS NOT NULL AND origin IS NOT ?)', (new, rid, text, mine)).rowcount:
-                    conn.execute('DELETE FROM vecs WHERE chunk = ?', (rid,))
-                    fts_dirty(conn)
+                _mask(conn, rid, text, new, mine)
                 continue
             row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
                                'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
