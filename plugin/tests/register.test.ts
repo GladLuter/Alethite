@@ -1918,13 +1918,24 @@ test('global lessons: a closed dialog leaves no key, the rule stays out meanwhil
   expect(asked).toHaveLength(2)
 })
 
-test('global lessons: the first run after the update asks nothing and the rules stay in force', async ($, on) => {
+test('global lessons: a new store asks about the other computer\'s rule as any run does: a No stays a No', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   const { m } = await lessonRig($, on, [], [foreign])
   await settle()
-  expect(asked).toEqual([])
-  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(true)
-  expect((await rulesSectionOf($))?.text).toBe(rulesText())
+  expect(asked).toEqual([syncedAsk()])
+  expect(m.store.get(`rulesSeen:${rule.pos}`)).toBe(false)
+  expect(await rulesSectionOf($)).toBeUndefined()
+})
+
+test('global lessons: several rules of the other computer are one dialog, not one each', async ($, on) => {
+  const asked = answering(on, T.heldYes)
+  const second = { ...foreign, id: 8, pos: 2, fix: 'Second rule' }
+  const { m } = await lessonRig($, on, [], [foreign, second])
+  await settle()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Second rule')
+  expect(asked[0]).not.toContain('unencrypted')
+  expect([m.store.get(`rulesSeen:${foreign.pos}`), m.store.get('rulesSeen:2')]).toEqual([true, true])
 })
 
 test('global lessons: a rule the store has seen (the old array of another chat) is carried over and asks nothing', async ($, on) => {
@@ -2564,9 +2575,9 @@ test('rules section: a store read that failed gives a text that is not fixed; th
   expect((await rulesSectionOf($))?.text).toBe(rulesSection(['Own rule', 'Answer in Ukrainian'])) // now fixed
 })
 
-test('rules section: on the first run after the update the compose waits for the notice that accepts the old rules of the other computer', async ($, on) => {
+test('rules section: the compose waits for the old answers of the other computer\'s rules to be carried over', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
-  await started($, on, a => (a[0] === 'lessons' ? listed([foreign]) : ran('{}')))
+  await started($, on, a => (a[0] === 'lessons' ? listed([foreign]) : ran('{}')), [], undefined, {}, undefined, new Map<string, unknown>([['rulesSeen', [foreign.pos]]]))
   expect((await rulesSectionOf($))?.text).toBe(rulesText())
 })
 

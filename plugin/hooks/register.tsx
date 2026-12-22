@@ -538,11 +538,11 @@ const lessonsOr = async ($: EngineInterface, python: string, kept: Lesson[]) => 
 
 // A rule for all projects from the other computer (brought by the sync, maybe while no chat was open) that this computer has not accepted yet is
 // asked about: it becomes a standing order in every chat here and must not arrive silently. This computer's own rules are always in force.
-// The answer is true (accepted, or present before this check), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
+// The answer is true (accepted), false (declined), or missing (not answered: asked again at the next chat start, used in no chat meanwhile).
 // A rule of the other computer is kept under `rulesSeen:<pos>`; anything read from an open share under `rulesSeen:<conv>:<hash>`: a writer of the share picks a pos (and can copy
 // an accepted one), but never the text of an item the owner answered, and the same text is never asked again. See `answerKey`.
-// One store key per item (so two chats never overwrite each other) and a `rulesSeen:init` marker for "not the first run".
-// The old single array `rulesSeen` is carried over into keys on its first read; the first run only stores the rules that are there.
+// One store key per item (so two chats never overwrite each other). A new store asks as any run does: the rules there before it may have been declined.
+// The old single array `rulesSeen` is carried over into keys on its first read.
 let rulesChain: Promise<void> = Promise.resolve() // one run at a time in this process: two at once would each take the other's half-written keys for news
 let askChain: Promise<void> = Promise.resolve() // the dialogs one by one, outside rulesChain: an open dialog must not hold a save or a command
 const rulesAsked = new Set<string>() // asked in this chat start (cleared at session.start): a closed dialog is not reopened by the next timer tick
@@ -551,14 +551,15 @@ const noteRulesNow = async ($: EngineInterface, list: Lesson[]) => {
   try {
     const old = (await $.store.get('rulesSeen')) as number[] | undefined
     const keys = new Set((await $.store.keys()).filter(k => k.startsWith('rulesSeen:')))
-    const isFirst = old === undefined && keys.size === 0
     const key = (pos: number) => `rulesSeen:${pos}`
     const fresh = list.filter(l => needsYes(l) && !keys.has(answerKey(l)) && (l.open || !old?.includes(l.pos))) // an old answer by pos is no answer for an item of an open share
-    const held = fresh.filter(l => l.open) // newer than this check: never taken as "there before it"
-    if (isFirst || old !== undefined) await $.store.set('rulesSeen:init', true)
-    for (const pos of [...(old ?? []), ...(isFirst ? fresh.filter(l => !l.open).map(l => l.pos) : [])]) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
+    const held = fresh.filter(l => l.open)
+    for (const pos of old ?? []) if (!keys.has(key(pos))) await $.store.set(key(pos), true)
     if (old !== undefined) await $.store.delete('rulesSeen') // after the keys are written: a cut run carries over again
-    if (!isFirst) for (const l of fresh) if (!l.open && !rulesAsked.has(answerKey(l))) (rulesAsked.add(answerKey(l)), askChain = askChain.then(() => askRule($, l, list)))
+    const synced = fresh.filter(l => !l.open && !rulesAsked.has(answerKey(l))).slice(0, HELD_MAX)
+    for (const l of synced) rulesAsked.add(answerKey(l))
+    if (synced.length === 1) askChain = askChain.then(() => askRule($, synced[0]!, list))
+    else if (synced.length) askChain = askChain.then(() => askHeld($, synced, [], list, heldFacts.python)) // one dialog, not one per rule
     const lessons = held.filter(l => !rulesAsked.has(answerKey(l))).slice(0, HELD_MAX) // the rest next time: one dialog and one command line stay small
     const facts = heldFacts.items.filter(f => !factsAsked.has(f.id)).slice(0, HELD_MAX - lessons.length)
     if (lessons.length || facts.length) {
@@ -595,7 +596,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
-    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.length > 0 || facts.some(f => f.sealed !== true)), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
+    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.some(l => l.open) || facts.some(f => f.sealed !== true), todo.length > 0), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
     if (answer !== T.heldYes && answer !== T.ruleAskNo) return
     const yes = answer === T.heldYes
     for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)
