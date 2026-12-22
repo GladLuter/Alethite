@@ -2784,6 +2784,142 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(b.sync(key=key)['errors'], [])
         self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, key)), 2)
 
+    # a share that is away, and a label that cannot be read, are not "nothing there"
+    GONE = {'the network path': 53, 'the network name': 67, 'the drive letter': 3}
+
+    def away(self, code, folder):
+        """The share goes away for the block: everything in `folder` fails with the Windows error `code`, which Python calls FileNotFoundError."""
+        real = {n: getattr(os, n) for n in ('listdir', 'lstat', 'stat')}
+        real_open, real_isdir = open, os.path.isdir
+
+        def refuse(fn):
+            def call(p='.', *a, **kw):
+                if isinstance(p, (str, os.PathLike)) and os.path.normcase(os.fspath(p)).startswith(os.path.normcase(folder)):
+                    raise OSError(0, 'the network path was not found', os.fspath(p), code) if os.name == 'nt' else FileNotFoundError(2, 'gone', os.fspath(p))
+                return fn(p, *a, **kw)
+            return call
+
+        stack = contextlib.ExitStack()
+        for n, fn in real.items():
+            stack.enter_context(mock.patch.object(os, n, refuse(fn)))
+        stack.enter_context(mock.patch('builtins.open', refuse(real_open)))
+        stack.enter_context(mock.patch.object(os.path, 'isdir', lambda p: not os.path.normcase(p).startswith(os.path.normcase(folder)) and real_isdir(p)))
+        return stack
+
+    def test_a_share_that_goes_away_after_our_push_is_told_and_not_taken_for_empty(self):
+        self.exchange()
+        self.later(self.b)
+        real = cgsync._push
+        for name, code in self.GONE.items():
+            with self.subTest(name):
+                before = self.peer_row(self.a, 'NOTEBOOK')[:3]
+                with contextlib.ExitStack() as stack:
+                    def push(*a):
+                        real(*a)
+                        stack.enter_context(self.away(code, self.share))  # our own push went through
+                    stack.enter_context(mock.patch.object(cgsync, '_push', push))
+                    r = self.a.sync(memory=False)
+                self.assertIn('NOTEBOOK', [e.get('machine') for e in r['errors']])
+                self.assertIn('could not be looked at now', self.peer_row(self.a, 'NOTEBOOK')[3])
+                self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[:3], before)
+        self.assertEqual((self.a.sync()['pulled'], self.lacks(self.a, self.b)), (1, []))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows error codes')
+    def test_one_look_at_our_own_folder_that_fails_starts_nothing_over_the_history_a_new_index_lacks(self):
+        b, own = self.reinstalled('own-away')
+        for name, fn, where in (('its folder', 'listdir', own), ('its generation', 'lstat', os.path.join(own, 'gen-0001')),
+                                ('its label', 'lstat', os.path.join(own, 'gen-0001', 'generation.json')), ('its batches', 'listdir', os.path.join(own, 'gen-0001'))):
+            for code in (53, 67):
+                real, failed = getattr(os, fn), []
+
+                def once(p='.', *a, **kw):
+                    if not failed and os.fspath(p) == where:
+                        failed.append(p)
+                        raise OSError(0, 'the network path was not found', p, code)
+                    return real(p, *a, **kw)
+
+                with self.subTest(name, code=code), mock.patch.object(os, fn, once):
+                    r = b.sync()
+                    self.assertEqual((len(failed), [e['where'] for e in r['errors']], r['pushed'], os.listdir(own)), (1, ['sync'], 0, ['gen-0001']))
+        self.assertEqual((b.sync()['errors'], b.rows(), os.listdir(own)), ([], 2, ['gen-0001']))
+
+    def damage(self, c, text='\0' * 100):
+        """The label of C's current generation, as a power cut leaves it."""
+        path = os.path.join(c.gen().path, 'generation.json')
+        with open(path, encoding='utf-8') as f:
+            was = f.read()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return path, was
+
+    def test_a_damaged_label_of_another_computer_is_told_and_nothing_older_is_read_for_it(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        self.b.sync()
+        self.start(self.a)
+        self.a.sync()
+        self.b.sync()
+        before = self.peer_row(self.b, 'HOMEPC')[:3]
+        self.later(self.a)
+        path, was = self.damage(self.a)
+        c = self.computer('THIRD')
+        for x in (self.b, c):  # one that knows the computer, and one that does not
+            r = x.sync()
+            self.assertEqual([(e['where'], e['machine']) for e in r['errors']], [('pull', 'HOMEPC')])
+            self.assertIn(os.path.dirname(path), r['errors'][0]['error'])
+            self.assertEqual((r['pulled'], x.q("SELECT error IS NOT NULL FROM peers WHERE machine = 'HOMEPC'")), (2 if x is c else 0, 1))
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:3], before)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(was)
+        self.assertEqual((self.b.sync()['errors'], self.lacks(self.b, self.a)), ([], []))
+
+    def test_a_damaged_label_of_our_own_is_told_and_nothing_starts_over_it(self):
+        b, own = self.reinstalled('own-label')
+        path, was = self.damage(b)
+        for _ in range(2):
+            r = b.sync()
+            self.assertEqual([e['error'] for e in r['errors']], [t('own_label_broken', path=os.path.dirname(path))])
+            self.assertEqual((os.listdir(own), b.rows()), (['gen-0001'], 0))
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(was)
+        self.assertEqual((b.sync()['errors'], b.rows()), ([], 2))
+        self.damage(b)
+        shutil.rmtree(os.path.dirname(path))  # by hand, as it says: all the index has goes out again
+        self.assertEqual((b.sync()['errors'], os.listdir(own)), ([], ['gen-0002']))
+        self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, SHARE['key'], SHARE['cipher'])), 2)
+
+    # a generation of a later version (its label has a higher format): 0.15 is the old side then
+    def newer(self, c):
+        """C's current generation as a later version labels it."""
+        path, was = self.damage(c)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(dict(json.loads(was), format=cgsync.FORMAT + 1, cipher={'of': 'a later version'}), f)
+        return path, was
+
+    def test_a_generation_of_a_later_version_of_another_computer_is_told(self):
+        self.exchange()
+        self.start(self.b)
+        self.later(self.b)
+        path, was = self.newer(self.b)
+        before = self.peer_row(self.a, 'NOTEBOOK')[:3]
+        for _ in range(2):
+            r = self.a.sync()
+            self.assertEqual([e['error'] for e in r['errors']], [t('batch_newer', n=1, machine='NOTEBOOK')])
+            self.assertEqual((r['pulled'], self.peer_row(self.a, 'NOTEBOOK')), (0, (*before, t('batch_newer', n=1, machine='NOTEBOOK'))))
+        with open(path, 'w', encoding='utf-8') as f:  # as this computer reads it once updated
+            f.write(was)
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
+
+    def test_nothing_is_written_beside_a_generation_of_a_later_version_of_our_own(self):
+        self.exchange()
+        path, was = self.newer(self.a)
+        own = os.path.join(self.share, 'HOMEPC')
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(own))
+        before = listing()
+        self.a.fact('f.md', 'v1')
+        self.assertEqual([e['error'] for e in self.later(self.a)['errors']], [t('own_newer', path=os.path.dirname(path))])
+        self.assertEqual(listing(), before)
+
     def test_a_batch_copied_into_another_computers_folder_is_refused(self):  # same generation, same number: the computer is in what it is tied to
         key = secrets.token_bytes(32)
         for cipher in crypto.CIPHERS:

@@ -59,11 +59,19 @@ def _real(path, want_dir):
     return stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISREG(st.st_mode)
 
 
+def _away(e, path):
+    """Whether the FileNotFoundError `e` at `path` tells of a share that is away and not of a path that is not there: Windows gives that class
+    to a lost network path or name too (53, 67), and all under a lost drive letter is not found, the folder above as well."""
+    return getattr(e, 'winerror', None) in (53, 67) or not os.path.isdir(os.path.dirname(path))
+
+
 def _batches(folder, ext=crypto.EXT[None]):
     """{number: file name} of the finished batches in `folder` (`ext` is that of the cipher); a .tmp is a batch cut short and is no batch."""
     try:
         names = os.listdir(folder)
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if _away(e, folder):
+            raise
         return {}
     pat = re.compile(r'batch-([0-9]{8})' + re.escape(ext))
     return {int(m.group(1)): n for n in names for m in [pat.fullmatch(n)] if m}
@@ -75,7 +83,9 @@ def _gens(machine_dir):
     """{number: path} of the gen-NNNN folders of a computer, with a readable label or not."""
     try:
         names = os.listdir(machine_dir)
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if _away(e, machine_dir):
+            raise
         return {}
     return {int(m.group(1)): os.path.join(machine_dir, n) for n in names for m in [_GEN.fullmatch(n)] if m}
 
@@ -92,9 +102,26 @@ def _label(path, n):
         cipher, fp = o['cipher'], o['fingerprint']
         ok = (o['format'] == FORMAT and o['gen'] == n and cipher in (None, *crypto.CIPHERS)
               and (cipher is None and fp is None or isinstance(fp, str) and re.fullmatch(r'[0-9a-f]{16}', fp)))
-    except (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError, RecursionError):
+    except (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError, RecursionError) as e:
+        if isinstance(e, FileNotFoundError) and _away(e, path):
+            raise
         return None
     return Gen(n, path, cipher, fp, str(o['created']) if o.get('created') else None) if ok else None
+
+
+def _above(machine_dir, gen):
+    """What `generation` passed over above `gen`, (path, whether of a later version of the mod), or None: a gen-NNNN whose label has a higher
+    format, or one that holds batches under no label we can read (a power cut). Neither is nothing: no older generation is read in its place,
+    and none of ours starts over it. One with no label and no batch is a start cut short."""
+    for n, path in sorted(_gens(machine_dir).items()):
+        if n > gen.n:
+            with contextlib.suppress(FileNotFoundError, ValueError, KeyError, TypeError, RecursionError):
+                o = json.loads(_read(os.path.join(path, 'generation.json'), 4096))
+                if o['gen'] == n and isinstance(o['format'], int) and o['format'] > FORMAT:
+                    return path, True
+            if any(_batches(path, ext) for ext in crypto.EXT.values()):
+                return path, False
+    return None
 
 
 def generation(machine_dir):
@@ -255,6 +282,9 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     its key is one the owner gave up for a new one (`old_keys`): then the new generation starts over it unread. An open
     one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
     gen = generation(own)
+    above = _above(own, gen)
+    if above:
+        raise ValueError(t('own_newer' if above[1] else 'own_label_broken', path=above[0]))
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
     row = conn.execute('SELECT gen, last_batch, created FROM peers WHERE machine = ?', (machine,)).fetchone()
@@ -600,11 +630,17 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
     or missing one stops that computer: its later batches wait, and the error is reported on every sync until it is fixed or skipped by hand
     (cg.py sync --skip-batch). A generation we may not read (`_refusal`) is told before anything of it is read or reset."""
     try:
-        gen = gen or generation(machine_dir)
+        above = None
+        if not gen:
+            gen = generation(machine_dir)
+            above = _above(machine_dir, gen)
     except OSError as e:  # a share that hiccups: nothing is reset, the next sync tries again
         if not conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone():
             return  # a folder we cannot list and never took in is no computer to show
         return _refuse(conn, peer, t('generation_unreadable', machine=peer, e='%s: %s' % (type(e).__name__, e)), report)
+    if above:
+        return _refuse(conn, peer, t('batch_newer', n=1, machine=peer) if above[1]
+                       else t('generation_unreadable', machine=peer, e=t('label_broken', path=above[0])), report)
     names = _batches(gen.path, crypto.EXT[gen.cipher])
     prior = conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone()
     error = _refusal(gen, key, peer)
@@ -708,7 +744,9 @@ def _read_facts(gen, machine, project, secret):
     path, aad = _memory_file(gen, machine, project, secret)
     try:
         data = _read(path, MEMORY_FILE)
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if _away(e, gen.path):
+            raise
         return {}
     lines = crypto.unseal(data, gen.cipher, secret, aad)
     if len(lines) > FACTS_MAX + 1:
@@ -757,7 +795,9 @@ def _memories(gen):
     ext = crypto.EXT[gen.cipher]
     try:
         return {n[:-len(ext)] for n in os.listdir(os.path.join(gen.path, 'memory')) if n.endswith(ext)}
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if _away(e, gen.path):
+            raise
         return set()
 
 
@@ -1041,7 +1081,9 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
             gens = {machine: gen}
             for p in peers:
                 with contextlib.suppress(OSError):  # a share that hiccups: the pull told, and that computer's facts wait for the next sync
-                    gens[p] = generation(os.path.join(sync_dir, p))
+                    g = generation(os.path.join(sync_dir, p))
+                    if not _above(os.path.join(sync_dir, p), g):  # told by the pull too: the facts of an older one are not its facts now
+                        gens[p] = g
             report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(project_cwd or os.getcwd(), home), gens, key,
                                            report['errors'], ask_facts)
     except Exception as e:
