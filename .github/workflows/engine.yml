@@ -1,6 +1,6 @@
 name: engine
 
-# Builds alethite-engine.exe when the engine branch moves and engine/ changed (or on a manual run on engine), attests
+# Builds alethite-engine.exe when the engine branch moves and engine/ or this file changed (or on a manual run on engine), attests
 # where it was built, and adds alethite-engine-<version>.exe with its sha256 to the one prerelease "engine-bin" (the
 # build branch stays engine).
 # plugin/engine.json then pins that sum (roadmap 30). check (fmt, clippy, tests) and deny (cargo deny) run first. build runs the
@@ -10,7 +10,7 @@ name: engine
 on:
   push:
     branches: [engine]
-    paths: ['engine/**']
+    paths: ['engine/**', '.github/workflows/engine.yml']
   workflow_dispatch:  # creating engine on a commit already on GitHub changes no file, so the push filter starts nothing
 
 permissions: {}
