@@ -562,6 +562,23 @@ fn no(why: &str) -> String {
     format!("refused: {why}")
 }
 
+/// `rel` below the root as the task gave it (through a junction or a mapped drive) as a relative path, else unchanged.
+/// A string check: what it opens is still checked by its real path.
+pub fn under<'a>(given: &Path, rel: &'a str) -> std::borrow::Cow<'a, str> {
+    let low = |c: Component| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut at = Path::new(rel).components();
+    if given
+        .components()
+        .all(|g| at.next().is_some_and(|c| low(c) == low(g)))
+    {
+        let tail = at.as_path().to_string_lossy();
+        if !tail.is_empty() {
+            return tail.into_owned().into();
+        }
+    }
+    rel.into()
+}
+
 /// Pure string check, no file-system call: only plain drive prefixes pass. UNC, device and
 /// verbatim non-disk paths are refused first, so Windows never resolves them (no SMB, no named pipe).
 fn check_prefix(p: &str) -> Result<(), String> {

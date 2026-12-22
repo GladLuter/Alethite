@@ -106,6 +106,9 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
 pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
     let max = max.min(ctx.result_chars);
     let s = |k: &str| args[k].as_str().unwrap_or("");
+    // the main chat knows the project by the path the task names, which may be a junction to it
+    let path = fence::under(&ctx.given, s("path"));
+    let path: &str = &path;
     // a weak model leaves a text out or sends an object: taken as "" it would empty the file
     let text = |k: &str| {
         args[k].as_str().ok_or_else(|| {
@@ -114,16 +117,16 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
     };
     let out = match name {
         "read_file" => number(args, "offset")
-            .and_then(|offset| read_file(ctx, s("path"), offset, number(args, "limit")?)),
+            .and_then(|offset| read_file(ctx, path, offset, number(args, "limit")?)),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
         "write_file" | "edit_file" | "run_command" if !ctx.coder => {
             Err(format!("refused: {name} is not available to this role"))
         }
-        "write_file" => text("content").and_then(|c| write_file(ctx, s("path"), c)),
+        "write_file" => text("content").and_then(|c| write_file(ctx, path, c)),
         "edit_file" => text("old")
             .and_then(|old| Ok((old, text("new")?)))
-            .and_then(|(old, new)| edit_file(ctx, s("path"), old, new)),
+            .and_then(|(old, new)| edit_file(ctx, path, old, new)),
         "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };

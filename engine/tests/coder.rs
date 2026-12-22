@@ -836,3 +836,31 @@ fn the_progress_lines_name_the_files_changed_so_far() {
     );
     assert_eq!(lines[2]["filesChanged"], json!(["n.txt"]));
 }
+
+#[test]
+fn an_absolute_path_through_the_junction_the_task_names_is_inside() {
+    let real = tmp("jreal");
+    std::fs::write(real.join("a.txt"), "seen").unwrap();
+    let link = tmp("jlink").join("link");
+    if !junction(&link, &real) {
+        return eprintln!("skip junction: mklink /J failed");
+    }
+    let m = Mock::start();
+    let through = |f: &str| link.join(f).to_string_lossy().to_uppercase();
+    script(
+        &m,
+        vec![
+            call("read_file", json!({"path": through("a.txt")})),
+            call(
+                "write_file",
+                json!({"path": through("new.txt"), "content": "n"}),
+            ),
+            call("read_file", json!({"path": through("..\\a.txt")})),
+        ],
+    );
+    let r = run(&m, &link, &[], 30, 60);
+    let res = tool_results(&m);
+    assert_eq!(res[0], "seen", "{res:?}");
+    assert!(res[2].starts_with("refused"), "{res:?}");
+    assert_eq!(r["filesChanged"], json!(["NEW.TXT"]));
+}
