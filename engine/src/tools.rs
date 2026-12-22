@@ -1742,7 +1742,7 @@ mod tests {
         let ctx = Ctx::new(
             fence::canon_root(d.0.to_str().unwrap()).unwrap(),
             1000,
-            Deadline::new(1),
+            Deadline::new(10), // python must have started when it passes, on a loaded PC too
             MAX_ENTRIES,
             true,
             vec![cmd.into()],

@@ -283,8 +283,8 @@ fn command_is_killed_when_time_runs_out() {
         ],
     );
     let t = std::time::Instant::now();
-    let r = run(&m, &root, &[cmd], 30, 3);
-    assert!(t.elapsed().as_secs() < 15);
+    let r = run(&m, &root, &[cmd], 30, 10);
+    assert!(t.elapsed().as_secs() < 25);
     // The budget is spent with the kill, so the model gets no further turn: the record is the proof.
     assert_eq!(
         r["commandsRun"],
@@ -329,7 +329,7 @@ fn timeout_kills_grandchildren() {
     let root = tmp("grand");
     std::fs::write(
         root.join("child.py"),
-        "import time\ntime.sleep(4)\nopen('marker','w').write('x')\n",
+        "import time\ntime.sleep(15)\nopen('marker','w').write('x')\n",
     )
     .unwrap();
     std::fs::write(root.join("parent.py"), "import subprocess, sys, time\nsubprocess.Popen([sys.executable, 'child.py'])\ntime.sleep(30)\n").unwrap();
@@ -339,13 +339,14 @@ fn timeout_kills_grandchildren() {
         vec![call("run_command", json!({"command": "python parent.py"}))],
     );
     let t = std::time::Instant::now();
-    let r = run(&m, &root, &["python parent.py"], 30, 1);
+    // both processes must have started before the kill, on a loaded PC too
+    let r = run(&m, &root, &["python parent.py"], 30, 8);
     assert_eq!(
         r["commandsRun"],
         json!([{"command": "python parent.py", "exitCode": -1}]),
         "{r}"
     );
-    std::thread::sleep(std::time::Duration::from_secs(6).saturating_sub(t.elapsed()));
+    std::thread::sleep(std::time::Duration::from_secs(26).saturating_sub(t.elapsed()));
     assert!(
         !root.join("marker").exists(),
         "grandchild survived the kill"
