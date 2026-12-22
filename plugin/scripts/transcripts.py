@@ -17,6 +17,9 @@ HANDOFF_BLOCK = re.compile(r'%s.*?(?:%s|\Z)' % (_OPEN, _CLOSE), re.S)
 _HANDOFF = re.compile(r'\A\s*%s.*?(?:%s|\Z)|%s(?:(?!%s).)*?%s' % (_OPEN, _CLOSE, _OPEN, _OPEN, _CLOSE), re.S)
 # user text Claude Code injects without isMeta: cc_token_audit.INJECTED plus the echo of a typed slash command
 INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|command-(?:name|message)>)')
+# the echo of a slash command: its tags (the name among them), then what was typed after it
+_SLASH = re.compile(r'(?:<(?!command-args)[\w-]+>[^<]*</[\w-]+>\s*)*<command-args>(.*)</command-args>', re.S)
+_NAME = re.compile(r'<command-name>([^<]*)<')
 _REMINDER = re.compile(r'<system-reminder>(?:(?!<system-reminder>).)*?</system-reminder>', re.S)
 # the lessons the mod put beside the owner's message (stage 4), wherever the engine keeps that context: not the owner's words;
 # a closed block only (the mod writes both marks), the body never crossing a new opening mark (an unclosed run stays linear): a mention of the mark in the owner's text must not cut the rest of it
@@ -112,7 +115,8 @@ def _blocks(c):
 
 
 def _typed(text, kind):
-    """What a person (or, in a subagent, the parent agent) wrote, without injected parts."""
+    """What a person (or, in a subagent, the parent agent) wrote, without injected parts. Of a slash command: the command with the words
+    after it, when there are two or more; one word is a setting (/model opus)."""
     if not isinstance(text, str):
         return []
     for _ in range(3):  # a pass takes the innermost block of a nested one: a few passes, each linear
@@ -121,6 +125,9 @@ def _typed(text, kind):
             break
         text = cut
     text = text.strip()
+    slash = _SLASH.match(text)
+    if slash and len(slash[1].split()) > 1 and (name := _NAME.search(text)):
+        text = name[1].strip() + ' ' + slash[1].strip()
     text = '' if INJECTED.match(text) or text.startswith('[Request interrupted by user') else text  # what is left still starts like injected text: an unclosed reminder, a slash command, an Esc interrupt
     return [(kind, text, None)] if text else []
 

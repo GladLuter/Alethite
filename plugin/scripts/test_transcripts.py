@@ -113,6 +113,21 @@ class TranscriptsTest(unittest.TestCase):
         ])
         self.assertEqual(self.owner_texts(path), ['печатный текст один', 'печатный текст два', 'печатный текст три', 'печатный текст четыре'])
 
+    def test_the_owners_words_after_a_slash_command_are_his(self):
+        def echo(name, args, local=False):  # the two orders Claude Code writes the tags in
+            tags = ['<command-message>%s</command-message>' % name, '<command-name>/%s</command-name>' % name, '<command-args>%s</command-args>' % args]
+            return ('\n            '.join([tags[1], tags[0], tags[2]]) if local else '\n'.join(tags))
+        path = self.write('s.jsonl', [
+            u(echo('plan', 'перенеси базу на Postgres,\nстарую не удаляй: <b>важно</b>')),
+            u([text(echo('al-index', 'forget abc 12', local=True))]),
+            u(echo('model', 'opus')),  # one word is a setting
+            u(echo('clear', '')),
+            u('<command-message>x</command-message>\n<command-name>/x</command-name>\n<skill-format>true</skill-format>\n<command-args>два слова</command-args>'),
+            u('<command-name>/x</command-name>\n<command-args>без конца и края')])
+        self.assertEqual(self.owner_texts(path), ['/plan перенеси базу на Postgres,\nстарую не удаляй: <b>важно</b>', '/al-index forget abc 12', '/x два слова'])
+        sub = self.write('S/subagents/agent-a1.jsonl', [u(echo('plan', 'два слова'))])
+        self.assertEqual([(r['kind'], r['text']) for r in read_records(sub)[0]], [('task', '/plan два слова')])
+
     def test_interrupt_markers_are_not_owner(self):
         path = self.write('s.jsonl', [u('[Request interrupted by user]'), u('[Request interrupted by user for tool use]'), u('продолжай')])
         self.assertEqual(self.owner_texts(path), ['продолжай'])
