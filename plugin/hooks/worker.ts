@@ -63,7 +63,8 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
   const back = async (why: string) => {
     if (message !== undefined) return (io.toast(T.dropped(why, handoff.path)), false) // no draft to protect: the box is never touched
     try {
-      await io.fill(text)
+      const typed = await io.draft().catch(() => '') // read again: what was typed during the handoff stays
+      await io.fill(typed.trim() ? `${handoff.text}\n\n${typed}` : text)
       return true
     } catch (err) {
       io.toast(T.fillFailed(why, errorText(err), handoff.path))
