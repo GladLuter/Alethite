@@ -1510,6 +1510,13 @@ class MemdbTest(unittest.TestCase):
         self.assertFalse(memdb.vacuum_forgotten(self.conn))  # busy: no error and no mark, the next run tries again
         self.assertIsNone(memdb.meta(self.conn, 'vacuumed'))
         reader.execute('ROLLBACK')
+
+        def small(sql, *a):  # the rewrite is done in memory (PRAGMA temp_store): a big index on a small computer
+            if sql == 'VACUUM':
+                raise MemoryError
+            return self.conn.execute(sql, *a)
+        self.assertFalse(memdb.vacuum_forgotten(mock.Mock(execute=small)))
+        self.assertIsNone(memdb.meta(self.conn, 'vacuumed'))
         self.assertTrue(memdb.vacuum_forgotten(self.conn))
         self.assert_gone()
         self.assertFalse(memdb.vacuum_forgotten(self.conn))
