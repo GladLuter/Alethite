@@ -501,6 +501,15 @@ fn push_without_spans(out: &mut String, line: &str) -> bool {
     lone
 }
 
+/// Whether both name the same drive; a string check, no file-system call.
+fn on_drive(full: &str, base: &str) -> bool {
+    full.as_bytes().get(1) == Some(&b':')
+        && full
+            .get(..2)
+            .zip(base.get(..2))
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 /// What the import `t`, written in a file of the folder `dir`, names inside the project: the path as written and the one
 /// it resolves to (a write target is compared in its canonical form, so a link or 8.3 name must match it).
 fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
@@ -540,8 +549,10 @@ fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
         .strip_prefix(&here[..])
         .filter(|rest| !rest.is_empty())
         .map(|rest| rest.join("/"));
-    // only a path on a disk is looked up: a share named in a file is never asked
-    let real = drive(&full)
+    // only a path on the project's drive is looked up: no other can lie inside it, and a share or a mapped drive named in
+    // a file is never asked. shortcut: an import through a `subst` drive or a folder another drive is mounted in that leads
+    // into the project is seen as written only; resolve those if anyone links a project so
+    let real = on_drive(&full, base)
         .then(|| Path::new(&full).canonicalize().ok())
         .flatten()
         .and_then(|r| r.strip_prefix(root).ok().map(upper_rel))
@@ -1366,6 +1377,14 @@ mod tests {
             assert!(got.is_err_and(|e| e.contains("CLAUDE.md imports")), "{f}");
         }
         assert!(write_atomic(&root, "sub/own.md", b"y").is_ok());
+    }
+
+    #[test]
+    fn an_import_on_another_drive_is_not_looked_up() {
+        assert!(on_drive("c:/p/a.md", "C:/p"));
+        assert!(!on_drive("Z:/p/a.md", "C:/p"));
+        assert!(!on_drive("//server/share/a.md", "C:/p"));
+        assert!(!on_drive("C:/p/a.md", "UNC/server/share"));
     }
 
     #[test]
