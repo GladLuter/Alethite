@@ -299,6 +299,7 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
             fault('cleanup', e)
     try:  # the words of what the index, the sync or a merge forgot or masked go out of the file
         memdb.optimize_fts(conn)
+        memdb.vacuum_forgotten(conn)  # once, for what an older version forgot
     except Exception as e:
         fault('index', e)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('job_last', ?)", (json.dumps(out, ensure_ascii=False),))
@@ -322,8 +323,17 @@ def _last_turn(a):
     return (main and last_usage(main)) or {'tokens': None, 'at': None, 'model': None}
 
 
+def _gone(conn):
+    """The removed chats the index knows; None when they cannot be read: the chats on the disk still count."""
+    import cleanup
+    try:
+        return cleanup.gone(conn)
+    except Exception:
+        return None
+
+
 def _savings(a):
-    import cleanup, savings
+    import savings
     convs = gone = conn = None  # no index to open (or its place unknown): the project's figure is left out
     try:
         try:
@@ -334,10 +344,7 @@ def _savings(a):
                     (json.dumps(project_keys(a.cwd, _aliases(a))),))]
         except Exception:
             convs = None
-        try:
-            gone = cleanup.gone(conn) if conn else None
-        except Exception:  # no removed chats known: the chats on the disk still count
-            pass
+        gone = _gone(conn) if conn else None
     finally:
         if conn:
             conn.close()
@@ -565,13 +572,8 @@ def _savings_cache(a):  # one place, so /al-stats, /al-stats share and the savin
 
 def _stats_inputs(a):
     """The index and the removed chats it knows, for _stats and _stats_share."""
-    import cleanup
     conn = memdb.connect(a.db)
-    try:
-        gone = cleanup.gone(conn)
-    except Exception:  # no removed chats known: the chats on the disk still count
-        gone = None
-    return conn, gone
+    return conn, _gone(conn)
 
 
 def _stats(a):

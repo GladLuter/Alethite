@@ -588,6 +588,7 @@ class CgTest(unittest.TestCase):
         conn = memdb.connect(self.db)
         self.addCleanup(conn.close)
         self.assertIsNone(memdb.meta(conn, 'fts_optimize'))
+        self.assertEqual(memdb.meta(conn, 'vacuumed'), '1')  # the run reaches the one-time VACUUM step
         with open(self.db, 'rb') as f:
             self.assertEqual(f.read().count(b'zzqxmarkeralpha99'), 0)  # a count: a failed assertIn would print the whole file
 

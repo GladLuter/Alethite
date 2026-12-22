@@ -302,6 +302,14 @@ def _later(reason):
     return reason.startswith(('not tested: the', 'not finished:', 'busy')) and reason != 'not tested: the task project could not be written'
 
 
+def _last_openrouter(home):
+    """OpenRouter's picks and untested queue of the last check ({} and [] for what is not there or is damaged: the file is edited by hand too)."""
+    d = last_check(home) or {}
+    rec, old = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ('recommend', 'openrouter'))
+    picks, rest = rec.get('openrouter'), old.get('untested')
+    return picks if isinstance(picks, dict) else {}, rest if isinstance(rest, list) else []
+
+
 def save_check(home, rep, today=None):
     """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
@@ -310,11 +318,8 @@ def save_check(home, rep, today=None):
     picks = recommendations(rep)
     if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
         # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
-        d = last_check(home) or {}
-        old = d.get('openrouter') if isinstance(d.get('openrouter'), dict) else {}
-        untested = old.get('untested') if isinstance(old.get('untested'), list) else []
-        was = (d.get('recommend') or {}).get('openrouter') if isinstance(d.get('recommend'), dict) else None
-        picks['openrouter'] = was if isinstance(was, dict) else picks['openrouter']
+        was, untested = _last_openrouter(home)
+        picks['openrouter'] = was or picks['openrouter']
     rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': picks, 'openrouter': {'tested': tested, 'untested': untested}}
     try:
         crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec, ensure_ascii=False).encode('utf-8'))
@@ -325,11 +330,9 @@ def save_check(home, rep, today=None):
 def prefer(home):
     """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time,
     so checks on a 50-a-day limit go through the whole free list over the days instead of testing the same first models again."""
-    d = last_check(home) or {}
-    picks = ((d.get('recommend') or {}).get('openrouter') or {}).values() if isinstance(d.get('recommend'), dict) else []
-    rest = (d.get('openrouter') or {}).get('untested') if isinstance(d.get('openrouter'), dict) else []
+    picks, rest = _last_openrouter(home)
     out = []
-    for m in [*picks, *(rest if isinstance(rest, list) else [])]:
+    for m in [*picks.values(), *rest]:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out

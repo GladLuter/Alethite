@@ -132,7 +132,12 @@ const recheck = async ($: EngineInterface, python: string) => {
 }
 
 // What /al-health shows as the last error; every path that reports a failure leaves it here.
-const noteError = async ($: EngineInterface, where: string, err: unknown) => $.store.set('lastError', { at: await $.clock.now(), where, msg: message(err) })
+// It never rejects: `guarded` and the background catches await it, and a bare `void guarded(...)` would leak the rejection.
+const noteError = async ($: EngineInterface, where: string, err: unknown) => {
+  try {
+    await $.store.set('lastError', { at: await $.clock.now(), where, msg: message(err) })
+  } catch {} // unloading ($.clock.now refused), or a store that fails
+}
 
 // An owner-started action failed: tell them now and keep it for /al-health.
 const fail = async ($: EngineInterface, where: string, err: unknown) => {
@@ -623,6 +628,16 @@ const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () 
 const ruleYes = async ($: EngineInterface, list: readonly Lesson[], fix: string, lesson: string) =>
   (await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)) === T.ruleAskYes
 
+// The owner typed the command, or said Yes to this very text, and the index has it already: a rule of the other computer held here (declined, or not
+// answered) is accepted now, else it would stay held for good. By the whole text: nothing else at that pos is accepted unseen. True when it was held.
+const acceptHeld = async ($: EngineInterface, list: readonly Lesson[], text: string) => {
+  const same = list.filter(l => l.global && l.text === text)
+  if (!same.length || (await usable($, same)).length) return false // not listed, or in force already
+  for (const l of same) await $.store.set(answerKey(l), true)
+  await rulesChanged($)
+  return true
+}
+
 // The owner's command only (no tool for the model: a page or a file must not make the model erase memory): the record is shown before it goes.
 const forgetFrom = async ($: EngineInterface, python: string, args: string[]) => {
   const [conv, pos, more] = args
@@ -1108,7 +1123,7 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
   const { list, stale } = await afterSave($, c.python, lessons, Boolean(r.new) && r.scope === 'all')
   lessons = list
-  if (!r.new) return { text: T.catalogKnown(id, r.pos as number), lessons }
+  if (!r.new && !(r.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return { text: T.catalogKnown(id, r.pos as number), lessons }
   const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
   return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
 }
@@ -1716,7 +1731,7 @@ export const register: Register = (on, options) => {
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       const { list, stale } = await afterSave($, python, lessonList, Boolean(r.new) && input.scope === 'all')
       lessonList = list
-      if (!r.new) return T.lessonKnown
+      if (!r.new && !(input.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return T.lessonKnown
       if (input.scope === 'all') {
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
@@ -1949,8 +1964,9 @@ export const register: Register = (on, options) => {
       try {
         const c = { python, embedModel, shown: catalogShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
-        const added = await addFromCatalog($, c, lessonList, isLessonsOn, e.origin, cat.ref)
-        lessonList = added.lessons
+        const before = lessonList
+        const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
+        if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
         return { text: added.text }
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)

@@ -1762,6 +1762,49 @@ test('lesson_save scope all with lessons off does not promise the rule will come
   expect(T.lessonSaved('t', g)).not.toBe(T.lessonSaved('t', { ...g, isOn: true }))
 })
 
+// A rule of the other computer that was declined here, then added or saved by the owner here: the index has that text already (new: false)
+const declinedRig = async ($: any, on: any) => {
+  const synced = { ...rule, from: 'PC-2' }
+  const store = new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${rule.pos}`, false]])
+  const kept = { id: 8, conv: RULES_CONV, pos: rule.pos, text: rule.text, new: false }
+  const entry = { id: 'x', category: 'all', scope: 'all', why: { en: 'w' }, text: rule.fix, lesson: rule.text, fix: rule.fix, trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([synced]) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry] })) : a[0] === 'catalog-add' ? ran(JSON.stringify({ ...kept, scope: 'all', fix: rule.fix })) : a[0] === 'lesson-save' ? ran(JSON.stringify(kept)) : ran('{}')), undefined, undefined, undefined, undefined, store)
+  return { m, store }
+}
+test('/al-lessons add of a synced rule declined here accepts it, then it is added already (review 0.14 final R1 #2)', async ($, on) => {
+  const { store } = await declinedRig($, on)
+  const add = async () => (await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'add x' })).text
+  expect(await add()).toBe(T.catalogAdded('x', true, ruleCost([], rule.fix).rule, rule.pos, { isOn: true, stale: false }))
+  expect(store.get(`rulesSeen:${rule.pos}`)).toBe(true)
+  expect(await add()).toBe(T.catalogKnown('x', rule.pos))
+})
+test('lesson_save scope all of a synced rule declined here accepts it after Yes (review 0.14 final R1 #2)', async ($, on) => {
+  answering(on, T.ruleAskYes)
+  const { store } = await declinedRig($, on)
+  const save = () => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: rule.fix, scope: 'all' })
+  expect(await save()).toEqual({ result: T.lessonSaved(rule.text, { isOn: true, stale: false }) })
+  expect(store.get(`rulesSeen:${rule.pos}`)).toBe(true)
+  expect(await save()).toEqual({ result: T.lessonKnown })
+})
+
+test('/al-lessons add declined keeps the list the timer read while the question was open (review 0.14 final R1 #5)', SLOW, async ($, on) => {
+  let release = () => {}
+  let asked = false
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => new Promise(r => ((asked = true), (release = () => r({ result: { answers: { [e.questions[0].question]: T.ruleAskNo } } })))))
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  const list: object[] = []
+  const entry = { id: 'x', category: 'all', scope: 'all', why: { en: 'w' }, text: rule.fix, lesson: rule.text, fix: rule.fix, trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(list) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry] })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const added = ($ as any).command.run({ origin: { kind: 'peer' }, command: 'al-lessons', args: 'add x' }) // not typed: the rule is asked about
+  await until(() => asked)
+  list.push(lesson)
+  await m.clock.advance(600_000)
+  release()
+  expect((await added).text).toBe(T.ruleDeclined)
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos' })).toMatchObject({ deny: expect.stringContaining('gh api in a loop') })
+})
+
 // $.ui.ask is a tool.call of AskUserQuestion: `answer` undefined is a closed dialog. Returns the questions asked.
 const answering = (on: any, answer: string | undefined) => {
   const asked: string[] = []
