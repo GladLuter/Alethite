@@ -4468,6 +4468,27 @@ test('a turn that starts during the handoff of a due wait: no /clear, the wait i
   expect(store.get('delayed:id')).toEqual({ at: SOON })
 })
 
+test('a turn that starts during the handoff of a due wait with a model: no /model either', async ($, on) => {
+  const log: string[] = []
+  const store = withModel('sonnet')
+  box(on, 'продолжаем', log)
+  let ui: any
+  const m = await started($, on, a => (a[0] === 'handoff' ? working($, ui).then(() => ran(JSON.stringify({ text: 'h', path: 'C:/h/id.md' }))) : ran('{}')), [], nearLimit(), {}, noTurn, store)
+  ui = await $.ui.mount(UI)
+  await m.clock.advance(SOON - NOW)
+  await until(() => store.get('delayed:id'))
+  expect(log).toEqual([])
+  expect(chat.model).toBe('claude-opus-5-5')
+})
+
+test('a /clear refused after /model: the toast says which model the chat is on', async ($, on) => {
+  const { m, log, state } = await delayed($, on, 'продолжаем', withModel('sonnet'))
+  state.clearFail = true
+  await m.clock.advance(SOON - NOW)
+  await until(() => m.toasts.some(t => t.includes(T.modelStays('sonnet'))))
+  expect(log.slice(0, 2)).toEqual(['/model sonnet', '/clear'])
+})
+
 // ---- the queue of 0.12: chains in the store, queue.json on the disk ----
 const RUNNING = { state: 'running', ended: null, code: null }
 const WAITING = { state: 'waiting', ended: null, code: null }

@@ -37,11 +37,12 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
     io.toast(T.handoffFailed(errorText(err)))
     return 'failed'
   }
+  let switched = false
   if (model) {
     let isSwitched = false
     let why = ''
     try {
-      isSwitched = (await io.currentModel()).includes(model) || (await io.switchModel(model)) // already on it: no /model
+      isSwitched = (await io.currentModel()).includes(model) || (switched = await io.switchModel(model)) // already on it: no /model
     } catch (err) {
       why = errorText(err) // a throw counts as a model that did not switch
     }
@@ -53,7 +54,7 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
   try {
     await io.clear()
   } catch (err) {
-    io.toast(T.clearFailed(errorText(err), handoff.path))
+    io.toast(T.clearFailed(errorText(err), handoff.path) + (switched ? T.modelStays(model!) : ''))
     return 'failed'
   }
 

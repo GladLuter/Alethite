@@ -1017,7 +1017,12 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
         told = text
       },
       currentModel: () => $.session.model(),
-      switchModel: async m => (await $.command.run({ command: 'model', args: m }), (await $.session.model()).includes(m)),
+      // the handoff took seconds: a turn may have started, and its chat must not change the model under it
+      switchModel: async m => {
+        if (isWorking) throw new Error(T.turnStarted)
+        await $.command.run({ command: 'model', args: m })
+        return (await $.session.model()).includes(m)
+      },
     }
     outcome = await launch(io, mode, model, finish, kept)
     if (from !== undefined) {
