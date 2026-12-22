@@ -452,6 +452,11 @@ class RunTest(Base):
         self.assertNotIn(texts.t('agents_report_or_suite', tasks=0, worst=0, budget=0)[:12], rep['report'])
         self.assertEqual(agents.last_check(self.home)['openrouter'], {'tested': [], 'untested': []})
 
+    def test_a_damaged_check_file_gives_no_models_to_test_first(self):  # picks as a list raised AttributeError
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w', encoding='utf-8') as f:
+            f.write('{"date":"2026-12-21","recommend":{"openrouter":["x"]}}')
+        self.assertEqual(agents.prefer(self.home), [])
+
     def test_check_sends_the_ollama_key_only_when_it_is_on(self):
         self.settings(settings_with(ollama={'on': False}))
         rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
