@@ -1121,7 +1121,14 @@ const seenSet = async ($: EngineInterface, m: Map<string, Set<string>>, kind: Se
   }
   return m.get(id)!
 }
-const keepSeen = ($: EngineInterface, kind: Seen, id: string, set: Set<string>) => $.store.set(`${kind}:${id}`, [...set]).catch(() => {})
+// Another window on the same chat writes the same key: read it again and add only what this one has new, so neither drops the other's
+// (nor brings back what the other's compaction dropped).
+const keepSeen = async ($: EngineInterface, kind: Seen, id: string, added: readonly string[]) => {
+  try {
+    const kept = await $.store.get(`${kind}:${id}`)
+    await $.store.set(`${kind}:${id}`, [...new Set([...(Array.isArray(kept) ? (kept as string[]) : []), ...added])])
+  } catch {}
+}
 
 // The /al-lessons helpers sit at the top level, as the mod validator requires of every function that takes $: the register's state they read
 // comes in as `c`, and the ones that re-read the lesson list hand it back.
@@ -2217,7 +2224,7 @@ export const register: Register = (on, options) => {
           const block = lessonContext(fresh)
           blocks.push(block)
           for (const l of fresh) shown.add(lessonKey(l))
-          await keepSeen($, 'lessonsShown', id, shown)
+          await keepSeen($, 'lessonsShown', id, fresh.map(lessonKey))
           await countLessons($, 'shown', fresh.length)
           await countLessons($, 'chars', block.length)
         }
@@ -2252,7 +2259,7 @@ export const register: Register = (on, options) => {
       lesson = gateFor(e.command, lessons, new Set([...stopped].filter(k => k.startsWith(agent)).map(k => k.slice(agent.length))))
       if (lesson !== undefined) {
         stopped.add(agent + lessonKey(lesson))
-        await keepSeen($, 'lessonsStopped', id, stopped)
+        await keepSeen($, 'lessonsStopped', id, [agent + lessonKey(lesson)])
         await countLessons($, 'stopped', 1)
       }
     } catch {

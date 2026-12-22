@@ -5564,3 +5564,15 @@ test('cheap_agent: blank commands are no commands, for the question, the grant a
   await agentCall($, { role: 'coder', commands: ['', '  '] })
   expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo]])
 })
+
+test('lessons: a second window on the chat keeps what the first one wrote to the store', async ($, on) => {
+  const store = new Map<string, unknown>([['lessonsStopped:id', []]])
+  await lessonRig($, on, undefined, undefined, { store })
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  await typed($, 'call gh api for all the repositories')
+  store.set('lessonsShown:id', ['other:1']) // the other window: its compaction dropped ours and it showed one of its own
+  await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
+  store.set('lessonsStopped:id', ['other:2'])
+  await ($ as any).tool.call({ tool: 'Bash', agentId: 'a1', command: 'gh api /repos/x' })
+  expect(store.get('lessonsStopped:id')).toEqual(['other:2', `a1\n${KEY}`])
+})
