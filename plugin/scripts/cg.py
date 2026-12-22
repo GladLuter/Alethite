@@ -526,7 +526,7 @@ def _forget(a):
     if not out['forgotten']:
         return out
     folder = os.path.dirname(a.db)
-    chats = [p.removeprefix('\\\\?\\') for (p,) in conn.execute('SELECT path FROM files ORDER BY path') if os.path.basename(p)[:-len('.jsonl')] in convs and os.path.exists(p)]
+    chats = [p[4:] if p.startswith('\\\\?\\') else p for (p,) in conn.execute('SELECT path FROM files ORDER BY path') if os.path.basename(p)[:-len('.jsonl')] in convs and os.path.exists(p)]
     for p in indexdir._handoffs_in(folder):  # by the files that are there: a conv read from a share is no name to delete by
         if p.endswith('.md') and os.path.basename(p)[:-len('.md')] in convs:  # it quotes the chat; the .sent mark stays, the cleanup goes by it
             try:
