@@ -83,8 +83,16 @@ export const forgetPreview = (texts: readonly string[], max = 300) => {
   return all.length <= max ? all.join('') : `${all.slice(0, max).join('')}…(${all.length})` // a cut text says so and how long it is
 }
 
-// A held lesson in the owner's dialog; a rule with its fix first: the fix goes into every request after Yes, and the cut must not hide it.
-export const heldPreview = (l: Lesson) => forgetPreview(l.global && l.fix !== null ? [l.fix, l.text] : [l.text], SHOWN_CHARS)
+// A lesson in the owner's dialog as far as recall_more lets the model read it: memdb.expand counts SHOWN_CHARS code points of the stored
+// text, so the cut comes before `plain` turns each line break into " | " and before anything shown beside it.
+export const shownPreview = (text: string) => {
+  const all = Array.from(text)
+  return all.length <= SHOWN_CHARS ? plain(text) : `${plain(all.slice(0, SHOWN_CHARS).join(''))}…(${all.length})`
+}
+
+// A held lesson in the owner's dialog; a rule with its fix first, as its line of the rules shows it: the fix goes into every request after Yes,
+// and the cut must not hide it.
+export const heldPreview = (l: Lesson) => (l.global && l.fix !== null ? `${ruleLine(l.fix)} | ${shownPreview(l.text)}` : shownPreview(l.text))
 
 // What the model reads beside the owner's message: the lessons that fit, between the marks.
 export const lessonContext = (found: Found[]) => [START, T.lessonsIntro, ...found.map(l => `- ${clip(plain(l.text))}`), END].join('\n')

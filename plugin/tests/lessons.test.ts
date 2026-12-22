@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, START, tokensOf } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, tokensOf } from '../hooks/lessons'
 import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
@@ -198,4 +198,13 @@ test('a held lesson is shown as far as recall_more lets the model read it: 1500 
   const held = { ...lesson(1, null), text: 'x'.repeat(1500) }
   expect(heldPreview(held)).toBe('x'.repeat(1500))
   expect(heldPreview({ ...held, text: 'x'.repeat(1501) })).toBe(`${'x'.repeat(1500)}…(1501)`)
+})
+
+test('the 1500 are counted on the text as stored, before line breaks become " | ", and a rule\'s fix takes none of them (review 0.14 re-audit 2 #1)', () => {
+  const many = { ...lesson(1, null), text: `Action: a${'\n'.repeat(700)}Cause: TAIL` }
+  expect(heldPreview(many)).toContain('Cause: TAIL')
+  const fix = 'f'.repeat(1000)
+  const rule = { ...lesson(1, null), global: true, fix, text: `Fix: ${fix}\nCause: X` }
+  expect(heldPreview(rule)).toEndWith('Cause: X')
+  expect(shownPreview(`Action: a${'\n'.repeat(700)}Cause: TAIL`)).toContain('Cause: TAIL')
 })

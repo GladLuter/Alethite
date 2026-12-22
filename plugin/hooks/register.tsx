@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, SHOWN_CHARS, START } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START } from './lessons'
 import type { CatalogEntry, Found, Lesson } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -546,7 +546,7 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
     if ((await $.store.get(key)) !== undefined) return // another chat answered already
     const fix = l.fix ?? l.text
     const cost = ruleCost(await rulesOf($, list), fix) // the asked rule is not accepted yet: not among them
-    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost, fenced(forgetPreview([l.text], SHOWN_CHARS))), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined) // the whole lesson: the model reads more than the fix
+    const answer = await $.ui.ask(T.ruleSyncAsk(ruleLine(fix), cost, fenced(shownPreview(l.text))), [T.ruleSyncYes, T.ruleAskNo]).catch(() => undefined) // the whole lesson: the model reads more than the fix
     if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), answer === T.ruleSyncYes && (await rulesChanged($)))
   } catch {}
 }
@@ -1102,7 +1102,7 @@ const addFromCatalog = async ($: EngineInterface, c: CatalogCtx, lessons: Lesson
   } else entry = (await catalogOf($, c.python)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
-    if (!(await ruleYes($, lessons, entry!.fix!, fenced(forgetPreview([entry!.lesson], SHOWN_CHARS))))) return { text: T.ruleDeclined, lessons }
+    if (!(await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson))))) return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
