@@ -2333,11 +2333,11 @@ test('recall: a gone row of a stale list entry does not forget the remembered re
 
 test('held share: a lesson cut in the dialog says so and how long it is, one that fits is whole', async ($, on) => {
   const asked = answering(on, undefined)
-  const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(700)}` }
+  const long = { ...opened, id: 100, pos: 10, hash: 'hl', text: `Action: ${'a'.repeat(1600)}` }
   const short = { ...opened, id: 101, pos: 11, hash: 'hs', text: `Action: ${'b'.repeat(500)}` }
   await lessonRig($, on, [], [long, short], { store: seen() })
   await settle()
-  expect(asked[0]).toContain(`${'a'.repeat(592)}…(${long.text.length})`)
+  expect(asked[0]).toContain(`${'a'.repeat(1492)}…(${long.text.length})`) // 1500 of the stored text, as recall_more reads it
   expect(asked[0]).toContain(`${'b'.repeat(500)}`)
   expect(asked[0]).not.toContain(`${'b'.repeat(500)}…`)
 })
