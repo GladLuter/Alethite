@@ -620,7 +620,7 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
         whole = rebuild or not old or rewritten
         recs, off = read_records(path, 0 if whole else old[1])
         rids = set()
-        added = _records(conn, conv, recs, whole, rebuild and bool(old) and size >= old[0], rids)
+        added = _records(conn, conv, recs, whole, rebuild and bool(old) and not rewritten, rids)
         conn.executemany('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', {(conv, project_key(r['cwd'], home)) for r in recs if r['cwd']})
         ts = [r['ts'] for r in recs if r['ts']]
         if recs:

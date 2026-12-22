@@ -486,6 +486,17 @@ class MemdbTest(unittest.TestCase):
             texts = {r[0] for r in self.conn.execute('SELECT text FROM chunks')}
             self.assertTrue({'раз', 'два', *new} <= texts, texts)
 
+    def test_a_rebuild_that_meets_a_rewritten_file_first_keeps_the_old_text_and_forgets_nothing(self):
+        path = self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('старый ответ')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('вопрос'), claude_line('новый ответ подлиннее'), owner_line('ещё')])
+        os.utime(path, ns=(0, os.stat(path).st_mtime_ns + 10 ** 9))
+        for _ in range(2):
+            self.update(rebuild=True)
+            texts = {r[0] for r in self.conn.execute('SELECT text FROM chunks')}
+            self.assertTrue({'старый ответ', 'новый ответ подлиннее', 'ещё'} <= texts, texts)
+            self.assertEqual([self.conn.execute('SELECT count(*) FROM ' + n).fetchone()[0] for n in ('forgotten', 'outbox')], [0, 0])
+
     def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
         self.write('P/S.jsonl', [owner_line('раз')])
         self.update()
@@ -701,6 +712,7 @@ class MemdbTest(unittest.TestCase):
         old = self.conn.execute("SELECT k.conv, k.cls, k.hash, k.n FROM keys k JOIN chunks c ON c.rowid = k.id WHERE c.kind = 'owner'").fetchone()
         self.conn.execute('UPDATE keys SET origin = ?, open = ?, pushed = 1', (origin, opened))
         self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
         self.assertEqual(self.update(rebuild=True)['rows'], 1)  # replaced in place, not added
         self.assertEqual((self.rows_of('S'), search(self.conn, 'старый')), (2, []))
         self.assertEqual(self.conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall(), [old])
@@ -731,6 +743,7 @@ class MemdbTest(unittest.TestCase):
         self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, pushed, vec_pushed, open) VALUES(0, 'S', 'owner', ?, 0, NULL, 1, 1, 1)",
                           (memdb.text_hash('чужой текст'),))
         self.write('P/S.jsonl', [owner_line('новый разбор строки'), claude_line('ответ')])
+        self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
         self.assertEqual(self.update(rebuild=True)['rows'], 1)
         texts = [r[0] for r in self.conn.execute("SELECT text FROM chunks WHERE kind = 'owner' ORDER BY rowid")]
         self.assertEqual(texts, ['чужой текст', 'новый разбор строки'])
@@ -751,6 +764,7 @@ class MemdbTest(unittest.TestCase):
             memdb.add_history_texts(self.conn, [('owner', memdb.text_hash(new))])
         if parser:
             self.write('P/S.jsonl', [owner_line(new), claude_line('ответ')])
+            self.conn.execute('DELETE FROM file_tails')  # it is the parser that changed: no sign of a rewritten file
             self.update(rebuild=True)
         else:
             with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
