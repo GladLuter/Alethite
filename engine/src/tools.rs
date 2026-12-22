@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub struct Ctx {
     pub root: PathBuf,
+    /// The root as the task named it (`Z:\proj`, not its real `\\server\share` path): commands start there.
+    pub given: PathBuf,
     pub result_chars: usize,
     pub deadline: Deadline,
     pub max_entries: usize, // walk cap; a field so a test can lower it
@@ -41,6 +43,7 @@ impl Ctx {
         commands: Vec<String>,
     ) -> Ctx {
         Ctx {
+            given: root.clone(),
             root,
             result_chars,
             deadline,
@@ -1179,6 +1182,18 @@ fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) 
     }
 }
 
+fn is_unc(p: &Path) -> bool {
+    let p = p.to_string_lossy().replace('/', "\\");
+    p.starts_with(r"\\") && (!p.starts_with(r"\\?\") || p.starts_with(r"\\?\UNC\"))
+}
+
+/// Run by cmd.exe: itself, or a batch file, which Windows starts through it.
+fn needs_cmd(arg0: &str) -> bool {
+    let p = arg0.trim_end_matches(['.', ' ']).to_lowercase();
+    let name = p.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "cmd" || name == "cmd.exe" || name.ends_with(".cmd") || name.ends_with(".bat")
+}
+
 /// The head line (exit code or kill) and the two streams, uncut; `None` is a lost one.
 fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option<Kept>), String> {
     let argv = split_args(command)
@@ -1188,14 +1203,17 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
         .deadline
         .cap(u64::MAX / 4)
         .map_err(|_| note(Some("time limit")))?;
+    if is_unc(&ctx.given) && needs_cmd(&argv[0]) {
+        return Err("refused: the project is on a network path (\\\\server\\...), where cmd.exe and .cmd or .bat files cannot run: they would work in C:\\Windows".into());
+    }
     // A relative program with a separator means "below the project", not "below the engine's own folder".
     let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) {
-        ctx.root.join(&argv[0])
+        ctx.given.join(&argv[0])
     } else {
         PathBuf::from(&argv[0])
     };
     let mut cmd = std::process::Command::new(&prog);
-    cmd.args(&argv[1..]).current_dir(&ctx.root);
+    cmd.args(&argv[1..]).current_dir(&ctx.given);
     clean_env(&mut cmd);
     let mut child = cmd
         .stdin(std::process::Stdio::null())
@@ -1520,6 +1538,41 @@ mod tests {
         ctx.print_entries = 0;
         call(&ctx, "run_command", &json!({"command": cmd}), 1000);
         assert!(ctx.unchecked.get());
+    }
+    #[test]
+    fn a_project_on_a_network_path_runs_nothing_through_cmd() {
+        let t = crate::testutil::tmp("unc");
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let cmds: Vec<String> = [
+            "cmd /c echo x",
+            "CMD.EXE /c echo x",
+            r".\build.BAT",
+            "npm.cmd test",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut ctx = Ctx::new(
+            root,
+            1000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            cmds.clone(),
+        );
+        ctx.given = r"\\server\share\proj".into();
+        for c in &cmds {
+            let said = call(&ctx, "run_command", &json!({"command": c}), 1000);
+            assert!(said.contains("network path"), "{c}: {said}");
+        }
+        assert!(ctx.ran.borrow().is_empty());
+        for (p, unc) in [
+            (r"Z:\proj", false),
+            (r"\\?\C:\proj", false),
+            (r"\\?\UNC\s\p", true),
+            ("//s/p", true),
+        ] {
+            assert_eq!(is_unc(Path::new(p)), unc, "{p}");
+        }
     }
     #[test]
     fn line_ends_follow_the_matched_part() {

@@ -788,3 +788,24 @@ fn a_command_stopped_by_the_time_limit_still_reports_control_files() {
     assert_eq!(r["controlChanged"], json!([".mcp.json"]), "{r}");
     assert!(r.get("controlUnchecked").is_none(), "{r}");
 }
+
+#[test]
+fn a_command_starts_in_the_project_folder_as_the_task_named_it() {
+    let base = tmp("asgiven");
+    let (real, link) = (base.join("real"), base.join("link"));
+    std::fs::create_dir_all(&real).unwrap();
+    if !junction(&link, &real) {
+        return eprintln!("skip junction: mklink /J failed");
+    }
+    let m = Mock::start();
+    script(
+        &m,
+        vec![call("run_command", json!({"command": "cmd /c cd"}))],
+    );
+    run(&m, &link, &["cmd /c cd"], 30, 60);
+    let res = tool_results(&m);
+    assert!(
+        res[0].contains(&format!("stdout:\n{}\r\n", link.display())),
+        "{res:?}"
+    );
+}

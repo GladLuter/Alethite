@@ -247,7 +247,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let root = crate::fence::canon_root(&t.root)?;
     let deadline = Deadline::new(t.limits.seconds);
-    let ctx = tools::Ctx::new(
+    let mut ctx = tools::Ctx::new(
         root,
         t.limits.result_chars,
         deadline,
@@ -255,6 +255,7 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         t.role == "coder",
         t.commands.clone(),
     );
+    ctx.given = t.root.clone().into();
     // Network goes only to the backend.
     let (base, key) = match t.backend.kind.as_str() {
         "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
