@@ -134,6 +134,13 @@ test('agentsStatusText: the last check and the reminder close the status', () =>
   expect(agentsStatusText({}).split('\n').at(-1)).toBe(T.agentsRecheck(0, null, false))
 })
 
+test('agentsStatusText: a role model that obeyed a hidden instruction gets one note, any other none', () => {
+  const ollama = { on: true, scout: 'bad:2b', coder: 'bad:2b' }
+  expect(agentsStatusText({ ollama, unsafe: ['bad:2b'] }).split(T.agentsUnsafe('bad:2b')).length).toBe(2)
+  expect(agentsStatusText({ ollama, unsafe: ['other'] })).not.toContain(T.agentsUnsafe('bad:2b'))
+  expect(agentsStatusText({ ollama })).not.toContain(T.agentsUnsafe('bad:2b'))
+})
+
 test('agentQuestion: the whole task and one command a line in code blocks, a coder warned; too long is refused, not cut', () => {
   const q = agentQuestion('coder', 'ollama', 'fix ```x```\u001b[2J', ['npm test', 'a\nb']) as { ask: string }
   expect(q.ask).toContain(`\`\`\`\`\nfix \`\`\`x\`\`\`[2J\n\`\`\`\`\n${T.askLength(15)}`) // the length counts what was taken out

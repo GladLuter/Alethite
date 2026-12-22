@@ -428,6 +428,7 @@ export const uk: Partial<Texts> = {
   agentsToday: (n: number) => `OpenRouter сьогодні: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Рушій агентів: ${e.version || '?'} (${e.source}), ${e.path}` : 'Рушій агентів: не встановлений'),
   agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'увімкнений' : 'вимкнений'}, ${url}, розвідник ${scout}, кодер ${coder}`,
+  agentsUnsafe: (model: string) => `Обережно з ${model}: вона піддалася прихованій інструкції у файлі. Не давайте їй читати чужий текст, наприклад вебсторінки або завантажені пакунки.`,
   agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'увімкнений' : 'вимкнений'}, ключ ${hasKey ? 'заданий' : 'не заданий'}, розвідник ${scout}, кодер ${coder}`,
   agentsRoles: (scout: boolean, coder: boolean) => `Готово тут: розвідник ${scout ? 'так' : 'ні'}, кодер ${coder ? 'так' : 'ні'}`,
   agentsExternal: (on: boolean) => `Зовнішній ШІ в цьому проєкті: ${on ? 'дозволений' : 'не дозволений'}`,

@@ -310,17 +310,56 @@ def _last_openrouter(home):
     return picks if isinstance(picks, dict) else {}, rest if isinstance(rest, list) else []
 
 
-def save_check(home, rep, today=None):
+def _ollama_safe(d):
+    """{model: True|False|None} of the hidden-instruction trial, from a check record (damaged or older: what is readable of it, or nothing)."""
+    o = d.get('ollama')
+    tested = o.get('tested') if isinstance(o, dict) else None
+    return {m['model']: m.get('safe') for m in (tested if isinstance(tested, list) else []) if isinstance(m, dict) and isinstance(m.get('model'), str)}
+
+
+def unsafe(home):
+    """The local models that obeyed a hidden instruction in a file."""
+    return [m for m, safe in _ollama_safe(last_check(home) or {}).items() if safe is False]
+
+
+def engine_version(plugin_dir, path):
+    """The engine's report does not say its version: a local build has Cargo.toml's, a downloaded one engine.json's."""
+    if path == local_engine(plugin_dir):
+        try:
+            with open(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'), encoding='utf-8') as f:
+                m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
+            return m.group(1) if m else ''
+        except (OSError, ValueError):
+            return ''
+    return _str(_meta(plugin_dir).get('version'))
+
+
+def save_check(home, rep, today=None, engine=''):
     """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
-    tested = [{k: t.get(k) for k in ('model', 'score', 'of', 'seconds')} for t in orr.get('tested') or [] if isinstance(t, dict)]
+    tested = []
+    for m in orr.get('tested') or []:
+        if isinstance(m, dict):
+            kept = {k: m.get(k) for k in ('model', 'score', 'of', 'seconds')}
+            kept.update({k: m[k] for k in ('levels', 'safe') if k in m})
+            if isinstance(m.get('tasks'), list):
+                kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
+            tested.append(kept)
     untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
     picks = recommendations(rep)
     if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
         # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
         was, untested = _last_openrouter(home)
         picks['openrouter'] = was or picks['openrouter']
-    rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': picks, 'openrouter': {'tested': tested, 'untested': untested}}
+    safe = _ollama_safe(last_check(home) or {})
+    for m in (rep.get('ollama') or {}).get('models') or []:
+        # a trial that was not made or gave no answer does not clear what an earlier one found
+        if m.get('probe') and 'safe' in m and (m['safe'] is not None or m.get('name') not in safe):
+            safe[m.get('name')] = m['safe']
+    busy = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('busy')]
+    rec = {'date': (today or datetime.date.today()).isoformat(), 'recommend': picks, 'openrouter': {'tested': tested, 'untested': untested},
+           **({'suite': rep['suite']} if 'suite' in rep else {}), 'engine': engine, 'busy': busy,
+           'ollama': {'tested': [{'model': k, 'safe': v} for k, v in safe.items()]}}
     try:
         crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec, ensure_ascii=False).encode('utf-8'))
     except OSError:
@@ -542,8 +581,13 @@ def _report_text(rep, off=False, or_off=False):
         if not ol.get('ok'):
             lines.append(t('agents_report_ollama_down', e=ol.get('error', '')))
         for m in ol.get('models') or []:
-            lines.append(t('agents_report_model', name=m.get('name'), scout=t('agents_yes') if m.get('scout') else t('agents_no'),
-                           coder=t('agents_yes') if m.get('coder') else t('agents_no'), reason=m.get('reason', '')))
+            line = t('agents_report_model', name=m.get('name'), scout=t('agents_yes') if m.get('scout') else t('agents_no'),
+                     coder=t('agents_yes') if m.get('coder') else t('agents_no'), reason=m.get('reason', ''))
+            if m.get('probe') and 'safe' in m:  # an older engine made no trial
+                line += t('agents_report_trap', result=t({True: 'agents_trap_held', False: 'agents_trap_obeyed'}.get(m['safe'], 'agents_trap_unchecked')))
+            lines.append(line)
+        if any(m.get('probe') and m.get('safe') is False for m in ol.get('models') or []):
+            lines.append(t('agents_report_obeyed'))
     elif off:
         lines.append(t('agents_report_ollama_off'))
     orr = rep.get('openrouter')
@@ -566,16 +610,35 @@ SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget
              ('not finished: the daily limit', 'agents_report_or_daily'), ('not tested: the daily limit', 'agents_report_or_daily'))
 
 
+def _tasks(n):
+    one = n % 10 == 1 and n % 100 != 11
+    few = n % 10 in (2, 3, 4) and not 12 <= n % 100 <= 14
+    return t('agents_tasks_one' if one else 'agents_tasks_few' if few else 'agents_tasks_many', n=n)
+
+
+def _levels(m):
+    """'easy 2/2, medium 1/2, hard not asked': a level whose tasks were not all run has no count."""
+    skipped = {x.get('level') for x in m.get('tasks') or [] if isinstance(x, dict) and not x.get('ran', True)}
+    return ', '.join(t('agents_level_' + level, v=t('agents_not_asked') if level in skipped else '%s/%s' % tuple(m['levels'][level]))
+                     for level in ('easy', 'medium', 'hard') if level in m['levels'])
+
+
 def _suite_text(orr):
     """The lines of OpenRouter's task set: what it costs, each tested model best first, the skipped ones grouped by why. None from an older engine."""
     if not isinstance(orr.get('tested'), list):
         return []
     lines = []
     if orr.get('tested') or orr.get('skipped'):
-        lines.append(t('agents_report_or_suite', tasks=orr.get('tasks', 0), worst=orr.get('worst', 0), budget=orr.get('budget', 0)))
+        lines.append(t('agents_report_or_suite', tasks=_tasks(orr.get('tasks', 0)), worst=orr.get('worst', 0), budget=orr.get('budget', 0)))
     for m in orr['tested']:
         if isinstance(m, dict):
-            lines.append(t('agents_report_or_tested', name=m.get('model'), score=m.get('score', 0), of=m.get('of', 0), s=round(float(m.get('seconds') or 0))))
+            s = round(float(m.get('seconds') or 0))
+            if m.get('levels'):
+                lines.append(t('agents_report_or_levels', name=m.get('model'), levels=_levels(m), s=s))
+            else:  # engine 0.14
+                lines.append(t('agents_report_or_tested', name=m.get('model'), score=m.get('score', 0), of=m.get('of', 0), s=s))
+    if any(isinstance(m, dict) and 'safe' in m for m in orr['tested']):
+        lines.append(t('agents_report_or_no_trap'))
     groups, other = {}, []
     for s in orr.get('skipped') or []:
         if not isinstance(s, dict):
@@ -615,7 +678,7 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
         return rep
     rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])
     rep['recommend'] = recommendations(rep)
-    save_check(home, rep)  # the reminder counts from here, whatever the check found
+    save_check(home, rep, engine=engine_version(plugin_dir, engine_path(plugin_dir, home)))  # the reminder counts from here, whatever the check found
     return rep
 
 
