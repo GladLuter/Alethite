@@ -861,24 +861,36 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                     out['conflicts'] += 1
                     got = place(name[:-3] + '--' + peer + '.md')
                 out['pulled'] += got == 'written'
-    if added:
+        # a file is taken in once: its name waits here until MEMORY.md has its pointer
+        k = 'unlisted:' + key
+        names = list(dict.fromkeys(json.loads(memdb.meta(conn, k) or '[]') + [n for n, _ in added]))
+        if names:
+            conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(names, ensure_ascii=False)))
+    if names:
         index = os.path.join(memory_dir, 'MEMORY.md')
         try:
             old = _read(index).decode('utf-8') if os.path.isfile(index) else ''
         except ValueError:
             errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=index)})
             return out
-        new = [_pointer(n, d) for n, d in added if '](%s)' % n not in old]
+        new = []
+        for n in names:
+            if '](%s)' % n not in old:
+                with contextlib.suppress(FileNotFoundError, ValueError):  # deleted by the owner since: nothing to point to
+                    new.append((n, _pointer(n, _read(os.path.join(memory_dir, n)))))
         text, fit = old + ('\n' if old and not old.endswith('\n') else ''), 0
-        for line in new:
+        for _, line in new:
             longer = text + line + '\n'
             if len(longer.splitlines()) > INDEX_LINES or len(longer.encode('utf-8')) > INDEX_BYTES:
                 break
             text, fit = longer, fit + 1
         if fit:
             crypto.atomic_write(index, text.encode('utf-8'))
-        if len(new) > fit:
-            out['unlisted'] = len(new) - fit
+        left = [n for n, _ in new[fit:]]
+        conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(left, ensure_ascii=False)))
+        if left:  # an error and not a warning: the sync at a session start shows errors only
+            out['unlisted'] = len(left)
+            errors.append({'where': 'memory', 'machine': machine, 'error': t('memory_index_full', n=len(left), path=index, names=', '.join(left))})
     return out
 
 
@@ -975,8 +987,6 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                     gens[p] = generation(os.path.join(sync_dir, p))
             report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(project_cwd or os.getcwd(), home), gens, key,
                                            report['errors'], ask_facts)
-            if report['memory'].get('unlisted'):
-                report['warnings'].append(t('memory_index_full', n=report['memory']['unlisted'], path=os.path.join(memory_dir, 'MEMORY.md')))
     except Exception as e:
         report['errors'].append({'where': 'sync', 'error': str(e) if isinstance(e, (OSError, ValueError)) and str(e) else '%s: %s' % (type(e).__name__, e),
                                  **({'needs_key': True} if isinstance(e, NeedsKey) else {})})

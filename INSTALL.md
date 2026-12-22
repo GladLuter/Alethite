@@ -224,7 +224,7 @@ What else to know:
 - **A project** is recognised by its path without the home folder: `C:\Users\Ann\work\x` and `C:\Users\alice\work\x` are one project. Paths outside the profile (`C:\_git\…`) match anyway.
 
 Repairs, only when something went wrong:
-- Claude Code loads only the first 200 lines or 25 KB of `MEMORY.md`. A fact from another computer that would not fit is still saved as a file, but gets no line there, and the sync says so.
+- Claude Code loads only the first 200 lines or 25 KB of `MEMORY.md`. A fact from another computer that would not fit is still saved as a file, but gets no line there. Each sync (the one at the start of a session too) names such facts and tries again, so shorten the file and their lines are added.
 - **A broken batch** (a dropped network, a disk failure) stops taking in only from its computer. The error is shown in `/al-health` at every sync. If the batch cannot be restored: `/al-sync skip <computer> <number>`. The skip is shown in `/al-health`.
 - **A batch written by a newer version** of Alethite waits with the later ones of that computer, and nothing is lost: update Alethite on this computer. `/al-health` says so.
 - **Deleting a record** (say, a secret the filter missed) is only possible explicitly, and the deletion reaches the other computer:

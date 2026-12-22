@@ -200,6 +200,10 @@ def _absorb(conn):
     # the owner's answers for facts of an open share (yes, no) come over where main has none or still holds the fact
     conn.execute("INSERT OR REPLACE INTO main.meta SELECT t.key, t.value FROM tmp.meta t LEFT JOIN main.meta m ON m.key = t.key "
                  "WHERE t.key LIKE 'fact:%' AND (m.key IS NULL OR json_extract(m.value, '$.state') = 'held')")
+    for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%'").fetchall():  # facts that wait for their pointer
+        had = conn.execute('SELECT value FROM main.meta WHERE key = ?', (k,)).fetchone()
+        both = dict.fromkeys(json.loads(had[0] if had else '[]') + json.loads(v))
+        conn.execute('INSERT OR REPLACE INTO main.meta VALUES(?, ?)', (k, json.dumps(list(both), ensure_ascii=False)))
     conn.execute('INSERT OR IGNORE INTO main.mem_files(project, name, source, src_name, hash) SELECT project, name, source, src_name, hash FROM tmp.mem_files')
     if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'removed'").fetchone():  # a temporary index of before 0.7.0 has no such table
         # a copy without agents (before 0.8.0, or NULL) leaves what main holds for the chat

@@ -666,6 +666,12 @@ class AbsorbTest(unittest.TestCase):
         got = {k: json.loads(v)['state'] for k, v in self.a.execute("SELECT key, value FROM meta WHERE key LIKE 'fact:%'")}
         self.assertEqual(got, {'fact:a': 'no', 'fact:b': 'held', 'fact:c': 'yes', 'fact:d': 'yes'})  # an answer in main is not changed
 
+    def test_facts_that_still_wait_for_their_pointer_come_over(self):
+        for conn, names in ((self.a, ['one.md']), (self.b, ['one.md', 'two.md'])):
+            conn.execute("INSERT INTO meta VALUES('unlisted:p', ?)", (json.dumps(names),))
+        self.absorb()
+        self.assertEqual(json.loads(memdb.meta(self.a, 'unlisted:p')), ['one.md', 'two.md'])
+
     def test_a_record_both_have_is_sent_here_when_the_temporary_index_sent_it(self):
         sent = put(self.a, 'S', 'sent there', pos=1)
         unsent = put(self.a, 'S', 'sent nowhere', pos=2)

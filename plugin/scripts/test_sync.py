@@ -595,7 +595,24 @@ class SyncTest(unittest.TestCase):
                     f.write(old)
                 r = self.b.sync()
                 self.assertEqual((r['memory']['pulled'], self.b.read('MEMORY.md').count('](')), (2, listed))
-                self.assertEqual(len([w for w in r['warnings'] if 'MEMORY.md' in w]), 1)
+                self.assertEqual(len([e for e in r['errors'] if 'MEMORY.md' in e['error']]), 1)  # errors: the start-up sync shows only those
+
+    def test_a_fact_whose_pointer_did_not_fit_is_tried_again_at_each_sync_until_it_is_listed(self):
+        for name in ('one.md', 'two.md', 'three.md'):
+            self.a.fact(name, name)
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        put = lambda text: open(index, 'w', newline=chr(10)).write(text)
+        put(('x' + chr(10)) * 200)
+        for _ in range(2):
+            error, = self.b.sync()['errors']  # one line for all of them
+            self.assertTrue(all(n in error['error'] for n in ('one.md', 'two.md', 'three.md')), error)
+        os.remove(os.path.join(self.b.memory, 'three.md'))  # deleted by the owner: no pointer to it
+        put('short' + chr(10))
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.b.read('MEMORY.md').count(']('), 2)
+        put('')  # a line the owner takes out later stays out
+        self.assertEqual((self.b.sync()['errors'], self.b.read('MEMORY.md')), ([], ''))
 
     # 4. an unavailable folder
     def test_an_unavailable_folder_is_an_error_and_the_local_memory_works(self):
