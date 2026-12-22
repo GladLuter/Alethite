@@ -489,14 +489,31 @@ class MemdbTest(unittest.TestCase):
     def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
         self.write('P/S.jsonl', [owner_line('раз')])
         self.update()
-        mark = self.conn.execute('SELECT tail, mtime FROM files').fetchone()
-        self.conn.execute('UPDATE files SET tail = NULL, mtime = NULL')
+        mark = self.conn.execute('SELECT tail, mtime FROM file_tails').fetchone()
+        self.conn.execute('DELETE FROM file_tails')
         with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
             self.assertEqual(self.update()['errors'], [])
-        self.assertEqual(self.conn.execute('SELECT tail, mtime FROM files').fetchone(), mark)
+        self.assertEqual(self.conn.execute('SELECT tail, mtime FROM file_tails').fetchone(), mark)
         os.utime(self.conn.execute('SELECT path FROM files').fetchone()[0], ns=(0, mark[1] + 10 ** 9))  # touched, not rewritten
         with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
             self.assertEqual(self.update()['errors'], [])
+
+    def test_a_read_mark_moved_by_0_14_0_leaves_the_hash_out_of_account(self):
+        path = self.write('P/S.jsonl', [owner_line('раз')])
+        self.update()
+        key = self.conn.execute('SELECT path FROM files').fetchone()[0]
+        self.write('P/S.jsonl', [claude_line('ответ')], 'ab')
+        size = os.path.getsize(path)
+        # 0.14.0 reads the new line and writes its mark by position, knowing nothing of file_tails
+        self.conn.execute('INSERT OR REPLACE INTO files VALUES(?, ?, ?)', (key, size, size))
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+        self.assertEqual(self.conn.execute('SELECT offset FROM file_tails').fetchone(), (size,))
+        self.conn.execute('UPDATE file_tails SET offset = 1')  # stale, and the file grows: read on from the mark, not from the start
+        self.write('P/S.jsonl', [owner_line('два')], 'ab')
+        with mock.patch.object(memdb, 'read_records', wraps=memdb.read_records) as read:
+            self.update()
+        self.assertEqual(read.call_args.args[1], size)
 
     def test_shorter_file_keeps_what_was_indexed(self):  # stage 2 §6: text that got into the index never leaves it
         self.write('P/S.jsonl', [owner_line('одна'), owner_line('две'), owner_line('три')])

@@ -12,8 +12,10 @@ from texts import t
 from transcripts import MOD_TOOL_PREFIXES, find_session, lp, project_key, read_records
 
 _SCHEMA = """
--- tail: hash of the last bytes before `offset`, mtime: of the file then; a longer or same-length rewrite changes both
-CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, offset INTEGER, tail TEXT, mtime INTEGER);
+CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, offset INTEGER);
+-- tail: hash of the last bytes before `offset`, mtime: of the file then; a longer or same-length rewrite changes both. Not columns of
+-- `files`, which 0.14.0 writes by position. A row counts only while its offset is that of `files` (0.14.0 moves that one alone)
+CREATE TABLE IF NOT EXISTS file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER);
 CREATE TABLE IF NOT EXISTS convs(conv TEXT PRIMARY KEY, parent TEXT, first_ts TEXT, last_ts TEXT);
 CREATE TABLE IF NOT EXISTS conv_projects(conv TEXT, project TEXT, PRIMARY KEY(conv, project));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -182,8 +184,6 @@ def connect(path=None, home=None):
     conn.executescript(_SCHEMA)
     _add_column(conn, 'peers', 'gen', 'INTEGER NOT NULL DEFAULT 0')
     _add_column(conn, 'removed', 'agents', 'TEXT')
-    _add_column(conn, 'files', 'tail', 'TEXT')
-    _add_column(conn, 'files', 'mtime', 'INTEGER')
     _add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # taken from an open (unsealed) generation: held until the owner says yes
     if meta(conn, 'schema') != '2':
         _migrate(conn, home)
@@ -590,12 +590,17 @@ def _tail_hash(path, offset):
         return hashlib.sha1(f.read(min(offset, TAIL_BYTES))).hexdigest()
 
 
+def _keep_tail(conn, path, offset, mtime):
+    conn.execute('INSERT OR REPLACE INTO file_tails VALUES(?, ?, ?, ?)', (path, offset, _tail_hash(path, offset), mtime))
+
+
 def _file(conn, path, conv, parent, rebuild, home, clean=None):
     """Index the new lines of one transcript in one transaction. Rows added, or None if there is nothing to read.
     Text that once got into the index never leaves it this way: a rewritten file (shorter, or other bytes before the read mark) and a
     rebuild are read again from the start and only the records the index lacks are added."""
     # an unchanged file is told without the write lock: a search must not wait on every transcript while a sync or an embed writes
-    old = conn.execute('SELECT size, mtime FROM files WHERE path = ?', (path,)).fetchone()
+    old = conn.execute('SELECT f.size, t.mtime FROM files f LEFT JOIN file_tails t ON t.path = f.path AND t.offset = f.offset WHERE f.path = ?',
+                       (path,)).fetchone()
     if old and not rebuild:
         st = os.stat(path)
         if (st.st_size, st.st_mtime_ns) == old:
@@ -604,11 +609,12 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
     try:
         st = os.stat(path)
         size, mtime = st.st_size, st.st_mtime_ns
-        old = conn.execute('SELECT size, offset, tail FROM files WHERE path = ?', (path,)).fetchone()
-        # a mark from before the hash (tail NULL) is trusted as it was, and gets its hash below
+        old = conn.execute('SELECT f.size, f.offset, t.tail FROM files f LEFT JOIN file_tails t ON t.path = f.path AND t.offset = f.offset '
+                           'WHERE f.path = ?', (path,)).fetchone()
+        # a mark with no hash of its own (tail NULL) is trusted as it was, and gets its hash below
         rewritten = bool(old) and (size < old[0] or old[2] is not None and _tail_hash(path, old[1]) != old[2])
         if old and size == old[0] and not rewritten and not rebuild:
-            conn.execute('UPDATE files SET tail = ?, mtime = ? WHERE path = ?', (_tail_hash(path, old[1]), mtime, path))
+            _keep_tail(conn, path, old[1], mtime)
             conn.commit()
             return None
         whole = rebuild or not old or rewritten
@@ -621,8 +627,8 @@ def _file(conn, path, conv, parent, rebuild, home, clean=None):
             conn.execute('INSERT INTO convs VALUES(?, ?, ?, ?) ON CONFLICT(conv) DO UPDATE SET '
                          'first_ts = min(first_ts, excluded.first_ts), last_ts = max(last_ts, excluded.last_ts)',
                          (conv, parent, min(ts, default=''), max(ts, default='')))
-        conn.execute('INSERT OR REPLACE INTO files(path, size, offset, tail, mtime) VALUES(?, ?, ?, ?, ?)',
-                     (path, size, off, _tail_hash(path, off), mtime))
+        conn.execute('INSERT OR REPLACE INTO files VALUES(?, ?, ?)', (path, size, off))
+        _keep_tail(conn, path, off, mtime)
         conn.commit()
         if clean is not None:  # after the commit: a file rolled back keeps its old texts
             clean.update(rids)

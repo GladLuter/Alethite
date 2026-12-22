@@ -746,7 +746,11 @@ class AbsorbTest(unittest.TestCase):
         b.executemany('INSERT INTO peers(machine, last_batch, skipped, gen) VALUES(?, ?, ?, ?)', [('M1', 5, '[4]', 0), ('M2', 9, '[]', 0), ('M4', 2, '[]', 0)])
         a.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 100, 100), ('p2', 50, 50)])
         b.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 200, 190), ('p2', 40, 40), ('p3', 10, 10)])
+        a.execute("INSERT INTO file_tails VALUES('p2', 50, 'mine', 1)")
+        b.executemany('INSERT INTO file_tails VALUES(?, ?, ?, ?)', [('p1', 190, 'theirs', 2), ('p2', 40, 'behind', 3), ('p3', 10, 'new', 4)])
         self.absorb()
+        self.assertEqual(a.execute('SELECT * FROM file_tails ORDER BY path').fetchall(),
+                         [('p1', 190, 'theirs', 2), ('p2', 50, 'mine', 1), ('p3', 10, 'new', 4)])  # only a hash of the read mark that stays
         self.assertEqual(a.execute('SELECT * FROM convs ORDER BY conv').fetchall(), [('S', '', '2026-10-01', '2026-10-05'), ('T', 'S', '2026-10-06', '2026-10-07')])
         self.assertEqual(a.execute('SELECT * FROM conv_projects ORDER BY project').fetchall(), [('S', '~p1'), ('S', '~p2')])
         self.assertEqual(a.execute('SELECT project, name, source, hash FROM mem_files ORDER BY name').fetchall(), [('proj', 'f.md', 'A', 'h1'), ('proj', 'g.md', 'B', 'h3')])
