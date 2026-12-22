@@ -77,3 +77,8 @@ test('lifetime: a write that names no lifetime counts as 5 minutes', () => {
   expect(lifetimeOf({ cache_creation_input_tokens: 5000, ephemeral_1h_input_tokens: 5000 })).toBe(3_600_000)
   expect(lifetimeOf({ cache_creation_input_tokens: 0 })).toBeUndefined()
 })
+
+test('stale: a cache shorter than an hour is highlighted a minute before its end at the latest', () => {
+  const lit = (min: number, idle = 55) => isStale(snap({ tokens: 120_000, at: now - min * 60_000, ttl: 300_000 }), 100_000, idle)
+  expect([lit(3.9), lit(4.1), lit(3, 2)]).toEqual([false, true, true])
+})

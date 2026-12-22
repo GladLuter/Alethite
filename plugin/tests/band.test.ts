@@ -329,3 +329,8 @@ test('the crystal: one small svg under the Svg limit, and the shield is one char
   expect(CRYSTAL_CELLS).toBe(3)
   expect(SHIELD).toBe('🛡')
 })
+
+test('cache: a 5-minute one turns yellow in its last minute', () => {
+  const at = (min: number) => lineTokens(snap({ at: now - min * 60_000, ttl: 300_000 }), null, false)[0]!
+  expect([at(3.9).barTone, at(4).barTone, at(4.9).tone]).toEqual(['success', 'warning', 'warning'])
+})

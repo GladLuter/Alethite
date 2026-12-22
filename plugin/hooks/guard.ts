@@ -44,7 +44,7 @@ export const statusText = (tokens: number | null, at: number | null, now: number
 }
 
 export const isStale = (s: Snap, minTokens: number, idleMinutes: number) =>
-  s.at !== null && (s.tokens ?? 0) > minTokens && s.now - s.at > idleMinutes * 60_000
+  s.at !== null && (s.tokens ?? 0) > minTokens && s.now - s.at > (s.ttl && s.ttl < CACHE_MS ? Math.min(idleMinutes * 60_000, s.ttl - 60_000) : idleMinutes * 60_000)
 
 // A lean agent runs its commands in the foreground: one it left in the background would wake it again on a cold cache.
 export const shouldDenyBackground = (type: string | undefined, background: unknown) => type?.startsWith('alethite:') === true && ['true', '1'].includes(String(background).toLowerCase())

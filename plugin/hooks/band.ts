@@ -57,7 +57,8 @@ const cacheToken = (s: Snap): Token => {
   const mark = (s.ttl ?? CACHE_MS) / 360_000
   const on = Math.min(6, Math.max(1, Math.round(min / mark)))
   const bar = '▰'.repeat(on) + '▱'.repeat(6 - on)
-  return min > mark ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
+  const ttl = s.ttl ?? CACHE_MS
+  return ttl - (s.now - s.at!) > (ttl < CACHE_MS ? 60_000 : ttl / 6) ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
 }
 
 // what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
