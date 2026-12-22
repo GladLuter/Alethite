@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isStale, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
+import { isStale, lifetimeOf, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
 import { setLanguage } from '../hooks/text'
 import type { Snap } from '../types'
 
@@ -70,4 +70,10 @@ test('a 5-minute cache: expiry, minutes left and the write price (1.25x input, n
   expect(statusText(290_000, now - 10 * 60_000, now, 300_000)).toBe('ctx 290k · cache expired')
   expect(Number(price('claude-opus-5-5', 300_000, true, 300_000).toFixed(6))).toBe(1.5)
   expect(Number(price('claude-opus-5-5', 300_000, false, 300_000).toFixed(6))).toBe(0.06)
+})
+
+test('lifetime: a write that names no lifetime counts as 5 minutes', () => {
+  expect(lifetimeOf({ cache_creation_input_tokens: 5000 })).toBe(300_000)
+  expect(lifetimeOf({ cache_creation_input_tokens: 5000, ephemeral_1h_input_tokens: 5000 })).toBe(3_600_000)
+  expect(lifetimeOf({ cache_creation_input_tokens: 0 })).toBeUndefined()
 })

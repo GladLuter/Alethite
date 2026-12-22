@@ -4,10 +4,10 @@ import { T } from './text'
 
 export const CACHE_MS = 3_600_000 // the cache lifetime while no request has told it
 
-// The lifetime the last request wrote the cache for (an API key, a cloud provider or usage credits give 5 minutes); undefined: it wrote nothing, or the engine does not say.
-export const lifetimeOf = (u: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }) => {
-  const short = u.ephemeral_5m_input_tokens ?? 0
+// The lifetime the last request wrote the cache for (an API key, a cloud provider or usage credits give 5 minutes); undefined: it wrote nothing.
+export const lifetimeOf = (u: { cache_creation_input_tokens?: number; ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }) => {
   const long = u.ephemeral_1h_input_tokens ?? 0
+  const short = Math.max(u.ephemeral_5m_input_tokens ?? 0, (u.cache_creation_input_tokens ?? 0) - long) // /cost too prices a write of no named lifetime as 5 minutes
   return short + long === 0 ? undefined : short > long ? 300_000 : CACHE_MS
 }
 
