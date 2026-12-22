@@ -1265,6 +1265,10 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| {
+            // Windows starts no program in a folder of 260 characters or more, long paths switched on or not
+            if ctx.given.as_os_str().len() >= 258 {
+                return "cannot start the command: the path of the project folder is too long for Windows (260 characters), so no command can run in it".into();
+            }
             // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
             let not_found = e.kind() == std::io::ErrorKind::NotFound;
             let hint = start_hint(&argv[0], &prog, not_found, |p| p.is_file());
@@ -1906,6 +1910,26 @@ mod tests {
             json!({"path": "../no-such/b.py", "content": "x"}),
         );
         assert_eq!(r, "refused: not a path inside the project");
+    }
+    #[test]
+    fn a_project_path_too_long_for_commands_is_said_plainly() {
+        let d = tmp("long");
+        let long = d.0.join("x".repeat(130)).join("y".repeat(130));
+        let verbatim = fence::canon_root(d.0.to_str().unwrap())
+            .unwrap()
+            .join(long.strip_prefix(&d.0).unwrap());
+        std::fs::create_dir_all(&verbatim).unwrap();
+        let mut ctx = ctx(&d, 1000, 60, 100);
+        ctx.given = long;
+        ctx.coder = true;
+        ctx.commands = vec!["cmd /c echo 1".into()];
+        let r = call(
+            &ctx,
+            "run_command",
+            &json!({"command": "cmd /c echo 1"}),
+            1000,
+        );
+        assert!(r.contains("too long for Windows"), "{r}");
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
