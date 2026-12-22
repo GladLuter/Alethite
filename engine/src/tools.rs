@@ -3,7 +3,7 @@ use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -162,6 +162,7 @@ fn read_file(
     let mut r = BufReader::new(f);
     let (mut out, mut buf) = (String::new(), Vec::new());
     let (mut n, mut late) = (0usize, false);
+    let (mut replaced, mut split) = (false, false);
     loop {
         if n >= skip.saturating_add(take) {
             break;
@@ -183,18 +184,53 @@ fn read_file(
             if n > skip {
                 out.push('\n');
             }
+            // a line over 64 KB is read in pieces, which may cut a character in two: that is no other encoding
+            let from = if split {
+                buf.iter()
+                    .take(3)
+                    .take_while(|&&b| b & 0xC0 == 0x80)
+                    .count()
+            } else {
+                0
+            };
+            replaced |= std::str::from_utf8(&buf[from..]).is_err_and(|e| e.error_len().is_some());
             out.push_str(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']));
             if out.len() > ctx.result_chars.saturating_mul(4) {
                 break; // `cut` adds the notice
             }
         }
+        split = buf.len() == 65536 && !buf.ends_with(b"\n");
         n += 1;
+    }
+    if replaced {
+        out.insert_str(0, "[not all of this is UTF-8 text: the marks \u{fffd} stand for bytes of another encoding, and write_file refuses this file]\n");
     }
     Ok(if late {
         note(Some("time limit")) + &out
     } else {
         out
     })
+}
+
+/// Is the whole stream UTF-8 text? Read in pieces: a file may be far over the size edit_file takes.
+fn is_utf8(mut r: impl Read) -> std::io::Result<bool> {
+    let (mut buf, mut kept) = (vec![0u8; 65536], 0);
+    loop {
+        let n = r.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(kept == 0);
+        }
+        let len = kept + n;
+        kept = match std::str::from_utf8(&buf[..len]) {
+            Ok(_) => 0,
+            // the piece ends inside a character: its start waits for the rest
+            Err(e) if e.error_len().is_none() => {
+                buf.copy_within(e.valid_up_to()..len, 0);
+                len - e.valid_up_to()
+            }
+            Err(_) => return Ok(false),
+        };
+    }
 }
 
 fn mark(ctx: &Ctx, rel: String) {
@@ -205,11 +241,21 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    // what is no text of an editable size is left alone
-    let old = fence::open(&ctx.root, path)
-        .ok()
-        .and_then(|f| read_capped(f, MAX_TEXT_FILE, path).ok())
-        .unwrap_or_default();
+    let (mut old, mut bom) = (String::new(), false);
+    if let Ok(mut f) = fence::open(&ctx.root, path) {
+        let bad = |e: std::io::Error| format!("cannot read: {e}");
+        if !is_utf8(&mut f).map_err(bad)? {
+            return Err(format!(
+                "refused: {path} is not UTF-8 text (another encoding or a binary file), writing would destroy it; nothing was changed"
+            ));
+        }
+        let mut head = [0; 3];
+        f.rewind().map_err(bad)?;
+        bom = f.read_exact(&mut head).is_ok() && head == *"\u{feff}".as_bytes();
+        f.rewind().map_err(bad)?;
+        // over the size of an editable file: its line ends are not looked at
+        old = read_capped(f, MAX_TEXT_FILE, path).unwrap_or_default();
+    }
     // read_file hides the \r, so a model rewriting a CRLF file sends \n; a mixed file is written as sent
     let crlf = old.contains("\r\n")
         && old.matches('\n').count() == old.matches("\r\n").count()
@@ -229,6 +275,9 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
         }
     });
     content.push_str(end.unwrap_or(""));
+    if bom && !content.starts_with('\u{feff}') {
+        content.insert(0, '\u{feff}');
+    }
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
     mark(ctx, rel.clone());
     let ends = if crlf {

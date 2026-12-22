@@ -684,3 +684,37 @@ fn write_through_verbatim_path_with_a_slash_is_refused() {
     );
     assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 0);
 }
+
+#[test]
+fn a_file_that_is_not_utf8_is_not_overwritten_and_a_bom_stays() {
+    let root = tmp("enc");
+    let cp = b"// \xef\xf0\xe8\xe2\xe5\xf2\nx = 1\n";
+    let big = [vec![b'a'; 1_100_000], vec![0xff]].concat();
+    std::fs::write(root.join("cp.cs"), cp).unwrap();
+    std::fs::write(root.join("big.txt"), &big).unwrap();
+    std::fs::write(root.join("bom.cs"), "\u{feff}a\n").unwrap();
+    let m = Mock::start();
+    script(
+        &m,
+        vec![
+            call("read_file", json!({"path": "cp.cs"})),
+            call("write_file", json!({"path": "cp.cs", "content": "x = 2\n"})),
+            call("write_file", json!({"path": "big.txt", "content": "s"})),
+            call("read_file", json!({"path": "bom.cs"})),
+            call("write_file", json!({"path": "bom.cs", "content": "b\n"})),
+        ],
+    );
+    run(&m, &root, &[], 30, 60);
+    let res = tool_results(&m);
+    assert!(res[0].starts_with("[not all of this is UTF-8"), "{res:?}");
+    assert!(
+        res[1].starts_with("refused") && res[2].starts_with("refused"),
+        "{res:?}"
+    );
+    assert_eq!(std::fs::read(root.join("cp.cs")).unwrap(), cp);
+    assert_eq!(std::fs::read(root.join("big.txt")).unwrap(), big);
+    assert_eq!(
+        std::fs::read(root.join("bom.cs")).unwrap(),
+        "\u{feff}b\n".as_bytes()
+    );
+}
