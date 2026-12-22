@@ -330,6 +330,8 @@ fn command_is_killed_when_time_runs_out() {
         json!([{"command": cmd, "exitCode": -1, "killed": true}]),
         "{r}"
     );
+    let why = r["error"].as_str().unwrap();
+    assert!(why.starts_with("time limit") && why.ends_with(cmd), "{r}");
 }
 
 fn listing(d: &PathBuf) -> Vec<String> {

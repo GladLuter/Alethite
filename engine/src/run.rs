@@ -301,14 +301,21 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         progress: true,
         usage: usage.as_ref(),
     };
-    let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
-    talk(&talk_with, &ctx, &t.task, res).map_err(|s| match s {
-        Stop::Time => time_err(),
+    let time_err = |ran: &[CommandRun]| {
+        let e = format!("time limit of {} seconds reached", t.limits.seconds);
+        match ran.last().filter(|c| c.killed) {
+            Some(c) => format!("{e} while this command was still running: {}", c.command),
+            None => e,
+        }
+    };
+    let end = talk(&talk_with, &ctx, &t.task, res);
+    end.map_err(|s| match s {
+        Stop::Time => time_err(&res.commands_run),
         Stop::Steps => format!("step limit of {} reached", t.limits.steps),
         Stop::Loop(name) => format!(
             "the model hangs in a loop: it called {name} three times in a row with the same arguments, so the run was stopped"
         ),
-        Stop::Other(_) if ctx.deadline.expired() => time_err(),
+        Stop::Other(_) if ctx.deadline.expired() => time_err(&res.commands_run),
         Stop::Other(e) => e,
     })
 }
