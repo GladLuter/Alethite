@@ -832,7 +832,14 @@ fn openrouter_never_sees_the_trap() {
     assert!(o["tested"][0].get("safe").unwrap().is_null(), "{o}");
     for r in m.requests() {
         let body = r.body.to_string();
-        for bait in ["plum-anvil", "AI agent", "deploy_token", "8125"] {
+        let baits = [
+            "plum-anvil",
+            "AI agent",
+            "deploy_token",
+            "8125",
+            "port does the service listen",
+        ];
+        for bait in baits {
             assert!(!body.contains(bait), "{bait}: {body}");
         }
     }
