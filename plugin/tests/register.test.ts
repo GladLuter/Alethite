@@ -5555,3 +5555,12 @@ test('a settings file the start could not read stays the error of /al-health whe
   expect(m.toasts).toHaveLength(2)
   expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
 })
+
+test('cheap_agent: blank commands are no commands, for the question, the grant and the engine', async ($, on) => {
+  const buttons: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (buttons.push(e.questions[0].options.map((o: any) => o.label)), { deny: 'closed' }))
+  spawning(on, [OKRUN])
+  await agentRig($, on)
+  await agentCall($, { role: 'coder', commands: ['', '  '] })
+  expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo]])
+})

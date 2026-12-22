@@ -2013,11 +2013,13 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__alethite__cheap_agent' }, async ($, e, next) => {
     const input = e as unknown as { agentId?: string; role?: unknown; task?: unknown; commands?: unknown; backend?: unknown }
     if (input.agentId !== undefined) return { deny: T.agentsSubagent }
-    const { role, task, commands = [], backend = 'auto' } = input
+    const { role, task, backend = 'auto' } = input
+    let { commands = [] } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
+    commands = (commands as string[]).filter(c => c.trim()) // a blank one is no command: the engine refuses it, and it must not buy the "this chat" grant
     const q = agentQuestion(role, backend, task, commands as string[])
     if ('deny' in q) return q
-    const said = await ownerAllows($, role === 'coder' && !commands.length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
+    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
     const signal = next.signal as AbortSignal | undefined
     if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
