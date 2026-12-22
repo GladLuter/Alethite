@@ -4,6 +4,7 @@
 container's reach."""
 import concurrent.futures
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -86,10 +87,8 @@ def _delete_one(p):
     remove = os.rmdir if folder else os.remove
     try:
         remove(p)
-    except PermissionError:
-        if link:
-            raise
-        os.chmod(p, stat.S_IWRITE)
+    except PermissionError:  # read-only: cleared on `p` itself, never on what a link points at (chmod may reach it)
+        ctypes.windll.kernel32.SetFileAttributesW(p, 0x80)  # FILE_ATTRIBUTE_NORMAL
         remove(p)
 
 
@@ -163,6 +162,8 @@ def _files(top, base):
 
 def _state(top, base):
     """'<commit>', or '<commit>+<hash>' of the files that differ from it: the same code gives the same word, staged or not."""
+    # shortcut: after `git rm --cached`, or a staged change undone in the working tree, the same code gives another word: it only costs
+    # one recheck, comparing each file with its blob in HEAD is not worth it
     head = handoff._run(top, 'rev-parse', '--short=12', 'HEAD')
     commit = head.stdout.decode('ascii').strip() if not isinstance(head, str) and head.returncode == 0 else 'no-commit'
     off, why = handoff._filters_off(top)
@@ -403,6 +404,9 @@ def _new(project, packages, home, plugin_dir):
     base = base_dir(home)
     if sum(size for _, size in _files(top, base)[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
+    # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
+    if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
+        raise _No(t('sandbox_no_engine'))
     pid = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
@@ -511,11 +515,14 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     if not m or not os.path.isdir(os.path.join(base, m.group(1))):
         raise _No(t('sandbox_no_copy'))
     pid, this = m.groups()
+    try:
+        limit = min(max(int(seconds), 1), 600)
+    except (TypeError, ValueError, OverflowError):
+        limit = 120
     if not _touch(base, pid, this, used=_now(), free=False):
         raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
-    limit = min(max(seconds, 1), 600) if isinstance(seconds, int) else 120
     out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                'seconds': seconds, 'resultChars': None}, limit + agents.GRACE)
+                                                'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
     _touch(base, pid, this, used=_now())
     return out
 

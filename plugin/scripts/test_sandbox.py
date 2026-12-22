@@ -1,4 +1,5 @@
 import _winapi
+import ctypes
 import io
 import json
 import os
@@ -25,6 +26,9 @@ STUB = r'''
 import json, sys
 log, mode = sys.argv[1], sys.argv[2]
 task = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+if mode == 'sandbox-grant' and log.endswith('old.log') and not task:
+    print(json.dumps({'ok': False, 'error': 'unknown command: sandbox-grant'}))
+    sys.exit(2)
 with open(log, 'a', encoding='utf-8') as f:
     f.write(json.dumps([mode, task]) + '\n')
 print(json.dumps({'ok': True, 'exit': 0, 'killed': False, 'stdout': 'ran', 'stderr': ''} if mode == 'sandbox' else {'ok': True}))
@@ -128,7 +132,7 @@ class CopyTest(Base):
         self.assertRegex(out['copy'], r'\A[0-9a-f]{12}-[0-9a-f]{6}\Z')
         self.assertRegex(out['state'], r'\A[0-9a-f]{12}\+[0-9a-f]{8}\Z')
         self.assertEqual(read(os.path.join(self.root(out), 't.py')), read(T_PY))
-        self.assertEqual(self.calls(), [['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
+        self.assertEqual(self.calls(), [['sandbox-grant', {}], ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
 
     def test_a_subfolder_is_the_same_project(self):
         repo(self.project, **{'sub/b.txt': 'b'})
@@ -171,6 +175,20 @@ class CopyTest(Base):
         self.made()
         self.assertEqual(os.listdir(other), ['foreign.txt'])
         self.assertEqual(os.listdir(os.path.join(root, 'scenarios')), [])
+
+    def test_a_read_only_junction_goes_and_its_target_stays(self):
+        repo(self.project)
+        root = self.root(self.made())
+        other = os.path.join(self.tmp, 'other')
+        write(os.path.join(other, 'foreign.txt'), 'kiwi')
+        link = os.path.join(root, 'repo', 'link')
+        _winapi.CreateJunction(other, link)
+        ctypes.windll.kernel32.SetFileAttributesW(link, 1)
+        os.chmod(os.path.join(other, 'foreign.txt'), 0o444)
+        self.made()
+        self.assertFalse(os.path.lexists(link))
+        self.assertEqual(os.listdir(other), ['foreign.txt'])
+        os.chmod(os.path.join(other, 'foreign.txt'), 0o666)
 
     def test_an_old_copy_goes_and_what_its_junction_points_at_stays(self):
         other = os.path.join(self.tmp, 'other')
@@ -482,6 +500,22 @@ class BusyAndStateTest(Base):
         os.remove(self.log)
         self.assertEqual(sandbox.run(out['copy'], 'python -V', 'in', 7, self.home, PLUGIN, cwd='repo')['stdout'], 'ran')
         self.assertEqual(self.calls(), [['sandbox', {'work': self.root(out), 'command': 'python -V', 'cwd': 'repo', 'stdin': 'in', 'seconds': 7, 'resultChars': None}]])
+
+    def test_the_engine_gets_the_seconds_that_hold(self):
+        out = self.made()
+        os.remove(self.log)
+        for seconds in (30.0, '30', -1, 9000, None):
+            sandbox.run(out['copy'], 'x', None, seconds, self.home, PLUGIN)
+        self.assertEqual([repr(c[1]['seconds']) for c in self.calls()], ['30', '30', '1', '600', '120'])
+
+    def test_an_engine_without_the_sandbox_is_said_before_anything_is_removed(self):
+        root = self.root(self.made())
+        left = os.path.join(root, 'repo', 'a.txt')
+        self.log = os.path.join(self.tmp, 'old.log')
+        self.clock += sandbox.IDLE
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]):
+            self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_no_engine')})
+        self.assertTrue(os.path.isfile(left))
 
     def test_the_state_shows_a_later_edit_and_the_copy_does_not(self):
         out = self.made()
