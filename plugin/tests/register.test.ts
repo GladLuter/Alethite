@@ -3238,6 +3238,20 @@ test('a hanging last-turn does not hold the start: the commands and tools are th
   release(noTurn())
 })
 
+for (const [draft, isInBox] of [['', true], ['typed', false]] as const) {
+  test(`an agent note whose send is refused after /clear is kept ${isInBox ? 'in the empty box' : 'in the saved file'}`, SLOW, async ($, on) => {
+    const written: [string, string][] = []
+    on('fs.write', (_: unknown, e: { path: string; text: string }) => (written.push([e.path, e.text]), { value: undefined }))
+    const { m, state } = await delayed($, on, draft, new Map<string, unknown>([['delayed:id', { at: SOON, text: 'plan X', by: 'agent' }]]))
+    state.drop = 'no'
+    await m.clock.advance(SOON - NOW)
+    await until(() => m.toasts.length > 0)
+    const kept = isInBox ? state.text : (written.at(-1)?.[1] ?? '')
+    expect(kept).toContain('plan X')
+    expect(state.text === 'typed').toBe(!isInBox)
+  })
+}
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {

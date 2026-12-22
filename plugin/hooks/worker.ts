@@ -13,6 +13,7 @@ export type LaunchIO = {
   handedOff: () => Promise<void> // the old chat handed off for good: /al-cleanup may remove it once cold
   emptyBox: (draft: string) => Promise<void>
   toast: (text: string) => void
+  keepNote?: (text: string, path: string) => Promise<void> // an agent's note that did not go out: kept where the owner finds it
   currentModel: () => Promise<string>
   switchModel: (model: string) => Promise<boolean> // true: the chat is now on that model
 }
@@ -59,9 +60,10 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
   }
 
   const text = `${handoff.text}\n\n${message ?? draft}`
+  const keep = async () => io.keepNote?.(text, handoff.path).catch(() => {})
   // every failure from here on names the saved file; if even the box refuses the text, the draft is most likely still there
   const back = async (why: string) => {
-    if (message !== undefined) return (io.toast(T.dropped(why, handoff.path)), false) // no draft to protect: the box is never touched
+    if (message !== undefined) return (await keep(), io.toast(T.dropped(why, handoff.path)), false) // no draft to protect
     try {
       const typed = await io.draft().catch(() => '') // read again: what was typed during the handoff stays
       await io.fill(typed.trim() ? `${handoff.text}\n\n${typed}` : text)
@@ -88,6 +90,7 @@ export const launch = async (io: LaunchIO, mode: 'send' | 'fill', model?: Model,
     return 'failed'
   }
   if (sent.drop !== undefined) {
+    if (message !== undefined) await keep()
     io.toast(T.dropped(sent.drop, handoff.path))
     return 'dropped'
   }

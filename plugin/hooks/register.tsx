@@ -1017,6 +1017,13 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
         told = text
       },
       currentModel: () => $.session.model(),
+      // a worker_later note (a message with no result ids) has no other copy: into the empty box, else into the file the toast names
+      ...(finish !== undefined && finishIds === undefined && {
+        keepNote: async (text: string, path: string) => {
+          if (!(await $.prompt.read()).text.trim() && (await $.prompt.fill({ text })).isFilled) return
+          await $.fs.write(path, text)
+        },
+      }),
       // the handoff took seconds: a turn may have started, and its chat must not change the model under it
       switchModel: async m => {
         if (isWorking) throw new Error(T.turnStarted)
