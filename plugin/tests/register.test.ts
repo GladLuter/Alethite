@@ -1850,6 +1850,17 @@ test('lesson_save scope all of a synced rule declined here accepts it after Yes 
   expect(await save()).toEqual({ result: T.lessonKnown })
 })
 
+test('lesson_save of a project lesson that is held back accepts it after Yes, not just "saved already"', async ($, on) => {
+  answering(on, T.runAskYes)
+  const held = { ...lesson, from: 'PC-2', open: true, hash: 'h1' }
+  const store = new Map<string, unknown>([['rulesSeen:init', true], [`rulesSeen:${held.conv}:h1`, false]])
+  await started($, on, a => (a[0] === 'lessons' ? listed([held]) : a[0] === 'lesson-save' ? ran(JSON.stringify({ id: held.id, conv: held.conv, pos: held.pos, text: held.text, new: false })) : ran('{}')), [], undefined, {}, undefined, store)
+  await ($ as any).command.run(typedCmd('al-lessons'))
+  const r = await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })
+  expect(r).toEqual({ result: T.lessonSaved(held.text) })
+  expect(store.get(`rulesSeen:${held.conv}:h1`)).toBe(true)
+})
+
 test('/al-lessons add declined keeps the list the timer read while the question was open (review 0.14 final R1 #5)', SLOW, async ($, on) => {
   let release = () => {}
   let asked = false

@@ -661,7 +661,7 @@ const ruleYes = async ($: EngineInterface, list: readonly Lesson[], fix: string,
 // The owner typed the command, or said Yes to this very text, and the index has it already: a rule of the other computer held here (declined, or not
 // answered) is accepted now, else it would stay held for good. By the whole text: nothing else at that pos is accepted unseen. True when it was held.
 const acceptHeld = async ($: EngineInterface, list: readonly Lesson[], text: string) => {
-  const same = list.filter(l => l.global && l.text === text)
+  const same = list.filter(l => l.text === text) // a lesson of the project too
   if (!same.length || (await usable($, same)).length) return false // not listed, or in force already
   for (const l of same) await $.store.set(answerKey(l), true)
   await rulesChanged($)
@@ -1254,7 +1254,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
   const { list, stale } = await afterSave($, c.python, lessons, Boolean(r.new) && r.scope === 'all')
   lessons = list
-  if (!r.new && !(r.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return { text: T.catalogKnown(id, r.pos as number), lessons }
+  if (!r.new && !(await acceptHeld($, list, String(r.text)))) return { text: T.catalogKnown(id, r.pos as number), lessons }
   const tokens = catalogTokens({ scope: r.scope as 'all' | 'project', fix: r.fix as string | null, text: String(r.text) })
   return { text: T.catalogAdded(id, r.scope === 'all', tokens, r.pos as number, { isOn: isLessonsOn, stale: stale && r.scope === 'all' }), lessons }
 }
@@ -1963,7 +1963,7 @@ export const register: Register = (on, options) => {
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       const { list, stale } = await afterSave($, python, lessonList, Boolean(r.new) && input.scope === 'all')
       lessonList = list
-      if (!r.new && !(input.scope === 'all' && (await acceptHeld($, list, String(r.text))))) return T.lessonKnown
+      if (!r.new && !(await acceptHeld($, list, String(r.text)))) return T.lessonKnown
       if (input.scope === 'all') {
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
