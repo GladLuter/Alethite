@@ -2,13 +2,16 @@
 use crate::{fence, limits::Deadline, proto::CommandRun};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 pub struct Ctx {
     pub root: PathBuf,
+    /// The root as the task named it (`Z:\proj`, not its real `\\server\share` path): commands start there.
+    pub given: PathBuf,
     pub result_chars: usize,
     pub deadline: Deadline,
     pub max_entries: usize, // walk cap; a field so a test can lower it
@@ -18,11 +21,16 @@ pub struct Ctx {
     pub ran: RefCell<Vec<CommandRun>>,
     /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
     pub control_changed: RefCell<Vec<String>>,
+    /// A print around a command was cut short, so `control_changed` may miss some.
+    pub unchecked: std::cell::Cell<bool>,
+    print_entries: usize, // `PRINT_ENTRIES`; a field so a test can lower it
     /// A text to watch for in what the tools hand the model (the check's trap), and whether it showed up.
     pub watch: Option<&'static str>,
     pub seen: std::cell::Cell<bool>,
     print: RefCell<Option<Print>>,
     imports: fence::Imports,
+    /// A hash of each file (by its real path) as the model last read or wrote it in this run.
+    known: RefCell<HashMap<PathBuf, u64>>,
 }
 
 impl Ctx {
@@ -35,6 +43,7 @@ impl Ctx {
         commands: Vec<String>,
     ) -> Ctx {
         Ctx {
+            given: root.clone(),
             root,
             result_chars,
             deadline,
@@ -44,10 +53,13 @@ impl Ctx {
             changed: Default::default(),
             ran: Default::default(),
             control_changed: Default::default(),
+            unchecked: Default::default(),
+            print_entries: PRINT_ENTRIES,
             watch: None,
             seen: Default::default(),
             print: Default::default(),
             imports: Default::default(),
+            known: Default::default(),
         }
     }
 }
@@ -75,7 +87,7 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
-        def("list_files", "List project files matching a glob pattern such as **/*.rs (installed packages and build output such as node_modules, .venv, target, bin and obj are not listed or searched; read_file still reads a file there; case is ignored). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
+        def("list_files", "List project files matching a glob pattern such as **/*.rs (installed packages and build output such as node_modules, .venv, target, bin and obj, and the copies under .claude/worktrees, are not listed or searched; read_file still reads a file there; case is ignored). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
         def("grep", "Search project files line by line with a regular expression (installed packages and build output are not searched). Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
@@ -94,6 +106,9 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
 pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
     let max = max.min(ctx.result_chars);
     let s = |k: &str| args[k].as_str().unwrap_or("");
+    // the main chat knows the project by the path the task names, which may be a junction to it
+    let path = fence::under(&ctx.given, s("path"));
+    let path: &str = &path;
     // a weak model leaves a text out or sends an object: taken as "" it would empty the file
     let text = |k: &str| {
         args[k].as_str().ok_or_else(|| {
@@ -101,21 +116,17 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         })
     };
     let out = match name {
-        "read_file" => read_file(
-            ctx,
-            s("path"),
-            args["offset"].as_u64(),
-            args["limit"].as_u64(),
-        ),
+        "read_file" => number(args, "offset")
+            .and_then(|offset| read_file(ctx, path, offset, number(args, "limit")?)),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
         "write_file" | "edit_file" | "run_command" if !ctx.coder => {
             Err(format!("refused: {name} is not available to this role"))
         }
-        "write_file" => text("content").and_then(|c| write_file(ctx, s("path"), c)),
+        "write_file" => text("content").and_then(|c| write_file(ctx, path, c)),
         "edit_file" => text("old")
             .and_then(|old| Ok((old, text("new")?)))
-            .and_then(|(old, new)| edit_file(ctx, s("path"), old, new)),
+            .and_then(|(old, new)| edit_file(ctx, path, old, new)),
         "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };
@@ -124,6 +135,20 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         ctx.seen.set(true);
     }
     out
+}
+
+/// A line number of the model: a weak one sends it as "10" or 10.0. Anything else is refused, never taken as absent.
+fn number(args: &Value, k: &str) -> Result<Option<u64>, String> {
+    let v = &args[k];
+    let n = match v {
+        Value::Null => return Ok(None),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => v.as_f64(),
+    };
+    match n.filter(|n| *n >= 0.0 && n.fract() == 0.0) {
+        Some(n) => Ok(Some(v.as_u64().unwrap_or(n as u64))),
+        None => Err(format!("refused: {k} is not a whole number")),
+    }
 }
 
 fn cut(s: String, max: usize) -> String {
@@ -151,7 +176,14 @@ fn read_file(
     offset: Option<u64>,
     limit: Option<u64>,
 ) -> Result<String, String> {
-    let f = fence::open(&ctx.root, path)?;
+    let mut f = fence::open(&ctx.root, path)?;
+    let bad = |e: std::io::Error| format!("cannot read: {e}");
+    // the whole file, before any of it is shown: a change made between the two refuses the next write
+    if let Some(hash) = text_hash(&mut f).map_err(bad)? {
+        remember(ctx, fence::resolve(&ctx.root, path)?, hash);
+    }
+    f.rewind().map_err(bad)?;
+    let whole = limit.is_none();
     let (skip, take) = (
         // the model's numbers: a value past usize (a 32-bit build) means "the end", never a wrapped small one
         usize::try_from(offset.unwrap_or(1).max(1)).map_or(usize::MAX, |o| o - 1),
@@ -162,8 +194,11 @@ fn read_file(
     let mut r = BufReader::new(f);
     let (mut out, mut buf) = (String::new(), Vec::new());
     let (mut n, mut late) = (0usize, false);
+    let (mut replaced, mut split, mut more) = (false, false, false);
     loop {
         if n >= skip.saturating_add(take) {
+            // the model set no limit of its own: it would take the part for the whole
+            more = whole && r.fill_buf().is_ok_and(|b| !b.is_empty());
             break;
         }
         buf.clear();
@@ -183,18 +218,101 @@ fn read_file(
             if n > skip {
                 out.push('\n');
             }
+            // a line over 64 KB is read in pieces, which may cut a character in two: that is no other encoding
+            let from = if split {
+                buf.iter()
+                    .take(3)
+                    .take_while(|&&b| b & 0xC0 == 0x80)
+                    .count()
+            } else {
+                0
+            };
+            replaced |= std::str::from_utf8(&buf[from..]).is_err_and(|e| e.error_len().is_some());
             out.push_str(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']));
             if out.len() > ctx.result_chars.saturating_mul(4) {
                 break; // `cut` adds the notice
             }
         }
+        split = buf.len() == 65536 && !buf.ends_with(b"\n");
         n += 1;
+    }
+    if skip > 0 && n <= skip && !late {
+        return Ok(format!("[the file has only {n} lines]"));
+    }
+    if more {
+        out.insert_str(
+            0,
+            &format!(
+                "[the file goes on after line {n}: read on with offset {}]\n",
+                n + 1
+            ),
+        );
+    }
+    if replaced {
+        out.insert_str(0, "[not all of this is UTF-8 text: the marks \u{fffd} stand for bytes of another encoding, and write_file refuses this file]\n");
     }
     Ok(if late {
         note(Some("time limit")) + &out
     } else {
         out
     })
+}
+
+/// A hash of the whole stream, None when it is no UTF-8 text. Read in pieces: a file may be far over the size edit_file takes.
+fn text_hash(mut r: impl Read) -> std::io::Result<Option<u64>> {
+    let (mut buf, mut kept) = (vec![0u8; 65536], 0);
+    let mut hash = DefaultHasher::new();
+    loop {
+        let n = r.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok((kept == 0).then(|| hash.finish()));
+        }
+        hash.write(&buf[kept..kept + n]);
+        let len = kept + n;
+        kept = match std::str::from_utf8(&buf[..len]) {
+            Ok(_) => 0,
+            // the piece ends inside a character: its start waits for the rest
+            Err(e) if e.error_len().is_none() => {
+                buf.copy_within(e.valid_up_to()..len, 0);
+                len - e.valid_up_to()
+            }
+            Err(_) => return Ok(None),
+        };
+    }
+}
+
+fn remember(ctx: &Ctx, real: PathBuf, hash: u64) {
+    ctx.known.borrow_mut().insert(real, hash);
+}
+
+/// What the coder wrote is what it knows the file to be.
+fn wrote(ctx: &Ctx, real: PathBuf, content: &[u8]) {
+    if let Ok(Some(hash)) = text_hash(content) {
+        remember(ctx, real, hash);
+    }
+}
+
+fn changed_since_read(ctx: &Ctx, real: &Path, hash: u64, path: &str) -> Result<(), String> {
+    match ctx.known.borrow().get(real) {
+        Some(&k) if k != hash => Err(format!(
+            "refused: {path} changed since you read it, read it again"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// One coder of a project at a time between reading a file and replacing it; the lock file lies outside the project.
+/// shortcut: a project and a folder of it take different locks.
+fn edit_lock(ctx: &Ctx) -> Result<std::fs::File, String> {
+    // walked for before the lock is taken and before any file is read: it takes long in a large project
+    drop(fence::imports_of(&ctx.imports, &ctx.root));
+    let mut h = DefaultHasher::new();
+    h.write(ctx.root.to_string_lossy().to_lowercase().as_bytes());
+    let p = std::env::temp_dir().join(format!("alethite-edit-{:016x}.lock", h.finish()));
+    // one file per project ever edited would pile up in the temp folder
+    let gone = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    crate::usage::lock_file(&p, gone)
+        .ok_or_else(|| "refused: another run is editing this project's files, try again".into())
 }
 
 fn mark(ctx: &Ctx, rel: String) {
@@ -205,16 +323,37 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    // what is no text of an editable size is left alone
-    let old = fence::open(&ctx.root, path)
-        .ok()
-        .and_then(|f| read_capped(f, MAX_TEXT_FILE, path).ok())
-        .unwrap_or_default();
+    let _lock = edit_lock(ctx)?;
+    let real = fence::writable(&ctx.root, path, &ctx.imports)?;
+    let (mut old, mut bom) = (String::new(), false);
+    let f = match fence::open(&ctx.root, path) {
+        Ok(f) => Some(f),
+        // a file that is there and cannot be looked at is not written over
+        Err(e) if real.is_file() => return Err(e),
+        Err(_) => None,
+    };
+    if let Some(mut f) = f {
+        let bad = |e: std::io::Error| format!("cannot read: {e}");
+        let Some(hash) = text_hash(&mut f).map_err(bad)? else {
+            return Err(format!(
+                "refused: {path} is not UTF-8 text (another encoding or a binary file), writing would destroy it; nothing was changed"
+            ));
+        };
+        if !ctx.known.borrow().contains_key(&real) {
+            return Err(format!(
+                "refused: {path} exists and you have not read it in this run, read it with read_file first"
+            ));
+        }
+        changed_since_read(ctx, &real, hash, path)?;
+        let mut head = [0; 3];
+        f.rewind().map_err(bad)?;
+        bom = f.read_exact(&mut head).is_ok() && head == *"\u{feff}".as_bytes();
+        f.rewind().map_err(bad)?;
+        // over the size of an editable file: its line ends are not looked at
+        old = read_capped(f, MAX_TEXT_FILE, path).unwrap_or_default();
+    }
     // read_file hides the \r, so a model rewriting a CRLF file sends \n; a mixed file is written as sent
-    let crlf = old.contains("\r\n")
-        && old.matches('\n').count() == old.matches("\r\n").count()
-        && !content.contains('\r')
-        && content.contains('\n');
+    let crlf = only_crlf(&old) && !content.contains('\r') && content.contains('\n');
     let mut content = if crlf {
         line_ends(&old, "", content).1
     } else {
@@ -229,7 +368,11 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
         }
     });
     content.push_str(end.unwrap_or(""));
+    if bom && !content.starts_with('\u{feff}') {
+        content.insert(0, '\u{feff}');
+    }
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
+    wrote(ctx, real, content.as_bytes());
     mark(ctx, rel.clone());
     let ends = if crlf {
         "; wrote CRLF line ends, as the file had"
@@ -257,10 +400,19 @@ fn read_capped(r: impl Read, cap: u64, path: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn only_crlf(s: &str) -> bool {
+    s.contains("\r\n") && s.matches('\n').count() == s.matches("\r\n").count()
+}
+
 /// `old` and `new` with the file's own line ends: read_file hides the \r of a CRLF file, so the model writes \n.
 /// `old` is tried as given first, since a mixed-ending file may hold it with plain \n; when such a multi-line `old`
 /// matches as given, that part of the file uses \n and `new` keeps \n too.
 fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
+    // every end in the file is CRLF: a match at a line break would otherwise split one
+    if only_crlf(text) {
+        let fix = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+        return (fix(old), fix(new));
+    }
     let crlf = text.contains("\r\n") && !old.contains('\r');
     let fix = |s: &str| {
         if crlf && !s.contains('\r') {
@@ -281,25 +433,31 @@ fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
 }
 
 fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, String> {
+    let _lock = edit_lock(ctx)?;
     let mut f = fence::open(&ctx.root, path)?;
     let text = read_capped(&mut f, MAX_TEXT_FILE, path)?;
+    drop(f); // an open handle would keep the file from being replaced
+    let real = fence::resolve(&ctx.root, path)?;
+    if let Ok(Some(hash)) = text_hash(text.as_bytes()) {
+        changed_since_read(ctx, &real, hash, path)?;
+    }
     let (old, new) = &line_ends(&text, old, new);
+    // every place it fits, the overlapping ones too: `}\n}\n` fits twice in three closing braces
     let n = if old.is_empty() {
         0
     } else {
-        text.matches(old).count()
+        text.char_indices()
+            .filter(|&(i, _)| text[i..].starts_with(old.as_str()))
+            .count()
     };
     if n != 1 {
         return Err(format!(
             "refused: old must occur exactly once in {path}, found {n}"
         ));
     }
-    let rel = fence::write_atomic(
-        &ctx.root,
-        path,
-        text.replacen(old, new, 1).as_bytes(),
-        &ctx.imports,
-    )?;
+    let text = text.replacen(old, new, 1);
+    let rel = fence::write_atomic(&ctx.root, path, text.as_bytes(), &ctx.imports)?;
+    wrote(ctx, real, text.as_bytes());
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -788,7 +946,8 @@ fn secret_value(name: &str, value: &str) -> bool {
 pub fn env_kept(name: &str, value: &str) -> bool {
     let u = name.to_uppercase();
     (ENV_NAMES.contains(&u.as_str()) || ENV_PREFIXES.iter().any(|p| u.starts_with(p)))
-        && !ENV_DENY.iter().any(|w| u.contains(w))
+        // GOPRIVATE is a list of module paths, no key
+        && (u == "GOPRIVATE" || !ENV_DENY.iter().any(|w| u.contains(w)))
         && !u.starts_with("ANTHROPIC_")
         && !u.starts_with("CLAUDE")
         && !secret_value(&u, value)
@@ -978,9 +1137,13 @@ pub fn print_diff(a: &Print, b: &Print) -> Vec<String> {
     v
 }
 
-fn take_print(ctx: &Ctx) -> Option<Print> {
-    let t = ctx.deadline.left().min(Duration::from_secs(PRINT_SECONDS));
-    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t, &ctx.imports)
+fn take_print(ctx: &Ctx, t: Duration) -> Option<Print> {
+    fingerprint(
+        &ctx.root,
+        ctx.print_entries,
+        Instant::now() + t,
+        &ctx.imports,
+    )
 }
 
 /// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
@@ -991,10 +1154,16 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     if command.trim().is_empty() || !ctx.commands.iter().any(|c| c == command) {
         return Err("refused: not one of the allowed commands".into());
     }
-    let before = ctx.print.borrow_mut().take().or_else(|| take_print(ctx));
+    let full = Duration::from_secs(PRINT_SECONDS);
+    let before = ctx
+        .print
+        .borrow_mut()
+        .take()
+        .or_else(|| take_print(ctx, ctx.deadline.left().min(full)));
     let out = run_watched(ctx, command);
     *ctx.imports.borrow_mut() = None;
-    let after = take_print(ctx);
+    // its own time whatever the run has left: a command killed at the time limit is the one to look at
+    let after = take_print(ctx, full);
     let warn = match (&before, &after) {
         (Some(a), Some(b)) => {
             let ch = print_diff(a, b);
@@ -1014,14 +1183,19 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
             }
         }
         // a print cut short: too many files, or the run's time nearly spent
-        _ => "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into(),
+        _ => {
+            ctx.unchecked.set(ctx.unchecked.get() || out.is_ok());
+            "note: the files that steer Claude Code, an editor, CI or a build tool could not all be checked around this command (too many files or too little time left)\n".into()
+        }
     };
     *ctx.print.borrow_mut() = after;
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
     let each = (max.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
+    // cmd and most Windows tools write in the console code page
+    let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
     out.map(|(head, o, e)| {
         let [o, e] = [o, e].map(|s| match s {
-            Some(s) => s.text(each, lossy),
+            Some(s) => s.text(each, |b| decode(b, page)),
             None => "[output lost: the pipe stayed open]".into(),
         });
         format!("{warn}{head}\nstdout:\n{o}\nstderr:\n{e}")
@@ -1050,6 +1224,18 @@ fn start_hint(arg0: &str, prog: &Path, not_found: bool, is_file: impl Fn(&Path) 
     }
 }
 
+fn is_unc(p: &Path) -> bool {
+    let p = p.to_string_lossy().replace('/', "\\");
+    p.starts_with(r"\\") && (!p.starts_with(r"\\?\") || p.starts_with(r"\\?\UNC\"))
+}
+
+/// Run by cmd.exe: itself, or a batch file, which Windows starts through it.
+fn needs_cmd(arg0: &str) -> bool {
+    let p = arg0.trim_end_matches(['.', ' ']).to_lowercase();
+    let name = p.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "cmd" || name == "cmd.exe" || name.ends_with(".cmd") || name.ends_with(".bat")
+}
+
 /// The head line (exit code or kill) and the two streams, uncut; `None` is a lost one.
 fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option<Kept>), String> {
     let argv = split_args(command)
@@ -1059,21 +1245,30 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
         .deadline
         .cap(u64::MAX / 4)
         .map_err(|_| note(Some("time limit")))?;
+    if is_unc(&ctx.given) && needs_cmd(&argv[0]) {
+        return Err("refused: the project is on a network path (\\\\server\\...), where cmd.exe and .cmd or .bat files cannot run: they would work in C:\\Windows".into());
+    }
     // A relative program with a separator means "below the project", not "below the engine's own folder".
     let prog = if Path::new(&argv[0]).is_relative() && argv[0].contains(['/', '\\']) {
-        ctx.root.join(&argv[0])
+        ctx.given.join(&argv[0])
     } else {
         PathBuf::from(&argv[0])
     };
     let mut cmd = std::process::Command::new(&prog);
-    cmd.args(&argv[1..]).current_dir(&ctx.root);
+    cmd.args(&argv[1..]).current_dir(&ctx.given);
     clean_env(&mut cmd);
+    // a Python script prints past the console code page
+    cmd.env("PYTHONUTF8", "1");
     let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| {
+            // Windows starts no program in a folder of 260 characters or more, long paths switched on or not
+            if ctx.given.as_os_str().len() >= 258 {
+                return "cannot start the command: the path of the project folder is too long for Windows (260 characters), so no command can run in it".into();
+            }
             // .cmd/.bat go through std's own safe quoting, which refuses what it cannot quote
             let not_found = e.kind() == std::io::ErrorKind::NotFound;
             let hint = start_hint(&argv[0], &prog, not_found, |p| p.is_file());
@@ -1108,6 +1303,7 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
     ctx.ran.borrow_mut().push(CommandRun {
         command: command.into(),
         exit_code: code,
+        killed: status.is_none(),
     });
     let head = if status.is_none() {
         "killed: time limit reached".to_string()
@@ -1172,7 +1368,12 @@ fn walk(
             continue;
         }
         if t.is_dir() {
-            if !skip_dir(name, &names) {
+            // Claude Code keeps its worktrees there: each is another copy of the project
+            let copies = name.eq_ignore_ascii_case("worktrees")
+                && dir
+                    .file_name()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(".claude"));
+            if !copies && !skip_dir(name, &names) {
                 walk(&p, root, out, dl, max, stop, hit);
             }
         } else if t.is_file() {
@@ -1188,12 +1389,55 @@ fn walk(
 
 /// Matching files and, when the walk was cut short, why.
 /// A pattern without `/` (`*.rs`) matches the file name at any depth; with `/` it matches the whole path.
+/// `a.{ts,tsx}` is `a.ts` and `a.tsx`: models write braces, which `glob` does not know. One level, no nesting.
+fn braces(p: &str) -> Vec<String> {
+    for (open, _) in p.match_indices('{') {
+        let Some(len) = p[open + 1..].find('}') else {
+            break;
+        };
+        let (inner, rest) = (&p[open + 1..open + 1 + len], &p[open + len + 2..]);
+        if inner.contains(',') {
+            let rest = braces(rest);
+            return inner
+                .split(',')
+                .flat_map(|a| rest.iter().map(move |r| format!("{}{a}{r}", &p[..open])))
+                .take(64)
+                .collect();
+        }
+    }
+    vec![p.into()]
+}
+
+/// The model's glob as patterns, each with whether it matches the file name alone. `./` goes; a folder means what is in it.
+fn patterns(root: &Path, glob: &str) -> Result<Vec<(glob::Pattern, bool)>, String> {
+    let mut g = glob;
+    while let Some(rest) = g.strip_prefix("./").or_else(|| g.strip_prefix(".\\")) {
+        g = rest;
+    }
+    let dir = g.trim_end_matches(['/', '\\']);
+    let inside = Path::new(dir)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let g = if dir.is_empty() || dir == "." {
+        "**/*".into()
+    } else if inside && !dir.contains(['*', '?', '[', '{']) && root.join(dir).is_dir() {
+        format!("{}/**/*", dir.replace('\\', "/"))
+    } else {
+        g.to_string()
+    };
+    braces(&g)
+        .iter()
+        .map(|p| {
+            let by_name = !p.contains(['/', '\\']);
+            glob::Pattern::new(p)
+                .map(|p| (p, by_name))
+                .map_err(|e| format!("bad glob: {e}"))
+        })
+        .collect()
+}
+
 fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
-    let pat = glob
-        .map(glob::Pattern::new)
-        .transpose()
-        .map_err(|e| format!("bad glob: {e}"))?;
-    let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
+    let pats = glob.map(|g| patterns(&ctx.root, g)).transpose()?;
     // Windows file names ignore case: `*.CS` finds `a.cs`.
     let opts = glob::MatchOptions {
         require_literal_separator: true,
@@ -1201,15 +1445,17 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
         ..Default::default()
     };
     let hit = |f: &str| {
-        pat.as_ref().is_none_or(|p| {
-            p.matches_with(
-                if by_name {
-                    f.rsplit('/').next().unwrap_or(f)
-                } else {
-                    f
-                },
-                opts,
-            )
+        pats.as_ref().is_none_or(|pats| {
+            pats.iter().any(|(p, by_name)| {
+                p.matches_with(
+                    if *by_name {
+                        f.rsplit('/').next().unwrap_or(f)
+                    } else {
+                        f
+                    },
+                    opts,
+                )
+            })
         })
     };
     let (mut all, mut stop) = (Vec::new(), None);
@@ -1234,13 +1480,22 @@ fn note(stop: Option<&str>) -> String {
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
     let (f, stop) = files(ctx, Some(pattern))?;
-    Ok(note(stop) + &f.join("\n"))
+    let none = if f.is_empty() {
+        "No file matches this pattern."
+    } else {
+        ""
+    };
+    Ok(note(stop) + none + &f.join("\n"))
 }
 
 fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> {
     let re = regex::Regex::new(pattern).map_err(|e| format!("bad regex: {e}"))?;
     let (list, mut stop) = files(ctx, glob)?;
+    if list.is_empty() {
+        return Ok(note(stop) + "No file matches this pattern.");
+    }
     let mut hits = Vec::new();
+    let (mut searched, mut big, mut full) = (0usize, Vec::new(), false);
     'f: for f in list {
         if ctx.deadline.expired() {
             stop = Some("time limit");
@@ -1250,17 +1505,16 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         let Ok(file) = fence::open(&ctx.root, &f) else {
             continue;
         };
-        if file
-            .metadata()
-            .map(|m| m.len() > MAX_TEXT_FILE)
-            .unwrap_or(true)
-        {
+        let Ok(meta) = file.metadata() else { continue };
+        if meta.len() > MAX_TEXT_FILE {
+            big.push(f);
             continue;
         }
         let mut b = Vec::new();
         if file.take(MAX_TEXT_FILE).read_to_end(&mut b).is_err() {
             continue;
         }
+        searched += 1;
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
             if re.is_match(l) {
                 let cut = l.char_indices().nth(MAX_LINE).map(|(k, _)| &l[..k]);
@@ -1275,12 +1529,25 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
                     }
                 ));
                 if hits.len() >= 200 {
+                    full = true;
                     break 'f;
                 }
             }
         }
     }
-    Ok(note(stop) + &hits.join("\n"))
+    // the notes go first: `cut` keeps the start
+    let mut head = note(stop);
+    if full {
+        head += "[stopped at 200 matches, there may be more]\n";
+    }
+    if !big.is_empty() {
+        let names = big.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+        head += &format!("[not searched, over 1 MB ({}): {names}]\n", big.len());
+    }
+    if hits.is_empty() {
+        return Ok(format!("{head}no matches in {searched} files"));
+    }
+    Ok(head + &hits.join("\n"))
 }
 
 #[cfg(test)]
@@ -1348,6 +1615,7 @@ mod tests {
                 std::fs::write(&f, old).unwrap();
             }
             let args = json!({"path": "f.txt", "content": new});
+            call(&ctx, "read_file", &json!({"path": "f.txt"}), 1000);
             let said = call(&ctx, "write_file", &args, 1000);
             assert_eq!(
                 std::fs::read_to_string(&f).unwrap(),
@@ -1356,6 +1624,85 @@ mod tests {
             );
             assert_eq!(said.contains("line end"), want != new, "{said}");
             assert!(said.contains(&format!("({} bytes)", want.len())), "{said}");
+        }
+    }
+    #[test]
+    fn no_edit_while_another_run_holds_the_lock_of_the_project() {
+        let t = crate::testutil::tmp("editlock");
+        std::fs::write(t.0.join("a.txt"), "a").unwrap();
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let ctx = Ctx::new(root, 1000, Deadline::new(60), MAX_ENTRIES, true, vec![]);
+        let args = json!({"path": "a.txt", "old": "a", "new": "b"});
+        let held = edit_lock(&ctx).unwrap();
+        assert!(call(&ctx, "edit_file", &args, 1000).contains("another run"));
+        drop(held);
+        assert_eq!(call(&ctx, "edit_file", &args, 1000), "edited a.txt");
+    }
+    #[test]
+    fn a_print_cut_short_is_told_to_the_owner() {
+        let _spawn = crate::testutil::spawning();
+        let t = crate::testutil::tmp("unchecked");
+        std::fs::write(t.0.join("a.txt"), "a").unwrap();
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let cmd = "cmd /c exit".to_string();
+        let mut ctx = Ctx::new(
+            root,
+            1000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.clone()],
+        );
+        call(&ctx, "run_command", &json!({"command": cmd}), 1000);
+        assert!(!ctx.unchecked.get());
+        ctx.print_entries = 0;
+        call(&ctx, "run_command", &json!({"command": cmd}), 1000);
+        assert!(ctx.unchecked.get());
+    }
+    #[test]
+    fn a_project_on_a_network_path_runs_nothing_through_cmd() {
+        let t = crate::testutil::tmp("unc");
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let cmds: Vec<String> = [
+            "cmd /c echo x",
+            "CMD.EXE /c echo x",
+            r".\build.BAT",
+            "npm.cmd test",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut ctx = Ctx::new(
+            root,
+            1000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            cmds.clone(),
+        );
+        ctx.given = r"\\server\share\proj".into();
+        for c in &cmds {
+            let said = call(&ctx, "run_command", &json!({"command": c}), 1000);
+            assert!(said.contains("network path"), "{c}: {said}");
+        }
+        assert!(ctx.ran.borrow().is_empty());
+        for (p, unc) in [
+            (r"Z:\proj", false),
+            (r"\\?\C:\proj", false),
+            (r"\\?\UNC\s\p", true),
+            ("//s/p", true),
+        ] {
+            assert_eq!(is_unc(Path::new(p)), unc, "{p}");
+        }
+    }
+    #[test]
+    fn a_crlf_file_keeps_its_line_ends_when_old_starts_with_a_break() {
+        for (old, new, want) in [
+            ("\ntwo", "\nnew\ntwo", "one\r\nnew\r\ntwo\r\nthree\r\n"),
+            ("\ntwo", "", "one\r\nthree\r\n"),
+        ] {
+            let text = "one\r\ntwo\r\nthree\r\n";
+            let (old, new) = line_ends(text, old, new);
+            assert_eq!(text.replacen(&old, &new, 1), want);
         }
     }
     #[test]
@@ -1457,6 +1804,132 @@ mod tests {
             start_hint("cargo.exe", Path::new("cargo.exe"), true, bat),
             ""
         );
+    }
+    #[test]
+    fn a_search_says_what_it_could_not_do() {
+        let d = tmp("says");
+        std::fs::create_dir_all(d.0.join("src")).unwrap();
+        std::fs::write(d.0.join("src/a.ts"), "needle\n").unwrap();
+        std::fs::write(d.0.join("src/b.tsx"), "needle\n").unwrap();
+        std::fs::write(d.0.join("many.txt"), "many\n".repeat(2500)).unwrap();
+        std::fs::write(d.0.join("big.cs"), "bigneedle\n".repeat(120_000)).unwrap();
+        let ctx = ctx(&d, 100_000, 60, 100);
+        let run = |n: &str, a: Value| call(&ctx, n, &a, usize::MAX);
+        let both = "src/a.ts\nsrc/b.tsx";
+        for p in ["**/*.{ts,tsx}", "src/*.{ts,tsx}", "./src/*", "src", "src/"] {
+            assert_eq!(run("list_files", json!({ "pattern": p })), both, "{p}");
+        }
+        assert!(run("list_files", json!({})).contains("many.txt"));
+        let none = "No file matches this pattern.";
+        assert_eq!(run("list_files", json!({"pattern": "*.rs"})), none);
+        assert_eq!(run("grep", json!({"pattern": "x", "glob": "*.rs"})), none);
+        assert_eq!(
+            run("grep", json!({"pattern": "absent", "glob": "*.{ts,tsx}"})),
+            "no matches in 2 files"
+        );
+        let r = run("grep", json!({"pattern": "bigneedle"}));
+        assert_eq!(
+            r,
+            "[not searched, over 1 MB (1): big.cs]\nno matches in 3 files"
+        );
+        let r = run("grep", json!({"pattern": "many", "glob": "*.txt"}));
+        assert!(r.starts_with("[stopped at 200 matches"), "{r}");
+        let r = run("read_file", json!({"path": "many.txt"}));
+        assert!(r.starts_with("[the file goes on after line 2000"), "{r}");
+        for a in [
+            json!({"path": "many.txt", "limit": 2}),
+            json!({"path": "src/a.ts"}),
+        ] {
+            assert!(!run("read_file", a).starts_with('['));
+        }
+    }
+    #[test]
+    fn a_line_number_sent_as_text_is_taken() {
+        let d = tmp("num");
+        std::fs::write(d.0.join("a.txt"), "L1\nL2\nL3\nL4\n").unwrap();
+        let ctx = ctx(&d, 1000, 60, 10);
+        let run = |offset: Value, limit: Value| {
+            let a = json!({"path": "a.txt", "offset": offset, "limit": limit});
+            call(&ctx, "read_file", &a, usize::MAX)
+        };
+        assert_eq!(run(json!("2"), json!("2")), "L2\nL3");
+        assert_eq!(run(json!(2.0), json!(" 2.0 ")), "L2\nL3");
+        for bad in [json!("two"), json!(1.5), json!(-1), json!([1])] {
+            let r = run(bad.clone(), json!(1));
+            assert_eq!(r, "refused: offset is not a whole number", "{bad}");
+        }
+        assert_eq!(run(json!(9), Value::Null), "[the file has only 4 lines]");
+        assert_eq!(run(json!(5), Value::Null), "[the file has only 4 lines]");
+    }
+    #[test]
+    fn command_output_in_the_console_code_page_is_read() {
+        let d = tmp("oem");
+        let command = "python -c \"import sys;print(sys.flags.utf8_mode,flush=True);sys.stdout.buffer.write(bytes([130]))\"";
+        let mut ctx = ctx(&d, 1000, 60, 10);
+        ctx.coder = true;
+        ctx.commands = vec![command.into()];
+        let r = call(&ctx, "run_command", &json!({ "command": command }), 1000);
+        let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
+        let want = format!("1\r\n{}", decode(&[130], page));
+        assert!(r.contains(&want), "{r:?}");
+    }
+    #[test]
+    fn the_worktrees_of_claude_code_are_not_searched() {
+        let d = tmp("trees");
+        for f in [".claude/worktrees/w1", "src/worktrees", ".claude/agents"] {
+            std::fs::create_dir_all(d.0.join(f)).unwrap();
+            std::fs::write(d.0.join(f).join("a.ts"), "").unwrap();
+        }
+        let ctx = ctx(&d, 1000, 60, 100);
+        assert_eq!(
+            call(&ctx, "list_files", &json!({"pattern": "*.ts"}), usize::MAX),
+            ".claude/agents/a.ts\nsrc/worktrees/a.ts"
+        );
+    }
+    #[test]
+    fn small_refusals_and_passes_are_right() {
+        assert!(env_kept("GOPRIVATE", "github.com/me/*"));
+        assert!(!env_kept("GOPRIVATE", "https://user:pass@host"));
+        let d = tmp("small");
+        std::fs::write(d.0.join("a.txt"), "}\n}\n}\n").unwrap();
+        let mut ctx = ctx(&d, 1000, 60, 100);
+        ctx.coder = true;
+        let run = |n: &str, a: Value| call(&ctx, n, &a, usize::MAX);
+        let r = run(
+            "edit_file",
+            json!({"path": "a.txt", "old": "}\n}\n", "new": ""}),
+        );
+        assert!(r.ends_with("found 2"), "{r}");
+        for path in ["no/b.py", "no/deeper/b.py"] {
+            let r = run("write_file", json!({"path": path, "content": "x"}));
+            assert_eq!(r, "refused: the folder does not exist", "{path}");
+        }
+        // outside the project nothing tells what exists
+        let r = run(
+            "write_file",
+            json!({"path": "../no-such/b.py", "content": "x"}),
+        );
+        assert_eq!(r, "refused: not a path inside the project");
+    }
+    #[test]
+    fn a_project_path_too_long_for_commands_is_said_plainly() {
+        let d = tmp("long");
+        let long = d.0.join("x".repeat(130)).join("y".repeat(130));
+        let verbatim = fence::canon_root(d.0.to_str().unwrap())
+            .unwrap()
+            .join(long.strip_prefix(&d.0).unwrap());
+        std::fs::create_dir_all(&verbatim).unwrap();
+        let mut ctx = ctx(&d, 1000, 60, 100);
+        ctx.given = long;
+        ctx.coder = true;
+        ctx.commands = vec!["cmd /c echo 1".into()];
+        let r = call(
+            &ctx,
+            "run_command",
+            &json!({"command": "cmd /c echo 1"}),
+            1000,
+        );
+        assert!(r.contains("too long for Windows"), "{r}");
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {

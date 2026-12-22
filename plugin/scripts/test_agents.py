@@ -293,6 +293,16 @@ class RunTest(Base):
         self.assertEqual(r['ok'], False)
         self.assertIn('stopped', r['error'])
 
+    def test_a_run_cut_from_outside_names_the_changed_files_and_tells_to_look(self):
+        line = "print('{\"progress\": {\"step\": 2, \"of\": 30, \"filesChanged\": [\"a.py\"]}}', flush=True)\n"
+        for body, key in ((line + 'import time\ntime.sleep(60)\n', 'agents_timeout'), (line, 'agents_bad_output')):
+            self.own_stub(body)
+            self.short_deadline()
+            for role in ('coder', 'scout'):
+                r = agents.run({'role': role, 'task': 'x', 'commands': [], 'backend': 'openrouter'}, self.cwd, self.cfg(), self.home, self.tmp, io.StringIO())
+                self.assertEqual((r['ok'], r['filesChanged']), (False, ['a.py']), key)
+                self.assertEqual(r['error'].endswith(texts.t('agents_look_diff')), role == 'coder', r)
+
     def test_bad_role_and_backend_through_run_and_cg(self):
         for task, key, v in (({'role': 'on'}, 'agents_bad_role', 'on'), ({'role': 'scout', 'backend': 'maxMinutes'}, 'agents_bad_backend', 'maxMinutes')):
             r = agents.run(task, self.cwd, self.cfg(), self.home, self.tmp, io.StringIO())

@@ -5477,9 +5477,9 @@ test('cheap_agent: ok false is a refusal with the reason, no toast, nothing for 
 })
 
 test('cheap_agent: the files changed and commands run reach the main chat, also after a run that stopped half way', async ($, on) => {
-  spawning(on, [`${JSON.stringify({ ok: true, text: 'done', filesChanged: ['src/a.ts'], commandsRun: [{ command: 'npm test' }] })}\n`])
+  spawning(on, [`${JSON.stringify({ ok: true, text: 'done', filesChanged: ['src/a.ts'], commandsRun: [{ command: 'npm test', exitCode: 1 }] })}\n`])
   await agentRig($, on)
-  expect(await agentCall($)).toEqual({ result: `done\n${T.agentsFiles('src/a.ts')}\n${T.agentsCommands(1)}` })
+  expect(await agentCall($)).toEqual({ result: `done\n${T.agentsFiles('src/a.ts')}\n${T.agentsCommands(1, T.agentsExit('npm test', 1))}\n${T.agentsOtherFiles}` })
 })
 
 test('cheap_agent: a failed run that changed files says so in the refusal', async ($, on) => {
@@ -5494,6 +5494,12 @@ test('cheap_agent: a stream with no result is a real failure: a toast and /al-he
   expect(await agentCall($)).toEqual({ deny: T.agentsNoResult })
   expect(m.toasts).toHaveLength(1)
   expect(m.store.get('lastError')).toMatchObject({ where: 'cheap_agent' })
+})
+
+test('cheap_agent: a coder that ends with no result names the files of the last progress line and tells to look at the diff', async ($, on) => {
+  spawning(on, ['{"progress":{"step":2,"of":30,"filesChanged":["src/a.ts"]}}\n'])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', [grantKey({ kind: 'coder', backend: 'auto', commands: ['npm test'] })]]]) })
+  expect(await agentCall($, { role: 'coder', commands: ['npm test'] })).toEqual({ deny: `${T.agentsNoResult} ${T.agentsLookDiff}\n${T.agentsFiles('src/a.ts')}` })
 })
 
 // M1: a progress line with odd numbers is still no result

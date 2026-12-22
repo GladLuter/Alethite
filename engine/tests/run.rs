@@ -395,7 +395,8 @@ fn grep_skips_big_files_and_glob_matches_any_depth() {
         r.contains("a.rs:1:")
             && r.contains("sub/b.rs:1:")
             && !r.contains("c.txt")
-            && !r.contains("big.rs"),
+            && !r.contains("big.rs:")
+            && r.starts_with("[not searched, over 1 MB (1): big.rs]"),
         "{r}"
     );
 }

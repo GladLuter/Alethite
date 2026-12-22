@@ -500,7 +500,7 @@ def _exec(cmd, task, key, seconds, out, extra_env=None):
             pass
     wt = threading.Thread(target=writer, daemon=True)
     wt.start()
-    last, timed_out = '', False
+    last, timed_out, changed = '', False, []
     while True:
         if time.monotonic() >= deadline:  # also when the engine floods lines
             timed_out = True
@@ -522,6 +522,8 @@ def _exec(cmd, task, key, seconds, out, extra_env=None):
         try:
             j = json.loads(line)
             is_progress = isinstance(j, dict) and 'progress' in j
+            if is_progress and isinstance(j['progress'], dict):
+                changed = j['progress'].get('filesChanged') or changed
         except ValueError:
             is_progress = False
         if is_progress:
@@ -543,15 +545,20 @@ def _exec(cmd, task, key, seconds, out, extra_env=None):
     else:
         proc.stdout.close()
     _close_job(job)
+
+    def cut(error):  # no result line: what the progress lines said, and a coder's edits may be more than that
+        if task.get('role') == 'coder':
+            error += ' ' + t('agents_look_diff')
+        return {'ok': False, 'error': error, **({'filesChanged': changed} if changed else {})}
     if timed_out:
-        return {'ok': False, 'error': t('agents_timeout', s=int(seconds))}
+        return cut(t('agents_timeout', s=int(seconds)))
     try:
         res = json.loads(last)
         if not isinstance(res, dict):
             raise ValueError
         return res
     except ValueError:
-        return {'ok': False, 'error': t('agents_bad_output', code=proc.returncode)}
+        return cut(t('agents_bad_output', code=proc.returncode))
 
 
 def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):

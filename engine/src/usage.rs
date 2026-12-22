@@ -46,50 +46,67 @@ fn count(m: &Map<String, Value>, day: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// Exclusive lock on `p` while the handle lives (Windows frees it when the process dies); None after ~2 s. `flags` go to
+/// CreateFileW.
+pub(crate) fn lock_file(p: &std::path::Path, flags: u32) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .custom_flags(flags)
+            .open(p)
+        {
+            Ok(f) => return Some(f),
+            Err(_) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 impl Usage {
     pub fn new(path: &str) -> Usage {
         Usage(path.into())
     }
 
-    fn load(&self) -> Map<String, Value> {
-        // A missing or corrupt file starts fresh: the counts are advisory.
-        std::fs::read_to_string(&self.0)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+    /// None: the file is there and could not be read (another program holds it).
+    fn load(&self) -> Option<Map<String, Value>> {
+        use std::io::ErrorKind::{InvalidData, NotFound};
+        for i in 0..5 {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // A missing or corrupt file starts fresh: the counts are advisory.
+            match std::fs::read_to_string(&self.0) {
+                Ok(s) => return Some(serde_json::from_str(&s).unwrap_or_default()),
+                Err(e) if matches!(e.kind(), NotFound | InvalidData) => return Some(Map::new()),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
     pub fn today(&self) -> u64 {
-        count(&self.load(), &today())
+        count(&self.load().unwrap_or_default(), &today())
     }
 
-    /// Exclusive lock file next to the usage file (Windows frees it when the process dies); None after ~2 s.
+    /// Lock file next to the usage file.
     fn lock(&self) -> Option<std::fs::File> {
-        use std::os::windows::fs::OpenOptionsExt;
         let mut p = self.0.clone().into_os_string();
         p.push(".lock");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .share_mode(0)
-                .open(&p)
-            {
-                Ok(f) => return Some(f),
-                Err(_) if std::time::Instant::now() < end => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                Err(_) => return None,
-            }
-        }
+        lock_file(p.as_ref(), 0)
     }
 
     /// +1 request today. Write errors are ignored: counting must never stop the work.
     pub fn bump(&self) {
         let _lock = self.lock();
-        let mut m = self.load();
+        // an unread file is left alone: writing now would start the day at 1 and drop the others
+        let Some(mut m) = self.load() else { return };
         let day = today();
         let n = count(&m, &day) + 1;
         m.insert(day.clone(), json!({"openrouter": n}));
@@ -134,6 +151,28 @@ mod tests {
         assert_eq!(super::Usage::new(p.to_str().unwrap()).today(), 100);
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(format!("{}.lock", p.display()));
+    }
+
+    #[test]
+    fn a_counter_held_for_a_moment_is_not_started_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = crate::testutil::tmp("usage-held");
+        let p = t.0.join("u.json");
+        let u = super::Usage::new(p.to_str().unwrap());
+        u.bump();
+        u.bump();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        u.bump();
+        h.join().unwrap();
+        assert_eq!(u.today(), 3);
     }
 
     #[test]

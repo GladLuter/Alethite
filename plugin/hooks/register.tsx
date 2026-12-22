@@ -2153,9 +2153,12 @@ export const register: Register = (on, options) => {
       await update($, agentRun, () => ({ id, role, model: agentModel(info, role, backend), startedAt: now, step: 0, of: 30, limitMs: (info?.maxMinutes ?? 45) * 60_000 }) as AgentRun)
       let result: Record<string, unknown> | undefined
       let stderr = ''
+      let changed: unknown // the files the last progress line named: all there is when no result comes
+      const noResult = () => ({ error: role === 'coder' ? `${T.agentsNoResult} ${T.agentsLookDiff}` : T.agentsNoResult, filesChanged: changed })
       const take = async (line: string) => {
         const j = parseJson(line)
-        const p = j?.progress as { step?: unknown; of?: unknown } | undefined
+        const p = j?.progress as { step?: unknown; of?: unknown; filesChanged?: unknown } | undefined
+        changed = p?.filesChanged ?? changed
         if (p && typeof p.step === 'number' && typeof p.of === 'number') await update($, agentRun, r => (r && r.id === id ? { ...r, step: p.step as number, of: p.of as number } : r))
         else if (j && !('progress' in j)) result = j // a progress line of odd shape is no result
       }
@@ -2177,8 +2180,8 @@ export const register: Register = (on, options) => {
         await update($, agentRun, r => (r && r.id === id ? null : r))
         void guarded($, 'agents', () => agentsLoad($, python)) // today's requests moved
       }
-      if (signal?.aborted) return (refusal = T.agentsNoResult) // the owner stopped it: not an error
-      if (result === undefined) throw new Error([T.agentsNoResult, stderr.trim()].filter(Boolean).join(' '))
+      if (signal?.aborted) return (refusal = agentRefusalText(noResult())) // the owner stopped it: not an error
+      if (result === undefined) throw new Error([agentRefusalText(noResult()), stderr.trim()].filter(Boolean).join(' '))
       if (result.ok !== true) return (refusal = agentRefusalText(result))
       return agentResultText(result)
     }, msg => msg)

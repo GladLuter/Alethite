@@ -177,9 +177,18 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
             return Err(Stop::Time);
         }
         res.steps = step;
-        if a.progress {
-            crate::out(&json!({"progress": {"step": step, "of": a.steps}}).to_string());
-        }
+        // the files changed so far go along: a run cut from outside (Esc, a kill) ends with no result line
+        let progress = || {
+            if a.progress {
+                let mut p = json!({"step": step, "of": a.steps});
+                let files = ctx.changed.borrow();
+                if !files.is_empty() {
+                    p["filesChanged"] = json!(*files);
+                }
+                crate::out(&json!({ "progress": p }).to_string());
+            }
+        };
+        progress();
         trim_history(&mut msgs, HISTORY_CHARS);
         let m = chat::complete_tries(
             a.api,
@@ -195,7 +204,10 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         .map_err(Stop::Other)?;
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
-            return Ok(m["content"].as_str().unwrap_or("").to_string());
+            return match m["content"].as_str().filter(|t| !t.trim().is_empty()) {
+                Some(t) => Ok(t.to_string()),
+                None => Err(Stop::Other("the model gave an empty answer".into())),
+            };
         }
         if step == a.steps {
             break; // the model would never see these results: do not run them
@@ -227,10 +239,16 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
                     looped = true;
                     break;
                 }
-                tools::call(ctx, name, &args, each)
+                let before = ctx.changed.borrow().len();
+                let out = tools::call(ctx, name, &args, each);
+                if ctx.changed.borrow().len() > before {
+                    progress();
+                }
+                out
             };
             msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
         }
+        res.control_unchecked = ctx.unchecked.get();
         (res.files_changed, res.commands_run, res.control_changed) = (
             ctx.changed.borrow().clone(),
             ctx.ran.borrow().clone(),
@@ -246,7 +264,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
 fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
     let root = crate::fence::canon_root(&t.root)?;
     let deadline = Deadline::new(t.limits.seconds);
-    let ctx = tools::Ctx::new(
+    let mut ctx = tools::Ctx::new(
         root,
         t.limits.result_chars,
         deadline,
@@ -254,6 +272,7 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         t.role == "coder",
         t.commands.clone(),
     );
+    ctx.given = t.root.clone().into();
     // Network goes only to the backend.
     let (base, key) = match t.backend.kind.as_str() {
         "openrouter" => (chat::openrouter_base(), Some(chat::openrouter_key()?)),
@@ -282,14 +301,21 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         progress: true,
         usage: usage.as_ref(),
     };
-    let time_err = || format!("time limit of {} seconds reached", t.limits.seconds);
-    talk(&talk_with, &ctx, &t.task, res).map_err(|s| match s {
-        Stop::Time => time_err(),
+    let time_err = |ran: &[CommandRun]| {
+        let e = format!("time limit of {} seconds reached", t.limits.seconds);
+        match ran.last().filter(|c| c.killed) {
+            Some(c) => format!("{e} while this command was still running: {}", c.command),
+            None => e,
+        }
+    };
+    let end = talk(&talk_with, &ctx, &t.task, res);
+    end.map_err(|s| match s {
+        Stop::Time => time_err(&res.commands_run),
         Stop::Steps => format!("step limit of {} reached", t.limits.steps),
         Stop::Loop(name) => format!(
             "the model hangs in a loop: it called {name} three times in a row with the same arguments, so the run was stopped"
         ),
-        Stop::Other(_) if ctx.deadline.expired() => time_err(),
+        Stop::Other(_) if ctx.deadline.expired() => time_err(&res.commands_run),
         Stop::Other(e) => e,
     })
 }

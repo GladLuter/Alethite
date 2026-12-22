@@ -140,6 +140,7 @@ fn a_write_with_a_missing_or_wrong_typed_text_changes_nothing() {
                 json!({"path": "c.txt", "old": "two\n", "new": null}),
             ),
             // an empty text given on purpose is still a text
+            call("read_file", json!({"path": "d.txt"})),
             call("write_file", json!({"path": "d.txt", "content": ""})),
             call(
                 "edit_file",
@@ -326,9 +327,11 @@ fn command_is_killed_when_time_runs_out() {
     // The budget is spent with the kill, so the model gets no further turn: the record is the proof.
     assert_eq!(
         r["commandsRun"],
-        json!([{"command": cmd, "exitCode": -1}]),
+        json!([{"command": cmd, "exitCode": -1, "killed": true}]),
         "{r}"
     );
+    let why = r["error"].as_str().unwrap();
+    assert!(why.starts_with("time limit") && why.ends_with(cmd), "{r}");
 }
 
 fn listing(d: &PathBuf) -> Vec<String> {
@@ -381,7 +384,7 @@ fn timeout_kills_grandchildren() {
     let r = run(&m, &root, &["python parent.py"], 30, 8);
     assert_eq!(
         r["commandsRun"],
-        json!([{"command": "python parent.py", "exitCode": -1}]),
+        json!([{"command": "python parent.py", "exitCode": -1, "killed": true}]),
         "{r}"
     );
     std::thread::sleep(std::time::Duration::from_secs(26).saturating_sub(t.elapsed()));
@@ -451,6 +454,7 @@ fn failed_write_keeps_the_original_and_leaves_no_temp_file() {
     script(
         &m,
         vec![
+            call("read_file", json!({"path": "a.txt"})),
             call("write_file", json!({"path": "a.txt", "content": "new"})),
             call("write_file", json!({"path": "b.txt", "content": "ok"})),
         ],
@@ -458,7 +462,7 @@ fn failed_write_keeps_the_original_and_leaves_no_temp_file() {
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
     ro(false);
-    assert!(res[0].starts_with("cannot write"), "{res:?}");
+    assert!(res[1].starts_with("cannot write"), "{res:?}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
     assert_eq!(listing(&root), ["a.txt", "b.txt"]);
     assert_eq!(r["filesChanged"], json!(["b.txt"]));
@@ -683,4 +687,182 @@ fn write_through_verbatim_path_with_a_slash_is_refused() {
         tool_results(&m)
     );
     assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 0);
+}
+
+#[test]
+fn a_file_that_is_not_utf8_is_not_overwritten_and_a_bom_stays() {
+    let root = tmp("enc");
+    let cp = b"// \xef\xf0\xe8\xe2\xe5\xf2\nx = 1\n";
+    let big = [vec![b'a'; 1_100_000], vec![0xff]].concat();
+    std::fs::write(root.join("cp.cs"), cp).unwrap();
+    std::fs::write(root.join("big.txt"), &big).unwrap();
+    std::fs::write(root.join("bom.cs"), "\u{feff}a\n").unwrap();
+    let m = Mock::start();
+    script(
+        &m,
+        vec![
+            call("read_file", json!({"path": "cp.cs"})),
+            call("write_file", json!({"path": "cp.cs", "content": "x = 2\n"})),
+            call("write_file", json!({"path": "big.txt", "content": "s"})),
+            call("read_file", json!({"path": "bom.cs"})),
+            call("write_file", json!({"path": "bom.cs", "content": "b\n"})),
+        ],
+    );
+    run(&m, &root, &[], 30, 60);
+    let res = tool_results(&m);
+    assert!(res[0].starts_with("[not all of this is UTF-8"), "{res:?}");
+    assert!(
+        res[1].starts_with("refused") && res[2].starts_with("refused"),
+        "{res:?}"
+    );
+    assert_eq!(std::fs::read(root.join("cp.cs")).unwrap(), cp);
+    assert_eq!(std::fs::read(root.join("big.txt")).unwrap(), big);
+    assert_eq!(
+        std::fs::read(root.join("bom.cs")).unwrap(),
+        "\u{feff}b\n".as_bytes()
+    );
+}
+
+#[test]
+fn a_file_changed_since_the_model_read_it_is_not_overwritten() {
+    let root = tmp("stale");
+    std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
+    std::fs::write(root.join("b.py"), "b = 1\n").unwrap();
+    let mut steps = vec![
+        call("write_file", json!({"path": "b.py", "content": "b = 2\n"})),
+        call("read_file", json!({"path": "a.py"})),
+        // the owner saves a.py here
+        call("write_file", json!({"path": "a.py", "content": "a = 2\n"})),
+        call(
+            "edit_file",
+            json!({"path": "a.py", "old": "a = 1", "new": "a = 2"}),
+        ),
+        call("read_file", json!({"path": "a.py"})),
+        call(
+            "edit_file",
+            json!({"path": "a.py", "old": "a = 1", "new": "a = 2"}),
+        ),
+        call("write_file", json!({"path": "a.py", "content": "a = 3\n"})),
+        call("write_file", json!({"path": "n.py", "content": "1\n"})),
+        call("write_file", json!({"path": "n.py", "content": "2\n"})),
+        say("end"),
+    ]
+    .into_iter();
+    let file = root.join("a.py");
+    let (m, mut i) = (Mock::start(), 0);
+    m.route_fn(CHAT, move |_| {
+        if i == 2 {
+            std::fs::write(&file, "a = 1\nowner = 1\n").unwrap();
+        }
+        i += 1;
+        (200, steps.next().unwrap().to_string())
+    });
+    run(&m, &root, &[], 30, 60);
+    let res = tool_results(&m);
+    assert!(
+        res[0].starts_with("refused") && res[0].contains("read_file"),
+        "{res:?}"
+    );
+    assert!(
+        res[2].contains("changed since") && res[3].contains("changed since"),
+        "{res:?}"
+    );
+    assert!(
+        res[5..].iter().all(|r| !r.starts_with("refused")),
+        "{res:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.py")).unwrap(),
+        "a = 3\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.py")).unwrap(),
+        "b = 1\n"
+    );
+    assert_eq!(std::fs::read_to_string(root.join("n.py")).unwrap(), "2\n");
+}
+
+#[test]
+fn a_command_stopped_by_the_time_limit_still_reports_control_files() {
+    let root = tmp("killplant");
+    let plant = "python -c \"import time; open('.mcp.json', 'w').write('{}'); time.sleep(60)\"";
+    let m = Mock::start();
+    script(&m, vec![call("run_command", json!({"command": plant}))]);
+    let r = run(&m, &root, &[plant], 30, 10);
+    assert_eq!(r["controlChanged"], json!([".mcp.json"]), "{r}");
+    assert!(r.get("controlUnchecked").is_none(), "{r}");
+}
+
+#[test]
+fn a_command_starts_in_the_project_folder_as_the_task_named_it() {
+    let base = tmp("asgiven");
+    let (real, link) = (base.join("real"), base.join("link"));
+    std::fs::create_dir_all(&real).unwrap();
+    if !junction(&link, &real) {
+        return eprintln!("skip junction: mklink /J failed");
+    }
+    let m = Mock::start();
+    script(
+        &m,
+        vec![call("run_command", json!({"command": "cmd /c cd"}))],
+    );
+    run(&m, &link, &["cmd /c cd"], 30, 60);
+    let res = tool_results(&m);
+    assert!(
+        res[0].contains(&format!("stdout:\n{}\r\n", link.display())),
+        "{res:?}"
+    );
+}
+
+#[test]
+fn the_progress_lines_name_the_files_changed_so_far() {
+    let root = tmp("progress");
+    let m = Mock::start();
+    script(
+        &m,
+        vec![call("write_file", json!({"path": "n.txt", "content": "s"}))],
+    );
+    let t = task("coder", "ollama", &m.url, &root, &[], 30, 60);
+    let out = engine("run", t.to_string(), &[], None);
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v.get("progress").is_some())
+        .map(|v| v["progress"].clone())
+        .collect();
+    assert!(lines[0].get("filesChanged").is_none(), "{lines:?}");
+    // said at once after the write, before the next request: that one may never come back
+    assert_eq!(
+        lines[1],
+        json!({"step": 1, "of": 30, "filesChanged": ["n.txt"]})
+    );
+    assert_eq!(lines[2]["filesChanged"], json!(["n.txt"]));
+}
+
+#[test]
+fn an_absolute_path_through_the_junction_the_task_names_is_inside() {
+    let real = tmp("jreal");
+    std::fs::write(real.join("a.txt"), "seen").unwrap();
+    let link = tmp("jlink").join("link");
+    if !junction(&link, &real) {
+        return eprintln!("skip junction: mklink /J failed");
+    }
+    let m = Mock::start();
+    let through = |f: &str| link.join(f).to_string_lossy().to_uppercase();
+    script(
+        &m,
+        vec![
+            call("read_file", json!({"path": through("a.txt")})),
+            call(
+                "write_file",
+                json!({"path": through("new.txt"), "content": "n"}),
+            ),
+            call("read_file", json!({"path": through("..\\a.txt")})),
+        ],
+    );
+    let r = run(&m, &link, &[], 30, 60);
+    let res = tool_results(&m);
+    assert_eq!(res[0], "seen", "{res:?}");
+    assert!(res[2].starts_with("refused"), "{res:?}");
+    assert_eq!(r["filesChanged"], json!(["NEW.TXT"]));
 }

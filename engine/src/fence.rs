@@ -113,6 +113,10 @@ fn is_key_file(n: &str) -> bool {
         ".DOCKER",
         ".GNUPG",
         "WEB.CONFIG",
+        "NUGET.CONFIG", // may hold `ClearTextPassword`
+        "CONNECTIONSTRINGS.CONFIG",
+        "PIP.INI", // an index address may carry a login
+        "PIP.CONF",
         ".HTPASSWD",
         "HTPASSWD",
         ".BOTO",
@@ -125,7 +129,7 @@ fn is_key_file(n: &str) -> bool {
     .contains(&n)
     || [
         ".PEM", ".KEY", ".PFX", ".P12", ".PKCS12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN",
-        ".PPK", ".KEYTAB", ".TFVARS", ".TFVARS.JSON", ".TFSTATE",
+        ".PPK", ".KEYTAB", ".PUBLISHSETTINGS", ".TFVARS", ".TFVARS.JSON", ".TFSTATE",
     ]
     .iter()
     .any(|s| n.ends_with(s))
@@ -174,7 +178,8 @@ const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 /// that holds `secret` or `credential` once the separators are taken out, code too (`secrets.py`, `Secret.cs`,
 /// `test_secrets.py`, `CredentialsProvider.ts`). A file of source code (`CODE`) is none otherwise (`AppSettings.cs`,
 /// `ApiKeyService.ts`). Any other: a dotenv file under another name (`prod.env`), `apikey` or `vault_pass` anywhere
-/// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `key` or `token` as the word before the extension
+/// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `password`, `passwd` or `privatekey` anywhere
+/// (`passwords.txt`, `private_key.xml`), `key` or `token` as the word before the extension
 /// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
 /// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
 /// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`). A file
@@ -211,6 +216,9 @@ fn is_secret_store(n: &str) -> bool {
     n.split('.').skip(1).any(|w| w == "ENV")
         || c.contains("APIKEY")
         || c.contains("VAULTPASS")
+        || ["PASSWORD", "PASSWD", "PRIVATEKEY"]
+            .iter()
+            .any(|w| c.contains(w))
         || before(&["KEY", "KEYS"], &["JSON"])
         || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
         || (!n.contains('.') && words.len() > 1 && words.last() == Some(&"TOKEN"))
@@ -554,6 +562,23 @@ fn no(why: &str) -> String {
     format!("refused: {why}")
 }
 
+/// `rel` below the root as the task gave it (through a junction or a mapped drive) as a relative path, else unchanged.
+/// A string check: what it opens is still checked by its real path.
+pub fn under<'a>(given: &Path, rel: &'a str) -> std::borrow::Cow<'a, str> {
+    let low = |c: Component| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut at = Path::new(rel).components();
+    if given
+        .components()
+        .all(|g| at.next().is_some_and(|c| low(c) == low(g)))
+    {
+        let tail = at.as_path().to_string_lossy();
+        if !tail.is_empty() {
+            return tail.into_owned().into();
+        }
+    }
+    rel.into()
+}
+
 /// Pure string check, no file-system call: only plain drive prefixes pass. UNC, device and
 /// verbatim non-disk paths are refused first, so Windows never resolves them (no SMB, no named pipe).
 fn check_prefix(p: &str) -> Result<(), String> {
@@ -647,7 +672,16 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
                 joined.parent().ok_or_else(outside)?,
                 joined.file_name().ok_or_else(outside)?,
             );
-            parent.canonicalize().map_err(|_| outside())?.join(name)
+            parent
+                .canonicalize()
+                // said only when the nearest folder that is there lies in the project
+                .map_err(
+                    |_| match parent.ancestors().find_map(|a| a.canonicalize().ok()) {
+                        Some(a) if a.starts_with(root) => no("the folder does not exist"),
+                        _ => outside(),
+                    },
+                )?
+                .join(name)
         }
     };
     let inside = real.strip_prefix(root).map_err(|_| outside())?;
@@ -696,16 +730,8 @@ fn temp_name() -> String {
     )
 }
 
-/// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
-/// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
-/// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
-pub fn write_atomic(
-    root: &Path,
-    rel: &str,
-    content: &[u8],
-    imports: &Imports,
-) -> Result<String, String> {
-    use std::io::Write;
+/// The real path of `rel` when the coder may write it; every refusal of a write but the last checks of the temp file.
+pub fn writable(root: &Path, rel: &str, imports: &Imports) -> Result<PathBuf, String> {
     let real = resolve(root, rel)?;
     let inside = real
         .strip_prefix(root)
@@ -720,6 +746,23 @@ pub fn write_atomic(
     if imports_of(imports, root).contains(&upper_rel(inside)) {
         return Err(no("a file that CLAUDE.md imports with @, which Claude Code loads as memory; the owner edits it"));
     }
+    Ok(real)
+}
+
+/// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
+/// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
+/// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
+pub fn write_atomic(
+    root: &Path,
+    rel: &str,
+    content: &[u8],
+    imports: &Imports,
+) -> Result<String, String> {
+    use std::io::Write;
+    let real = writable(root, rel, imports)?;
+    let inside = real
+        .strip_prefix(root)
+        .map_err(|_| no("not a path inside the project"))?;
     let tmp = real.with_file_name(temp_name());
     let bad = |e: std::io::Error| format!("cannot write: {e}");
     let f = std::fs::OpenOptions::new()
@@ -733,13 +776,44 @@ pub fn write_atomic(
         let mut f = f;
         f.write_all(content).and_then(|_| f.flush()).map_err(bad)?;
         drop(f);
-        std::fs::rename(&tmp, &real).map_err(bad)
+        put(&tmp, &real).map_err(bad)
     })();
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done?;
     Ok(inside.to_string_lossy().replace('\\', "/"))
+}
+
+/// The temp file takes the target's place. An existing file is replaced so that it keeps its attributes (hidden) and its
+/// access rights; a new one, or a link swapped in (replaced, not followed), by a rename.
+fn put(tmp: &Path, real: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    if !std::fs::symlink_metadata(real).is_ok_and(|m| m.is_file()) {
+        return std::fs::rename(tmp, real);
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let ok = unsafe {
+        ReplaceFileW(
+            wide(real).as_ptr(),
+            wide(tmp).as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok != 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    // one way it fails leaves no target at all: the temp file is then the only copy and must not be removed
+    if real.exists() {
+        Err(e)
+    } else {
+        std::fs::rename(tmp, real)
+    }
 }
 
 fn final_path(f: &std::fs::File) -> PathBuf {
@@ -780,6 +854,24 @@ mod tests {
     #[test]
     fn temp_names_are_unique_per_write() {
         assert_ne!(temp_name(), temp_name());
+    }
+    #[test]
+    fn a_rewritten_file_stays_hidden() {
+        use std::os::windows::fs::MetadataExt;
+        let t = crate::testutil::tmp("hidden");
+        let root = canon_root(&t.0.to_string_lossy()).unwrap();
+        let p = root.join("a.txt");
+        std::fs::write(&p, "old").unwrap();
+        let ok = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(t.0.join("a.txt"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        write_atomic(&root, "a.txt", b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 2);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     }
     #[test]
     fn names() {
@@ -950,6 +1042,18 @@ mod tests {
             ".appsettings.json.swp",
             ".env.swo",
             "server.key_old",
+            // passwords in a file that is no source code, and the files of the tools that hold them
+            "passwords.txt",
+            "password.json",
+            "db-password.yaml",
+            "my_passwd",
+            "private_key.txt",
+            "privatekey.xml",
+            "NuGet.Config",
+            "site.publishsettings",
+            "pip.ini",
+            "pip.conf.bak",
+            "connectionStrings.config",
             "server.key-old",
             ".git.bak",
         ] {
@@ -992,6 +1096,10 @@ mod tests {
             "design_tokens",
             "token_test.go",
             "environment.json",
+            "reset_password.ts",
+            "PasswordHasher.cs",
+            "private_key.rs",
+            "passwords.example.txt",
             "json_token.ts",
             "kubeconfig.go",
             "kubeconfig_test.go",
