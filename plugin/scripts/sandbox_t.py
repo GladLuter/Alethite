@@ -1,9 +1,13 @@
 """t.py in the root of a sandbox: reads, finds and writes files from inside the container, where the tester has no other tool.
 
-python t.py read <file> [first [last]] | find <regex> <file or folder> | write <file> (the text on stdin)"""
+python t.py read <file> [first [last]] | find <regex> <file or folder> | write <file> (the text on stdin) | scenarios [part of a name]
+
+A scenario is scenarios/<area>_<name>.py: run from the root of the sandbox, exit 0 means the promise holds."""
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 
 def lines(path):
@@ -19,6 +23,30 @@ def files(top):
         dirs[:] = sorted(d for d in dirs if not getattr(os.lstat(os.path.join(folder, d)), 'st_reparse_tag', 0))  # a link may lead round
         for name in sorted(names):
             yield os.path.join(folder, name)
+
+
+def scenarios(part, root, seconds=60):
+    """Runs those whose name holds `part`; 1 when one is broken."""
+    folder = os.path.join(root, 'scenarios')
+    names = sorted(n for n in os.listdir(folder) if n.endswith('.py') and part in n[:-3]) if os.path.isdir(folder) else []
+    if not names:
+        print('no scenarios')
+        return 0
+    broken = 0
+    for name in names:
+        with tempfile.TemporaryFile() as out:  # not a pipe: a process the scenario leaves behind would hold it open past the limit
+            try:
+                code = subprocess.run([sys.executable, os.path.join('scenarios', name)], cwd=root, stdin=subprocess.DEVNULL, stdout=out,
+                                      stderr=subprocess.STDOUT, timeout=seconds).returncode
+                why = 'exit %d' % code
+                out.seek(max(out.seek(0, os.SEEK_END) - 4096, 0))
+                why = (out.read().decode('utf-8', errors='replace').strip().splitlines() or [why])[-1][-300:]
+            except subprocess.TimeoutExpired:
+                code, why = 1, 'over %d s' % seconds
+        broken += code != 0
+        print('BROKEN %s: %s' % (name[:-3], why) if code else 'ok %s' % name[:-3], flush=True)
+    print('%d ok, %d broken' % (len(names) - broken, broken))
+    return 1 if broken else 0
 
 
 def main(args):
@@ -42,6 +70,8 @@ def main(args):
         os.makedirs(os.path.dirname(os.path.abspath(rest[0])), exist_ok=True)
         with open(rest[0], 'wb') as f:
             f.write(sys.stdin.buffer.read())
+    elif cmd == 'scenarios':
+        sys.exit(scenarios(rest[0] if rest else '', os.path.dirname(os.path.abspath(__file__))))
     else:
         sys.exit(__doc__)
 

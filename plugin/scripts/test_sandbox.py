@@ -1,6 +1,7 @@
 import _winapi
 import ctypes
 import io
+import contextlib
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import agents
 import bg
 import cg
 import sandbox
+import sandbox_t
 import texts
 from test_texts import use_lang
 
@@ -617,6 +619,27 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(t('read', 'sub/a.txt'), '1: раз\n2: two\n3: three\n4: four\n')
             self.assertEqual(t('find', 't(wo|hree)', 'sub'), 'sub/a.txt:2: two\nsub/a.txt:3: three\n')
             self.assertEqual(t('find', 'раз', 'sub/a.txt'), 'sub/a.txt:1: раз\n')
+
+    def test_t_runs_the_scenarios_from_the_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copyfile(T_PY, os.path.join(d, 't.py'))
+            os.mkdir(os.path.join(d, 'sub'))
+
+            def t(*args):
+                p = subprocess.run([sys.executable, os.path.join(d, 't.py'), 'scenarios', *args], cwd=os.path.join(d, 'sub'),
+                                   capture_output=True, env=dict(os.environ, PYTHONUTF8='1'))
+                return p.returncode, p.stdout.decode('utf-8').replace('\r', '')
+            self.assertEqual(t(), (0, 'no scenarios\n'))
+            write(os.path.join(d, 'scenarios', 'a_good.py'), "import os\nassert os.path.isfile('t.py')\n")
+            write(os.path.join(d, 'scenarios', 'b_bad.py'), "print('начало')\nraise SystemExit('обещание нарушено')\n")
+            write(os.path.join(d, 'scenarios', 'notes.txt'), 'x')
+            self.assertEqual(t(), (1, 'ok a_good\nBROKEN b_bad: обещание нарушено\n1 ok, 1 broken\n'))
+            self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
+            write(os.path.join(d, 'scenarios', 'c_slow.py'), 'import time\ntime.sleep(30)\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(sandbox_t.scenarios('c_', d, seconds=1), 1)
+            self.assertEqual(out.getvalue(), 'BROKEN c_slow: over 1 s\n0 ok, 1 broken\n')
 
 
 def remove_all(home):
