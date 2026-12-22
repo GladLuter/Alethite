@@ -35,9 +35,9 @@ CREATE INDEX IF NOT EXISTS keys_text ON keys(cls, hash);
 -- forget lines for our next batch
 CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, line TEXT NOT NULL);
 -- every computer whose folder we read, ourselves included: the last batch taken in, the ones skipped by hand, what its batches said;
--- gen: the generation of its folder those batches belong to (an index from before stage 5 gets the column in connect)
+-- gen, created: the generation of its folder those batches belong to, by its number and the `created` of its label (an older index gets the columns in connect)
 CREATE TABLE IF NOT EXISTS peers(machine TEXT PRIMARY KEY, last_batch INTEGER NOT NULL DEFAULT 0, skipped TEXT NOT NULL DEFAULT '[]',
-  model TEXT, digest TEXT, error TEXT, gen INTEGER NOT NULL DEFAULT 0);
+  model TEXT, digest TEXT, error TEXT, gen INTEGER NOT NULL DEFAULT 0, created TEXT);
 -- memory facts copied in from another computer: under which name here, from whom, and the hash they had when copied
 CREATE TABLE IF NOT EXISTS mem_files(project TEXT, name TEXT, source TEXT NOT NULL, src_name TEXT NOT NULL, hash TEXT NOT NULL,
   PRIMARY KEY(project, name));
@@ -183,6 +183,7 @@ def connect(path=None, home=None):
     conn = _open(path)
     conn.executescript(_SCHEMA)
     _add_column(conn, 'peers', 'gen', 'INTEGER NOT NULL DEFAULT 0')
+    _add_column(conn, 'peers', 'created', 'TEXT')
     _add_column(conn, 'removed', 'agents', 'TEXT')
     _add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # taken from an open (unsealed) generation: held until the owner says yes
     if meta(conn, 'schema') != '2':

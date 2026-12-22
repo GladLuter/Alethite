@@ -754,8 +754,9 @@ class AbsorbTest(unittest.TestCase):
         b.executemany('INSERT INTO conv_projects VALUES(?, ?)', [('S', '~p1'), ('S', '~p2')])
         a.execute("INSERT INTO mem_files VALUES('proj', 'f.md', 'A', 'f.md', 'h1')")
         b.executemany('INSERT INTO mem_files VALUES(?, ?, ?, ?, ?)', [('proj', 'f.md', 'B', 'f.md', 'h2'), ('proj', 'g.md', 'B', 'g.md', 'h3')])
-        a.executemany('INSERT INTO peers(machine, last_batch, gen) VALUES(?, ?, ?)', [('M1', 3, 0), ('M2', 1, 1), ('M3', 4, 0)])
-        b.executemany('INSERT INTO peers(machine, last_batch, skipped, gen) VALUES(?, ?, ?, ?)', [('M1', 5, '[4]', 0), ('M2', 9, '[]', 0), ('M4', 2, '[]', 0)])
+        a.executemany('INSERT INTO peers(machine, last_batch, gen, created) VALUES(?, ?, ?, ?)', [('M1', 3, 0, 'x'), ('M2', 1, 1, 'x'), ('M3', 4, 0, 'x')])
+        b.executemany('INSERT INTO peers(machine, last_batch, skipped, gen, created) VALUES(?, ?, ?, ?, ?)',
+                      [('M1', 5, '[4]', 0, 'y'), ('M2', 9, '[]', 0, 'y'), ('M4', 2, '[]', 0, 'y')])
         a.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 100, 100), ('p2', 50, 50)])
         b.executemany('INSERT INTO files(path, size, offset) VALUES(?, ?, ?)', [('p1', 200, 190), ('p2', 40, 40), ('p3', 10, 10)])
         a.execute("INSERT INTO file_tails VALUES('p2', 50, 'mine', 1)")
@@ -766,9 +767,16 @@ class AbsorbTest(unittest.TestCase):
         self.assertEqual(a.execute('SELECT * FROM convs ORDER BY conv').fetchall(), [('S', '', '2026-10-01', '2026-10-05'), ('T', 'S', '2026-10-06', '2026-10-07')])
         self.assertEqual(a.execute('SELECT * FROM conv_projects ORDER BY project').fetchall(), [('S', '~p1'), ('S', '~p2')])
         self.assertEqual(a.execute('SELECT project, name, source, hash FROM mem_files ORDER BY name').fetchall(), [('proj', 'f.md', 'A', 'h1'), ('proj', 'g.md', 'B', 'h3')])
-        self.assertEqual(a.execute('SELECT machine, last_batch, skipped, gen FROM peers ORDER BY machine').fetchall(),
-                         [('M1', 5, '[4]', 0), ('M2', 1, '[]', 1), ('M3', 4, '[]', 0), ('M4', 2, '[]', 0)])  # the one that has gone further, a new generation beats a long run
+        self.assertEqual(a.execute('SELECT machine, last_batch, skipped, gen, created FROM peers ORDER BY machine').fetchall(),
+                         [('M1', 5, '[4]', 0, 'y'), ('M2', 1, '[]', 1, 'x'), ('M3', 4, '[]', 0, 'x'), ('M4', 2, '[]', 0, 'y')])  # the one that has gone further, a new generation beats a long run
         self.assertEqual(a.execute('SELECT path, size, offset FROM files ORDER BY path').fetchall(), [('p1', 200, 190), ('p2', 50, 50), ('p3', 10, 10)])
+
+    def test_the_marks_of_indexes_of_0_14_merge_without_the_label_date(self):
+        for conn in (self.a, self.b):
+            conn.execute('ALTER TABLE peers DROP COLUMN created')
+        self.b.execute("INSERT INTO peers(machine, last_batch, gen) VALUES('M1', 5, 1)")
+        self.absorb()
+        self.assertEqual(self.a.execute('SELECT machine, last_batch, gen, created FROM peers').fetchall(), [('M1', 5, 1, None)])
 
     def test_the_index_is_opened_with_temp_in_memory(self):  # %TEMP% is not under EFS
         with contextlib.closing(indexdir._connect(self.db, None)) as conn:

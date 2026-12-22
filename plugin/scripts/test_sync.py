@@ -1080,7 +1080,7 @@ class SyncTest(unittest.TestCase):
                 self.assertIn('кэш протух на ноутбуке', self.b.texts())
                 self.assertNotIn(text, self.b.texts())
                 self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
-                self.assertEqual(self.b.gen()[0::2], (2, SHARE['cipher']))
+                self.assertEqual(self.b.gen()[0:3:2], (2, SHARE['cipher']))
         self.assertEqual(sorted(os.listdir(g)), ['batch-00000001.jsonl.gz', 'generation.json'])  # nothing of ours went into it
         self.assertEqual(self.b.batches(), [1])  # all of ours, once
         self.assertEqual(self.b.q('SELECT count(*) FROM keys WHERE origin IS NULL AND pushed = 0'), 0)
@@ -1800,7 +1800,7 @@ class SyncTest(unittest.TestCase):
 
     def test_new_generation_is_read_again(self):
         self.exchange()
-        self.assertEqual(self.start(self.a), cgsync.Gen(2, self.gen_dir(self.a, 2), 'cryptography', crypto.fingerprint(SHARE['key'])))
+        self.assertEqual(self.start(self.a)[:4], (2, self.gen_dir(self.a, 2), 'cryptography', crypto.fingerprint(SHARE['key'])))
         r = self.a.sync()
         self.assertEqual(r['errors'], [])
         lines = self.gen_lines(self.a, 2)
@@ -2206,6 +2206,7 @@ class SyncTest(unittest.TestCase):
 
     def test_a_failed_start_leaves_the_label_that_another_start_wrote(self):
         winner = self.start(self.a)
+        self.a.conn.execute('DELETE FROM peers')
         with mock.patch.object(cgsync, '_gens', return_value={}):  # a start that did not see the folder of the other one
             with self.assertRaises(FileExistsError):
                 self.start(self.a)
@@ -2325,6 +2326,114 @@ class SyncTest(unittest.TestCase):
         r = self.b.sync()
         self.assertEqual((r['errors'][0]['batch'], self.peer_row(self.b, 'HOMEPC')[1]), (1, 0))
         self.assertIn('HOMEPC', r['errors'][0]['error'])
+
+    # the share made anew, restored from a copy, or this computer's subfolder: the same number does not make it the same generation
+    def later(self, c):
+        """One more message of C, out in its next batch."""
+        self.said = getattr(self, 'said', 0) + 1
+        c.say(c.name + '-LATER%d' % self.said, 'строка %d с %s' % (self.said, c.name))
+        self.ready(c)
+        return c.sync()
+
+    def lacks(self, c, frm):
+        """The texts of `frm` that C does not have."""
+        return sorted(set(frm.texts()) - set(c.texts()))
+
+    def test_after_a_move_to_a_new_folder_the_other_computer_takes_everything(self):
+        self.ready(self.a, self.b)
+        for _ in range(3):
+            self.later(self.a)
+        self.b.sync()
+        self.assertEqual((self.peer_row(self.b, 'HOMEPC')[:2], self.lacks(self.b, self.a)), ((1, 3), []))
+        new = os.path.join(self.root, 'new-share')
+        os.makedirs(new)
+        self.a.share = self.b.share = new
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        self.assertEqual(self.later(self.a)['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(new, 'HOMEPC')), ['gen-0002'])  # never a number of ours the others have read already
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual((self.lacks(self.b, self.a), 'ёжик в тумане на i3' in self.b.texts()), ([], False))
+        self.assertEqual(self.a.sync()['pushed'], 0)  # once only
+
+    def test_after_a_reinstall_with_the_subfolder_deleted_the_other_computer_takes_everything(self):
+        self.ready(self.a, self.b)
+        for _ in range(3):
+            self.later(self.a)
+        self.b.sync()
+        self.a.close()
+        os.remove(self.a.db)
+        shutil.rmtree(os.path.join(self.share, 'HOMEPC'))
+        self.a.open()
+        with mock.patch.object(cgsync, '_now', lambda: '2030-01-01T00:00:00Z'):  # another day than the first start of this test
+            for _ in range(4):  # past the batch the laptop has read
+                self.later(self.a)
+        self.assertEqual((self.a.gen().n, self.a.batches()), (1, [1, 2, 3, 4]))  # nothing here knows the old number
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual((self.peer_row(self.b, 'HOMEPC')[:2], self.lacks(self.b, self.a)), ((1, 4), []))
+        self.assertEqual(self.b.sync()['batches']['pulled'], 0)  # read once
+
+    def test_after_the_share_is_restored_from_an_older_copy_the_lost_batches_go_out_again(self):
+        self.ready(self.a, self.b)
+        for _ in range(2):
+            self.later(self.a)
+        shutil.copytree(self.share, os.path.join(self.root, 'backup'))
+        for _ in range(2):
+            self.later(self.a)
+        self.b.sync()
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:2], (1, 4))
+        shutil.rmtree(self.share)
+        shutil.copytree(os.path.join(self.root, 'backup'), self.share)
+        self.assertEqual(self.later(self.a)['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
+        c = self.computer('THIRD')
+        for x in (self.b, c):
+            self.assertEqual(x.sync()['errors'], [])
+            self.assertEqual(self.lacks(x, self.a), [])
+
+    def test_a_number_our_index_knows_is_not_used_again_after_an_older_copy_with_a_forgotten_text_is_back(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        shutil.copytree(self.share, os.path.join(self.root, 'backup'))
+        for text in ('ёжик в тумане на i3', 'ответ про ёжика'):  # gen-0002, then gen-0003
+            self.later(self.a)
+            memdb.forget(self.a.conn, 'SA', self.a.q('SELECT pos FROM chunks WHERE text = ?', text))
+            self.a.sync()
+        self.b.sync()
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:2], (3, 1))
+        shutil.rmtree(self.share)
+        shutil.copytree(os.path.join(self.root, 'backup'), self.share)
+        ticks = iter(range(100))
+        self.a.sync(max_seconds=1, now=lambda: next(ticks))  # cut before anything of the older copy is read
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0004'])  # and the forgotten texts of gen-0001 are gone with it
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.lacks(self.b, self.a), [])
+
+    def test_our_own_generation_of_the_same_number_in_another_folder_is_read_before_ours_starts_anew(self):
+        self.ready(self.a)
+        self.a.sync()
+        old = Computer(os.path.join(self.root, 'before'), os.path.join(self.root, 'other-share'), 'HOMEPC')  # what this computer had put into another folder before
+        self.addCleanup(old.close)
+        os.makedirs(old.share)
+        old.say('OLD', 'разговор из старой папки')
+        self.ready(old)
+        with mock.patch.object(cgsync, '_now', lambda: '2020-01-01T00:00:00Z'):
+            old.sync()
+        self.a.share = old.share
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('разговор из старой папки', self.a.texts())
+        self.assertEqual(sum(l['type'] == 'chunk' for l in self.gen_lines(self.a, 2)), 3)
+
+    def test_an_index_of_before_keeps_its_place_in_the_generation_it_was_reading(self):
+        self.ready(self.a)
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute('UPDATE peers SET created = NULL')  # 0.14 kept no `created`
+        self.later(self.a)
+        self.assertEqual(self.b.sync()['batches']['pulled'], 1)  # the new one only
+        self.assertIsNotNone(self.b.q("SELECT created FROM peers WHERE machine = 'HOMEPC'"))
+        self.b.conn.execute("UPDATE peers SET created = NULL, last_batch = 9 WHERE machine = 'HOMEPC'")  # past the end: of a folder that is no more
+        self.assertEqual(self.b.sync()['batches']['pulled'], 2)
 
     # 15. encrypted batches (stage 5): one key, one of two ciphers; a computer with the key takes nothing plain, one without it nothing sealed
     def pair(self, tag):

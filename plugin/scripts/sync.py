@@ -34,7 +34,8 @@ OPEN_TRIES = 8  # generations below ours a join reads one batch of to prove one 
 _GEN = re.compile(r'gen-(?!0000)([0-9]{4}|[1-9][0-9]{4,8})')
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]|^\.{1,2}$|[. ]$')
 # a generation of a computer's folder: n 0 is the folder itself (plain, as before stage 5), else its gen-NNNN subfolder; `path` holds the batches
-Gen = collections.namedtuple('Gen', 'n path cipher fingerprint')
+# `created` is that of its label: a folder made anew has the same numbers again, and only this tells its generation from the one read before
+Gen = collections.namedtuple('Gen', 'n path cipher fingerprint created', defaults=(None,))
 
 
 def machine_name():
@@ -93,7 +94,7 @@ def _label(path, n):
               and (cipher is None and fp is None or isinstance(fp, str) and re.fullmatch(r'[0-9a-f]{16}', fp)))
     except (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError, RecursionError):
         return None
-    return Gen(n, path, cipher, fp) if ok else None
+    return Gen(n, path, cipher, fp, str(o['created']) if o.get('created') else None) if ok else None
 
 
 def generation(machine_dir):
@@ -133,7 +134,7 @@ def _restart(conn, machine, n):
     reader takes it as from an open generation, sealed or not (only the copies that came from us), as those who read that folder took it;
     a computer that had not read it before the old generations went still gets it. An older version skips the line."""
     conn.execute("INSERT INTO peers(machine, gen) VALUES(?, ?) ON CONFLICT(machine) DO UPDATE SET gen = excluded.gen, last_batch = 0, "
-                 "skipped = '[]', error = NULL", (machine, n))
+                 "skipped = '[]', error = NULL, created = NULL", (machine, n))  # `_pull` takes `created` from the label
     conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0 WHERE origin IS NULL OR origin = ?', (machine,))
     conn.execute('DELETE FROM outbox')  # every line in it is a forget, and each goes out once again below
     heard = memdb.history_texts(conn)
@@ -157,11 +158,14 @@ def start_generation(conn, machine_dir, machine, cipher, key):
     conn.execute('BEGIN IMMEDIATE')
     label = None  # set once this call has written one: only that is taken back on a failure
     try:
-        n = max(_gens(machine_dir), default=0) + 1  # beyond every gen-NNNN folder there is, a readable one or not; under the lock
-        gen = Gen(n, os.path.join(machine_dir, 'gen-%04d' % n), cipher, crypto.fingerprint(key) if key else None)
+        # beyond every gen-NNNN folder there is, a readable one or not, and every number of ours the index knows: in a folder made anew or
+        # restored from an older copy a reader of 0.14 takes the same number for the generation it has read; under the lock
+        known = conn.execute("SELECT gen FROM peers WHERE machine = ? UNION SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'own_gen'", (machine,))
+        n = max([*_gens(machine_dir), *(g for g, in known)], default=0) + 1
+        gen = Gen(n, os.path.join(machine_dir, 'gen-%04d' % n), cipher, crypto.fingerprint(key) if key else None, _now())
         os.makedirs(gen.path)
         path = os.path.join(gen.path, 'generation.json')
-        crypto.atomic_write(path, _dumps({'format': FORMAT, 'gen': n, 'cipher': cipher, 'fingerprint': gen.fingerprint, 'created': _now()}).encode('utf-8'))
+        crypto.atomic_write(path, _dumps({'format': FORMAT, 'gen': n, 'cipher': cipher, 'fingerprint': gen.fingerprint, 'created': gen.created}).encode('utf-8'))
         label = path
         _restart(conn, machine, n)
         conn.execute("INSERT OR REPLACE INTO meta VALUES('own_sealed', ?)", ('1' if cipher else '0',))
@@ -253,9 +257,15 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     gen = generation(own)
     if _forged(conn, own, gen, key):
         raise ValueError(t('own_plain_forged', machine=machine, path=gen.path))
-    row = conn.execute('SELECT gen FROM peers WHERE machine = ?', (machine,)).fetchone()
+    row = conn.execute('SELECT gen, last_batch, created FROM peers WHERE machine = ?', (machine,)).fetchone()
+    top = max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0)
+    if row and (row[0] > gen.n or row[0] == gen.n and (row[1] > top or row[2] not in (None, gen.created))):
+        # our mark is ahead of the folder, or of another one: it was made anew, or restored from an older copy. What is marked out is not all
+        # there, and the others may have read past its end: everything goes again into a new generation, once what is there is read. The number
+        # is kept, as that read moves our mark back to `gen`
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('own_gen', ?), ('restart_share', '1')", (str(row[0]),))
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key)):
-        if row and row[0] != gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
+        if row and row[0] < gen.n:  # a start killed after its label, before its reset: what is marked out is not in this generation
             conn.execute('BEGIN IMMEDIATE')
             with conn:
                 _restart(conn, machine, gen.n)
@@ -592,7 +602,7 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
             return  # a folder we cannot list and never took in is no computer to show
         return _refuse(conn, peer, t('generation_unreadable', machine=peer, e='%s: %s' % (type(e).__name__, e)), report)
     names = _batches(gen.path, crypto.EXT[gen.cipher])
-    prior = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (peer,)).fetchone()
+    prior = conn.execute('SELECT 1 FROM peers WHERE machine = ?', (peer,)).fetchone()
     error = _refusal(gen, key, peer)
     if error and not gen.cipher:  # never read, and nothing of it is marked here; named when another computer still writes it
         if names and not own:
@@ -602,9 +612,12 @@ def _pull(conn, machine_dir, peer, own, key, model, digest, deadline, now, repor
         return  # a folder of something else, or a computer that has pushed nothing yet: no computer to show
     if error:
         return _refuse(conn, peer, error, report)
-    # a generation not read yet is read from its first batch, and the marks of the one before mean nothing in it
-    conn.execute("INSERT INTO peers(machine, gen) VALUES(?, ?) ON CONFLICT(machine) DO UPDATE SET gen = excluded.gen, last_batch = 0, "
-                 "skipped = '[]', error = NULL WHERE gen != excluded.gen", (peer, gen.n))
+    # a generation not read yet is read from its first batch, and the marks of the one before mean nothing in it. Another one can have the
+    # same number (a folder made anew: another `created`), or lack what was read of it (restored from an older copy: it ends before our mark)
+    conn.execute("INSERT INTO peers(machine, gen, created) VALUES(?, ?, ?) ON CONFLICT(machine) DO UPDATE SET gen = excluded.gen, last_batch = 0, "
+                 "skipped = '[]', error = NULL, created = excluded.created WHERE gen != excluded.gen OR created != excluded.created OR last_batch > ?",
+                 (peer, gen.n, gen.created, max(names, default=0)))
+    conn.execute('UPDATE peers SET created = ? WHERE machine = ? AND created IS NULL', (gen.created, peer))  # a mark of an index of before
     last, skipped = conn.execute('SELECT last_batch, skipped FROM peers WHERE machine = ?', (peer,)).fetchone()
     skipped = set(json.loads(skipped))
     error, n = None, last + 1
