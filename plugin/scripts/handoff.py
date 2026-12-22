@@ -66,24 +66,31 @@ def _show(root, *args):
     return out if ok else ['(git: %s)' % out[0]]
 
 
-def _status(root):
-    """`status --short` with every filter driver the config names switched off: an empty program is no program, and one that is not
-    required lets status read the file as it is. Reading the config runs nothing. A name with '=' cannot be given to -c (git splits
-    there), nor one that is not UTF-8 (Git for Windows reads its arguments as UTF-8, so it would be another name), so such a repository
-    gets no status; submodules are left out, since status runs a git of its own in each."""
+def _filters_off(root):
+    """(args, None): -c arguments that switch off every filter driver the config names, or (None, why that cannot be done). An empty
+    program is no program, and one that is not required lets status read the file as it is. Reading the config runs nothing. A name
+    with '=' cannot be given to -c (git splits there), nor one that is not UTF-8 (Git for Windows reads its arguments as UTF-8, so it
+    would be another name), so such a repository gets no status."""
     p = _run(root, 'config', '-z', '--name-only', '--get-regexp', r'^filter\..*\.(clean|smudge|process|required)$')
     if isinstance(p, str):
-        return ['(git: %s)' % p]
+        return None, p
     if p.returncode not in (0, 1):  # 1: no such key
-        return ['(git: %s)' % ((p.stderr.decode('utf-8', errors='replace').splitlines() or ['exit %d' % p.returncode])[0])]
+        return None, (p.stderr.decode('utf-8', errors='replace').splitlines() or ['exit %d' % p.returncode])[0]
     try:
         keys = p.stdout.decode('utf-8').split('\0')
     except UnicodeDecodeError:
-        return ['(git: %s)' % t('handoff_filter_name')]
+        return None, t('handoff_filter_name')
     names = {k[len('filter.'):k.rindex('.')] for k in keys if k.count('.') >= 2}
     if any('=' in n for n in names):
-        return ['(git: %s)' % t('handoff_filter_name')]
-    off = [a for n in sorted(names) for v in ('clean=', 'smudge=', 'process=', 'required=false') for a in ('-c', 'filter.%s.%s' % (n, v))]
+        return None, t('handoff_filter_name')
+    return [a for n in sorted(names) for v in ('clean=', 'smudge=', 'process=', 'required=false') for a in ('-c', 'filter.%s.%s' % (n, v))], None
+
+
+def _status(root):
+    """`status --short` with the filters off; submodules are left out, since status runs a git of its own in each."""
+    off, why = _filters_off(root)
+    if why is not None:
+        return ['(git: %s)' % why]
     return _show(root, *off, 'status', '--short', '--ignore-submodules=all')
 
 

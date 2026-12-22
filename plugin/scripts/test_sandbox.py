@@ -1,0 +1,400 @@
+import _winapi
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import agents
+import cg
+import sandbox
+import texts
+from test_texts import use_lang
+
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+PLUGIN = os.path.dirname(SCRIPTS)
+T_PY = os.path.join(SCRIPTS, 'sandbox_t.py')
+
+# a fake engine: it notes every call in the log file and says ok
+STUB = r'''
+import json, sys
+log, mode = sys.argv[1], sys.argv[2]
+task = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+with open(log, 'a', encoding='utf-8') as f:
+    f.write(json.dumps([mode, task]) + '\n')
+print(json.dumps({'ok': True, 'exit': 0, 'killed': False, 'stdout': 'ran', 'stderr': ''} if mode == 'sandbox' else {'ok': True}))
+'''
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write(text)
+
+
+def read(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def git(root, *args):
+    subprocess.run(['git', '-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', *args],
+                   check=True, capture_output=True)
+
+
+def repo(root, **files):
+    os.makedirs(root)
+    git(root, 'init', '-q')
+    for name, text in {'a.txt': 'alpha\n', **files}.items():
+        write(os.path.join(root, name), text)
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', 'first')
+
+
+def fake_python(folder, numpy='1'):
+    """A small tree laid out as an installed Python: what is copied and what is left shows on it."""
+    for name in ('python.exe', 'python3.dll', 'NEWS.txt', 'DLLs/_x.pyd', 'Lib/os.py', 'Lib/json/__init__.py', 'Lib/test/t.py',
+                 'Lib/tkinter/t.py', 'Lib/json/__pycache__/x.pyc', 'Lib/site-packages/other/o.py', 'Scripts/pip.exe',
+                 'Lib/site-packages/numpy/__init__.py', 'Lib/site-packages/numpy-%s.dist-info/METADATA' % numpy):
+        write(os.path.join(folder, name), name)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        use_lang(self, 'en')
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = os.path.realpath(d.name)
+        self.home = os.path.join(self.tmp, 'alethite')
+        self.base = self.home + '-sandbox'
+        self.project = os.path.join(self.tmp, 'project')
+        os.makedirs(self.home)
+        self.log = os.path.join(self.tmp, 'engine.log')
+        write(os.path.join(self.tmp, 'stub.py'), STUB)
+        self.python = os.path.join(self.tmp, 'Python')
+        fake_python(self.python)
+        for patch in (mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]),
+                      mock.patch.object(sys, 'base_prefix', self.python),
+                      mock.patch.object(sandbox, '_site_dirs', lambda: [os.path.join(sys.base_prefix, 'Lib', 'site-packages')])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.clock = 1_000_000.0
+        clock = mock.patch.object(sandbox, '_now', lambda: self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def new(self, project=None, packages=()):
+        return sandbox.new(project or self.project, list(packages), self.home, PLUGIN)
+
+    def made(self, project=None, packages=()):
+        """A successful `new`, after the wait that frees the sandbox of the run before."""
+        self.clock += sandbox.IDLE
+        out = self.new(project, packages)
+        self.assertTrue(out.get('ok'), out)
+        return out
+
+    def run_in(self, copy, command='x'):
+        return sandbox.run(copy, command, None, 5, self.home, PLUGIN)
+
+    def root(self, out):
+        return os.path.join(self.base, out['copy'].split('-')[0])
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        return [json.loads(line) for line in read(self.log).splitlines()]
+
+
+class CopyTest(Base):
+    def test_a_copy_holds_the_working_tree_and_no_ignored_file(self):
+        repo(self.project, **{'.gitignore': '.env\n', 'sub/b.txt': 'beta\n', 'gone.txt': 'x'})
+        write(os.path.join(self.project, 'a.txt'), 'changed\n')
+        write(os.path.join(self.project, 'new.txt'), 'new\n')
+        write(os.path.join(self.project, '.env'), 'SECRET')
+        os.remove(os.path.join(self.project, 'gone.txt'))
+        out = self.made()
+        copy = os.path.join(self.root(out), 'repo')
+        self.assertEqual(read(os.path.join(copy, 'a.txt')), 'changed\n')
+        self.assertEqual(read(os.path.join(copy, 'new.txt')), 'new\n')
+        self.assertEqual(read(os.path.join(copy, 'sub', 'b.txt')), 'beta\n')
+        for name in ('.env', '.git', 'gone.txt'):
+            self.assertFalse(os.path.exists(os.path.join(copy, name)), name)
+        self.assertEqual(out['files'], 4)
+        self.assertRegex(out['copy'], r'\A[0-9a-f]{12}-[0-9a-f]{6}\Z')
+        self.assertRegex(out['state'], r'\A[0-9a-f]{12}\+[0-9a-f]{8}\Z')
+        self.assertEqual(read(os.path.join(self.root(out), 't.py')), read(T_PY))
+        self.assertEqual(self.calls(), [['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
+
+    def test_a_subfolder_is_the_same_project(self):
+        repo(self.project, **{'sub/b.txt': 'b'})
+        one = self.made()
+        two = self.made(os.path.join(self.project, 'sub'))
+        self.assertEqual(self.root(one), self.root(two))
+        self.assertNotEqual(one['copy'], two['copy'])
+
+    def test_a_link_in_the_project_is_not_followed(self):
+        repo(self.project)
+        other = os.path.join(self.tmp, 'other')
+        write(os.path.join(other, 'foreign.txt'), 'kiwi')
+        _winapi.CreateJunction(other, os.path.join(self.project, 'link'))
+        out = self.made()
+        self.assertFalse(os.path.exists(os.path.join(self.root(out), 'repo', 'link')))
+
+    def test_the_second_new_keeps_python_and_scenarios_and_drops_the_rest(self):
+        repo(self.project)
+        root = self.root(self.made())
+        write(os.path.join(root, 'scenarios', 's.py'), 'keep')
+        mark = os.path.join(root, 'tools', 'python', 'mark')
+        write(mark, 'keep')
+        planted = [os.path.join(root, d, 'planted') for d in ('repo', 'tmp', 'home')]
+        for p in planted:
+            write(p, 'x')
+        os.chmod(planted[0], 0o444)  # a read-only file goes too
+        self.made()
+        self.assertEqual(read(os.path.join(root, 'scenarios', 's.py')), 'keep')
+        self.assertEqual(read(mark), 'keep')
+        self.assertEqual([p for p in planted if os.path.exists(p)], [])
+
+    def test_a_junction_left_in_the_sandbox_is_removed_and_not_followed(self):
+        repo(self.project)
+        root = self.root(self.made())
+        other = os.path.join(self.tmp, 'other')
+        write(os.path.join(other, 'foreign.txt'), 'kiwi')
+        _winapi.CreateJunction(other, os.path.join(root, 'repo', 'link'))
+        os.rmdir(os.path.join(root, 'scenarios'))
+        _winapi.CreateJunction(other, os.path.join(root, 'scenarios'))
+        self.made()
+        self.assertEqual(os.listdir(other), ['foreign.txt'])
+        self.assertEqual(os.listdir(os.path.join(root, 'scenarios')), [])
+
+    def test_an_old_copy_goes_and_what_its_junction_points_at_stays(self):
+        other = os.path.join(self.tmp, 'other')
+        write(os.path.join(other, 'foreign.txt'), 'kiwi')
+        for name, gone in (('vanishes', True), ('idle', False)):
+            project = os.path.join(self.tmp, name)
+            repo(project)
+            root = self.root(self.made(project))
+            _winapi.CreateJunction(other, os.path.join(root, 'repo', 'link'))
+            if gone:
+                os.rename(project, project + '.moved')
+            else:
+                self.clock += 31 * 86400
+            repo(os.path.join(self.tmp, name + '-next'))
+            os.remove(self.log)
+            self.made(os.path.join(self.tmp, name + '-next'))
+            self.assertFalse(os.path.exists(root), name)
+            self.assertFalse(os.path.exists(root + '.json'), name)
+            self.assertIn(['sandbox-drop', {'work': root}], self.calls())
+            self.assertEqual(os.listdir(other), ['foreign.txt'])
+
+    def test_a_fresh_sandbox_of_another_project_stays(self):
+        repo(self.project)
+        repo(self.project + '2')
+        root = self.root(self.made())
+        self.made(self.project + '2')
+        self.assertTrue(os.path.isdir(root))
+
+    def test_only_a_12_hex_folder_is_cleaned(self):
+        repo(self.project)
+        write(os.path.join(self.base, 'mine', 'keep.txt'), 'x')
+        self.made()
+        self.assertTrue(os.path.exists(os.path.join(self.base, 'mine', 'keep.txt')))
+
+
+class PythonTest(Base):
+    def setUp(self):
+        super().setUp()
+        repo(self.project)
+
+    def python_of(self, out):
+        return os.path.join(self.root(out), 'tools', 'python')
+
+    def test_what_is_copied(self):
+        tree = self.python_of(self.made(packages=['numpy']))
+        for name in ('python.exe', 'python3.dll', 'DLLs/_x.pyd', 'Lib/os.py', 'Lib/json/__init__.py', 'Lib/site-packages/numpy/__init__.py',
+                     'Lib/site-packages/numpy-1.dist-info/METADATA', 'Lib/site-packages/sitecustomize.py'):
+            self.assertTrue(os.path.isfile(os.path.join(tree, name)), name)
+        for name in ('NEWS.txt', 'Scripts', 'Lib/test', 'Lib/tkinter', 'Lib/json/__pycache__', 'Lib/site-packages/other'):
+            self.assertFalse(os.path.exists(os.path.join(tree, name)), name)
+
+    def test_another_version_or_package_list_builds_it_anew(self):
+        mark = os.path.join(self.python_of(self.made()), 'mark')
+        for packages, version in ((['numpy'], sys.version), (['numpy'], '3.99.0'), ([], '3.99.0')):
+            write(mark, 'x')
+            with mock.patch.object(sys, 'version', version):
+                self.made(packages=packages)
+            self.assertFalse(os.path.exists(mark), (packages, version))
+        write(mark, 'x')
+        with mock.patch.object(sys, 'version', '3.99.0'):
+            self.made()
+        self.assertTrue(os.path.exists(mark))
+
+    def test_a_failed_build_keeps_the_old_one_and_says_so(self):
+        tree = self.python_of(self.made())
+        out = self.made(packages=['absent'])
+        self.assertIn('absent', out['note'])
+        self.assertTrue(os.path.isfile(os.path.join(tree, 'python.exe')))
+        self.assertFalse(os.path.exists(tree + '.new'))
+
+    def test_a_missing_package_with_no_old_python_is_an_error(self):
+        out = self.new(packages=['absent'])
+        self.assertFalse(out['ok'])
+        self.assertIn('absent', out['error'])
+        self.assertTrue(self.new()['ok'])  # the failed run does not hold the sandbox
+
+    def test_a_package_name_is_a_name(self):
+        for bad in ([''], ['../x'], 'numpy', [1]):
+            self.assertFalse(sandbox.new(self.project, bad, self.home, PLUGIN)['ok'], bad)
+
+
+class BusyAndStateTest(Base):
+    def setUp(self):
+        super().setUp()
+        repo(self.project)
+
+    def test_one_run_at_a_time(self):
+        first = self.made()
+        second = self.new()
+        self.assertEqual(second, {'ok': False, 'error': texts.t('sandbox_busy')})
+        self.clock += sandbox.IDLE - 1
+        self.assertTrue(self.run_in(first['copy'])['ok'])
+        self.clock += sandbox.IDLE - 1
+        self.assertFalse(self.new()['ok'])  # the command moved the time on
+        self.clock += 1
+        third = self.new()  # a run that was cut off: free after 15 minutes
+        self.assertTrue(third['ok'], third)
+        before = len(self.calls())
+        self.assertEqual(self.run_in(first['copy']), {'ok': False, 'error': texts.t('sandbox_stale')})
+        self.assertEqual(len(self.calls()), before)
+
+    def test_two_at_the_same_moment(self):
+        code = 'import json,sys,sandbox,agents;agents._spawn_cmd=lambda *a:[sys.executable,%r,%r];print(json.dumps(sandbox.new(%r,[],%r,%r)))' % (
+            os.path.join(self.tmp, 'stub.py'), self.log, self.project, self.home, PLUGIN)
+        runs = [subprocess.Popen([sys.executable, '-c', code], cwd=SCRIPTS, stdout=subprocess.PIPE) for _ in range(2)]
+        answers = [json.loads(p.communicate(timeout=120)[0]) for p in runs]
+        self.assertEqual(sorted(a['ok'] for a in answers), [False, True], answers)
+
+    def test_the_copy_id_is_checked(self):
+        self.made()
+        os.remove(self.log)
+        for bad in ('..', 'abc', 'C:/x', None, '0123456789ab-012345', '0123456789ab-012345\n'):
+            out = self.run_in(bad)
+            self.assertFalse(out['ok'], bad)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_command_reaches_the_engine(self):
+        out = self.made()
+        os.remove(self.log)
+        self.assertEqual(sandbox.run(out['copy'], 'python -V', 'in', 7, self.home, PLUGIN, cwd='repo')['stdout'], 'ran')
+        self.assertEqual(self.calls(), [['sandbox', {'work': self.root(out), 'command': 'python -V', 'cwd': 'repo', 'stdin': 'in', 'seconds': 7, 'resultChars': None}]])
+
+    def test_the_state_shows_a_later_edit_and_the_copy_does_not(self):
+        out = self.made()
+        state = lambda: sandbox.state(self.project)['state']
+        self.assertEqual(state(), out['state'])
+        self.assertRegex(out['state'], r'\A[0-9a-f]{12}\Z')
+        write(os.path.join(self.project, 'a.txt'), 'later\n')
+        one = state()
+        self.assertTrue(one.startswith(out['state'] + '+'), one)
+        git(self.project, 'add', '-A')
+        self.assertEqual(state(), one)  # staged or not, the same code
+        write(os.path.join(self.project, 'a.txt'), 'later still\n')
+        self.assertNotEqual(state(), one)
+        self.assertEqual(read(os.path.join(self.root(out), 'repo', 'a.txt')), 'alpha\n')
+
+    def test_plain_words_when_it_cannot_start(self):
+        plain = os.path.join(self.tmp, 'plain')
+        os.makedirs(plain)
+        answers = []
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: None):
+            answers.append(self.new())
+        answers.append(self.new(plain))
+        with mock.patch.object(sys, 'base_prefix', r'C:\Program Files\WindowsApps\Python'):
+            answers.append(self.new())
+        with mock.patch.object(sandbox, 'MAX_PROJECT', 3):
+            answers.append(self.new())
+        self.assertEqual([a['ok'] for a in answers], [False] * 4)
+        self.assertEqual(len({a['error'] for a in answers}), 4, answers)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_commands_of_cg(self):
+        def cg_(cmd, task):
+            out = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+            stdin = io.TextIOWrapper(io.BytesIO(('\ufeff' + json.dumps(task)).encode('utf-8')))
+            with mock.patch.object(sys, 'stdin', stdin), mock.patch.object(sys, 'stdout', out):
+                code = cg.main(['--db', os.path.join(self.home, 'index.db'), cmd])
+            self.assertEqual(code, 0)
+            out.flush()
+            return json.loads(out.buffer.getvalue().decode('utf-8'))
+        made = cg_('sandbox-new', {'project': self.project})
+        self.assertTrue(made['ok'], made)
+        self.assertEqual(cg_('sandbox-state', {'project': self.project})['state'], made['state'])
+        self.assertEqual(cg_('sandbox-run', {'copy': made['copy'], 'command': 'x'})['stdout'], 'ran')
+        for name in ('sandbox-new', 'sandbox-run', 'sandbox-state'):
+            self.assertIn(name, cg.INDEX_FREE)
+        self.assertEqual(sandbox.stats(self.home)['count'], 1)
+
+
+class ToolTest(unittest.TestCase):
+    def test_t_reads_finds_and_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            def t(*args, text=''):
+                p = subprocess.run([sys.executable, T_PY, *args], cwd=d, input=text.encode('utf-8'), capture_output=True,
+                                   env=dict(os.environ, PYTHONUTF8='1'), check=True)
+                return p.stdout.decode('utf-8').replace('\r', '')
+            t('write', 'sub/a.txt', text='раз\ntwo\nthree\nfour\n')
+            self.assertEqual(t('read', 'sub/a.txt', '2', '3'), '2: two\n3: three\n')
+            self.assertEqual(t('read', 'sub/a.txt'), '1: раз\n2: two\n3: three\n4: four\n')
+            self.assertEqual(t('find', 't(wo|hree)', 'sub'), 'sub/a.txt:2: two\nsub/a.txt:3: three\n')
+            self.assertEqual(t('find', 'раз', 'sub/a.txt'), 'sub/a.txt:1: раз\n')
+
+
+def remove_all(home):
+    base = sandbox.base_dir(home)
+    for name in os.listdir(base) if os.path.isdir(base) else []:
+        if len(name) == 12:
+            sandbox._remove(base, name, home, PLUGIN)
+
+
+@unittest.skipUnless(os.path.isfile(agents.local_engine(PLUGIN)), 'no local release build of the engine')
+class RealTest(unittest.TestCase):
+    """One sandbox of the real engine and the real Python for the whole class."""
+
+    @classmethod
+    def setUpClass(cls):
+        d = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(d.cleanup)
+        tmp = os.path.realpath(d.name)
+        cls.home = os.path.join(tmp, 'alethite')
+        cls.project = os.path.join(tmp, 'мой проект')
+        repo(cls.project)
+        cls.addClassCleanup(remove_all, cls.home)  # profiles and folders, also when a test fails
+        cls.out = sandbox.new(cls.project, [], cls.home, PLUGIN)
+
+    def inside(self, command, stdin=None, cwd=None):
+        self.assertTrue(self.out['ok'], self.out)
+        r = sandbox.run(self.out['copy'], command, stdin, 60, self.home, PLUGIN, cwd=cwd)
+        self.assertTrue(r['ok'], r)
+        return r
+
+    def test_a_path_with_spaces_and_cyrillic(self):
+        r = self.inside('python t.py read repo/a.txt')
+        self.assertIn('alpha', r['stdout'], r)
+
+    def test_tempfile_works_inside(self):
+        r = self.inside('''python -c "import tempfile,os;d=tempfile.mkdtemp();open(os.path.join(d,'x'),'w').write('1');print('ok')"''')
+        self.assertEqual(r['stdout'].strip(), 'ok', r)
+
+    def test_tools_and_t_py_cannot_be_written(self):
+        for target in ('tools/x', 'tools/python/python.exe', 't.py'):
+            r = self.inside('python t.py write ' + target, stdin='x')
+            self.assertNotEqual(r['exit'], 0, target)
+            self.assertIn('PermissionError', r['stderr'])
+        self.assertEqual(self.inside('python t.py write repo/x', stdin='x')['exit'], 0)  # control
+
+
+if __name__ == '__main__':
+    unittest.main()

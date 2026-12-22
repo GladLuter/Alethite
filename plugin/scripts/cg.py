@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -75,6 +75,11 @@ def _status(a):
     out['job'] = json.loads(memdb.meta(conn, 'job_last') or 'null')  # the background job's last run (stage 4), for /al-health
     out['index_dir'] = indexdir.status(conn, a.where)
     out['cleanup'] = {'on': _cleanup_on(a), 'removed_total': cleanup.removed_total(conn, a.projects)}
+    if os.name == 'nt':
+        import sandbox
+        made = sandbox.stats(_agents_home(a))
+        if made['count']:
+            out['sandboxes'] = made
     if a.cwd:  # the scope of «в этом проекте»: a key that matches no conversation makes the project search find nothing
         keys = project_keys(a.cwd, _aliases(a))
         out['project'] = {'key': keys[0], 'convs': conn.execute('SELECT count(*) FROM convs WHERE ' + memdb.IN_PROJECT, {'p': json.dumps(keys)}).fetchone()[0]}
@@ -771,10 +776,32 @@ def _agents_write(a):  # exactly the models the owner was shown, no engine run
 
 def _agents_run(a):
     import agents
+    task = _stdin_task()
+    return agents.run(task, a.cwd, _agents_cfg(a), _agents_home(a), _plugin_dir(), sys.stdout)
+
+
+def _stdin_task():
     task = json.loads(sys.stdin.read().lstrip('\ufeff'))
     if not isinstance(task, dict):
         raise ValueError('stdin: not an object')
-    return agents.run(task, a.cwd, _agents_cfg(a), _agents_home(a), _plugin_dir(), sys.stdout)
+    return task
+
+
+def _sandbox_new(a):  # {"project", "packages"?} on stdin
+    import sandbox
+    task = _stdin_task()
+    return sandbox.new(task.get('project'), task.get('packages'), _agents_home(a), _plugin_dir())
+
+
+def _sandbox_run(a):  # {"copy", "command", "stdin"?, "seconds"?, "cwd"?} on stdin
+    import sandbox
+    task = _stdin_task()
+    return sandbox.run(task.get('copy'), task.get('command'), task.get('stdin'), task.get('seconds'), _agents_home(a), _plugin_dir(), task.get('cwd'))
+
+
+def _sandbox_state(a):  # {"project"} on stdin
+    import sandbox
+    return sandbox.state(_stdin_task().get('project'))
 
 
 def _agents_key(a):
@@ -989,6 +1016,9 @@ def _parser():
     s.add_argument('--rec', required=True)  # JSON: the recommendations the check showed
     add('agents-run', _agents_run).add_argument('--cwd', required=True)  # the task is JSON on stdin; progress lines come before the answer
     add('agents-key', _agents_key)
+    add('sandbox-new', _sandbox_new)
+    add('sandbox-run', _sandbox_run)
+    add('sandbox-state', _sandbox_state)
     s = add('agents-external', _agents_external)
     s.add_argument('--cwd', required=True)
     g = s.add_mutually_exclusive_group(required=True)
