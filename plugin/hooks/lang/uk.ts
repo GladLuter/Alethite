@@ -436,6 +436,7 @@ export const uk: Partial<Texts> = {
   sandboxDescription:
     'Для агента alethite:tester. Копія проєкту в пісочниці Windows без мережі. Без copy: робить копію (project: папка git, типово папка чату). copy + command: запускає одну програму, без оболонки, до 600 секунд. copy + state: true: чи змінився проєкт відтоді?',
   sandboxBadInput: 'sandbox: без copy, щоб зробити копію, або copy разом із command чи зі state: true.',
+  sandboxAsk: (project: string) => `Модель хоче копію теки, яка не є проєктом цього чату, щоб виконувати в ній команди:\n\n${project}\n\nЗробити копію?`,
   sandboxUnknownCopy: 'Мод не знає, з чого зроблена ця копія: його перезавантажили або її місце зайняла нова.',
   sandboxKilled: 'зупинено за лімітом часу',
   sandboxSame: (state: string) => `Проєкт не змінився відтоді, як зроблена копія: ${state}.`,

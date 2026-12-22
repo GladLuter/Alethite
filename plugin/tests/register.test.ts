@@ -5930,10 +5930,21 @@ const sbx = ($: any, input: object = {}) => $.tool.call({ tool: 'mcp__alethite__
 const tasks = (m: { runs: { argv: string[]; stdin?: string }[] }, cmd: string) => ofCg(m, cmd).map(r => JSON.parse(r.stdin!))
 
 test('sandbox: without copy and project a copy of the chat folder, with the notes of new', async ($, on) => {
+  answering(on, T.runAskYes)
   const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, copy: COPY, state: 'abc', files: 3, note: 'NOTE' } })
   expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc\nNOTE` })
   await sbx($, { project: 'C:/other', packages: ['numpy'] })
   expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
+})
+
+test('sandbox: a project that is not the chat\'s is copied only after the owner\'s Yes', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  const m = await sandboxRig($, on)
+  expect(await sbx($, { project: 'D:/other' })).toEqual({ deny: T.runDeclined })
+  expect(tasks(m, 'sandbox-new')).toEqual([])
+  expect(q[0]).toContain('D:/other')
+  await sbx($, { project: 'c:\\w\\' }) // the chat's own, written another way
+  expect(q).toHaveLength(1)
 })
 
 test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer holds the exit code and both outputs', async ($, on) => {

@@ -2196,6 +2196,13 @@ export const register: Register = (on, options) => {
       if (copy === undefined) {
         if (command !== undefined || input.state === true) return { deny: T.sandboxBadInput }
         const project = typeof input.project === 'string' && input.project ? input.project : await $.session.root()
+        // a copy lets a command print the files, and no permission is asked for reading them: another folder than the chat's needs the owner
+        const folder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        if (folder(project) !== folder(await $.session.root())) {
+          if (lengthOf(project) > 1000) return { deny: T.sandboxBadInput } // no question the owner cannot read whole
+          const said = await ownerAllows($, null, T.sandboxAsk(askBlock(project)))
+          if (said !== 'yes') return refusalOf(said)
+        }
         const held = sandboxes.get(project)
         // `take` frees the sandbox of a run that is over without the 15 minutes: its agent has ended, or it asks again itself
         const isOver = held && (held.agent === agentId || (held.agent !== undefined && ended.has(held.agent) && !running.has(held.agent)))

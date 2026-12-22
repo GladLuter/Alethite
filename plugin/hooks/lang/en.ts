@@ -435,6 +435,7 @@ export const en = {
   sandboxDescription:
     "For the alethite:tester agent. A copy of the project in a Windows sandbox without network. No copy: makes one (project: a git folder, default the chat's). copy + command: runs one program, no shell, up to 600 seconds. copy + state: true: has the project changed since?",
   sandboxBadInput: 'sandbox: give no copy to make one, or a copy with a command or with state: true.',
+  sandboxAsk: (project: string) => `The model wants a copy of a folder that is not this chat's project, to run commands in it:\n\n${project}\n\nMake the copy?`,
   sandboxUnknownCopy: 'The mod does not know what this copy was made of: it was reloaded, or a newer copy took its place.',
   sandboxKilled: 'stopped at the time limit',
   sandboxSame: (state: string) => `The project has not changed since the copy was made: ${state}.`,
