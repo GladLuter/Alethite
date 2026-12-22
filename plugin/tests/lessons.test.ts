@@ -206,5 +206,5 @@ test('the 1500 are counted on the text as stored, before line breaks become " | 
   const fix = 'f'.repeat(1000)
   const rule = { ...lesson(1, null), global: true, fix, text: `Fix: ${fix}\nCause: X` }
   expect(heldPreview(rule)).toEndWith('Cause: X')
-  expect(shownPreview(`Action: a${'\n'.repeat(700)}Cause: TAIL`)).toContain('Cause: TAIL')
+  expect(shownPreview(`Action: a${'\n'.repeat(700)}Cause: TAIL`)).toBe('Action: a | Cause: TAIL') // empty lines shown as one break: a planted text must not fill the dialog
 })
