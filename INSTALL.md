@@ -63,6 +63,7 @@ On this page:
    - **Laptop:** keep it awake during the run. On the charger it falls asleep without input and stops the run. After waking up, run the command again.
    - **Built-in Intel graphics (Iris Xe):** the run goes about twice as fast on it. See "Good to know".
    - **Without a clone:** the command above needs one (see "Working from a clone"). The vectors still fill by themselves at the start of a session, up to 2 minutes at a time.
+   - If the same model name gets another build in Ollama (pulled again), `/al-health` says so and gives the command that computes the vectors again. Nothing is recomputed on its own.
 
 ### Working from a clone
 

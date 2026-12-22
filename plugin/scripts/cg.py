@@ -145,6 +145,7 @@ def _compress(a):  # the owner's preview of a level: cg.py compress --level ultr
 
 
 def _embed(a):
+    import sync
     if a.on_mains:  # the mod's tick every 10 minutes (roadmap 25): a laptop on its battery waits, as the job does
         import job
         if job.on_battery():
@@ -164,7 +165,7 @@ def _embed(a):
         print(texts.t('embed_progress', n=pieces[0], s=int(time.monotonic() - t0)), file=sys.stderr, flush=True)
         return out
 
-    return vectors.embed_pending(conn, a.model, embed, a.max_seconds)
+    return vectors.embed_pending(conn, a.model, embed, a.max_seconds, digest=sync.ollama_digest, again=a.again)
 
 
 # ---- the background job (stage 4): what the scheduled task runs, and the task itself
@@ -279,7 +280,7 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
                 fault('embed', e)
         else:
             try:
-                r = vectors.embed_pending(conn, model, embed_fn, a.embed_seconds)
+                r = vectors.embed_pending(conn, model, embed_fn, a.embed_seconds, digest=digest)
                 out['embed'] = {'done': r['done'], 'pending': r['pending'], 'errors': len(r['errors'])}
                 if r['errors']:
                     out['errors'].append({'where': 'embed', 'error': r['errors'][0]['error']})
@@ -869,6 +870,7 @@ def _parser():
     s.add_argument('--model', default=vectors.MODEL)
     s.add_argument('--max-seconds', type=float, default=120)
     s.add_argument('--on-mains', action='store_true')  # nothing on a battery
+    s.add_argument('--again', action='store_true')  # every vector anew, after /al-health told of another build of the model
     add('last-turn', _last_turn).add_argument('--session', required=True)
     s = add('handoff', _handoff)
     s.add_argument('--session', required=True)

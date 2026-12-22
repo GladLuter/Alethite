@@ -1,6 +1,8 @@
 import datetime
 import json
+import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -78,15 +80,20 @@ def _embed(rows, model, embed_fn, batch):
     return [(i, pack(v), rid, text) for (rid, text, i, _), v in zip(parts, out)]
 
 
-def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, batch=16, now=time.monotonic):
+def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, batch=16, now=time.monotonic, digest=lambda model: None, again=False):
     """Embed records that have no vectors yet, `batch` records per transaction, until `max_seconds` pass. Progress is kept on an error.
     A failed batch is retried record by record. A record that fails alone while a trivial text still embeds is the record's fault: it gets
     an empty vector (a sentinel, counted as done until the model changes) and an entry in 'errors'. If the trivial text fails too,
-    Ollama or the model is out (down, hung, no such model): the run stops and marks nothing."""
+    Ollama or the model is out (down, hung, no such model): the run stops and marks nothing.
+    `digest`: the build Ollama has under the name, kept beside the stamp; another one later is only told (`vector_status`), and `again`
+    (the owner's) computes every vector anew."""
     _np()
     start, done, errors = now(), 0, []
     # vectors of different models cannot be compared, but the old ones go only once the new model has answered (a typo in its name costs nothing)
-    changed = memdb.meta(conn, 'embed_model') != model
+    changed = again or memdb.meta(conn, 'embed_model') != model
+    build = digest(model)
+    if build and not changed:
+        _note_build(conn, build)
     todo = lambda: _RECORDS if changed else _PENDING  # until then every record is to be done again
     fmt = lambda e: '%s: %s' % (type(e).__name__, e)
     is_out, last = False, 0
@@ -122,10 +129,13 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
                 conn.execute('BEGIN IMMEDIATE')
                 with conn:
                     # asked again under the lock: a sync's restore or another embed may have taken this model on since the start
-                    if changed and memdb.meta(conn, 'embed_model') != model:
+                    if changed and (again or memdb.meta(conn, 'embed_model') != model):
                         conn.execute('DELETE FROM vecs')
                         conn.execute('UPDATE keys SET vec_pushed = 0')
                         conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_model', ?)", (model,))
+                        conn.execute("DELETE FROM meta WHERE key IN ('embed_digest', 'embed_digest_new')")
+                        if build:
+                            conn.execute("INSERT INTO meta VALUES('embed_digest', ?)", (build,))
                     conn.executemany(_STORE, stored + [(0, b'', rid, text) for rid, text, *_ in bad])
                     conn.executemany('UPDATE keys SET vec_pushed = 0 WHERE id = ?', {(s[2],) for s in stored})  # new vectors of ours go out again
             except Exception as e:  # e.g. the index is being updated and the database stays locked
@@ -139,6 +149,18 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
         conn.execute("INSERT OR REPLACE INTO meta VALUES('vec_updated', ?)", (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),))
     return {'done': done, 'pending': conn.execute('SELECT count(*) ' + todo()).fetchone()[0], 'seconds': now() - start,
             'model': model, 'errors': errors}
+
+
+def _note_build(conn, build):
+    """Keep the first build seen for the stamped model; a different one is kept beside it for /al-health, never embedded over on our own."""
+    had = memdb.meta(conn, 'embed_digest')
+    if not had:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_digest', ?)", (build,))
+    elif had == build:
+        if memdb.meta(conn, 'embed_digest_new'):
+            conn.execute("DELETE FROM meta WHERE key = 'embed_digest_new'")
+    elif memdb.meta(conn, 'embed_digest_new') != build:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('embed_digest_new', ?)", (build,))
 
 
 def search_many(conn, qvecs, project, limit=50, kinds=None):
@@ -171,7 +193,12 @@ def search_many(conn, qvecs, project, limit=50, kinds=None):
 
 def vector_status(conn):
     total, pending = conn.execute('SELECT count(*), coalesce(sum(NOT EXISTS (SELECT 1 FROM vecs WHERE chunk = chunks.rowid)), 0) ' + _RECORDS).fetchone()
-    return {'model': memdb.meta(conn, 'embed_model'), 'with_vectors': total - pending,
+    model = memdb.meta(conn, 'embed_model')
+    notes = []
+    if memdb.meta(conn, 'embed_digest_new'):
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        notes.append(t('digest_changed', model=model, cmd='& "%s" "%s" embed --model %s --again --max-seconds 100000' % (sys.executable, cg, model)))
+    return {**({'notes': notes} if notes else {}), 'model': model, 'with_vectors': total - pending,
             'total': total, 'failed': conn.execute('SELECT count(*) FROM vecs WHERE length(vec) = 0').fetchone()[0],  # sentinels, see embed_pending
             'updated': memdb.meta(conn, 'vec_updated')}
 
