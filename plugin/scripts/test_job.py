@@ -353,7 +353,7 @@ class MaintainTest(unittest.TestCase):
         out = self.run_job()
         self.assertIsNone(out['sync'])
         self.assertEqual(out['errors'][0]['where'], 'settings')
-        self.assertEqual(out['embed']['done'], 2)  # the defaults hold
+        self.assertEqual(out['embed'], {'skipped': 'settings'})  # the default model would replace every vector of the owner's one
 
     def test_a_language_that_is_no_text_and_a_file_that_cannot_be_read_are_survived(self):  # either killed the whole pass, silently under pythonw
         self.write_settings({'language': ['ru'], 'syncDir': '"%s"' % self.share})

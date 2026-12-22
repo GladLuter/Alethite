@@ -223,6 +223,20 @@ const settingsFileOf = async ($: EngineInterface, home: string) => {
   return isOld ? old : settingsPath(home)
 }
 
+// The settings file as it is now over /config's values: a chat not reloaded after an edit holds the old ones, and its `embed` with the old
+// model would replace every vector. `why`: the file cannot be read.
+const freshSettings = async ($: EngineInterface, home: string | undefined, options: Record<string, unknown>, apply: (o: Record<string, unknown>) => void): Promise<{ file?: string; why?: string }> => {
+  if (home === undefined) return {}
+  let file = settingsPath(home) // the name for a failure below
+  try {
+    file = await settingsFileOf($, home) // cg.py may have moved the folder since the start
+    if (await $.fs.exists(file)) apply(withFile(options, await $.fs.read(file)).options)
+    return { file }
+  } catch (err) {
+    return { file, why: `${file}: ${message(err)}` }
+  }
+}
+
 // The memory files loaded in this chat, as the engine counts them.
 const memoryFiles = async ($: EngineInterface) => (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.memoryFiles ?? []
 
@@ -475,11 +489,12 @@ const runSync = async ($: EngineInterface, python: string, syncDir: string, mode
 
 // Three seconds into a session: bring the index up to date, give the records without vectors up to 2 minutes of the embedding model
 // (the rest waits for the next start), then push our new records and take in the other computers'.
+// With the settings file unread (`isUnread`) no vectors: the model of /config would replace all of them.
 // Returns the steps that failed, if any did. The index run carries --follow-job (as /al-health's status does): cg.py points the background job at this copy of itself.
-const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string) => {
+const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string, isUnread: boolean) => {
   const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false, true), true)
   if (!isIndexed) return 'index' // the same database would fail the same way, and the first cause must stay in /al-health
-  const isEmbedded = await guarded($, 'embed', async () => {
+  const isEmbedded = isUnread || await guarded($, 'embed', async () => {
     const [first] = (await runCg($, python, ['embed', '--model', model, '--max-seconds', '120'], 180_000)).errors as { error: string }[]
     if (first) throw new Error(first.error)
   }, true)
@@ -1382,7 +1397,10 @@ export const register: Register = (on, options) => {
       void guarded($, 'bg', () => bgCheck($, python))
       // roadmap 25: the vectors of what the turns indexed. Silent: Ollama off or missing is no news every 10 minutes, the session start's
       // embed tells it once already, and a busy lock (another chat, the job) or a battery only means later
-      if (isIndexEachTurn && !indexProblem) void runCg($, python, tickEmbedArgs(embedModel), 60_000).catch(() => undefined)
+      void freshSettings($, homeDir, options, apply).then(async ({ why }) => {
+        if (why) return noteFirst($, 'settings', why)
+        if (isIndexEachTurn && !indexProblem) await runCg($, python, tickEmbedArgs(embedModel), 60_000)
+      }).catch(() => undefined)
     }))
     for (const t of timers) quietly(t)
     // session.end has 1.5 s, too little to index: a closed chat is picked up here, or by the next recall. Never awaited, so session.start is not held.
@@ -1392,7 +1410,9 @@ export const register: Register = (on, options) => {
         () =>
           // with the file unread the sync is not run: its error would be a second toast of the cause just told, and would take the place of
           // an error of the vectors in /al-health. /al-sync still runs it and tells its error
-          void catchUp($, python, embedModel, isSettingsUnread ? '' : syncDir, shareCipher).then(async failed => {
+          void freshSettings($, homeDir, options, apply).then(async ({ why }) => {
+            isSettingsUnread = why !== undefined
+            const failed = await catchUp($, python, embedModel, isSettingsUnread ? '' : syncDir, shareCipher, isSettingsUnread)
             if (failed && !isCatchUpToasted) toast($, T.catchUpFailed(failed))
             if (failed) isCatchUpToasted = true
             lessonList = await reloadLessons($, python, lessonList) // the sync may have brought the other computer's
@@ -1700,6 +1720,8 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'al-sync' }, async ($, e) => {
+    const { why } = await freshSettings($, homeDir, options, apply)
+    if (why) await fail($, 'settings', why) // the sync goes on: cg.py stops on the same file and says so
     if (syncDir === '') return { text: T.cgSyncOff }
     const skip = skipArgs(e.args)
     if (skip === null) return { text: T.cgSyncSkipUsage }
@@ -1723,13 +1745,10 @@ export const register: Register = (on, options) => {
   // cuts a process.run at 10 minutes (1_800_000 is refused outright), so cg.py keeps its own waits near 190 s of locks and 120 s of push
   // (ENCRYPT_WAITS, ENCRYPT_PUSH_SECONDS); a run cut all the same is safe to repeat. The state asks nothing.
   on('command.run', { command: 'al-encrypt' }, async ($, e) => {
-    try {
-      // a chat that was not reloaded after the settings were edited holds the old ciphers, and the flags below would turn the index back: the file as it is now decides
-      if (homeDir !== undefined) settingsFile = await settingsFileOf($, homeDir) // cg.py may have moved the folder since the start
-      if (settingsFile && (await $.fs.exists(settingsFile))) apply(withFile(options, await $.fs.read(settingsFile)).options)
-    } catch (err) {
-      await fail($, 'settings', `${settingsFile}: ${message(err)}`)
-    }
+    // a chat that was not reloaded after the settings were edited holds the old ciphers, and the flags below would turn the index back: the file as it is now decides
+    const fresh = await freshSettings($, homeDir, options, apply)
+    settingsFile = fresh.file ?? settingsFile
+    if (fresh.why) await fail($, 'settings', fresh.why)
     const args = encryptArgs(e.args, syncDir, shareCipher, indexCipher, embedModel)
     if (args === null) return { text: T.cgEncryptUsage }
     const isState = args[1] === 'status'

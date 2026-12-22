@@ -323,6 +323,7 @@ export const ru: Partial<Texts> = {
   jobEmbed: (done: number, left: number) => `векторы +${done} (осталось ${left})`,
   jobOnBattery: 'векторы ждут сети',
   jobEmbedBusy: 'векторы считал чат',
+  jobEmbedUnread: 'векторы: не считали, файл настроек не читается',
   jobSync: (up: number, down: number) => `синхронизация ↑${up} ↓${down}`,
   jobCleanup: (removed: number, waiting: number, failed: number) => `удалено чатов ${removed} (ждут ${waiting}, не вышло ${failed})`,
   jobLast: (at: string, did: string, errors: number) => `Фоновая задача, последний запуск ${at}: ${did}${errors ? `; ошибок: ${errors}` : ''}`,

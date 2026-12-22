@@ -326,6 +326,7 @@ export const uk: Partial<Texts> = {
   jobEmbed: (done: number, left: number) => `вектори +${done} (лишилося ${left})`,
   jobOnBattery: 'вектори чекають на мережу',
   jobEmbedBusy: 'вектори рахував чат',
+  jobEmbedUnread: 'вектори: не рахували, файл налаштувань не читається',
   jobSync: (up: number, down: number) => `синхронізація ↑${up} ↓${down}`,
   jobCleanup: (removed: number, waiting: number, failed: number) => `видалено чатів ${removed} (чекають ${waiting}, не вийшло ${failed})`,
   jobLast: (at: string, did: string, errors: number) => `Фонове завдання, останній запуск ${at}: ${did}${errors ? `; помилок: ${errors}` : ''}`,

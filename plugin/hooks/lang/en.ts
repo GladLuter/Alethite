@@ -325,6 +325,7 @@ export const en = {
   jobEmbed: (done: number, left: number) => `vectors +${done} (${left} left)`,
   jobOnBattery: 'vectors wait for the mains',
   jobEmbedBusy: 'vectors: a chat was at it',
+  jobEmbedUnread: 'vectors: not computed, the settings file cannot be read',
   jobSync: (up: number, down: number) => `sync ↑${up} ↓${down}`,
   jobCleanup: (removed: number, waiting: number, failed: number) => `deleted chats ${removed} (waiting ${waiting}, failed ${failed})`,
   jobLast: (at: string, did: string, errors: number) => `Background job, last run ${at}: ${did}${errors ? `; errors: ${errors}` : ''}`,

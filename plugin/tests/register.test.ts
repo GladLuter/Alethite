@@ -1279,7 +1279,29 @@ test('background: a settings file the start could not read is told once, not aga
   await m.clock.advance(3_000)
   expect(ofCg(m, 'sync')).toEqual([]) // cg.py would stop on the same file
   expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
-  expect(m.toasts.slice(1)).toEqual([T.toast(T.catchUpFailed('embed'))])
+  expect(m.toasts.slice(1)).toEqual([])
+  expect(ofCg(m, 'embed')).toEqual([]) // nor the vectors: with the model of /config they would replace all of them
+  await m.clock.advance(600_000)
+  expect(ofCg(m, 'embed')).toEqual([])
+})
+
+test('a chat not reloaded after settings.json was edited: the vectors and /al-sync take the file as it is now', SLOW, async ($, on) => {
+  const at = { [SETTINGS]: '{ "embedModel": "bge-m3", "syncDir": "Z:\\\\old" }' }
+  settingsRig(on, at[SETTINGS], at)
+  const m = await started($, on, a => (a[0] === 'sync' ? synced() : a[0] === 'embed' ? embedded() : indexed()), [], undefined, home)
+  await m.clock.advance(3_000)
+  at[SETTINGS] = '{ "embedModel": "nomic", "syncDir": "Z:\\\\new", "shareCipher": "cryptography" }'
+  await ($ as any).command.run(typedCmd('al-sync'))
+  expect(ofCg(m, 'sync').at(-1)!.argv).toContain('--sync-dir=Z:\\new')
+  expect(ofCg(m, 'sync').at(-1)!.argv).toContain('--share-cipher=cryptography')
+  at[SETTINGS] = '{ "embedModel": "other" }'
+  await m.clock.advance(600_000)
+  await until(() => ofCg(m, 'embed').at(-1)!.argv.includes('--on-mains'))
+  expect(ofCg(m, 'embed').at(-1)!.argv).toContain('other')
+  at[SETTINGS] = '{ broken'
+  const before = ofCg(m, 'embed').length
+  await m.clock.advance(600_000)
+  expect(ofCg(m, 'embed')).toHaveLength(before)
 })
 
 test('/al-health: the folder, the computers, their last batches, the errors', { options: { syncDir: SHARE } }, async ($, on) => {
