@@ -87,7 +87,7 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
     let mut v = vec![
         def("read_file", "Read a text file of the project (path relative to the project root). offset = first line (1-based), limit = number of lines.",
             json!({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), &["path"]),
-        def("list_files", "List project files matching a glob pattern such as **/*.rs (installed packages and build output such as node_modules, .venv, target, bin and obj are not listed or searched; read_file still reads a file there; case is ignored). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
+        def("list_files", "List project files matching a glob pattern such as **/*.rs (installed packages and build output such as node_modules, .venv, target, bin and obj, and the copies under .claude/worktrees, are not listed or searched; read_file still reads a file there; case is ignored). A pattern without / (*.rs) matches the file name at any depth; with a / it matches the whole path from the project root (src/**/*.rs).",
             json!({"pattern": {"type": "string"}}), &["pattern"]),
         def("grep", "Search project files line by line with a regular expression (installed packages and build output are not searched). Output path:line:text, at most 200 matches. glob narrows the files (*.rs matches at any depth; with a / it matches the whole path, e.g. src/**/*.rs).",
             json!({"pattern": {"type": "string"}, "glob": {"type": "string"}}), &["pattern"]),
@@ -1360,7 +1360,12 @@ fn walk(
             continue;
         }
         if t.is_dir() {
-            if !skip_dir(name, &names) {
+            // Claude Code keeps its worktrees there: each is another copy of the project
+            let copies = name.eq_ignore_ascii_case("worktrees")
+                && dir
+                    .file_name()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(".claude"));
+            if !copies && !skip_dir(name, &names) {
                 walk(&p, root, out, dl, max, stop, hit);
             }
         } else if t.is_file() {
@@ -1859,6 +1864,19 @@ mod tests {
         let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
         let want = format!("1\r\n{}", decode(&[130], page));
         assert!(r.contains(&want), "{r:?}");
+    }
+    #[test]
+    fn the_worktrees_of_claude_code_are_not_searched() {
+        let d = tmp("trees");
+        for f in [".claude/worktrees/w1", "src/worktrees", ".claude/agents"] {
+            std::fs::create_dir_all(d.0.join(f)).unwrap();
+            std::fs::write(d.0.join(f).join("a.ts"), "").unwrap();
+        }
+        let ctx = ctx(&d, 1000, 60, 100);
+        assert_eq!(
+            call(&ctx, "list_files", &json!({"pattern": "*.ts"}), usize::MAX),
+            ".claude/agents/a.ts\nsrc/worktrees/a.ts"
+        );
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
