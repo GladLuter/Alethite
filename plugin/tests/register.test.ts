@@ -5460,7 +5460,7 @@ test('/al-lessons suggest no: not typed by the owner, it asks and keeps the erro
   const m = await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : ran('{}')))
   await ($ as any).command.run(typedCmd('al-lessons', 'suggest'))
   expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest no 1'), origin: { kind: 'plugin', name: 'x' } })).toEqual({ text: T.cmdDeclined })
-  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-lessons suggest no 1'))])
+  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-lessons suggest no 1')) + T.suggestNoWhich(askBlock('boom'))])
   expect(ofCg(m, 'lessons-suggest-no')).toHaveLength(0)
   expect((await ($ as any).command.run(typedCmd('al-lessons', 'suggest no 1'))).text).toBe(T.suggestDismissed)
 })

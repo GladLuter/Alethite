@@ -278,6 +278,7 @@ export const ru: Partial<Texts> = {
   suggestDeclined: 'Ничего не отправлено.',
   suggestSent: 'Отправлено агенту этого чата. Урок он сохранит через lesson_save.',
   suggestNotSent: (why: string) => `Не отправлено: ${why}.`,
+  suggestNoWhich: (text: string) => `\n\nОшибка, которая больше не будет предлагаться:\n\n${text}`,
   suggestDismissed: 'Эта ошибка больше не предлагается на этом компьютере.',
   lessonShareHead: 'Урок для формы каталога. Перечитайте его: он уйдёт в открытый доступ как есть.',
   lessonShareFoot: (form: string) => `Вставьте его в форму урока и отправьте сами: ${form}`,

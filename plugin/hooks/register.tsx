@@ -1053,11 +1053,11 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
 // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
 // else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
 // and says yes, as for a rule from the catalog.
-const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
+const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }, about = '') => {
   if (typedByOwner(e.origin)) return true
   const line = `/${e.command} ${e.args.trim()}`.trim()
   if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
-  const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
+  const yes = await $.ui.ask(T.cmdAsk(askBlock(line)) + about, [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
   return yes === T.cmdAskYes
 }
 
@@ -1212,7 +1212,7 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: strin
   const g = shown?.groups[s.n - 1]
   if (!shown || !g) return T.suggestShowAgain
   if (s.verb === 'no') {
-    if (!(await ownerTyped($, e))) return T.cmdDeclined // no undo, as /al-lessons forget
+    if (!(await ownerTyped($, e, T.suggestNoWhich(askBlock(clip(g.sample, 200)))))) return T.cmdDeclined // no undo, as /al-lessons forget
     await runCg($, c.python, ['lessons-suggest-no', '--key', g.key])
     return T.suggestDismissed
   }

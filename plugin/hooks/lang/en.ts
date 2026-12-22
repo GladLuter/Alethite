@@ -280,6 +280,7 @@ export const en = {
   suggestDeclined: 'Nothing was sent.',
   suggestSent: 'Sent to the agent of this chat. It saves the lesson with lesson_save.',
   suggestNotSent: (why: string) => `It was not sent: ${why}.`,
+  suggestNoWhich: (text: string) => `\n\nThe error that will not be offered again:\n\n${text}`,
   suggestDismissed: 'This error is not offered again on this computer.',
   lessonShareHead: 'The lesson for the catalog form. Read it once more: it goes public as it is.',
   lessonShareFoot: (form: string) => `Paste it into the lesson form and send it yourself: ${form}`,
