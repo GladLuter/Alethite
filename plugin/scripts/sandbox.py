@@ -23,6 +23,7 @@ import handoff
 from texts import t
 
 IDLE = 15 * 60  # seconds a run keeps its sandbox after its last command; longer than the longest command (600 s), so a running one counts
+# `running` of a record: {token: the time its command is over at the latest}, so `take` leaves a running one alone and a killed one ends
 DAY = 86400
 MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
@@ -303,12 +304,16 @@ def _write(base, pid, record):
     crypto.atomic_write(os.path.join(base, pid + '.json'), json.dumps(record).encode('utf-8'))
 
 
-def _touch(base, pid, run, **changes):
-    """Changes the record while it is still this run's: under the lock, False when it is not."""
+def _touch(base, pid, run, command=None, **changes):
+    """Changes the record while it is still this run's: under the lock, False when it is not. `command` is (token, over by), 0: it ended."""
     with bg._qlock(base):
         record = _record(base, pid)
         if record.get('run') != run:
             return False
+        if command:
+            token, until = command
+            running = {k: v for k, v in record.get('running', {}).items() if k != token and v > _now()}
+            changes['running'] = dict(running, **{token: until}) if until else running
         _write(base, pid, dict(record, **changes))
     return True
 
@@ -331,8 +336,9 @@ def _remove(base, pid, home, plugin_dir):
         _delete(root + '.json')
 
 
-def _busy(base, pid, record):
-    """Whether another run holds the sandbox, or it is being removed just now."""
+def _busy(base, pid, record, take):
+    """Whether another run holds the sandbox, or it is being removed just now. `take` is the copy of a run that has ended: it holds no
+    longer, unless a command of it is still running."""
     if not record:
         try:  # a record that is there and cannot be read may be a running one's
             return _now() - os.path.getmtime(os.path.join(base, pid + '.json')) < IDLE
@@ -342,7 +348,9 @@ def _busy(base, pid, record):
             return True
     if _now() - record.get('removing', 0) < IDLE:
         return True
-    return not record.get('free') and _now() - record.get('used', 0) < IDLE
+    if record.get('free') or _now() - record.get('used', 0) >= IDLE:
+        return False
+    return take != '%s-%s' % (pid, record.get('run')) or any(v > _now() for v in record.get('running', {}).values())
 
 
 def _victims(base, own):
@@ -388,12 +396,12 @@ def _refusals(fn):
         return {'ok': False, 'error': t('sandbox_failed', e=e)}
 
 
-def new(project, packages, home, plugin_dir):
+def new(project, packages, home, plugin_dir, take=None):
     """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both."""
-    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir))
+    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take))
 
 
-def _new(project, packages, home, plugin_dir):
+def _new(project, packages, home, plugin_dir, take):
     if not isinstance(packages, list) or not all(isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9][\w.-]*', p) for p in packages):
         raise _No(t('sandbox_bad_packages'))
     if not agents._spawn_cmd(plugin_dir, home):
@@ -412,9 +420,9 @@ def _new(project, packages, home, plugin_dir):
     os.makedirs(base, exist_ok=True)
     with bg._qlock(base):
         record = _record(base, pid)
-        if _busy(base, pid, record):
+        if _busy(base, pid, record, take):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0))
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}))
         victims = []
         with contextlib.suppress(Exception):
             victims = _victims(base, pid)
@@ -519,12 +527,14 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
         limit = min(max(int(seconds), 1), 600)
     except (TypeError, ValueError, OverflowError):
         limit = 120
-    if not _touch(base, pid, this, used=_now(), free=False):
+    token = os.urandom(3).hex()
+    if not _touch(base, pid, this, (token, _now() + limit + agents.GRACE), used=_now(), free=False):
         raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
-    out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
-    _touch(base, pid, this, used=_now())
-    return out
+    try:
+        return _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
+                                                     'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
+    finally:
+        _touch(base, pid, this, (token, 0), used=_now())
 
 
 def state(project, home):

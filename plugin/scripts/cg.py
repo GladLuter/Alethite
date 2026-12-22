@@ -787,10 +787,10 @@ def _stdin_task():
     return task
 
 
-def _sandbox_new(a):  # {"project", "packages"?} on stdin
+def _sandbox_new(a):  # {"project", "packages"?, "take"?} on stdin
     import sandbox
     task = _stdin_task()
-    return sandbox.new(task.get('project'), task.get('packages'), _agents_home(a), _plugin_dir())
+    return sandbox.new(task.get('project'), task.get('packages'), _agents_home(a), _plugin_dir(), task.get('take'))
 
 
 def _sandbox_run(a):  # {"copy", "command", "stdin"?, "seconds"?, "cwd"?} on stdin

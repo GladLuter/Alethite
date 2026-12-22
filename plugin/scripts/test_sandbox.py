@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import agents
+import bg
 import cg
 import sandbox
 import texts
@@ -449,12 +450,50 @@ class BusyAndStateTest(Base):
         self.assertEqual(self.run_in(first['copy']), {'ok': False, 'error': texts.t('sandbox_stale')})
         self.assertEqual(len(self.calls()), before)
 
-    def test_two_at_the_same_moment(self):
-        code = 'import json,sys,sandbox,agents;agents._spawn_cmd=lambda *a:[sys.executable,%r,%r];print(json.dumps(sandbox.new(%r,[],%r,%r)))' % (
-            os.path.join(self.tmp, 'stub.py'), self.log, self.project, self.home, PLUGIN)
-        runs = [subprocess.Popen([sys.executable, '-c', code], cwd=SCRIPTS, stdout=subprocess.PIPE) for _ in range(2)]
-        answers = [json.loads(p.communicate(timeout=120)[0]) for p in runs]
-        self.assertEqual(sorted(a['ok'] for a in answers), [False, True], answers)
+    def test_new_waits_for_the_lock(self):
+        os.makedirs(self.base)
+        answers = []
+        thread = threading.Thread(target=lambda: answers.append(self.new()), daemon=True)
+        with bg._qlock(self.base):
+            thread.start()
+            thread.join(3)
+            self.assertEqual(answers, [])
+        thread.join(60)
+        self.assertTrue(answers[0]['ok'], answers)
+
+    def take(self, copy):
+        return sandbox.new(self.project, [], self.home, PLUGIN, take=copy)
+
+    def test_take_takes_an_idle_sandbox_over_at_once(self):
+        first = self.made()
+        self.assertTrue(self.run_in(first['copy'])['ok'])
+        for wrong in (first['copy'][:13] + 'ffffff', 'x', 5):
+            self.assertEqual(self.take(wrong), {'ok': False, 'error': texts.t('sandbox_busy')}, wrong)
+        second = self.take(first['copy'])
+        self.assertTrue(second['ok'], second)
+        self.assertEqual(self.run_in(first['copy']), {'ok': False, 'error': texts.t('sandbox_stale')})
+        self.assertFalse(self.take(first['copy'])['ok'])  # it names a run that no longer holds it
+
+    def test_take_waits_for_a_running_command(self):
+        first = self.made()
+        during = []
+
+        def engine(plugin_dir, home, command, task, *a):
+            if command == 'sandbox' and task['command'] == 'long':
+                self.run_in(first['copy'], 'short')  # one that ends while the long one runs
+                during.append(self.take(first['copy']))
+                self.clock += 5 + agents.GRACE  # as after a killed one: its limit is over
+                during.append(self.take(first['copy']))
+            return {'ok': True}
+        with mock.patch.object(sandbox, '_engine', engine):
+            self.run_in(first['copy'], 'long')
+        self.assertEqual([d['ok'] for d in during], [False, True], during)
+
+    def test_a_command_that_ended_in_an_error_does_not_count_as_running(self):
+        first = self.made()
+        with mock.patch.object(sandbox, '_engine', side_effect=RuntimeError):
+            self.assertRaises(RuntimeError, self.run_in, first['copy'])
+        self.assertTrue(self.take(first['copy'])['ok'])
 
     def test_a_file_added_while_python_is_built_is_in_the_copy(self):
         real = sandbox._copy_python
@@ -556,6 +595,8 @@ class BusyAndStateTest(Base):
             out.flush()
             return json.loads(out.buffer.getvalue().decode('utf-8'))
         made = cg_('sandbox-new', {'project': self.project})
+        self.assertTrue(made['ok'], made)
+        made = cg_('sandbox-new', {'project': self.project, 'take': made['copy']})
         self.assertTrue(made['ok'], made)
         self.assertEqual(cg_('sandbox-state', {'project': self.project})['state'], made['state'])
         self.assertEqual(cg_('sandbox-run', {'copy': made['copy'], 'command': 'x'})['stdout'], 'ran')
