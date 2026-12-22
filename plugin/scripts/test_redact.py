@@ -1,4 +1,8 @@
+import ast
+import glob
+import os
 import random
+import re
 import time
 import unittest
 import crypto
@@ -213,6 +217,42 @@ class RedactTest(unittest.TestCase):
             raw = ''.join(rnd.choice(frags) for _ in range(rnd.randint(2, 8)))
             once = redact(raw)
             self.assertEqual(redact(once), once, raw)
+
+
+# a function that writes a text of the index -> the functions that mask what it writes. A new writer, or a new caller of one that does not
+# mask itself, goes in here only with its redact
+WRITERS = {'lessons.save': ('lessons.save',),
+           'memdb._records': ('memdb._records',),
+           'memdb._ours': ('memdb._records',),
+           'memdb._remask': ('memdb._remask',),
+           'memdb._mask': ('memdb.sweep_imports', 'memdb._remask'),
+           'sync._import': ('sync._import',)}  # not the text of our own folder: a masked one would not match its hash when it goes out again
+_WRITE = re.compile(r'\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+chunks\b(?!\s*\(\s*chunks\b)|\bUPDATE\s+chunks\s+SET\b[^?]*?\btext\s*=', re.I)
+
+
+class IndexWritersTest(unittest.TestCase):
+    def test_every_writer_of_the_index_masks_secrets(self):
+        functions = {}
+        for path in glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.abspath(__file__))), '*.py')):
+            module = os.path.basename(path)[:-3]
+            if not module.startswith('test_'):
+                with open(path, encoding='utf-8') as f:
+                    tree = ast.parse(f.read())
+                for node in tree.body:  # a method or a write outside any function lands under its class or under '?'
+                    functions.setdefault('%s.%s' % (module, getattr(node, 'name', '?')), []).extend(ast.walk(node))
+
+        def calls(nodes):
+            return {getattr(n.func, 'id', getattr(n.func, 'attr', None)) for n in nodes if isinstance(n, ast.Call)}
+        writers = {name for name, nodes in functions.items()
+                   if any(isinstance(n, ast.Constant) and isinstance(n.value, str) and _WRITE.search(n.value) for n in nodes)}
+        self.assertEqual(writers, set(WRITERS))
+        for writer, maskers in WRITERS.items():
+            for masker in maskers:
+                self.assertIn('redact', calls(functions[masker]), writer)
+            if writer not in maskers:  # masked by its callers: exactly those listed
+                short = writer.split('.')[1]
+                self.assertEqual({name for name, nodes in functions.items() if short in calls(nodes)}, set(maskers), writer)
+
 
 if __name__ == '__main__':
     unittest.main()
