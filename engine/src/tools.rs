@@ -323,10 +323,7 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
         old = read_capped(f, MAX_TEXT_FILE, path).unwrap_or_default();
     }
     // read_file hides the \r, so a model rewriting a CRLF file sends \n; a mixed file is written as sent
-    let crlf = old.contains("\r\n")
-        && old.matches('\n').count() == old.matches("\r\n").count()
-        && !content.contains('\r')
-        && content.contains('\n');
+    let crlf = only_crlf(&old) && !content.contains('\r') && content.contains('\n');
     let mut content = if crlf {
         line_ends(&old, "", content).1
     } else {
@@ -373,10 +370,19 @@ fn read_capped(r: impl Read, cap: u64, path: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn only_crlf(s: &str) -> bool {
+    s.contains("\r\n") && s.matches('\n').count() == s.matches("\r\n").count()
+}
+
 /// `old` and `new` with the file's own line ends: read_file hides the \r of a CRLF file, so the model writes \n.
 /// `old` is tried as given first, since a mixed-ending file may hold it with plain \n; when such a multi-line `old`
 /// matches as given, that part of the file uses \n and `new` keeps \n too.
 fn line_ends(text: &str, old: &str, new: &str) -> (String, String) {
+    // every end in the file is CRLF: a match at a line break would otherwise split one
+    if only_crlf(text) {
+        let fix = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+        return (fix(old), fix(new));
+    }
     let crlf = text.contains("\r\n") && !old.contains('\r');
     let fix = |s: &str| {
         if crlf && !s.contains('\r') {
@@ -1572,6 +1578,17 @@ mod tests {
             ("//s/p", true),
         ] {
             assert_eq!(is_unc(Path::new(p)), unc, "{p}");
+        }
+    }
+    #[test]
+    fn a_crlf_file_keeps_its_line_ends_when_old_starts_with_a_break() {
+        for (old, new, want) in [
+            ("\ntwo", "\nnew\ntwo", "one\r\nnew\r\ntwo\r\nthree\r\n"),
+            ("\ntwo", "", "one\r\nthree\r\n"),
+        ] {
+            let text = "one\r\ntwo\r\nthree\r\n";
+            let (old, new) = line_ends(text, old, new);
+            assert_eq!(text.replacen(&old, &new, 1), want);
         }
     }
     #[test]
