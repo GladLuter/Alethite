@@ -197,17 +197,42 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    // Models often drop the last line end of a file they rewrite; what is no text of an editable size is left alone.
-    let end = fence::open(&ctx.root, path)
+    // what is no text of an editable size is left alone
+    let old = fence::open(&ctx.root, path)
         .ok()
         .and_then(|f| read_capped(f, MAX_TEXT_FILE, path).ok())
-        .filter(|old| old.ends_with('\n') && !content.is_empty() && !content.ends_with('\n'))
-        .map(|old| if old.ends_with("\r\n") { "\r\n" } else { "\n" });
-    let content = format!("{content}{}", end.unwrap_or(""));
+        .unwrap_or_default();
+    // read_file hides the \r, so a model rewriting a CRLF file sends \n; a mixed file is written as sent
+    let crlf = old.contains("\r\n")
+        && old.matches('\n').count() == old.matches("\r\n").count()
+        && !content.contains('\r')
+        && content.contains('\n');
+    let mut content = if crlf {
+        line_ends(&old, "", content).1
+    } else {
+        content.to_string()
+    };
+    // models often drop the last line end of a file they rewrite
+    let end = (old.ends_with('\n') && !content.is_empty() && !content.ends_with('\n')).then(|| {
+        if old.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    });
+    content.push_str(end.unwrap_or(""));
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
     mark(ctx, rel.clone());
+    let ends = if crlf {
+        "; wrote CRLF line ends, as the file had"
+    } else {
+        ""
+    };
     let added = end.map_or("", |_| "; added the line end the file had");
-    Ok(format!("wrote {rel} ({} bytes){added}", content.len()))
+    Ok(format!(
+        "wrote {rel} ({} bytes){ends}{added}",
+        content.len()
+    ))
 }
 
 /// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
@@ -1296,7 +1321,13 @@ mod tests {
             (Some("a\n"), "b", "b\n"),
             (Some("a\r\n"), "b", "b\r\n"),
             (Some("a\n"), "b\n", "b\n"),
-            (Some("a\r\n"), "b\n", "b\n"),
+            // every line of the old file ends in CRLF: so does the new content
+            (Some("a\r\n"), "b\n", "b\r\n"),
+            (Some("a\r\nb"), "x\ny", "x\r\ny"),
+            (Some("a\r\nb\r\n"), "x\ny", "x\r\ny\r\n"),
+            // a mixed file, or content with its own \r: as given
+            (Some("a\r\nb\n"), "x\ny\n", "x\ny\n"),
+            (Some("a\r\n"), "x\r\ny\n", "x\r\ny\n"),
             (Some("a"), "b", "b"),
             (Some("a"), "b\n", "b\n"),
             (Some("a\n"), "", ""),
