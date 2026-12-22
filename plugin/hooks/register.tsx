@@ -20,8 +20,8 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, ShareResult } from './lessons'
-import type { CatalogEntry, Found, Lesson, SuggestGroup, WhyHit } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, formatShare, lessonShareArg } from './lessons'
+import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
 import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
@@ -414,7 +414,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     if (!jobs.length) continue
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
-    const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.catalogShown?.includes(j.id)) ? 'new_worker' : 'show'
+    const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
     const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
