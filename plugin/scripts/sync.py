@@ -370,9 +370,14 @@ def _collect(conn):
     BATCH_BYTES of them, and what to mark once the file is written: (id, hash) of the records, (id, hash) of the vectors, outbox seqs. The
     vectors of the records of this batch may come with it."""
     lines, size, seqs, ids = [], 0, [], []
+    masked = set(conn.execute('SELECT cls, hash FROM masked'))
     for seq, line in conn.execute('SELECT seq, line FROM outbox ORDER BY seq').fetchall():
         if size > BATCH_BYTES:
             break
+        o = json.loads(line)
+        # told by the text at the send, not kept in the line: `_restart` writes the lines anew, and a forget of the owner since then ends the mark
+        if o['type'] == 'forget' and tuple(o['key'][1:3]) in masked:
+            line = _dumps({**o, 'masked': 1})  # 0.14 reads only `key`
         lines.append(line)
         seqs.append(seq)
         size += len(line)
@@ -508,7 +513,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
     another computer, only what came from it; in a batch of ours it is taken in here, so that the text does not come back into a fresh index
     from its transcripts, and the text (cls, hash) kept in meta.history_forgets: `indexdir.absorb` takes no forget of such a text into the
     main index (by the text: `forget_text` puts the keys of every copy into `forgotten`, under convs the line never named). A text forgotten
-    here before that line is not marked so."""
+    here before that line is not marked so. A `forget` line with `masked` is of a fix of the filter or the parser there (`memdb._drop`): our
+    own record of the text stays, masked, when the filter here changes it too (`memdb.forget_text`)."""
     data = _read(path, BATCH_FILE)  # whole before the write lock: a slow share must not hold the index
     heard = []  # texts of forget_open lines of ours
     lines, head = _lines(data, peer, gen, n, key)
@@ -540,7 +546,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     conv, cls, h, k = o['key']
                     if memdb.text_hash(o['text']) != h:
                         raise ValueError(t('bad_hash'))
-                    if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                    if memdb._forgotten(conn, cls, h):
                         if own:  # forgotten when the mark of this batch was lost, so that forget did not take it out of the share
                             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         continue
@@ -596,11 +602,11 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     # forget_open: one we only read in our own open history and sent again; as from an open generation
                     if own or gen.cipher and kind == 'forget':
                         # a text forgotten here before (the owner, the main index, a sealed computer) stays as trusted as it was
-                        if kind == 'forget_open' and not conn.execute(
-                                'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                        if kind == 'forget_open' and not memdb._forgotten(conn, cls, h):
                             heard.append((cls, h))
+                        # our copies under other convs too; first, as with `masked` a row of ours under this very key stays, masked
+                        memdb.forget_text(conn, cls, h, push=False, masked=bool(o.get('masked')))
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
-                        memdb.forget_text(conn, cls, h, push=False)  # our copies under other convs too
                     else:  # an open generation, or a forget_open: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
                     counts['forgets'] += 1

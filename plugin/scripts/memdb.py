@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS forgotten(conv TEXT, cls TEXT, hash TEXT, n INTEGER, 
 -- a forgotten text is out in every conv: looked up by (cls, hash)
 CREATE INDEX IF NOT EXISTS forgotten_text ON forgotten(cls, hash);
 CREATE INDEX IF NOT EXISTS keys_text ON keys(cls, hash);
+-- the forgotten texts that a fix of the filter or the parser took (`_drop`), here or on another computer, and not their owner: our forget
+-- lines of them say so (sync._collect). Not a column of `forgotten`, which 0.14 writes by position
+CREATE TABLE IF NOT EXISTS masked(cls TEXT, hash TEXT, PRIMARY KEY(cls, hash));
 -- forget lines for our next batch
 CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, line TEXT NOT NULL);
 -- every computer whose folder we read, ourselves included: the last batch taken in, the ones skipped by hand, what its batches said;
@@ -74,9 +77,11 @@ def meta(conn, key):
 def history_texts(conn, schema='main'):
     """The texts (cls, hash) of the forgets sync took in from the history of our own open folder (meta.history_forgets of `schema`): the
     forget of one goes for every copy of it (`forget_text`), so the text, not the key the line named, is what the main index is never told of
-    and the others only as read in an open share (sync's `forget_open`). An index of before kept whole keys [conv, cls, hash, n]."""
+    and the others only as read in an open share (sync's `forget_open`). Under both classes a forget takes (`_kin`). An index of before kept
+    whole keys [conv, cls, hash, n]."""
     row = conn.execute("SELECT value FROM %s.meta WHERE key = 'history_forgets'" % schema).fetchone()
-    return {(k[1], k[2]) if len(k) == 4 else (k[0], k[1]) for k in json.loads(row[0] if row else '[]')}
+    texts = (k[1:3] if len(k) == 4 else k for k in json.loads(row[0] if row else '[]'))
+    return {(c, h) for cls, h in texts for c in _kin(cls)}
 
 
 def add_history_texts(conn, texts):
@@ -282,9 +287,28 @@ def _forgotten(conn, cls, h, *older):
     return there('forgotten', h) or any(there('forgotten', x) for x in older) and not there('keys', h)
 
 
-def forget_text(conn, cls, h, push=True):
+def _mark_masked(conn, cls, h):
+    """Before a fix of the filter or the parser forgets a text: `masked` keeps that it was one. Not of a text forgotten already: it is
+    marked, or its owner forgot it."""
+    if not _forgotten(conn, cls, h):
+        conn.executemany('INSERT OR IGNORE INTO masked VALUES(?, ?)', [(c, h) for c in _kin(cls)])
+
+
+def forget_text(conn, cls, h, push=True, masked=False):
     """Forget every copy of a text (class, hash) in any conv and any occurrence, a helper's too (`_kin`), each key under its own class.
-    Inside the caller's transaction. The number of keys taken."""
+    Inside the caller's transaction. The number of keys taken. `masked`: a fix of the filter or the parser on another computer forgot it
+    (`_drop`), not its owner: a row of ours that the filter changes here too is first masked as a rebuild here does it (`_mask_own`), as
+    no other computer holds it; the rest goes. A forget with no such mark is of the owner, and ours of the text are from then on."""
+    if masked:
+        _mark_masked(conn, cls, h)
+        mine, made = meta(conn, 'machine'), set()
+        for rid, conv, c, n, text in conn.execute('SELECT k.id, k.conv, k.cls, k.n, c.text FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.cls IN (?, ?) '
+                                                  'AND k.hash = ? AND (k.origin IS NULL OR k.origin = ?) ORDER BY k.id', (*_kin(cls), h, mine)).fetchall():
+            new = redact(text)
+            if new != text:
+                _mask_own(conn, rid, conv, (c, h, n), text, new, mine, made)
+    else:
+        conn.execute('DELETE FROM masked WHERE cls IN (?, ?) AND hash = ?', (*_kin(cls), h))
     keys = conn.execute('SELECT conv, cls, n FROM keys WHERE cls IN (?, ?) AND hash = ? ORDER BY id', (*_kin(cls), h)).fetchall()
     for conv, c, n in keys:
         forget_key(conn, conv, c, h, n, push)
@@ -500,7 +524,7 @@ def _olds(conn, have, plan, mine, mark):
             tied.add(key[:2])
     for i, (r, kind, text, out, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and not any((c, key[1]) in heard for c in _kin(key[0])):
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and key[:2] not in heard:
             continue
         best = max(x[2:] for x in place)
         place = [x for x in place if x[2:] == best]
@@ -514,13 +538,50 @@ def _olds(conn, have, plan, mine, mark):
 
 def _drop(conn, conv, old, ours):
     """Forget the old key `old` of a row of `conv` that a rebuild found processed anew. Inside the caller's transaction. `ours`: as our
-    forget. Else as one read in our own open history: a `forget_open` line, which takes only the copies that came from us, and the text in
-    meta.history_forgets; never our forget, which would take another computer's own copies of the text."""
-    if not ours:
-        if not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
+    forget, marked as one of a fix (`masked`): another computer then masks its own records of the text (`forget_text`). Else as one read in
+    our own open history: a `forget_open` line, which takes only the copies that came from us, and the text in meta.history_forgets; never
+    our forget, which would take another computer's own copies of the text."""
+    if ours:
+        _mark_masked(conn, *old[:2])
+    else:
+        if not _forgotten(conn, *old[:2]):
             add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
         conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
     forget_key(conn, conv, *old, push=ours)
+
+
+def _mask_own(conn, rid, conv, key, text, new, mine, made, read=False):
+    """One row of ours of `_remask`, which tells the rules: its old `key` goes and `new`, what the filter makes of its `text`, stays at its
+    place as a record of ours. `made`: the rows this pass made or took. `read`: a transcript of the chat was read in this rebuild. Inside the
+    caller's transaction. The number of records added."""
+    row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
+                       'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
+                       (rid, conv, *key, text, mine)).fetchone()
+    if not row:  # changed since the scan
+        return 0
+    pos, ts, kind, opened = row
+    _drop(conn, conv, key, not opened)
+    h = text_hash(new)
+    if _forgotten(conn, key[0], h):
+        return 0
+    have = conn.execute('SELECT id, n, open, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ? '
+                        'ORDER BY n', (mine, opened, conv, key[0], h)).fetchall()
+    if read and any((not held or ok) and i not in made for i, _, held, ok in have):
+        return 0
+    took = next((i for i, _, held, ok in have if held and not ok and i not in made), None)
+    if took is not None:  # its text is ours: no second record of the line, and no forget of whoever put it there takes it
+        conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (new, pos, ts, kind, took))
+        conn.execute('DELETE FROM vecs WHERE chunk = ?', (took,))
+        fts_dirty(conn)
+        conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0, open = ? WHERE id = ?', (opened, took))
+        made.add(took)
+        return 1
+    used = {n for _, n, _, _ in have}
+    n = next(n for n in range(len(used) + 1) if n not in used)
+    conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, new, conv, pos, ts, kind))
+    conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, ?, ?)', (rid, conv, key[0], h, n, opened))
+    made.add(rid)
+    return 1
 
 
 def _remask(conn, read=(), clean=()):
@@ -560,38 +621,10 @@ def _remask(conn, read=(), clean=()):
     conn.execute('BEGIN IMMEDIATE')
     try:
         for rid, conv, key, text, new, own in todo:
-            if not own:
+            if own:
+                added += _mask_own(conn, rid, conv, key, text, new, mine, made, conv in read)
+            else:
                 _mask(conn, rid, text, new, mine)
-                continue
-            row = conn.execute('SELECT c.pos, c.ts, c.kind, k.open FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.id = ? AND k.conv = ? '
-                               'AND k.cls = ? AND k.hash = ? AND k.n = ? AND c.text = ? AND (k.origin IS NULL OR k.origin = ?)',
-                               (rid, conv, *key, text, mine)).fetchone()
-            if not row:  # changed since the scan
-                continue
-            pos, ts, kind, opened = row
-            _drop(conn, conv, key, not opened)
-            h = text_hash(new)
-            if _forgotten(conn, key[0], h):
-                continue
-            have = conn.execute('SELECT id, n, open, (origin IS NULL OR origin IS ?) AND open <= ? FROM keys WHERE conv = ? AND cls = ? AND hash = ? '
-                                'ORDER BY n', (mine, opened, conv, key[0], h)).fetchall()
-            if conv in read and any((not held or ok) and i not in made for i, _, held, ok in have):
-                continue
-            took = next((i for i, _, held, ok in have if held and not ok and i not in made), None)
-            if took is not None:  # its text is ours: no second record of the line, and no forget of whoever put it there takes it
-                conn.execute('UPDATE chunks SET text = ?, pos = ?, ts = ?, kind = ? WHERE rowid = ?', (new, pos, ts, kind, took))
-                conn.execute('DELETE FROM vecs WHERE chunk = ?', (took,))
-                fts_dirty(conn)
-                conn.execute('UPDATE keys SET origin = NULL, pushed = 0, vec_pushed = 0, open = ? WHERE id = ?', (opened, took))
-                made.add(took)
-                added += 1
-                continue
-            used = {n for _, n, _, _ in have}
-            n = next(n for n in range(len(used) + 1) if n not in used)
-            conn.execute('INSERT INTO chunks(rowid, text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?, ?)', (rid, new, conv, pos, ts, kind))
-            conn.execute('INSERT INTO keys(id, conv, cls, hash, n, open) VALUES(?, ?, ?, ?, ?, ?)', (rid, conv, key[0], h, n, opened))
-            made.add(rid)
-            added += 1
         conn.commit()
     except BaseException:
         conn.rollback()

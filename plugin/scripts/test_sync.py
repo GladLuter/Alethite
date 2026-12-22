@@ -1163,13 +1163,17 @@ class SyncTest(unittest.TestCase):
     def test_a_forget_open_of_a_text_the_owner_forgot_here_before_stays_trusted(self):
         self.history_forget_read_back('owner')
 
+    def test_a_forget_open_of_a_text_the_owner_forgot_here_as_a_helpers_stays_trusted(self):
+        self.history_forget_read_back('helper')
+
     def test_a_forget_open_of_a_text_the_main_index_forgot_stays_trusted(self):
         self.history_forget_read_back('main')
 
     def history_forget_read_back(self, before):
         """A text in meta.history_forgets (memdb._drop, or an index of before that read our open folder) goes into a new generation as a
         forget_open line: the i3 takes only the laptop's copies, and a fresh temporary index that reads it back passes no forget of it on, unless
-        it had forgotten that text before: by the owner there (`before` 'owner') or by the main index's key in the home file ('main')."""
+        it had forgotten that text before: by the owner there (`before` 'owner'; 'helper': in the transcript of a helper, where his words are a
+        task) or by the main index's key in the home file ('main')."""
         import indexdir
         self.exchange()
         self.b.close()
@@ -1191,10 +1195,10 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn('кэш протух на ноутбуке', self.a.texts())
         stand_in = Computer(os.path.join(self.root, 'fb'), self.share, 'NOTEBOOK')
         self.addCleanup(stand_in.close)
-        if before == 'owner':
+        if before in ('owner', 'helper'):
             stand_in.conn.execute('BEGIN IMMEDIATE')
             with stand_in.conn:
-                memdb.forget_key(stand_in.conn, *heard)
+                memdb.forget_key(stand_in.conn, *(heard if before == 'owner' else ['agent-1', 'task', *heard[2:]]))
         elif before == 'main':
             home = os.path.join(self.root, 'home-of-forgets')
             os.makedirs(home)
@@ -1210,14 +1214,46 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(stand_in.sync()['errors'], [])
         trusted = before is not None
         self.assertEqual((memdb.history_texts(stand_in.conn), stand_in.q('SELECT count(*) FROM forgotten')),
-                         (set() if trusted else {tuple(heard[1:3])}, 2))
+                         (set() if trusted else {(c, heard[2]) for c in ('owner', 'task')}, 3 if before == 'helper' else 2))
         stand_in.close()
         # the laptop's own forget, and the owner's forget of the i3's text made in the temporary index; the main index has its own already
-        self.assertEqual(indexdir.absorb(main, stand_in.db, None)['forgets'], 2 if before == 'owner' else 1)
+        self.assertEqual(indexdir.absorb(main, stand_in.db, None)['forgets'], {'owner': 2, 'helper': 3}.get(before, 1))
         with contextlib.closing(memdb.connect(main, home=self.b.home)) as conn:
             texts = [r[0] for r in conn.execute('SELECT text FROM chunks')]
         (self.assertNotIn if trusted else self.assertIn)('ёжик в тумане на i3', texts)
         self.assertNotIn('кэш протух на ноутбуке', texts)
+
+    def test_a_forget_only_read_in_our_open_history_is_none_of_ours_for_the_copy_of_a_helper_either(self):
+        self.exchange()
+        text = 'ёжик в тумане на i3'
+        self.helper(self.b, 'SB', 'agent-b1', text)
+        h = memdb.text_hash(text)
+        self.b.conn.execute('BEGIN IMMEDIATE')
+        with self.b.conn:
+            self.assertEqual(memdb.forget_text(self.b.conn, 'owner', h, push=False), 2)
+            memdb.add_history_texts(self.b.conn, [('owner', h)])
+        self.start(self.b)
+        for c in (self.b, self.a):
+            self.assertEqual(c.sync()['errors'], [])
+        self.assertEqual({(l['type'], l['key'][0]) for l in self.gen_lines(self.b, 2) if 'forget' in l['type']}, {('forget_open', 'SA'), ('forget_open', 'agent-b1')})
+        self.assertIn(text, self.a.texts())  # the i3's own copy stays
+
+    def helper(self, c, conv, name, *texts):
+        """The transcript of a helper of chat `conv` on C, indexed."""
+        folder = os.path.join(c.projects, 'C--work-proj', conv, 'subagents')
+        os.makedirs(folder)
+        c.write(os.path.join(conv, 'subagents', name), [owner_line(x, cwd=c.cwd) for x in texts])
+        c.index()
+
+    def test_a_text_forgotten_here_does_not_come_back_from_the_helpers_transcript_of_another_computer(self):
+        self.a.say('SS', self.SECRET, 'ок')
+        self.exchange()
+        self.helper(self.b, 'SB', 'agent-b1', self.SECRET, 'сделай')  # the words of the owner are a task there
+        self.assertEqual(self.b.sync()['errors'], [])
+        memdb.forget(self.a.conn, 'SS', self.a.q('SELECT pos FROM chunks WHERE text = ?', self.SECRET))
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('сделай', self.a.texts())
+        self.assertNotIn(self.SECRET, self.a.texts())
 
     def test_keys_given_up_add_to_those_given_up_before(self):
         cgsync.give_up(self.b.conn, ['bbbb', 'aaaa'])
@@ -1228,7 +1264,7 @@ class SyncTest(unittest.TestCase):
         self.b.conn.execute("INSERT OR REPLACE INTO meta VALUES('history_forgets', ?)", (json.dumps([['SB', 'owner', 'h1', 0]]),))
         memdb.add_history_texts(self.b.conn, [('owner', 'h1'), ('owner', 'h2'), ('owner', 'h2')])
         self.assertEqual(json.loads(memdb.meta(self.b.conn, 'history_forgets')), [['SB', 'owner', 'h1', 0], ['owner', 'h2']])
-        self.assertEqual(memdb.history_texts(self.b.conn), {('owner', 'h1'), ('owner', 'h2')})
+        self.assertEqual(memdb.history_texts(self.b.conn), {(c, h) for c in ('owner', 'task') for h in ('h1', 'h2')})  # as a forget takes them
 
     @old_version
     def test_a_temporary_index_with_the_main_indexs_forget_from_the_home_file_sends_it_in_its_new_generation(self):
@@ -1331,6 +1367,85 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(search(self.b.conn, 'zq'), [])
         self.assertEqual(search(self.b.conn, 'ключ')[0]['snippet'].replace('«', '').replace('»', ''), 'ключ [скрыто] тут')
         self.assertEqual((self.b.rows(), self.b.vecs()), (4, 4))
+
+    MASKED = 'ключ [скрыто] тут'  # what the fixed filter makes of SECRET
+
+    def fixed_filter(self):
+        real = memdb.redact
+        return mock.patch.object(memdb, 'redact', lambda s: real(s).replace('zq-0123456789', '[скрыто]'))
+
+    def one_line_on_both(self):
+        """One text in a chat of each computer, both synced; the laptop's chat is then off its disk (/al-cleanup)."""
+        self.a.say('SA1', self.SECRET, 'ок')
+        self.b.say('SB1', self.SECRET, 'ладно')
+        self.exchange()
+        os.remove(os.path.join(self.b.projects, 'C--work-proj', 'SB1.jsonl'))
+
+    def copies(self, c):
+        """The records of that line on C: (text, conv, origin)."""
+        return c.conn.execute('SELECT c.text, k.conv, k.origin FROM chunks c JOIN keys k ON k.id = c.rowid WHERE c.text IN (?, ?) ORDER BY k.conv',
+                              (self.SECRET, self.MASKED)).fetchall()
+
+    def test_a_fixed_filter_and_a_rebuild_on_one_computer_leave_the_other_its_own_record_masked(self):
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            self.assertEqual(self.a.sync()['errors'], [])
+            r = self.b.sync()
+            self.assertEqual((r['errors'], r['forgotten']), ([], 1))
+            self.assertEqual(self.copies(self.b), [(self.MASKED, 'SA1', 'HOMEPC'), (self.MASKED, 'SB1', None)])
+            self.assertEqual(self.own_key(self.b, self.MASKED)[1:], ['owner', memdb.text_hash(self.MASKED), 0])
+            self.assertEqual(self.b.embed()['done'], 2)  # the vector of the raw text went with it (and the i3 made none of its own line yet)
+            for c in (self.b, self.a):  # it goes out as the laptop's record, and the raw text leaves the laptop's folder
+                self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual(self.copies(self.a), [(self.MASKED, 'SA1', None), (self.MASKED, 'SB1', 'NOTEBOOK')])
+            self.assertNotIn(self.SECRET, shared_text(self.a.gen(), 'HOMEPC') + shared_text(self.b.gen(), 'NOTEBOOK'))
+            for c in (self.b, self.a, self.b, self.a):  # and that is all
+                self.assertEqual((c.index(rebuild=True)['rows'], c.sync()['pulled']), (0, 0))
+            self.assertEqual([len(self.copies(c)) for c in (self.a, self.b)], [2, 2])
+
+    def test_a_rebuild_with_no_fix_of_the_filter_takes_no_record_of_the_other_computer(self):  # the control of the one above
+        self.one_line_on_both()
+        self.a.index(rebuild=True)
+        for c in (self.a, self.b, self.a):
+            self.assertEqual((c.sync()['errors'], self.copies(c)), ([], [(self.SECRET, 'SA1', None if c is self.a else 'HOMEPC'),
+                                                                         (self.SECRET, 'SB1', None if c is self.b else 'NOTEBOOK')]))
+
+    def test_a_fixed_filter_and_a_rebuild_on_one_computer_take_the_text_off_the_one_with_the_old_filter(self):  # it would keep the secret
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            self.a.sync()
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.copies(self.b), [(self.MASKED, 'SA1', 'HOMEPC')])
+
+    def test_the_forget_of_a_fixed_filter_says_so_in_every_new_generation_and_is_an_ordinary_one_for_an_older_version(self):
+        self.one_line_on_both()
+        c = self.computer('THIRD')
+        c.say('SC1', self.SECRET, 'хорошо')
+        c.index()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            for x in (self.a, self.b, self.b):
+                self.assertEqual(x.sync()['errors'], [])
+            self.start(self.a)  # the third computer reads neither the first line of the i3 nor the laptop's record of before
+            self.a.sync()
+            for x, conv in ((self.a, 'SA1'), (self.b, 'SB1')):
+                lines = [l for l in self.gen_lines(x, x.gen().n) if l['type'] == 'forget']
+                self.assertIn({'type': 'forget', 'key': [conv, 'owner', memdb.text_hash(self.SECRET), 0], 'masked': 1}, lines)
+                self.assertEqual({(tuple(l), len(l['key'])) for l in lines}, {(('type', 'key', 'masked'), 4)})  # 0.14 reads type and key
+            self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual(self.copies(c), [(self.MASKED, 'SA1', 'HOMEPC'), (self.MASKED, 'SB1', 'NOTEBOOK'), (self.MASKED, 'SC1', None)])
+
+    def test_the_owners_forget_of_a_line_a_fixed_filter_masked_takes_the_other_computers_record(self):
+        self.one_line_on_both()
+        with self.fixed_filter():
+            self.a.index(rebuild=True)
+            pos = self.a.q("SELECT c.pos FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.conv = 'SB1' AND c.text = ?", self.MASKED)
+            memdb.forget(self.a.conn, 'SB1', pos)
+            for c in (self.a, self.b, self.b, self.a):
+                self.assertEqual(c.sync()['errors'], [])
+            self.assertEqual((self.copies(self.a), self.copies(self.b)), ([(self.MASKED, 'SA1', None)], [(self.MASKED, 'SA1', 'HOMEPC')]))
 
     @old_version
     @needs_sqlcipher
