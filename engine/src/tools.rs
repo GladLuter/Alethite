@@ -113,12 +113,8 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         })
     };
     let out = match name {
-        "read_file" => read_file(
-            ctx,
-            s("path"),
-            args["offset"].as_u64(),
-            args["limit"].as_u64(),
-        ),
+        "read_file" => number(args, "offset")
+            .and_then(|offset| read_file(ctx, s("path"), offset, number(args, "limit")?)),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
         "write_file" | "edit_file" | "run_command" if !ctx.coder => {
@@ -136,6 +132,20 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         ctx.seen.set(true);
     }
     out
+}
+
+/// A line number of the model: a weak one sends it as "10" or 10.0. Anything else is refused, never taken as absent.
+fn number(args: &Value, k: &str) -> Result<Option<u64>, String> {
+    let v = &args[k];
+    let n = match v {
+        Value::Null => return Ok(None),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => v.as_f64(),
+    };
+    match n.filter(|n| *n >= 0.0 && n.fract() == 0.0) {
+        Some(n) => Ok(Some(v.as_u64().unwrap_or(n as u64))),
+        None => Err(format!("refused: {k} is not a whole number")),
+    }
 }
 
 fn cut(s: String, max: usize) -> String {
@@ -222,6 +232,9 @@ fn read_file(
         }
         split = buf.len() == 65536 && !buf.ends_with(b"\n");
         n += 1;
+    }
+    if skip > 0 && n <= skip && !late {
+        return Ok(format!("[the file has only {n} lines]"));
     }
     if more {
         out.insert_str(
@@ -1809,6 +1822,24 @@ mod tests {
         ] {
             assert!(!run("read_file", a).starts_with('['));
         }
+    }
+    #[test]
+    fn a_line_number_sent_as_text_is_taken() {
+        let d = tmp("num");
+        std::fs::write(d.0.join("a.txt"), "L1\nL2\nL3\nL4\n").unwrap();
+        let ctx = ctx(&d, 1000, 60, 10);
+        let run = |offset: Value, limit: Value| {
+            let a = json!({"path": "a.txt", "offset": offset, "limit": limit});
+            call(&ctx, "read_file", &a, usize::MAX)
+        };
+        assert_eq!(run(json!("2"), json!("2")), "L2\nL3");
+        assert_eq!(run(json!(2.0), json!(" 2.0 ")), "L2\nL3");
+        for bad in [json!("two"), json!(1.5), json!(-1), json!([1])] {
+            let r = run(bad.clone(), json!(1));
+            assert_eq!(r, "refused: offset is not a whole number", "{bad}");
+        }
+        assert_eq!(run(json!(9), Value::Null), "[the file has only 4 lines]");
+        assert_eq!(run(json!(5), Value::Null), "[the file has only 4 lines]");
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
