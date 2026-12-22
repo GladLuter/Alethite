@@ -131,12 +131,29 @@ fn is_key_file(n: &str) -> bool {
     .any(|s| n.ends_with(s))
     // `terraform.tfstate.backup`, and the copy `terraform state mv` and `rm` leave: `terraform.tfstate.1700000000.backup`
     || (n.contains(".TFSTATE.") && n.ends_with(".BACKUP"))
-    // a Google Cloud key as it is downloaded: `<project>-<12 hex>.json`
-    || n.strip_suffix(".JSON").and_then(|s| s.rsplit_once('-')).is_some_and(|(project, id)| {
-        !project.is_empty() && id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit())
-    })
+    || n.strip_suffix(".JSON").is_some_and(is_cloud_key_stem)
     // a host's private key; its `.pub` is public
     || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
+}
+
+/// A Google Cloud key as it is downloaded: `<project>-<12 hex>`. A UUID ends so too, and a timestamp of 12 digits is
+/// hex as well: neither is one (a real id is all digits once in 280).
+fn is_cloud_key_stem(s: &str) -> bool {
+    let uuid = s.len() >= 36
+        && s.bytes().skip(s.len() - 36).enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        });
+    !uuid
+        && s.rsplit_once('-').is_some_and(|(project, id)| {
+            !project.is_empty()
+                && id.len() == 12
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && id.bytes().any(|b| b.is_ascii_alphabetic())
+        })
 }
 
 /// Extensions of source code and project files: a file named for settings or keys it handles (`AppSettings.razor`,
@@ -344,6 +361,7 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
         if hop > 5 || f.take(1_000_000).read_to_end(&mut b).is_err() {
             continue;
         }
+        // every `@path` counts, in code too: telling code apart can lose a real import, and a needless refusal is cheap
         // lossy: one stray byte must not switch the guard off; `\ ` is a space inside a path, kept whole through the split
         let text = String::from_utf8_lossy(&b).replace("\\ ", "\0");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
@@ -354,7 +372,7 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
                 continue;
             };
             let t = t.split('#').next().unwrap_or("").replace('\0', " ");
-            let t = t.trim_end_matches(['.', ',', ';', ':', ')', ']', '*', '_', '~']);
+            let t = t.trim_end_matches(['.', ',', ';', ':', ')', ']', '*', '_', '~', '`']);
             for p in imported(root, dir, t) {
                 if !found.contains(&p) && found.len() < 1000 {
                     found.push(p.clone());
@@ -364,6 +382,16 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+/// The imports of a run, walked for once: the coder's writes change no CLAUDE.md and no imported file (both refused), a
+/// command may, so it empties this.
+pub type Imports = std::cell::RefCell<Option<Vec<String>>>;
+
+pub fn imports_of<'a>(cache: &'a Imports, root: &Path) -> std::cell::RefMut<'a, Vec<String>> {
+    std::cell::RefMut::map(cache.borrow_mut(), |c| {
+        c.get_or_insert_with(|| memory_imports(root))
+    })
 }
 
 /// The root's memory files and every CLAUDE.md below it. Links and `skip_dir` folders are not entered.
@@ -405,6 +433,17 @@ fn memory_files(root: &Path) -> Vec<String> {
     out
 }
 
+/// Whether `full`, a path on a drive, may lie in `base`: the same drive, or a `base` that is a share (the root of a
+/// project on a mapped drive reads `UNC\...`). A string check, no file-system call.
+fn on_drive(full: &str, base: &str) -> bool {
+    full.as_bytes().get(1) == Some(&b':')
+        && (base.starts_with("UNC\\")
+            || full
+                .get(..2)
+                .zip(base.get(..2))
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
+}
+
 /// What the import `t`, written in a file of the folder `dir`, names inside the project: the path as written and the one
 /// it resolves to (a write target is compared in its canonical form, so a link or 8.3 name must match it).
 fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
@@ -444,8 +483,10 @@ fn imported(root: &Path, dir: &str, t: &str) -> Vec<String> {
         .strip_prefix(&here[..])
         .filter(|rest| !rest.is_empty())
         .map(|rest| rest.join("/"));
-    // only a path on a disk is looked up: a share named in a file is never asked
-    let real = drive(&full)
+    // only a path on the project's drive is looked up (any drive for a project on a share): no other can lie inside it,
+    // and a share named in a file is never asked, nor a mapped drive while the project is on a local one. shortcut: an import through a `subst` drive or a folder another drive is mounted in that leads
+    // into the project is seen as written only; resolve those if anyone links a project so
+    let real = on_drive(&full, base)
         .then(|| Path::new(&full).canonicalize().ok())
         .flatten()
         .and_then(|r| r.strip_prefix(root).ok().map(upper_rel))
@@ -658,7 +699,12 @@ fn temp_name() -> String {
 /// Write a project file all-or-nothing: a new temp file next to the target (`create_new`, never follows a
 /// link, final path re-checked), then a rename over the target, which replaces a link instead of following it.
 /// Any failure removes the temp file and leaves the original. Returns the path below the root (forward slashes).
-pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
+pub fn write_atomic(
+    root: &Path,
+    rel: &str,
+    content: &[u8],
+    imports: &Imports,
+) -> Result<String, String> {
     use std::io::Write;
     let real = resolve(root, rel)?;
     let inside = real
@@ -671,7 +717,7 @@ pub fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, St
         return Err(no(why));
     }
     // an imported file plants instructions in a later session just as CLAUDE.md itself would
-    if memory_imports(root).contains(&upper_rel(inside)) {
+    if imports_of(imports, root).contains(&upper_rel(inside)) {
         return Err(no("a file that CLAUDE.md imports with @, which Claude Code loads as memory; the owner edits it"));
     }
     let tmp = real.with_file_name(temp_name());
@@ -725,6 +771,12 @@ fn final_path(f: &std::fs::File) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write that walks for the imports itself, as the first write of a run does.
+    fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
+        super::write_atomic(root, rel, content, &Imports::default())
+    }
+
     #[test]
     fn temp_names_are_unique_per_write() {
         assert_ne!(temp_name(), temp_name());
@@ -1166,6 +1218,23 @@ mod tests {
         assert!(write_atomic(&root, "README.md", b"z").is_ok());
     }
     #[test]
+    fn an_import_written_in_code_stays_protected() {
+        let d = crate::testutil::tmp("fence-imports-code");
+        std::fs::write(d.0.join("a.md"), "x").unwrap();
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        // `B` stands for a backtick
+        for memory in [
+            // an unbalanced fence in a nested list: its closer stands deeper than 3 spaces
+            "- item:\n  - BBB\n    code\n    BBB\nSee @a.md\nBBB\nexample\nBBB\n",
+            "see B@a.mdB here",
+            "BBB\n@a.md\nBBB\n",
+        ] {
+            std::fs::write(d.0.join("CLAUDE.md"), memory.replace('B', "\u{60}")).unwrap();
+            assert!(write_atomic(&root, "a.md", b"y").is_err(), "{memory:?}");
+        }
+    }
+
+    #[test]
     fn a_file_imported_through_a_link_is_not_written_by_its_real_path() {
         let d = crate::testutil::tmp("fence-imports-link");
         std::fs::create_dir_all(d.0.join("docs")).unwrap();
@@ -1224,8 +1293,19 @@ mod tests {
     }
 
     #[test]
+    fn an_import_on_another_drive_is_not_looked_up() {
+        assert!(on_drive("c:/p/a.md", "C:/p"));
+        assert!(!on_drive("Z:/p/a.md", "C:/p"));
+        assert!(!on_drive("//server/share/a.md", "C:/p"));
+        // a project on a mapped drive has a UNC root: `Z:/proj/a.md` may lie inside it
+        assert!(on_drive("Z:/proj/a.md", r"UNC\server\share\proj"));
+        assert!(!on_drive("//server/share/a.md", r"UNC\server\share"));
+    }
+
+    #[test]
     fn docker_config_and_cloud_key_files_are_hidden() {
         for n in [
+            "my-project-1a2b3c4d5e6f.json",
             "my-project-3f2a9c1b7d4e.json",
             "my-project-3F2A9C1B7D4E.json.bak",
         ] {
@@ -1235,6 +1315,10 @@ mod tests {
             "chart-3f2a9c1b7d4.json",
             "3f2a9c1b7d4e.json",
             "my-project-3f2a9c1b7d4z.json",
+            // a UUID and a timestamp are no key id
+            "550e8400-e29b-41d4-a716-446655440000.json",
+            "user-550E8400-E29B-41D4-A716-44665544abcd.json",
+            "report-202612220325.json",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }

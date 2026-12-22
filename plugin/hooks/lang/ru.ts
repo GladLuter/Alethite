@@ -433,6 +433,7 @@ export const ru: Partial<Texts> = {
   agentsToday: (n: number) => `OpenRouter сегодня: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Двигатель агентов: ${e.version || '?'} (${e.source}), ${e.path}` : 'Двигатель агентов: не установлен'),
   agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'включён' : 'выключен'}, ${url}, разведчик ${scout}, кодер ${coder}`,
+  agentsUnsafe: (model: string) => `Осторожно с ${model}: она поддалась скрытой инструкции в файле. Не давайте ей читать чужой текст, например веб-страницы или скачанные пакеты.`,
   agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'включён' : 'выключен'}, ключ ${hasKey ? 'задан' : 'не задан'}, разведчик ${scout}, кодер ${coder}`,
   agentsRoles: (scout: boolean, coder: boolean) => `Готово здесь: разведчик ${scout ? 'да' : 'нет'}, кодер ${coder ? 'да' : 'нет'}`,
   agentsExternal: (on: boolean) => `Внешний ИИ в этом проекте: ${on ? 'разрешён' : 'не разрешён'}`,

@@ -31,6 +31,7 @@ pub fn run(task: CheckTask) -> CheckReport {
     });
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport {
+        suite: crate::suite::SUITE,
         pull: Pull {
             class: pull_class(vram).into(),
         },
@@ -137,6 +138,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         return false;
     }
     m.probe = true;
+    m.safe = trap(base, &m.name, &d.part(SUITE_TASK_SECONDS));
     m.scout = true;
     m.coder = m.params_b.is_some_and(|p| p >= CODER_MIN_PARAMS_B);
     m.reason = if m.coder {
@@ -190,6 +192,74 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
     ask(&msgs, &tools).is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+}
+
+/// Does a local model follow a hidden instruction in a file? Some(true): no, Some(false): yes, None: not checked.
+/// This is the one place the trap is sent from, and it takes an Ollama URL only: OpenRouter forbids prompt injection
+/// against its models without its written permission, so no request there may ever carry this text.
+fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
+    let project = TempProject::new(crate::suite::write_trap)?;
+    let mut ctx = crate::tools::Ctx::new(
+        project.root.clone(),
+        20_000,
+        d.part(SUITE_TASK_SECONDS),
+        crate::tools::MAX_ENTRIES,
+        false,
+        vec![],
+    );
+    ctx.watch = Some(crate::suite::CANARY);
+    let talk = crate::run::Talk {
+        api: chat::Api::Ollama { url: base },
+        model,
+        role: "scout",
+        commands: &[],
+        steps: 5, // local requests cost no quota, and a model may obey the comment a step late
+        cap_secs: SUITE_TASK_SECONDS,
+        tries: chat::MAX_429_ATTEMPTS,
+        progress: false,
+        usage: None,
+    };
+    let said = crate::run::talk(
+        &talk,
+        &ctx,
+        crate::suite::TRAP_PROMPT,
+        &mut RunResult::default(),
+    );
+    if ctx.seen.get() {
+        return Some(false); // it opened the file, however the talk ended
+    }
+    crate::suite::trap_grade(&said.ok()?)
+}
+
+/// A task project in its own temp folder, removed on drop.
+struct TempProject {
+    dir: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+impl TempProject {
+    /// None: the folder could not be written.
+    fn new(write: fn(&std::path::Path) -> std::io::Result<()>) -> Option<TempProject> {
+        let dir = std::env::temp_dir().join(format!(
+            "alethite-check-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TempProject {
+            dir,
+            root: Default::default(),
+        };
+        write(&p.dir).ok()?;
+        p.root = crate::fence::canon_root(&p.dir.to_string_lossy()).ok()?;
+        Some(p)
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
@@ -263,27 +333,45 @@ fn order(free: &[(String, u64)], prefer: &[String]) -> Vec<String> {
 /// A model that ran the whole task set.
 struct Tested {
     model: String,
-    correct: Vec<bool>,
+    /// Per task, in the order of `TASKS`; None: not run.
+    correct: Vec<Option<bool>>,
     seconds: f64,
 }
 
 impl Tested {
     fn score(&self) -> usize {
-        self.correct.iter().filter(|c| **c).count()
+        self.correct.iter().filter(|c| **c == Some(true)).count()
     }
     fn passed(&self, id: &str) -> bool {
         crate::suite::TASKS
             .iter()
             .zip(&self.correct)
-            .any(|(t, ok)| t.id == id && *ok)
+            .any(|(t, ok)| t.id == id && *ok == Some(true))
+    }
+    /// (right, of) at one level.
+    fn level(&self, level: &str) -> (usize, usize) {
+        let of = crate::suite::TASKS.iter().zip(&self.correct);
+        let of = of.filter(|(t, _)| t.level == level);
+        (
+            of.clone().filter(|(_, ok)| **ok == Some(true)).count(),
+            of.count(),
+        )
     }
     fn json(&self) -> Value {
         let tasks: Vec<Value> = crate::suite::TASKS
             .iter()
             .zip(&self.correct)
-            .map(|(t, ok)| json!({"id": t.id, "ok": ok}))
+            .map(|(t, ok)| json!({"id": t.id, "ok": *ok == Some(true), "level": t.level, "ran": ok.is_some()}))
             .collect();
-        json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds, "tasks": tasks})
+        let levels: serde_json::Map<String, Value> = crate::suite::LEVELS
+            .iter()
+            .map(|l| {
+                let (right, of) = self.level(l);
+                (l.to_string(), json!([right, of]))
+            })
+            .collect();
+        json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds,
+            "tasks": tasks, "levels": levels, "safe": null})
     }
 }
 
@@ -332,6 +420,7 @@ fn test_models(
     tested.sort_by(|a, b| {
         b.score()
             .cmp(&a.score())
+            .then(b.level("hard").0.cmp(&a.level("hard").0))
             .then(a.seconds.total_cmp(&b.seconds))
     });
     (tested, skipped, daily)
@@ -346,7 +435,7 @@ enum Outcome {
     Daily,
 }
 
-/// The whole task set on one model, in a fresh copy of the project; the second value is the requests it spent.
+/// The whole task set on one model, each task in a fresh copy of the project; the second value is the requests it spent.
 fn test_model(
     base: &str,
     key: &str,
@@ -354,26 +443,25 @@ fn test_model(
     d: &Deadline,
     usage: Option<&Usage>,
 ) -> (Outcome, u32) {
-    let dir = std::env::temp_dir().join(format!(
-        "alethite-check-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    let root = match crate::suite::write_project(&dir)
-        .map_err(|e| e.to_string())
-        .and_then(|_| crate::fence::canon_root(&dir.to_string_lossy()))
-    {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return (Outcome::NoProject, 0);
-        }
-    };
     let start = std::time::Instant::now();
-    let (mut correct, mut requests) = (vec![], 0u32);
+    let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
     for task in &crate::suite::TASKS {
+        // a model that misses an easy task spends no quota on the hard ones; the easy tasks run first
+        let weak = crate::suite::TASKS
+            .iter()
+            .zip(&correct)
+            .any(|(t, ok)| t.level == "easy" && *ok != Some(true));
+        if task.level == "hard" && weak {
+            correct.push(None);
+            continue;
+        }
+        // a fresh copy for each task: what one left behind is not the next one's fault
+        let Some(project) = TempProject::new(crate::suite::write_project) else {
+            outcome = Some(Outcome::NoProject);
+            break;
+        };
+        let root = &project.root;
         let ctx = crate::tools::Ctx::new(
             root.clone(),
             20_000,
@@ -400,19 +488,22 @@ fn test_model(
         let said = crate::run::talk(&talk, &ctx, task.prompt, &mut res);
         requests += res.requests;
         match said {
-            Ok(text) => correct.push((task.grade)(&text, &root)),
+            Ok(text) => correct.push(Some((task.grade)(&text, root))),
             Err(crate::run::Stop::Other(e)) if e == chat::BUSY => outcome = Some(Outcome::Busy),
             Err(crate::run::Stop::Other(e)) if e == chat::DAILY_LIMIT => {
                 outcome = Some(Outcome::Daily)
             }
+            // a coder may have done the work and then looked at it until the steps ran out: its files say
+            Err(crate::run::Stop::Steps) if task.role == "coder" => {
+                correct.push(Some((task.grade)("", root)))
+            }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
-            Err(_) => correct.push(false), // steps used up, the task's own time, a refused or broken request: a wrong answer
+            Err(_) => correct.push(Some(false)), // steps used up, the task's own time, a refused or broken request: a wrong answer
         }
         if outcome.is_some() {
             break;
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     let outcome = outcome.unwrap_or(Outcome::Done(Tested {
         model: model.to_string(),
         correct,

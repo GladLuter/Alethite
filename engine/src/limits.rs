@@ -19,8 +19,8 @@ pub const DAILY_RESERVE: u64 = 10;
 /// Cap of one model request in the task set, and of one task: a slow free model must not eat the time of the others.
 pub const SUITE_REQUEST_SECONDS: u64 = 60;
 pub const SUITE_TASK_SECONDS: u64 = 120;
-/// The fewest correct tasks for a recommendation: a model that misses most of them is no pick, however it ranks.
-pub const SUITE_MIN_CORRECT: usize = 2;
+/// The fewest correct tasks (of 6) for a recommendation: the two easy ones alone recommend nobody.
+pub const SUITE_MIN_CORRECT: usize = 3;
 
 /// Time left for the whole check; every request is capped by it.
 pub struct Deadline(std::time::Instant);

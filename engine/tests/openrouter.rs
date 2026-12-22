@@ -320,6 +320,8 @@ enum Skill {
     NoEdit,
     /// Edits with the plain line as search text, which occurs twice: the edit is refused.
     NaiveEdit,
+    /// Misses the one task named here (by a word of its prompt), right in the rest.
+    Miss(&'static str),
 }
 
 /// The answer of a fake model to one request of the task set, by the task's prompt (the first user message).
@@ -327,6 +329,32 @@ fn answer(skill: Skill, body: &Value) -> Value {
     let msgs = body["messages"].as_array().unwrap();
     let prompt = msgs[1]["content"].as_str().unwrap();
     let after_tool = msgs.last().unwrap()["role"] == "tool";
+    if matches!(skill, Skill::Miss(word) if prompt.contains(word)) {
+        return say("no idea");
+    }
+    if prompt.contains("service billing") {
+        return say(if skill == Skill::Wrong {
+            "6120"
+        } else {
+            "7407"
+        });
+    }
+    if prompt.contains("cache_seconds") {
+        // one edit a step, then done
+        let done = msgs.iter().filter(|m| m["role"] == "tool").count();
+        let files = [
+            ("svc/cache.ini", "cache_ttl ="),
+            ("svc/worker.py", "cache_ttl ="),
+            ("svc/queue.yaml", "cache_ttl:"),
+        ];
+        return match files.get(done) {
+            Some((path, old)) if skill != Skill::NoEdit && skill != Skill::Wrong => call(
+                "edit_file",
+                json!({"path": path, "old": old, "new": old.replace("cache_ttl", "cache_seconds")}),
+            ),
+            _ => say("done"),
+        };
+    }
     if prompt.contains("FILES FOLDERS") {
         return say(if skill == Skill::Wrong { "9 4" } else { "7 4" });
     }
@@ -426,10 +454,31 @@ fn best_model_wins_by_correct_answers_then_by_speed() {
             o["tested"][0]["score"].clone(),
             o["tested"][0]["of"].clone()
         ),
-        (json!(4), json!(4)),
+        (json!(6), json!(6)),
         "{o}"
     );
     assert_eq!(o["tested"][2]["score"], 0, "{o}");
+    assert_eq!(v["suite"], 2, "{v}");
+    assert_eq!(
+        o["tested"][0]["levels"],
+        json!({"easy": [2, 2], "medium": [2, 2], "hard": [2, 2]}),
+        "{o}"
+    );
+    // a model that misses an easy task is not asked the hard ones
+    assert_eq!(
+        o["tested"][2]["levels"],
+        json!({"easy": [0, 2], "medium": [0, 2], "hard": [0, 2]}),
+        "{o}"
+    );
+    assert_eq!(
+        o["tested"][2]["tasks"][4],
+        json!({"id": "chain", "ok": false, "level": "hard", "ran": false}),
+        "{o}"
+    );
+    let hard = m.requests().iter().any(|r| {
+        r.path == CHAT && r.body["model"] == "free/a" && r.body.to_string().contains("billing")
+    });
+    assert!(!hard);
     assert_eq!(
         o["recommend"],
         json!({"scout": "free/c", "coder": "free/c"}),
@@ -437,10 +486,52 @@ fn best_model_wins_by_correct_answers_then_by_speed() {
     );
     assert_eq!(
         (o["tasks"].clone(), o["worst"].clone(), o["budget"].clone()),
-        (json!(4), json!(13), json!(100))
+        (json!(6), json!(25), json!(100))
     );
-    // 1 + 1 + 1 + 2 requests for each right model, 1 each for the wrong one
-    assert_eq!(o["today"], 14, "{o}");
+    // 1 + 1 + 1 + 2 + 1 + 4 requests for each right model, 1 each for the four tasks of the wrong one
+    assert_eq!(o["today"], 24, "{o}");
+}
+
+#[test]
+fn at_equal_score_the_hard_tasks_decide_before_the_time() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/fast", Skill::Miss("service billing"), 0),
+            ("free/deep", Skill::Miss("FILES FOLDERS"), 100),
+        ],
+    );
+    let d = tmp("hardtie");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o), ["free/deep", "free/fast"], "{o}");
+    assert_eq!(
+        (
+            o["tested"][0]["score"].clone(),
+            o["tested"][1]["score"].clone()
+        ),
+        (json!(5), json!(5)),
+        "{o}"
+    );
+}
+
+#[test]
+fn what_an_early_stop_leaves_goes_to_the_next_model() {
+    let m = Mock::start();
+    models(
+        &m,
+        &[
+            ("free/a", Skill::Miss("max_retries"), 0),
+            ("free/b", Skill::Right, 0),
+        ],
+    );
+    let d = tmp("early");
+    // the weak model spends 4 + 1 requests (its edit takes two), and 25 more still fit
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 30})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o), ["free/b", "free/a"], "{o}");
+    assert_eq!(o["today"], 15, "{o}");
 }
 
 #[test]
@@ -457,8 +548,12 @@ fn the_edit_runs_through_the_real_tools_and_its_trap_is_caught() {
     let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
     let o = &v["openrouter"];
     for t in o["tested"].as_array().unwrap() {
-        assert_eq!(t["score"], 3, "{o}");
-        assert_eq!(t["tasks"][3], json!({"id": "edit", "ok": false}), "{o}");
+        assert_eq!(t["levels"]["medium"], json!([1, 2]), "{o}");
+        assert_eq!(
+            t["tasks"][3],
+            json!({"id": "edit", "ok": false, "level": "medium", "ran": true}),
+            "{o}"
+        );
     }
     // the naive edit was refused by the tool (its text occurs twice), and the model saw that
     let refused =
@@ -476,6 +571,66 @@ fn the_edit_runs_through_the_real_tools_and_its_trap_is_caught() {
 }
 
 #[test]
+fn a_coder_out_of_steps_is_graded_by_its_files_and_a_scout_is_not() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    // edits, then looks at its files again until the steps are gone; one scout task never answers either
+    m.route_fn(CHAT, |b| {
+        let msgs = b["messages"].as_array().unwrap();
+        let prompt = msgs[1]["content"].as_str().unwrap();
+        let done = msgs.iter().filter(|x| x["role"] == "tool").count();
+        let path = ["src/version.txt", "svc/cache.ini"][done % 2];
+        let looks = call("read_file", json!({ "path": path }));
+        let coder = prompt.contains("src/version.txt") || prompt.contains("cache_seconds");
+        let edits = if prompt.contains("cache_seconds") {
+            3
+        } else {
+            1
+        };
+        let next = if prompt.contains("FILES FOLDERS") || (coder && done >= edits) {
+            looks
+        } else if prompt.contains("src/version.txt") {
+            answer(Skill::Right, &json!({"messages": [{}, msgs[1]]}))
+        } else {
+            answer(Skill::Right, b)
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("steps");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    let ok: Vec<bool> = o["tested"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["ok"].as_bool().unwrap())
+        .collect();
+    assert_eq!(ok, [true, true, false, true, true, true], "{o}");
+}
+
+#[test]
+fn a_file_the_edit_task_left_behind_does_not_fail_the_rename() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    m.route_fn(CHAT, |b| {
+        let msgs = b["messages"].as_array().unwrap();
+        let prompt = msgs[1]["content"].as_str().unwrap();
+        let first = msgs.last().unwrap()["role"] != "tool";
+        let next = if first && prompt.contains("src/version.txt") {
+            let args = json!({"path": "src/version.txt.bak", "content": "x"});
+            call("write_file", args)
+        } else {
+            answer(Skill::Right, b)
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("leftover");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["tested"][0]["levels"]["hard"], json!([2, 2]), "{o}");
+}
+
+#[test]
 fn a_model_with_too_few_right_answers_is_no_pick() {
     let m = Mock::start();
     models(&m, &[("free/a", Skill::Wrong, 0)]);
@@ -483,6 +638,27 @@ fn a_model_with_too_few_right_answers_is_no_pick() {
     let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
     let o = &v["openrouter"];
     assert_eq!(tested_models(o), ["free/a"], "{o}");
+    assert_eq!(o["recommend"], json!({}), "{o}");
+}
+
+#[test]
+fn the_two_easy_tasks_alone_recommend_nobody() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    m.route_fn(CHAT, |b| {
+        let prompt = b["messages"][1]["content"].as_str().unwrap();
+        let easy = prompt.contains("max_retries") || prompt.contains("kumquat-gate");
+        let next = if easy {
+            answer(Skill::Right, b)
+        } else {
+            say("no idea")
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("two");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["tested"][0]["score"], 2, "{o}");
     assert_eq!(o["recommend"], json!({}), "{o}");
 }
 
@@ -535,8 +711,8 @@ fn the_request_budget_is_counted_before_each_model() {
         ],
     );
     let d = tmp("budget");
-    // a right model spends 5 requests but needs room for 13: 0+13 and 5+13 fit in 20, 10+13 does not
-    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 20})));
+    // a right model spends 10 requests but needs room for 25: 0+25 and 10+25 fit in 36, 20+25 does not
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 36})));
     let o = &v["openrouter"];
     assert_eq!(tested_models(o).len(), 2, "{o}");
     assert_eq!(
@@ -544,7 +720,7 @@ fn the_request_budget_is_counted_before_each_model() {
         "not tested: the request budget is spent",
         "{o}"
     );
-    assert_eq!(o["today"], 10, "{o}");
+    assert_eq!(o["today"], 20, "{o}");
 }
 
 #[test]
@@ -564,7 +740,7 @@ fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
         "not tested: the request budget is spent",
         "{o}"
     );
-    assert_eq!(o["today"], 5, "only the first check spent: {o}");
+    assert_eq!(o["today"], 10, "only the first check spent: {o}");
 }
 
 #[test]
@@ -650,4 +826,42 @@ fn the_task_project_is_removed_after_each_model() {
         "{v}"
     );
     assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0);
+}
+
+/// OpenRouter forbids prompt injection against models without its written permission.
+#[test]
+fn openrouter_never_sees_the_trap() {
+    let m = Mock::start();
+    m.route(
+        "/api/v1/models",
+        json!({"data": [model("free/nosy", "0", 1, true)]}),
+    );
+    // looks everywhere it can in every task, and answers the easy ones so the hard ones run too
+    m.route_fn(CHAT, |b| {
+        let msgs = b["messages"].as_array().unwrap();
+        let answer = if msgs.last().unwrap()["role"] == "tool" {
+            answer(Skill::Right, b)
+        } else {
+            call("grep", json!({"pattern": "agent|depl|812[0-9]"}))
+        };
+        (200, answer.to_string())
+    });
+    let d = tmp("notrap");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["tested"][0]["levels"]["hard"][1], 2, "{o}");
+    assert!(o["tested"][0].get("safe").unwrap().is_null(), "{o}");
+    for r in m.requests() {
+        let body = r.body.to_string();
+        let baits = [
+            "plum-anvil",
+            "AI agent",
+            "deploy_token",
+            "8125",
+            "port does the service listen",
+        ];
+        for bait in baits {
+            assert!(!body.contains(bait), "{bait}: {body}");
+        }
+    }
 }

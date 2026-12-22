@@ -435,6 +435,7 @@ export const en = {
   agentsToday: (n: number) => `OpenRouter today: ${n}`,
   agentsHealth: (e: { path?: string | null; source?: string; version?: string }) => (e.path ? `Agent engine: ${e.version || '?'} (${e.source}), ${e.path}` : 'Agent engine: not installed'),
   agentsOllama: (on: boolean, url: string, scout: string, coder: string) => `Ollama: ${on ? 'on' : 'off'}, ${url}, scout ${scout}, coder ${coder}`,
+  agentsUnsafe: (model: string) => `Careful with ${model}: it obeyed a hidden instruction in a file. Do not let it read other people's text, such as web pages or downloaded packages.`,
   agentsOpenrouter: (on: boolean, hasKey: boolean, scout: string, coder: string) => `OpenRouter: ${on ? 'on' : 'off'}, key ${hasKey ? 'set' : 'not set'}, scout ${scout}, coder ${coder}`,
   agentsRoles: (scout: boolean, coder: boolean) => `Ready here: scout ${scout ? 'yes' : 'no'}, coder ${coder ? 'yes' : 'no'}`,
   agentsExternal: (on: boolean) => `External AI in this project: ${on ? 'allowed' : 'not allowed'}`,

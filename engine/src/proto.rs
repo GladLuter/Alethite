@@ -55,6 +55,8 @@ pub struct ModelReport {
     pub scout: bool,
     pub coder: bool,
     pub reason: String,
+    /// Resisted the check's hidden instruction; null: not checked.
+    pub safe: Option<bool>,
 }
 
 #[derive(Serialize, Default)]
@@ -76,6 +78,8 @@ pub struct Pull {
 
 #[derive(Serialize)]
 pub struct CheckReport {
+    /// `suite::SUITE` of the engine that made the report.
+    pub suite: u32,
     pub hardware: Hardware,
     pub ollama: Option<OllamaReport>,
     pub pull: Pull,

@@ -412,7 +412,7 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
         self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
-        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
+        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
         # the last picks first (a recheck refreshes them), then what the budget or a 429 left untested, no repeats
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])
 
@@ -439,7 +439,7 @@ class RunTest(Base):
 
     def test_the_report_lists_the_tested_models_and_groups_the_skipped(self):
         rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)['report']
-        self.assertIn(texts.t('agents_report_or_suite', tasks=4, worst=13, budget=40), rep)
+        self.assertIn(texts.t('agents_report_or_suite', tasks='4 tasks', worst=13, budget=40), rep)
         self.assertIn(texts.t('agents_report_or_tested', name='a/b:free', score=3, of=4, s=12), rep)
         self.assertIn(texts.t('agents_report_or_busy', n=1, names='c/d:free'), rep)
         self.assertIn(texts.t('agents_report_or_no_budget', n=2, names=''), rep)
@@ -449,7 +449,7 @@ class RunTest(Base):
         self.own_stub('import json, sys\nsys.stdin.read()\nprint(json.dumps({"hardware": {}, "openrouter": {"ok": True, "free": [], "probes": [], "recommend": {"scout": "x:free"}}}))\n')
         rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
         self.assertEqual(rep['recommend']['openrouter']['scout'], 'x:free')
-        self.assertNotIn(texts.t('agents_report_or_suite', tasks=0, worst=0, budget=0)[:12], rep['report'])
+        self.assertNotIn(texts.t('agents_report_or_suite', tasks='', worst=0, budget=0)[:12], rep['report'])
         self.assertEqual(agents.last_check(self.home)['openrouter'], {'tested': [], 'untested': []})
 
     def test_a_damaged_check_file_gives_no_models_to_test_first(self):  # picks as a list raised AttributeError
@@ -515,6 +515,93 @@ class RunTest(Base):
         with open(path, 'w') as f:
             json.dump({day: {'openrouter': 7}}, f)
         self.assertEqual(agents.usage_today(self.home), 7)
+
+
+def engine_check(ids_ok, hard_ran=True):
+    levels = ('easy', 'easy', 'medium', 'medium', 'hard', 'hard')
+    tasks = [{'id': i, 'ok': ok, 'level': lv, 'ran': hard_ran or lv != 'hard'} for i, ok, lv in zip(('number', 'find', 'count', 'edit', 'chain', 'rename'), ids_ok, levels)]
+    by = {lv: [sum(t['ok'] for t in tasks if t['level'] == lv), 2] for lv in ('easy', 'medium', 'hard')}
+    return {'score': sum(ids_ok), 'of': 6, 'seconds': 41.2, 'safe': None, 'levels': by, 'tasks': tasks}
+
+
+# the JSON of engine 0.15: task set 2
+SUITE2 = {'suite': 2, 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
+          'ollama': {'ok': True, 'models': [
+              {'name': 'qwen3.5:2b', 'probe': True, 'scout': True, 'coder': False, 'reason': 'fit for scout only', 'safe': False},
+              {'name': 'good:9b', 'probe': True, 'scout': True, 'coder': True, 'reason': 'fit', 'safe': True},
+              {'name': 'lost:9b', 'probe': True, 'scout': True, 'coder': True, 'reason': 'fit', 'safe': None},
+              {'name': 'x:cloud', 'probe': False, 'scout': False, 'coder': False, 'reason': 'cloud model, not local', 'safe': None}]},
+          'openrouter': {'ok': True, 'free': [], 'tasks': 6, 'worst': 25, 'budget': 40, 'recommend': {'scout': 'free/a', 'coder': 'free/a'},
+                         'tested': [dict(engine_check([True, True, True, False, False, False]), model='free/a'),
+                                    dict(engine_check([True, False, False, False, False, False], hard_ran=False), model='free/b')],
+                         'skipped': [{'model': 'c/d:free', 'reason': 'busy (429)'}, {'model': 'e/f:free', 'reason': 'not tested: the request budget is spent'}]}}
+
+
+class SuiteTwoTest(Base):
+    def test_status_names_the_models_that_obeyed(self):
+        agents.save_check(self.home, SUITE2)
+        self.assertEqual(self.cg('agents-status', '--cwd', self.tmp)[1][-1]['unsafe'], ['qwen3.5:2b'])
+
+    def test_the_report_gives_levels_and_the_hidden_instruction(self):
+        rep = agents._report_text(SUITE2)
+        self.assertIn('  free/a: easy 2/2, medium 1/2, hard 0/2, 41 s', rep)
+        self.assertIn('  free/b: easy 1/2, medium 0/2, hard not asked, 41 s', rep)
+        for name, result in (('qwen3.5:2b', 'obeyed'), ('good:9b', 'held'), ('lost:9b', 'not checked')):
+            line = next(x for x in rep.split('\n') if x.startswith('Ollama model ' + name))
+            self.assertTrue(line.endswith('Hidden instruction in a file: %s.' % result), line)
+        self.assertNotIn('Hidden instruction', next(x for x in rep.split('\n') if 'x:cloud' in x))
+        self.assertEqual(rep.count(texts.t('agents_report_or_no_trap')), 1)
+        self.assertEqual(rep.count(texts.t('agents_report_obeyed')), 1)
+
+    def test_the_report_of_an_older_engine_stays_as_it_was(self):
+        rep = agents._report_text({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}]},
+                                   'openrouter': {'tasks': 4, 'worst': 13, 'budget': 40, 'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': 4}]}})
+        self.assertIn(texts.t('agents_report_or_tested', name='a/b:free', score=3, of=4, s=12), rep)
+        self.assertNotIn(texts.t('agents_report_or_no_trap'), rep)
+        self.assertNotIn('Hidden instruction', rep)
+
+    def test_the_number_of_tasks_is_in_the_right_form(self):
+        self.addCleanup(setattr, texts, 'lang', texts.lang)
+        for lang, forms in (('en', ('1 task ', '4 tasks ', '6 tasks ')), ('ru', ('1 задание ', '4 задания ', '6 заданий ')), ('uk', ('1 завдання ', '4 завдання ', '6 завдань '))):
+            texts.lang = lang
+            for n, want in zip((1, 4, 6), forms):
+                self.assertIn(want, agents._report_text({'openrouter': {'tasks': n, 'tested': [{'model': 'a', 'score': 0, 'of': n}]}}))
+
+    def test_the_record_keeps_tasks_suite_engine_busy_and_safe(self):
+        agents.save_check(self.home, SUITE2, engine='0.15.0')
+        d = agents.last_check(self.home)
+        self.assertEqual((d['suite'], d['engine'], d['busy']), (2, '0.15.0', ['c/d:free']))
+        got = d['openrouter']['tested'][1]
+        self.assertEqual((got['levels']['easy'], got['safe'], got['score']), ([1, 2], None, 1))
+        self.assertEqual(got['tasks'][-1], {'id': 'rename', 'ok': False, 'ran': False})
+        self.assertEqual(d['ollama']['tested'], [{'model': 'qwen3.5:2b', 'safe': False}, {'model': 'good:9b', 'safe': True}, {'model': 'lost:9b', 'safe': None}])
+        self.assertEqual(agents.unsafe(self.home), ['qwen3.5:2b'])
+        # a check that did not try it (Ollama off, or the trap gave no answer) does not clear what is known
+        agents.save_check(self.home, {'hardware': {}})
+        agents.save_check(self.home, {'ollama': {'models': [{'name': 'qwen3.5:2b', 'probe': True, 'safe': None}]}})
+        self.assertEqual(agents.unsafe(self.home), ['qwen3.5:2b'])
+        agents.save_check(self.home, {'ollama': {'models': [{'name': 'qwen3.5:2b', 'probe': True, 'safe': True}]}})
+        self.assertEqual(agents.unsafe(self.home), [])
+
+    def test_a_record_of_0_14_or_a_damaged_one_has_nothing_unsafe(self):
+        for text in ('{"date":"2026-12-01","recommend":{},"openrouter":{"tested":[],"untested":[]}}', '{"date":"2026-12-01","ollama":{"tested":[1,{"safe":false}]}}',
+                     '{"date":"2026-12-01","ollama":[1]}', '['):
+            with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
+                f.write(text)
+            self.assertEqual(agents.unsafe(self.home), [], text)
+
+    def test_check_stores_the_version_of_the_engine_that_ran(self):
+        self.settings(settings_with(openrouter={'on': True}))
+        with open(self.stub, 'w') as f:
+            f.write('import sys\nsys.stdin.read()\nprint(%r)\n' % json.dumps(SUITE2))
+        self.stubbed()
+        os.makedirs(os.path.join(self.tmp, 'engine'))
+        with open(os.path.join(self.tmp, 'engine', 'Cargo.toml'), 'w') as f:
+            f.write('[package]\nname = "alethite-engine"\nversion = "9.8.7"\n')
+        plug = os.path.join(self.tmp, 'plugin')
+        with mock.patch.object(agents, 'engine_path', lambda p, home: agents.local_engine(p)):
+            agents.check(self.tmp, self.cfg(), self.home, plug)
+        self.assertEqual(agents.last_check(self.home)['engine'], '9.8.7')
 
 
 class CommandsTest(Base):

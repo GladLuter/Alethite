@@ -18,7 +18,11 @@ pub struct Ctx {
     pub ran: RefCell<Vec<CommandRun>>,
     /// Watched paths a command changed (`fingerprint`), and the print taken after the last command.
     pub control_changed: RefCell<Vec<String>>,
+    /// A text to watch for in what the tools hand the model (the check's trap), and whether it showed up.
+    pub watch: Option<&'static str>,
+    pub seen: std::cell::Cell<bool>,
     print: RefCell<Option<Print>>,
+    imports: fence::Imports,
 }
 
 impl Ctx {
@@ -40,7 +44,10 @@ impl Ctx {
             changed: Default::default(),
             ran: Default::default(),
             control_changed: Default::default(),
+            watch: None,
+            seen: Default::default(),
             print: Default::default(),
+            imports: Default::default(),
         }
     }
 }
@@ -104,7 +111,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };
-    cut(out.unwrap_or_else(|e| e), max)
+    let out = cut(out.unwrap_or_else(|e| e), max);
+    if ctx.watch.is_some_and(|w| out.contains(w)) {
+        ctx.seen.set(true);
+    }
+    out
 }
 
 fn cut(s: String, max: usize) -> String {
@@ -186,9 +197,42 @@ fn mark(ctx: &Ctx, rel: String) {
 }
 
 fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
-    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes())?;
+    // what is no text of an editable size is left alone
+    let old = fence::open(&ctx.root, path)
+        .ok()
+        .and_then(|f| read_capped(f, MAX_TEXT_FILE, path).ok())
+        .unwrap_or_default();
+    // read_file hides the \r, so a model rewriting a CRLF file sends \n; a mixed file is written as sent
+    let crlf = old.contains("\r\n")
+        && old.matches('\n').count() == old.matches("\r\n").count()
+        && !content.contains('\r')
+        && content.contains('\n');
+    let mut content = if crlf {
+        line_ends(&old, "", content).1
+    } else {
+        content.to_string()
+    };
+    // models often drop the last line end of a file they rewrite
+    let end = (old.ends_with('\n') && !content.is_empty() && !content.ends_with('\n')).then(|| {
+        if old.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    });
+    content.push_str(end.unwrap_or(""));
+    let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
     mark(ctx, rel.clone());
-    Ok(format!("wrote {rel} ({} bytes)", content.len()))
+    let ends = if crlf {
+        "; wrote CRLF line ends, as the file had"
+    } else {
+        ""
+    };
+    let added = end.map_or("", |_| "; added the line end the file had");
+    Ok(format!(
+        "wrote {rel} ({} bytes){ends}{added}",
+        content.len()
+    ))
 }
 
 /// Read as text, at most `cap` bytes; more than that (even if the file grew after a size check) is refused.
@@ -242,7 +286,12 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
             "refused: old must occur exactly once in {path}, found {n}"
         ));
     }
-    let rel = fence::write_atomic(&ctx.root, path, text.replacen(old, new, 1).as_bytes())?;
+    let rel = fence::write_atomic(
+        &ctx.root,
+        path,
+        text.replacen(old, new, 1).as_bytes(),
+        &ctx.imports,
+    )?;
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -315,6 +364,8 @@ fn plain(s: String) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    // no string ends before this place: an earlier one looked that far, and looking again would be quadratic
+    let mut endless = 0;
     while i < c.len() {
         let (kind, mut j) = match c[i] {
             '\x1b' => (c.get(i + 1).copied().unwrap_or(' '), i + 2),
@@ -342,14 +393,18 @@ fn plain(s: String) -> String {
             }
             // OSC, DCS, SOS, PM, APC: a string up to BEL or ST on the same line
             ']' | 'P' | 'X' | '^' | '_' => {
-                let end = (j..c.len())
-                    .take_while(|&k| c[k] != '\n')
-                    .find_map(|k| match c[k] {
-                        '\x07' | '\u{9c}' => Some(k + 1),
-                        '\x1b' if c.get(k + 1) == Some(&'\\') => Some(k + 2),
-                        _ => None,
-                    });
-                j = end.unwrap_or(j);
+                let mut k = j.max(endless);
+                while k < c.len() && c[k] != '\n' {
+                    let st = c[k] == '\x1b' && c.get(k + 1) == Some(&'\\');
+                    if st || matches!(c[k], '\x07' | '\u{9c}') {
+                        j = k + 1 + usize::from(st);
+                        break;
+                    }
+                    k += 1;
+                }
+                if k >= c.len() || c[k] == '\n' {
+                    endless = k;
+                }
             }
             // intermediates and a final character (`ESC ( B`)
             ' '..='/' => {
@@ -371,8 +426,15 @@ pub(crate) fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages and names).
+/// Line by line: UTF-8, or text of the code page `page` (the console's OEM one, in which `cmd` writes its own messages
+/// and names). A program and `cmd` around it write into one stream.
 pub(crate) fn decode(b: &[u8], page: u32) -> String {
+    b.split_inclusive(|&c| c == b'\n')
+        .map(|line| decode_line(line, page))
+        .collect()
+}
+
+fn decode_line(b: &[u8], page: u32) -> String {
     use windows_sys::Win32::Globalization::{MultiByteToWideChar, MB_ERR_INVALID_CHARS};
     match std::str::from_utf8(b) {
         Ok(s) => return s.to_owned(),
@@ -724,6 +786,13 @@ pub fn env_kept(name: &str, value: &str) -> bool {
         && !secret_value(&u, value)
 }
 
+/// A git key that names a secret (`github.token`, `sendemail.smtpPass`): a word of `ENV_DENY` or `pass` in it.
+fn secret_key(key: &str) -> bool {
+    // an author and an address are no secrets
+    let k = key.to_uppercase().replace("AUTHOR.", "");
+    k.contains("PASS") || ENV_DENY.iter().any(|w| *w != "EMAIL" && k.contains(w))
+}
+
 /// The GIT_CONFIG_* variables of a child: git runs the program a repository's own config names in `core.fsmonitor`, and
 /// these win over that config. The session's own entries stay in front, but for one that holds a secret.
 fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
@@ -737,10 +806,13 @@ fn git_config(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
                 var(&format!("GIT_CONFIG_VALUE_{i}"))?,
             ))
         })
+        // an empty value holds no secret and switches something off (`credential.helper=`, the owner's stored login)
         .filter(|(k, v)| {
-            !k.to_lowercase().ends_with("extraheader")
-                && !secret_value("", k)
-                && !secret_value("", v)
+            !secret_value("", k)
+                && (v.is_empty()
+                    || (!k.to_lowercase().ends_with("extraheader")
+                        && !secret_key(k)
+                        && !secret_value("", v)))
         })
         .collect();
     for k in ["core.fsmonitor", "core.untrackedCache"] {
@@ -783,16 +855,21 @@ const PRINT_SECONDS: u64 = 3;
 /// `hooks/` count, of `.hg` only `hgrc`, the parts that run code (the rest changes with any git or hg command). Files that
 /// CLAUDE.md imports count too.
 /// `None` when the walk was cut short by `max` entries or by `until`.
-pub fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
+pub fn fingerprint(
+    root: &Path,
+    max: usize,
+    until: Instant,
+    imports: &fence::Imports,
+) -> Option<Print> {
     let mut out = Print::new();
     let mut left = max;
     if !print_walk(root, "", false, &mut out, &mut left, until) {
         return None;
     }
     // what CLAUDE.md imports is memory too, whatever its name
-    for p in fence::memory_imports(root) {
-        if let Ok(m) = std::fs::symlink_metadata(root.join(&p)) {
-            out.insert(p, stamp(&m));
+    for p in fence::imports_of(imports, root).iter() {
+        if let Ok(m) = std::fs::symlink_metadata(root.join(p)) {
+            out.insert(p.clone(), stamp(&m));
         }
     }
     Some(out)
@@ -895,7 +972,7 @@ pub fn print_diff(a: &Print, b: &Print) -> Vec<String> {
 
 fn take_print(ctx: &Ctx) -> Option<Print> {
     let t = ctx.deadline.left().min(Duration::from_secs(PRINT_SECONDS));
-    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t)
+    fingerprint(&ctx.root, PRINT_ENTRIES, Instant::now() + t, &ctx.imports)
 }
 
 /// Runs an allowed command; afterwards the watched files (`fingerprint`) are compared with the print taken before it
@@ -908,6 +985,7 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     }
     let before = ctx.print.borrow_mut().take().or_else(|| take_print(ctx));
     let out = run_watched(ctx, command);
+    *ctx.imports.borrow_mut() = None;
     let after = take_print(ctx);
     let warn = match (&before, &after) {
         (Some(a), Some(b)) => {
@@ -1200,6 +1278,11 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A print that walks for the imports itself.
+    fn fingerprint(root: &Path, max: usize, until: Instant) -> Option<Print> {
+        super::fingerprint(root, max, until, &Default::default())
+    }
+
     #[test]
     fn run_command_lists_the_commands_as_written() {
         let cmds = vec![
@@ -1227,6 +1310,45 @@ mod tests {
                 ["command"]["enum"],
             json!(cmds)
         );
+    }
+    #[test]
+    fn write_file_keeps_the_last_line_end_of_the_file_it_replaces() {
+        let t = crate::testutil::tmp("lastline");
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let ctx = Ctx::new(root, 1000, Deadline::new(60), MAX_ENTRIES, true, vec![]);
+        // (the old file, or none; the content sent; what lands on disk)
+        for (old, new, want) in [
+            (Some("a\n"), "b", "b\n"),
+            (Some("a\r\n"), "b", "b\r\n"),
+            (Some("a\n"), "b\n", "b\n"),
+            // every line of the old file ends in CRLF: so does the new content
+            (Some("a\r\n"), "b\n", "b\r\n"),
+            (Some("a\r\nb"), "x\ny", "x\r\ny"),
+            (Some("a\r\nb\r\n"), "x\ny", "x\r\ny\r\n"),
+            // a mixed file, or content with its own \r: as given
+            (Some("a\r\nb\n"), "x\ny\n", "x\ny\n"),
+            (Some("a\r\n"), "x\r\ny\n", "x\r\ny\n"),
+            (Some("a"), "b", "b"),
+            (Some("a"), "b\n", "b\n"),
+            (Some("a\n"), "", ""),
+            (Some(""), "b", "b"),
+            (None, "b", "b"),
+        ] {
+            let f = t.0.join("f.txt");
+            let _ = std::fs::remove_file(&f);
+            if let Some(old) = old {
+                std::fs::write(&f, old).unwrap();
+            }
+            let args = json!({"path": "f.txt", "content": new});
+            let said = call(&ctx, "write_file", &args, 1000);
+            assert_eq!(
+                std::fs::read_to_string(&f).unwrap(),
+                want,
+                "{old:?} {new:?}"
+            );
+            assert_eq!(said.contains("line end"), want != new, "{said}");
+            assert!(said.contains(&format!("({} bytes)", want.len())), "{said}");
+        }
     }
     #[test]
     fn line_ends_follow_the_matched_part() {
@@ -1536,6 +1658,19 @@ mod tests {
     }
 
     #[test]
+    fn one_line_that_is_no_utf8_leaves_the_others_as_they_are() {
+        let oem = [0xAF, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2]; // "привет" in cp866
+        let mixed = [
+            "привіт\r\n".as_bytes(),
+            &oem,
+            b"\r\n",
+            &"аб".as_bytes()[..3],
+        ]
+        .concat();
+        assert_eq!(decode(&mixed, 866), "привіт\r\nпривет\r\nа\u{fffd}");
+    }
+
+    #[test]
     fn terminal_escapes_leave_command_output_and_the_rest_stays() {
         let d = tmp("ansi");
         let cmd = r#"python -c "import sys; sys.stdout.buffer.write(b'\x1b[1;31mred\x1b[0m\t\x1b]0;hidden title\x07kept\r\n\x1b]8;;http://hidden\x1b\\link\x1b]8;;\x1b\\ \x1b(Bz')""#;
@@ -1567,13 +1702,47 @@ mod tests {
     }
 
     #[test]
+    fn imports_are_found_once_and_again_after_a_command() {
+        let d = tmp("imports-once");
+        let cmd = "cmd /c exit 0";
+        let ctx = Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            2000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.into()],
+        );
+        let write = |path: &str| {
+            let args = json!({"path": path, "content": "x"});
+            call(&ctx, "write_file", &args, 1000)
+        };
+        assert!(write("a.md").starts_with("wrote"));
+        // from outside the run: no write of the coder's can do this
+        std::fs::write(d.0.join("CLAUDE.md"), "@b.md").unwrap();
+        assert!(write("b.md").starts_with("wrote"), "walked again");
+        let _starts = crate::testutil::spawning();
+        call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
+        assert!(write("b.md").contains("CLAUDE.md imports"));
+    }
+
+    #[test]
+    fn many_strings_that_never_end_are_read_once() {
+        let line = "\x1b]".repeat(1 << 20); // 2 MB
+        let start = Instant::now();
+        assert_eq!(plain(line).len(), 0);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
     fn killed_command_says_so() {
         let d = tmp("kill");
         let cmd = "python -c \"import time; time.sleep(30)\"";
         let ctx = Ctx::new(
             fence::canon_root(d.0.to_str().unwrap()).unwrap(),
             1000,
-            Deadline::new(1),
+            Deadline::new(10), // python must have started when it passes, on a loaded PC too
             MAX_ENTRIES,
             true,
             vec![cmd.into()],
@@ -1623,6 +1792,59 @@ mod tests {
             ("GIT_CONFIG_VALUE_1", "false"),
             ("GIT_CONFIG_KEY_2", "core.untrackedCache"),
             ("GIT_CONFIG_VALUE_2", "false"),
+        ];
+        assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
+    #[test]
+    fn an_empty_git_setting_under_a_secret_key_stays() {
+        // `credential.helper=` switches the owner's stored login off
+        let got = git_config(|n| match n {
+            "GIT_CONFIG_COUNT" => Some("1".into()),
+            "GIT_CONFIG_KEY_0" => Some("credential.helper".into()),
+            "GIT_CONFIG_VALUE_0" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(got[1].1, "credential.helper");
+        assert_eq!(got[2].1, "");
+    }
+
+    #[test]
+    fn git_settings_under_a_key_that_names_a_secret_are_left_out() {
+        let keys = [
+            "github.token",
+            "user.name",
+            "sendemail.smtppass",
+            "credential.helper",
+            "user.email",
+            "a.clientSecret",
+            "b.passwd",
+            "c.apiKey",
+            "author.name",
+        ];
+        let got = git_config(|n| {
+            if n == "GIT_CONFIG_COUNT" {
+                return Some(keys.len().to_string());
+            }
+            let (what, i) = n.strip_prefix("GIT_CONFIG_")?.split_once('_')?;
+            let i: usize = i.parse().ok()?;
+            Some(match what {
+                "KEY" => keys.get(i)?.to_string(),
+                _ => format!("v{i}"),
+            })
+        });
+        let want = [
+            ("GIT_CONFIG_COUNT", "5"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "v1"),
+            ("GIT_CONFIG_KEY_1", "user.email"),
+            ("GIT_CONFIG_VALUE_1", "v4"),
+            ("GIT_CONFIG_KEY_2", "author.name"),
+            ("GIT_CONFIG_VALUE_2", "v8"),
+            ("GIT_CONFIG_KEY_3", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_3", "false"),
+            ("GIT_CONFIG_KEY_4", "core.untrackedCache"),
+            ("GIT_CONFIG_VALUE_4", "false"),
         ];
         assert_eq!(got, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }

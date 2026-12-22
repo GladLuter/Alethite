@@ -754,7 +754,7 @@ def _agents_status(a):
             'ollama': cfg['ollama'],
             'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home)},
             'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes'],
-            'recheck': agents.recheck(cfg, home)}
+            'recheck': agents.recheck(cfg, home), 'unsafe': agents.unsafe(home)}
 
 
 def _agents_check(a):

@@ -10,6 +10,7 @@ export type AgentsStatus = {
   ollama?: Backend
   openrouter?: Backend
   external?: boolean
+  unsafe?: string[] // local models that obeyed a hidden instruction in a file, from the last checks
   roles?: { scout?: boolean; coder?: boolean }
   maxMinutes?: number
   recheck?: { days?: number; last?: string | null; due?: boolean }
@@ -64,6 +65,7 @@ export const agentsStatusText = (s: AgentsStatus) =>
   [
     T.agentsHealth(s.engine ?? {}),
     T.agentsOllama(s.ollama?.on === true, s.ollama?.url ?? '', dash(s.ollama?.scout), dash(s.ollama?.coder)),
+    ...[...new Set([s.ollama?.scout, s.ollama?.coder])].filter(m => m && s.unsafe?.includes(m)).map(m => T.agentsUnsafe(m!)),
     T.agentsOpenrouter(s.openrouter?.on === true, s.openrouter?.hasKey === true, dash(s.openrouter?.scout), dash(s.openrouter?.coder)),
     ...(s.openrouter?.on ? [T.agentsToday(s.openrouter.today ?? 0)] : []),
     T.agentsRoles(s.roles?.scout === true, s.roles?.coder === true),
