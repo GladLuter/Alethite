@@ -4499,6 +4499,15 @@ test('a dropped owner message leaves the chain notes for the next one', async ($
   expect((store.get('bg:id') as { delivered: number[] }).delivered).toEqual([1])
 })
 
+test('a new_worker run that ends cold leaves a wait that is set: no /clear now, the wait goes at its time', SLOW, async ($, on) => {
+  const { m, log, state, store } = await chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD })
+  state.nextId = 'new'
+  store.set('delayed:id', { at: NOW + 3_600_000, model: 'opus' })
+  await m.clock.advance(3 * 30_000)
+  expect(log).toEqual([])
+  expect(store.get('delayed:id')).toEqual({ at: NOW + 3_600_000, model: 'opus' })
+})
+
 const spentRig = ($: any, on: any, o: object = {}) => chainRig($, on, [jb(1, { if_cold: 'new_worker' })], { closed: true, at: COLD, usage: nearLimit(undefined, 100), ...o })
 test('a chain result with new_worker and a spent limit: the wait is set and the record keeps the result as show, so a restart does not bring it back', async ($, on) => {
   const { m, store } = await spentRig($, on)

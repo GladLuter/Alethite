@@ -442,6 +442,8 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
+    // a New worker now would leave the wait that is set behind, under the old chat's id: shown instead, the worker of the wait carries it
+    if (action === 'newWorker' && (await waitOf($, id)).at !== null) continue
     const tails = await Promise.all(jobs.map(j => tailOf($, j.status_file)))
     const text = batchText(jobs, tails, now)
     const name = jobs.map(j => j.name).join(', ')
