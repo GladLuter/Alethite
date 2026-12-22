@@ -131,12 +131,29 @@ fn is_key_file(n: &str) -> bool {
     .any(|s| n.ends_with(s))
     // `terraform.tfstate.backup`, and the copy `terraform state mv` and `rm` leave: `terraform.tfstate.1700000000.backup`
     || (n.contains(".TFSTATE.") && n.ends_with(".BACKUP"))
-    // a Google Cloud key as it is downloaded: `<project>-<12 hex>.json`
-    || n.strip_suffix(".JSON").and_then(|s| s.rsplit_once('-')).is_some_and(|(project, id)| {
-        !project.is_empty() && id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit())
-    })
+    || n.strip_suffix(".JSON").is_some_and(is_cloud_key_stem)
     // a host's private key; its `.pub` is public
     || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
+}
+
+/// A Google Cloud key as it is downloaded: `<project>-<12 hex>`. A UUID ends so too, and a timestamp of 12 digits is
+/// hex as well: neither is one (a real id is all digits once in 280).
+fn is_cloud_key_stem(s: &str) -> bool {
+    let uuid = s.len() >= 36
+        && s.bytes().skip(s.len() - 36).enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        });
+    !uuid
+        && s.rsplit_once('-').is_some_and(|(project, id)| {
+            !project.is_empty()
+                && id.len() == 12
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && id.bytes().any(|b| b.is_ascii_alphabetic())
+        })
 }
 
 /// Extensions of source code and project files: a file named for settings or keys it handles (`AppSettings.razor`,
@@ -1226,6 +1243,7 @@ mod tests {
     #[test]
     fn docker_config_and_cloud_key_files_are_hidden() {
         for n in [
+            "my-project-1a2b3c4d5e6f.json",
             "my-project-3f2a9c1b7d4e.json",
             "my-project-3F2A9C1B7D4E.json.bak",
         ] {
@@ -1235,6 +1253,10 @@ mod tests {
             "chart-3f2a9c1b7d4.json",
             "3f2a9c1b7d4e.json",
             "my-project-3f2a9c1b7d4z.json",
+            // a UUID and a timestamp are no key id
+            "550e8400-e29b-41d4-a716-446655440000.json",
+            "user-550E8400-E29B-41D4-A716-44665544abcd.json",
+            "report-202612220325.json",
         ] {
             assert!(!is_secret_name(n), "{n}");
         }
