@@ -86,7 +86,7 @@ test('stale: a cache shorter than an hour is highlighted a minute before its end
 const subs = (c: string) => ownerCommands(c).map(o => o.sub)
 
 test('ownerCommands: every command of the owner, in each form a shell runs cg.py', () => {
-  for (const sub of ['forget', 'encrypt on', 'index-dir', 'cleanup on', 'cleanup off', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'job install', 'job remove', 'index --rebuild', 'index --reb', 'sync --sync-dir x --skip-batch PC 3', 'bg-start', 'bg-resume', 'bg-queue --chain c remove'])
+  for (const sub of ['forget', 'encrypt on', 'index-dir', 'cleanup on', 'cleanup off', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'job install', 'job remove', 'index --rebuild', 'index --reb', 'sync --sync-dir x --skip-batch PC 3', 'bg-start', 'bg-resume', 'handoff-sent --session x', 'bg-queue --chain c remove'])
     expect(subs(`python cg.py ${sub}`)).toHaveLength(1)
   for (const c of [
     'python "C:\\Program Files\\Alethite\\plugin\\scripts\\cg.py" forget --conv a --pos 1',
