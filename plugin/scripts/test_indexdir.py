@@ -637,6 +637,12 @@ class AbsorbTest(unittest.TestCase):
         self.absorb()
         self.assertIsNotNone(self.a.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'forgotten_text'").fetchone())
 
+    def test_an_index_that_0_14_0_opened_last_has_no_file_tails_and_still_takes_the_merge(self):
+        self.a.execute('DROP TABLE file_tails')
+        self.a.commit()
+        put(self.b, 'S', 'fresh')
+        self.assertEqual(self.absorb()['records'], 1)
+
     def test_new_records_come_with_their_marks_and_vectors_and_a_second_run_adds_nothing(self):
         self.model('m1', 'm1')
         put(self.a, 'S', 'shared', vec=REAL)

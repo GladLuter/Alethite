@@ -159,6 +159,7 @@ def _absorb(conn):
         return bool(parts)
 
     conn.execute('CREATE INDEX IF NOT EXISTS main.forgotten_text ON forgotten(cls, hash)')  # the _NEW query needs it; an index from before 0.9.2 lacks it
+    conn.execute('CREATE TABLE IF NOT EXISTS main.file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER)')  # 0.14.0 opened it last
     forgets = records = vectors = 0
     for k in _unforgotten(conn):
         memdb.forget_key(conn, *k, push=False)  # the line for the other computers comes with the outbox, below
