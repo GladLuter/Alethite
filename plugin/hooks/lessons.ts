@@ -3,7 +3,7 @@
 // in the hidden context of an owner's message close to it, as a stop before a command that holds its trigger, and a rule for all projects
 // in the system prompt. No model call either way.
 // Everything that touches `$` lives in register.tsx: the loader follows `$` only inside its own file.
-import { cut, HIDDEN, oneLine } from './quote'
+import { cut, HIDDEN, linesOf, oneLine } from './quote'
 import { T } from './text'
 
 export { oneLine }
@@ -88,7 +88,7 @@ export const forgetPreview = (texts: readonly string[], max = 300) => {
 // Empty lines (or lines of white space alone) show as one break: a planted text of line breaks must not fill the dialog, and they hold nothing to read.
 export const shownPreview = (text: string) => {
   const all = Array.from(text)
-  const shown = plain(all.slice(0, SHOWN_CHARS).join('')).replace(/ \|\s*(?= \| )/g, '')
+  const shown = plain(linesOf(all.slice(0, SHOWN_CHARS).join('')).filter(l => plain(l).trim() !== '').join('\n')) // by line: a | of the text stays
   return all.length <= SHOWN_CHARS ? shown : `${shown}…(${all.length})`
 }
 

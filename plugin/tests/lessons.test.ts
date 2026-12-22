@@ -209,4 +209,5 @@ test('the 1500 are counted on the text as stored, before line breaks become " | 
   expect(shownPreview(`Action: a${'\n'.repeat(700)}Cause: TAIL`)).toBe('Action: a | Cause: TAIL') // empty lines shown as one break: a planted text must not fill the dialog
   expect(shownPreview('a\n \n\t\n\u00a0\nb')).toBe('a | b') // a line of spaces or tabs is empty too
   expect(shownPreview('x | y\n\nz')).toBe('x | y | z') // a | of the text stays
+  expect(shownPreview('x | | y\n| a | | b |\n  \n| x |')).toBe('x | | y | | a | | b | | | x |') // so do empty table cells
 })
