@@ -5060,8 +5060,8 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   await agentCall($, { role: 'coder' })
   expect(q.asked).toHaveLength(4) // No, the closed one, scout once, then coder again: "this chat" was given for the scout
   await agentCall($, { role: 'coder', commands: ['npm test'] }) // coder with no commands was allowed for this chat, not with these
-  await agentCall($, { role: 'coder', commands: [] })
-  expect(q.asked).toHaveLength(5)
+  await agentCall($, { role: 'coder', commands: [] }) // a coder with no commands is never covered
+  expect(q.asked).toHaveLength(6)
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
@@ -5530,4 +5530,14 @@ test('lessons: a lesson that got the row id of a forgotten one is shown and stop
   expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ deny: gateText() })
   expect(store.get('lessonsShown:id')).toEqual(['lessons-abc:1', KEY])
   expect(store.get('lessonsStopped:id')).toEqual(['\nlessons-abc:1', `\n${KEY}`])
+})
+
+test('cheap_agent: a coder with no commands is asked about each time, with no "this chat" button', async ($, on) => {
+  const buttons: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (buttons.push(e.questions[0].options.map((o: any) => o.label)), { deny: 'closed' }))
+  spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', [grantKey({ kind: 'coder', backend: 'auto', commands: [] })]]]) })
+  await agentCall($, { role: 'coder' }) // a grant an older build kept does not count either
+  await agentCall($, { role: 'coder', commands: ['npm test'] })
+  expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo], [T.runAskYes, T.runAskChatAgent, T.ruleAskNo]])
 })

@@ -463,7 +463,7 @@ export const en = {
   agentScout: 'scout (it reads project files)',
   agentCoder: 'coder (it can change project files)',
   agentAskCommands: (list: string) => `\n\nCommands it may run, one a line (a line break inside a command shows as ⏎):\n${list}`,
-  agentAskCoderRisk: '\n\nA coder that may write files and run these commands can run any code it writes.',
+  agentAskCoderRisk: '\n\nA command here runs project code (tests, build scripts) that the coder can change, so it can run any code the coder writes.',
   askLength: (n: number) => `(${n} characters)`,
   askTooLong: (field: string, n: number, max: number) => `Alethite: ${field} is ${n} characters, more than the ${max} the owner's question shows in full; nothing was done. Make it shorter (put the details in a file).`,
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
