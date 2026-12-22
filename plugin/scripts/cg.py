@@ -299,6 +299,7 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
             fault('cleanup', e)
     try:  # the words of what the index, the sync or a merge forgot or masked go out of the file
         memdb.optimize_fts(conn)
+        memdb.vacuum_forgotten(conn)  # once, for what an older version forgot
     except Exception as e:
         fault('index', e)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('job_last', ?)", (json.dumps(out, ensure_ascii=False),))

@@ -310,6 +310,23 @@ def optimize_fts(conn):
     return True
 
 
+def vacuum_forgotten(conn):
+    """Once per index: what 0.13 (no secure_delete) forgot still lies in free pages and FTS segments of the file, so both are rewritten
+    (VACUUM cannot run inside a transaction). With nothing forgotten only the mark is set: a later forget zeroes what it deletes. Busy,
+    locked or a full disk is no error: no mark, and the next run tries again. True when it rewrote the file."""
+    if meta(conn, 'vacuumed') == '1':
+        return False
+    try:
+        dirty = conn.execute('SELECT 1 FROM forgotten LIMIT 1').fetchone() is not None
+        if dirty:
+            conn.execute("INSERT INTO chunks(chunks) VALUES('optimize')")
+            conn.execute('VACUUM')
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('vacuumed', '1')")
+    except db_errors():
+        return False
+    return dirty
+
+
 def forget_preview(conn, conv, pos):
     """What `forget` would remove at (conv, pos), nothing deleted: the texts there and the number of other copies of them (other convs or
     occurrences) that go with them."""

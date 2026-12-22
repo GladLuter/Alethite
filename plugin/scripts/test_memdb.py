@@ -1247,6 +1247,28 @@ class MemdbTest(unittest.TestCase):
         self.assertIsNone(memdb.meta(self.conn, 'fts_optimize'))
         self.assertFalse(memdb.optimize_fts(self.conn))  # nothing went since: no second rewrite of the word index
 
+    def test_vacuum_takes_the_bytes_an_older_version_forgot_once(self):  # 0.13 had no secure_delete
+        self.conn.execute('PRAGMA secure_delete = OFF')
+        rid = self.big_index()
+        cls, h = self.conn.execute('SELECT cls, hash FROM keys WHERE id = ?', (rid,)).fetchone()
+        self.conn.execute('BEGIN IMMEDIATE')
+        with self.conn:
+            memdb.forget_text(self.conn, cls, h, push=False)
+        self.assertGreater(self.index_bytes().count(self.SECRET.encode()), 0)
+        self.conn.execute('PRAGMA secure_delete = ON')
+        reader = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(reader.close)
+        reader.execute('BEGIN')
+        reader.execute('SELECT count(*) FROM meta').fetchone()
+        self.conn.execute('PRAGMA busy_timeout = 0')
+        self.assertFalse(memdb.vacuum_forgotten(self.conn))  # busy: no error and no mark, the next run tries again
+        self.assertIsNone(memdb.meta(self.conn, 'vacuumed'))
+        reader.execute('ROLLBACK')
+        self.assertTrue(memdb.vacuum_forgotten(self.conn))
+        self.assert_gone()
+        self.assertFalse(memdb.vacuum_forgotten(self.conn))
+        self.assertFalse(self.conn.in_transaction)
+
     def test_a_forget_from_an_open_share_marks_the_index_too(self):
         rid = self.add_imported('A', 0, self.SECRET)
         self.conn.execute("INSERT INTO vecs VALUES(?, 0, 'X', ?)", (rid, self.VEC))
