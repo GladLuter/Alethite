@@ -371,17 +371,14 @@ pub fn memory_imports(root: &Path) -> Vec<String> {
                 }
             }
             let p = parts.join("/");
-            if !parts.is_empty() && !found.contains(&p) && found.len() < 100 {
+            if !parts.is_empty() && !found.contains(&p) && found.len() < 200 {
                 found.push(p.clone());
                 // a write target is compared in its canonical form, so a link or 8.3 name in the import must match it
-                if let Some(real) = resolve(root, &p)
-                    .ok()
-                    .and_then(|r| r.strip_prefix(root).ok().map(upper_rel))
-                {
-                    if !found.contains(&real) {
-                        found.push(real);
-                    }
-                }
+                found.extend(
+                    resolve(root, &p)
+                        .ok()
+                        .and_then(|r| r.strip_prefix(root).ok().map(upper_rel)),
+                );
                 todo.push((p, hop + 1));
             }
         }
