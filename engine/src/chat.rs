@@ -40,9 +40,15 @@ pub(crate) fn agent() -> &'static ureq::Agent {
 /// without tools) instead of a bare status. `key` is scrubbed before the cut: a key the server echoed and the cut fell
 /// inside would else leave its start in the error.
 pub(crate) fn error_body(r: ureq::Response, key: Option<&str>) -> String {
+    error_text(&body_text(r), key)
+}
+
+/// The first 4096 bytes of an answer as text. Lossy: a cut inside a character must not empty it, or a spent daily limit
+/// reads as a busy model.
+fn body_text(r: ureq::Response) -> String {
     let mut b = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 4096), &mut b);
-    error_text(&String::from_utf8_lossy(&b), key)
+    String::from_utf8_lossy(&b).into_owned()
 }
 
 /// An answer as JSON, or an error that starts with `what`: a status of 300 or more (redirects are not followed) with the
@@ -172,12 +178,7 @@ fn send(
     let v = match req.send_string(&body.to_string()) {
         Err(ureq::Error::Status(429, r)) => {
             let wait = r.header("Retry-After").and_then(|s| s.trim().parse().ok());
-            let mut text = String::new();
-            let _ = std::io::Read::read_to_string(
-                &mut std::io::Read::take(r.into_reader(), 4096),
-                &mut text,
-            );
-            return Err(Fail::Limited(text, wait));
+            return Err(Fail::Limited(body_text(r), wait));
         }
         r => json_answer(r, "chat", key).map_err(Fail::Other)?,
     };
@@ -275,6 +276,12 @@ pub fn openrouter_key() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_body_cut_inside_a_character_keeps_its_text() {
+        let body = format!("daily{}ж", "x".repeat(4090)); // the two bytes of ж are the 4096th and 4097th
+        let r = ureq::Response::new(429, "Too Many Requests", &body).unwrap();
+        assert!(body_text(r).starts_with("daily"));
+    }
     #[test]
     fn ollama_form_round_trip() {
         let answer = json!({"role": "assistant", "content": "", "tool_calls": [
