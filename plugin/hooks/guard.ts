@@ -57,6 +57,9 @@ export const shouldStop = (a: { found: boolean; age: number | null; limit: numbe
 // The cg.py commands that are the owner's: the mod asks before each, so the model must not start one through the terminal. A guard against a
 // mistake, not a wall: a command built in a quoted string or a variable gets through.
 const PYTHON = /(?:^|[\/\\])(?:python[\d.]*|pythonw|py)(?:\.exe)?$|^\$(?:env:)?\w*py\w*$/i
+const RUNNER = /(?:^|[\/\\])(?:uv|poetry|pipenv)(?:\.exe)?$/i
+// `(`, `$(`, `name=$(` before a word and `)` after it are the shell's; a bracket inside a path stays
+const unbracket = (w: string) => w.replace(/^(?:(?:\$?[\w:]+\+?=)?[$@]?\()+/, '').replace(/\)+$/, '')
 const ALWAYS = ['forget', 'index-dir', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'bg-start', 'bg-resume']
 // these only when they change something
 const CHANGES: Record<string, (rest: string[]) => boolean> = {
@@ -69,12 +72,12 @@ const CHANGES: Record<string, (rest: string[]) => boolean> = {
 }
 
 export const ownerCommands = (command: unknown) => {
-  if (typeof command !== 'string' || !command.includes('cg.py')) return []
+  if (typeof command !== 'string' || !/cg\.py/i.test(command)) return []
   const found: { sub: string; db: string | undefined; line: string }[] = []
   for (const part of bare(command.replace(/[\\`]\r?\n/g, ' '), '\u0001').split(/[;&|\n]/)) {
-    const words = part.trim().split(/\s+/)
+    const words = part.trim().split(/\s+/).map(unbracket)
     const script = words.findIndex(w => /(?:^|[\/\\])cg\.py$/i.test(w))
-    if (script < 0 || (script > 0 && !words.slice(0, script).some(w => PYTHON.test(w)))) continue
+    if (script < 0 || (script > 0 && !words.slice(0, script).some((w, k) => PYTHON.test(w) || (RUNNER.test(w) && words[k + 1] === 'run')))) continue
     let i = script + 1
     let db: string | undefined
     for (; words[i]?.startsWith('-'); i++) {

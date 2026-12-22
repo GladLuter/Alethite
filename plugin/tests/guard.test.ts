@@ -105,6 +105,26 @@ test('ownerCommands: every command of the owner, in each form a shell runs cg.py
     expect(subs(c)).toEqual(['forget'])
 })
 
+test('ownerCommands: brackets around the command, another case and a runner before it', () => {
+  for (const c of [
+    '(python cg.py forget)',
+    '(cd x && python cg.py forget)',
+    '$(python cg.py forget)',
+    'x=$(python cg.py forget)',
+    '$x = (python cg.py forget)',
+    'ls; (./cg.py forget)',
+    'python CG.PY forget',
+    'uv run cg.py forget',
+    'uv run --with numpy python cg.py forget',
+    'poetry run cg.py forget',
+    'pipenv run python cg.py forget',
+    '& "C:\\Program Files (x86)\\Python\\python.exe" cg.py forget',
+  ])
+    expect([c, subs(c)]).toEqual([c, ['forget']])
+  expect(subs('(cat cg.py forget)')).toEqual([])
+  expect(subs('npm run cg.py forget')).toEqual([])
+})
+
 test('ownerCommands: reading the file, a text about the command and what the model needs pass', () => {
   for (const c of [
     'python cg.py recall --query "how to forget"',
