@@ -920,7 +920,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   await $.store.delete(`delayed:${id}`)
   await update($, delayedAt, () => null)
   // false = nothing was launched (busy, the busy flag could not be set, or a step before /clear threw or failed): the wait goes back. A throw from startWorker's tail comes after the launch: no put-back.
-  const r = await startWorker($, python, 'send', compression, model, text, ids)
+  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids)
   if (r) return
   if (r === null) {
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick

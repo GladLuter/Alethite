@@ -401,7 +401,7 @@ test('new worker, pick the model myself: the box refuses the text: readable reas
 
 // ---- long memory ----
 const hit = { conv: 'S', parent: '', ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, snippet: '«кэш» истёк' }
-const hitLine = '[2026-10-10 owner conv=S pos=42] «кэш» истёк'
+const hitLine = `[2026-10-10 owner conv=S pos=42] «кэш» истёк\n${T.oldYes}`
 const bad = { path: 'C:/p/a.jsonl', error: 'PermissionError: x' }
 const found = (extra: object = {}) => ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok', ...extra }))
 const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringify({ error }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -541,7 +541,7 @@ test('/al-index forget: bad arguments get the usage and run nothing', async ($, 
 
 test('recall_more: reads around a hit', async ($, on) => {
   const m = await started($, on, () => ran(JSON.stringify({ rows: [{ ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, text: 'привет' }] })))
-  expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: '[2026-10-10 owner pos=42] привет' })
+  expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: `[2026-10-10 owner pos=42] привет\n${T.oldYes}` })
   expect(ofCg(m, 'expand')[0]!.argv).toEqual(['expand', '--conv=S', '--pos=42', '--cwd', 'C:/w', '--compress', 'ultra'])
 })
 
@@ -4116,7 +4116,7 @@ test('worker_later refuses a bad time, a missing note and a subagent', async ($,
 test('the due agent wait starts the worker with the note', SLOW, async ($, on) => {
   const { m, log } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, text: 'plan X', by: 'agent' }]]))
   await m.clock.advance(SOON - NOW)
-  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + 'plan X'])
+  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + T.agentNote + String.fromCharCode(10) + 'plan X'])
 })
 
 test('an agent wait that did not launch goes back still the agent’s', async ($, on) => {

@@ -445,7 +445,7 @@ The coder cannot write the files of the project that a `CLAUDE.md` or `CLAUDE.lo
 
 What leaves your computer when external AI is on: the task text and the project files the agent read. They go to OpenRouter, to an Ollama on a public host or to Ollama's cloud (models with `:cloud` or `-cloud`), and to the model's provider. Free models may train on requests, which you control in the OpenRouter privacy settings. The OpenRouter free-model limit is 50 requests a day, or 1000 after a one-time $10 purchase. Failed requests count too. `/al-agents` shows today's count.
 
-Separately, the main chat has `worker_later`. It schedules a delayed "New worker" in the same chat, for example after the limit resets. The band shows it with a Cancel button. It fires only while the app and this chat are open. Each time the mod asks you first and shows the note that will go out as your message.
+Separately, the main chat has `worker_later`. It schedules a delayed "New worker" in the same chat, for example after the limit resets. The band shows it with a Cancel button. It fires only while the app and this chat are open. Each time the mod asks you first and shows the note that will go out as your message. The note is marked in the new chat as written by Claude. A permission you gave in an old chat (publish, push, send, delete, pay) does not hold in a new one: the handoff and `recall` say so, and Claude asks again.
 
 ### What the mod runs, reads and sends
 

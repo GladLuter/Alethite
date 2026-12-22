@@ -4,6 +4,10 @@ import { T } from '../hooks/text'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
 
+test('rules yield to what the owner says or allows in this chat, not in an old one', () => {
+  expect(T.rulesIntro).toContain("owner's messages or permissions in this chat")
+})
+
 test('gate: the first lesson whose trigger the command holds, in any case, not one that stopped already, never one without a trigger', () => {
   const all = [lesson(1, null), lesson(2, 'npm publish'), lesson(3, 'NPM PUBLISH --tag')]
   expect(gateFor('npm Publish --tag next', all, new Set())?.id).toBe(2)

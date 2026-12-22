@@ -257,6 +257,14 @@ class HandoffTest(unittest.TestCase):
         self.assertTrue(t.rstrip().endswith('[/al-handoff]'))
         self.assertIn('КОНЕЦ', t)
 
+    def test_an_old_yes_is_no_permission_here(self):  # the owner's words go as they are, the next chat must not act on an old "publish"
+        from texts import t
+        self.write('P/S.jsonl', [u('publish it'), a([text('done')], mid='m1')])
+        out = self.build()
+        self.assertIn(t('handoff_stopped') + '\n' + t('handoff_old_yes') + '\n', out)
+        with mock.patch.object(handoff, '_CAP', 700):
+            self.assertIn(t('handoff_old_yes'), self.build())
+
     def test_cap_drops_oldest_early_replies_first(self):
         objs = []
         for i in range(10):
