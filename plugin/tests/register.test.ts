@@ -2073,6 +2073,7 @@ test('held share: held facts are in the one dialog, and the answer goes to cg.py
   expect(asked).toHaveLength(1)
   expect(asked[0]).toContain('about a')
   expect(asked[0]).toContain('PC-2')
+  expect(asked[0]).toContain(T.heldFactsNote)
   expect(ofCg(m, 'facts-decide')[0]!.argv).toEqual(['facts-decide', 'yes', 'f1'])
 })
 

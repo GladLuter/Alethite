@@ -596,7 +596,7 @@ const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], l
       ...facts.map(f => T.heldLine('fact', f.peer, forgetPreview([f.line]))), // one line each, no control characters, 300 characters: a planted text must not fill or garble the dialog
     ]
     const total = rules.length ? sectionTokens([...new Set([...accepted, ...rules.map(l => l.fix!)].map(ruleLine))]) : null
-    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.some(l => l.open) || facts.some(f => f.sealed !== true), todo.length > 0), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
+    const answer = await $.ui.ask(T.heldAsk(lines.join('\n'), total, todo.some(l => l.open) || facts.some(f => f.sealed !== true), todo.length > 0) + (facts.length ? `\n\n${T.heldFactsNote}` : ''), [T.heldYes, T.ruleAskNo]).catch(() => undefined)
     if (answer !== T.heldYes && answer !== T.ruleAskNo) return
     const yes = answer === T.heldYes
     for (const l of todo) if ((await $.store.get(answerKey(l))) === undefined) await $.store.set(answerKey(l), yes)
