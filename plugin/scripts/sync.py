@@ -394,8 +394,10 @@ def _push(conn, gen, machine, key, digest, deadline, now, report):
         _write(gen, n, [_dumps(header)] + lines, machine, key)
         conn.execute('BEGIN IMMEDIATE')
         try:
-            # a record rebuilt since the collect (same id, other hash) was not what we sent: it stays unmarked and goes out again
-            conn.executemany('UPDATE keys SET pushed = 1 WHERE id = ? AND hash = ?', ids)
+            # a record rebuilt since the collect (same id, other hash) was not what we sent: it stays unmarked and goes out again. Its text
+            # of before, or one forgotten since the collect, is in the batch now, and that forget did not know it: out with a new generation
+            if conn.executemany('UPDATE keys SET pushed = 1 WHERE id = ? AND hash = ?', ids).rowcount < len(ids):
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
             conn.executemany('UPDATE keys SET vec_pushed = 1 WHERE id = ? AND hash = ?', vec_ids)
             conn.executemany('DELETE FROM outbox WHERE seq = ?', [(s,) for s in seqs])
             # our mark moves on only from the batch before: when our own folder stopped at a broken batch, the batches after it
@@ -476,6 +478,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     if memdb.text_hash(o['text']) != h:
                         raise ValueError(t('bad_hash'))
                     if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                        if own:  # forgotten when the mark of this batch was lost, so that forget did not take it out of the share
+                            conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         continue
                     row = conn.execute('SELECT id FROM keys WHERE conv = ? AND cls = ? AND hash = ? AND n = ?', (conv, cls, h, k)).fetchone()
                     if row:

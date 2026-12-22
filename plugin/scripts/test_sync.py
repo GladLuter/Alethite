@@ -2172,6 +2172,46 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
         self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
 
+    def gone_from_the_share(self, text, syncs=3):
+        """The i3 syncs on until the text is in no batch of its folder; the laptop forgets it too."""
+        for _ in range(syncs):
+            self.assertEqual(self.a.sync()['errors'], [])
+        own = os.path.join(self.share, 'HOMEPC')
+        self.assertEqual(os.listdir(own), ['gen-0002'])
+        self.assertNotIn(text, json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
+        self.assertIsNone(memdb.meta(self.a.conn, 'restart_share'))
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertNotIn(text, ' '.join(self.b.texts()))
+
+    def test_a_forget_while_its_batch_is_written_takes_the_text_out_of_the_share(self):
+        self.ready(self.a)
+        other = connect(self.a.db, home=self.a.home)  # another chat's cg.py forget, which takes no sync lock
+        self.addCleanup(other.close)
+        real = cgsync._write
+
+        def write(*args):
+            real(*args)
+            if not memdb.meta(other, 'restart_share') and other.execute("SELECT 1 FROM keys WHERE conv = 'SA' AND pushed = 0").fetchone():
+                memdb.forget(other, 'SA', other.execute("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'").fetchone()[0])
+
+        with mock.patch.object(cgsync, '_write', write):
+            self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
+        self.gone_from_the_share('тумане')
+
+    def test_a_forget_after_a_batch_whose_mark_was_lost_takes_the_text_out_of_the_share(self):
+        self.ready(self.a)
+        real = cgsync._write
+
+        def written_then_lost(*args):
+            real(*args)
+            raise OSError('the laptop fell asleep')
+
+        with mock.patch.object(cgsync, '_write', written_then_lost):
+            self.a.sync()
+        self.assertEqual(memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")), 1)
+        self.gone_from_the_share('тумане')
+
     def test_forget_of_unpushed_record_keeps_generation(self):
         self.ready(self.a)
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
