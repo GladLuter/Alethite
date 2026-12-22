@@ -85,10 +85,10 @@ export const forgetPreview = (texts: readonly string[], max = 300) => {
 
 // A lesson in the owner's dialog as far as recall_more lets the model read it: memdb.expand counts SHOWN_CHARS code points of the stored
 // text, so the cut comes before `plain` turns each line break into " | " and before anything shown beside it.
-// Empty lines show as one break: a planted text of line breaks must not fill the dialog, and they hold nothing to read.
+// Empty lines (or lines of white space alone) show as one break: a planted text of line breaks must not fill the dialog, and they hold nothing to read.
 export const shownPreview = (text: string) => {
   const all = Array.from(text)
-  const shown = plain(all.slice(0, SHOWN_CHARS).join('')).replace(/( \| )+(?= \| )/g, '')
+  const shown = plain(all.slice(0, SHOWN_CHARS).join('')).replace(/ \|\s*(?= \| )/g, '')
   return all.length <= SHOWN_CHARS ? shown : `${shown}…(${all.length})`
 }
 

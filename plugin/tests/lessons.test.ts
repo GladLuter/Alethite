@@ -207,4 +207,6 @@ test('the 1500 are counted on the text as stored, before line breaks become " | 
   const rule = { ...lesson(1, null), global: true, fix, text: `Fix: ${fix}\nCause: X` }
   expect(heldPreview(rule)).toEndWith('Cause: X')
   expect(shownPreview(`Action: a${'\n'.repeat(700)}Cause: TAIL`)).toBe('Action: a | Cause: TAIL') // empty lines shown as one break: a planted text must not fill the dialog
+  expect(shownPreview('a\n \n\t\n\u00a0\nb')).toBe('a | b') // a line of spaces or tabs is empty too
+  expect(shownPreview('x | y\n\nz')).toBe('x | y | z') // a | of the text stays
 })
