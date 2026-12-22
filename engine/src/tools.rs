@@ -1184,9 +1184,11 @@ fn run_command(ctx: &Ctx, command: &str, max: usize) -> Result<String, String> {
     *ctx.print.borrow_mut() = after;
     // each stream is cut here, once the warning's length is known, so `call` never cuts the end of stderr
     let each = (max.saturating_sub(warn.chars().count()) / 2).saturating_sub(64);
+    // cmd and most Windows tools write in the console code page
+    let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
     out.map(|(head, o, e)| {
         let [o, e] = [o, e].map(|s| match s {
-            Some(s) => s.text(each, lossy),
+            Some(s) => s.text(each, |b| decode(b, page)),
             None => "[output lost: the pipe stayed open]".into(),
         });
         format!("{warn}{head}\nstdout:\n{o}\nstderr:\n{e}")
@@ -1248,6 +1250,8 @@ fn run_watched(ctx: &Ctx, command: &str) -> Result<(String, Option<Kept>, Option
     let mut cmd = std::process::Command::new(&prog);
     cmd.args(&argv[1..]).current_dir(&ctx.given);
     clean_env(&mut cmd);
+    // a Python script prints past the console code page
+    cmd.env("PYTHONUTF8", "1");
     let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -1840,6 +1844,18 @@ mod tests {
         }
         assert_eq!(run(json!(9), Value::Null), "[the file has only 4 lines]");
         assert_eq!(run(json!(5), Value::Null), "[the file has only 4 lines]");
+    }
+    #[test]
+    fn command_output_in_the_console_code_page_is_read() {
+        let d = tmp("oem");
+        let command = "python -c \"import sys;print(sys.flags.utf8_mode,flush=True);sys.stdout.buffer.write(bytes([130]))\"";
+        let mut ctx = ctx(&d, 1000, 60, 10);
+        ctx.coder = true;
+        ctx.commands = vec![command.into()];
+        let r = call(&ctx, "run_command", &json!({ "command": command }), 1000);
+        let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
+        let want = format!("1\r\n{}", decode(&[130], page));
+        assert!(r.contains(&want), "{r:?}");
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
