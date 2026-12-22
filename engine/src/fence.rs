@@ -767,13 +767,44 @@ pub fn write_atomic(
         let mut f = f;
         f.write_all(content).and_then(|_| f.flush()).map_err(bad)?;
         drop(f);
-        std::fs::rename(&tmp, &real).map_err(bad)
+        put(&tmp, &real).map_err(bad)
     })();
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done?;
     Ok(inside.to_string_lossy().replace('\\', "/"))
+}
+
+/// The temp file takes the target's place. An existing file is replaced so that it keeps its attributes (hidden) and its
+/// access rights; a new one, or a link swapped in (replaced, not followed), by a rename.
+fn put(tmp: &Path, real: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    if !std::fs::symlink_metadata(real).is_ok_and(|m| m.is_file()) {
+        return std::fs::rename(tmp, real);
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let ok = unsafe {
+        ReplaceFileW(
+            wide(real).as_ptr(),
+            wide(tmp).as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok != 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    // one way it fails leaves no target at all: the temp file is then the only copy and must not be removed
+    if real.exists() {
+        Err(e)
+    } else {
+        std::fs::rename(tmp, real)
+    }
 }
 
 fn final_path(f: &std::fs::File) -> PathBuf {
@@ -814,6 +845,24 @@ mod tests {
     #[test]
     fn temp_names_are_unique_per_write() {
         assert_ne!(temp_name(), temp_name());
+    }
+    #[test]
+    fn a_rewritten_file_stays_hidden() {
+        use std::os::windows::fs::MetadataExt;
+        let t = crate::testutil::tmp("hidden");
+        let root = canon_root(&t.0.to_string_lossy()).unwrap();
+        let p = root.join("a.txt");
+        std::fs::write(&p, "old").unwrap();
+        let ok = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(t.0.join("a.txt"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        write_atomic(&root, "a.txt", b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 2);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     }
     #[test]
     fn names() {
