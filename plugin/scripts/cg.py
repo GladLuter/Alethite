@@ -306,6 +306,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
         try:  # what the share does not hold yet is not removed: the chat's text must be on the other computers first
             r = cleanup.run(conn, a.projects, not (sync_dir and sync.pending(conn)), os.path.join(os.path.dirname(a.db), 'handoffs'))
             out['cleanup'] = dict(removed=r['removed'], mb=r['mb'], waiting=r['waiting'], errors=len(r['errors']))
+            if r['waiting'] and sync_dir and sync.pending(conn) and not _key(a):  # no sync step ran: they would wait for ever, unexplained
+                out['cleanup']['why'] = texts.t('cleanup_needs_key')
             if r['errors']:
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:

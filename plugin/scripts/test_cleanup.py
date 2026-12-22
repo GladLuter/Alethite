@@ -16,6 +16,7 @@ import memdb
 import savings
 import stats
 from memdb import connect
+from texts import t
 import test_savings as savings_test
 from test_savings import A, B, C, HOUR2, MIN10, OLD, T, block, call, user
 
@@ -419,6 +420,12 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(os.path.exists(self.path(A)))
         with mock.patch('sync.sync', return_value=ok), mock.patch('sync.pending', return_value=False):
             self.assertEqual(self.maintain()['cleanup']['removed'], 1)
+
+    def test_maintain_says_why_chats_wait_when_the_sync_folder_has_no_key(self):
+        self.ready()
+        crypto.set_fields(crypto.settings_path(self.db), {'deleteOldChats': True, 'syncDir': os.path.join(os.path.dirname(self.db), 'share')})
+        out = self.maintain()
+        self.assertEqual((out['cleanup']['waiting'], out['cleanup']['why']), (1, t('cleanup_needs_key')))
 
     def test_status_counts_only_chats_gone_from_disk(self):
         self.ready()

@@ -1067,6 +1067,13 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((os.path.exists(plain), again.asked), (False, [t('dlg_delete_plain', path=plain)]))
         self.assertEqual(encrypt.status(a.db), {'on': True, 'db': 'efs', 'key': 'ok', 'notes': []})
 
+    def test_efs_on_that_the_owner_stops_at_the_question_leaves_the_folder_as_it_was(self):
+        a = self.a
+        folder = os.path.dirname(a.db)
+        res = self.cmd(encrypt.on, a, FakeUI([False]), 'cryptography', index_cipher='efs')
+        self.assertEqual((res['done'], res['notes']), (False, [t('code_not_saved')]))
+        self.assertFalse(crypto.efs_on(folder))
+
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a
         folder = os.path.dirname(a.db)
