@@ -87,6 +87,12 @@ pub fn defs(role: &str, commands: &[String]) -> Value {
 pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
     let max = max.min(ctx.result_chars);
     let s = |k: &str| args[k].as_str().unwrap_or("");
+    // a weak model leaves a text out or sends an object: taken as "" it would empty the file
+    let text = |k: &str| {
+        args[k].as_str().ok_or_else(|| {
+            format!("refused: {k} is missing or is not a string, nothing was changed")
+        })
+    };
     let out = match name {
         "read_file" => read_file(
             ctx,
@@ -99,8 +105,10 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
         "write_file" | "edit_file" | "run_command" if !ctx.coder => {
             Err(format!("refused: {name} is not available to this role"))
         }
-        "write_file" => write_file(ctx, s("path"), s("content")),
-        "edit_file" => edit_file(ctx, s("path"), s("old"), s("new")),
+        "write_file" => text("content").and_then(|c| write_file(ctx, s("path"), c)),
+        "edit_file" => text("old")
+            .and_then(|old| Ok((old, text("new")?)))
+            .and_then(|(old, new)| edit_file(ctx, s("path"), old, new)),
         "run_command" => run_command(ctx, s("command"), max),
         _ => Err(format!("unknown tool: {name}")),
     };
