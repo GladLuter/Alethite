@@ -859,7 +859,7 @@ def _carry_facts(own, machine, gen, key):
 def _pointer(name, data):
     """The line of MEMORY.md that points to a fact, in the form of Claude Code's auto-memory: its name and description from the frontmatter."""
     m = re.match(r'---\r?\n(.*?)\r?\n---', data.decode('utf-8', errors='replace'), re.S)
-    front = dict(re.findall(r'^(\w+):[ \t]*(.*?)[ \t]*$', m.group(1), re.M)) if m else {}
+    front = dict(re.findall(r'^(\w+):[ \t]*(.*?)[ \t\r]*$', m.group(1), re.M)) if m else {}
     title = front.get('name') or name[:-3]
     return '- [%s](%s)' % (title, name) + (' — ' + front['description'] if front.get('description') else '')
 
@@ -1020,8 +1020,9 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         index = os.path.join(memory_dir, 'MEMORY.md')
         try:
             old = _read(index).decode('utf-8') if os.path.isfile(index) else ''
-        except ValueError:
-            errors.append({'where': 'memory', 'machine': machine, 'error': t('fact_too_big', path=index)})
+        except ValueError as e:
+            why = 'memory_index_not_utf8' if isinstance(e, UnicodeDecodeError) else 'fact_too_big'
+            errors.append({'where': 'memory', 'machine': machine, 'error': t(why, path=index)})
             return out
         new = []
         for n in names:
@@ -1132,6 +1133,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                     conn.execute("DELETE FROM meta WHERE key = 'share_unfinished' AND value = 'old'")
             except (OSError, ValueError) as e:
                 report['errors'].append({'where': 'cleanup', 'error': t('share_cleanup_failed', e='%s: %s' % (type(e).__name__, e))})
+        report['memory_waits'] = bool(memory_dir and not gen)  # why `memory` is None, for the reply of /al-sync
         if memory_dir and gen:  # none of it while our own new generation is blocked: where our facts would go is not decided yet
             gens = {machine: gen}
             for p in peers:

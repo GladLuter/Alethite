@@ -142,6 +142,7 @@ export const en = {
   healthSyncError: (msg: string) => `Sync error: ${msg}`,
   syncMemory: (m: { pushed: number; pulled: number; conflicts: number }) => `Short memory: facts pushed ${m.pushed}, taken in ${m.pulled}, name clashes ${m.conflicts}`,
   syncMemoryOff: 'Short memory: not synced, no auto-memory folder is loaded in this chat',
+  syncMemoryWaits: 'Short memory: waits until this computer has read all of its own data in the sync folder, /al-sync goes on from there',
   cgSyncDescription: 'Sync the memory with the other computers now (skip <computer> <N>: go on past a broken batch)',
   cgSyncHint: '[skip <computer> <N>]',
   cgSyncOff: 'al-sync: sync is off. Put the shared folder in "syncDir" of the settings file (/al-health names it), then /reload-plugins.',

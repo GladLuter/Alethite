@@ -139,6 +139,7 @@ export const ru: Partial<Texts> = {
   healthSyncError: (msg: string) => `Ошибка синхронизации: ${msg}`,
   syncMemory: (m: { pushed: number; pulled: number; conflicts: number }) => `Короткая память: выложено фактов ${m.pushed}, влито ${m.pulled}, совпадений имён ${m.conflicts}`,
   syncMemoryOff: 'Короткая память: не синхронизируется, папка автопамяти в этот чат не загружена',
+  syncMemoryWaits: 'Короткая память: ждёт, пока этот компьютер дочитает свои собственные данные в папке синхронизации, /al-sync продолжит с этого места',
   cgSyncDescription: 'Синхронизировать память с другими компьютерами сейчас (skip <компьютер> <N>: идти дальше без испорченной пачки)',
   cgSyncHint: '[skip <компьютер> <N>]',
   cgSyncOff: 'al-sync: синхронизация выключена. Укажите общую папку в «syncDir» файла настроек (его путь — в /al-health), затем /reload-plugins.',

@@ -958,6 +958,27 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'one.md', 'three.md', 'two.md'])
         self.assertIn('v2', self.b.read('one.md'))
 
+    def test_a_fact_with_windows_line_ends_makes_a_whole_pointer(self):
+        with open(os.path.join(self.a.memory, 'my.md'), 'wb') as f:
+            f.write('---\r\nname: My fact \r\ndescription: о чём он\r\n---\r\nтело\r\n'.encode('utf-8'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['errors'], [])
+        with open(os.path.join(self.b.memory, 'MEMORY.md'), 'rb') as f:
+            self.assertEqual(f.read().decode('utf-8'), '- [My fact](my.md) — о чём он\n')
+
+    def test_a_memory_index_that_is_no_utf_8_is_told_so_and_not_touched(self):
+        self.a.fact('f.md', 'v1')
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        with open(index, 'wb') as f:
+            f.write('- мои заметки\n'.encode('cp1251'))
+        self.assertEqual([e['error'] for e in self.b.sync()['errors']], [t('memory_index_not_utf8', path=index)])
+        with open(index, 'rb') as f:
+            self.assertEqual(f.read(), '- мои заметки\n'.encode('cp1251'))
+        with open(index, 'wb') as f:  # saved as UTF-8 since: the pointer waited
+            f.write('- мои заметки\n'.encode('utf-8'))
+        self.assertEqual((self.b.sync()['errors'], self.b.read('MEMORY.md').count('](f.md)')), ([], 1))
+
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
         self.assertIsNone(self.a.sync(memory=False)['memory'])
@@ -3365,7 +3386,7 @@ class SyncTest(unittest.TestCase):
         b.conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
         b.fact('f.md', 'v1')
         r = b.sync()
-        self.assertEqual((r['memory'], os.listdir(own)), (None, ['gen-0001']))
+        self.assertEqual((r['memory'], r['memory_waits'], os.listdir(own)), (None, True, ['gen-0001']))
 
     def test_cli_sync_and_forget(self):
         self.a.index()
