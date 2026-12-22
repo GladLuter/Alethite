@@ -755,6 +755,7 @@ fn print_walk(
         let hit = watched
             || fence::is_control_name(name)
             || fence::is_secret_entry(name, t.is_dir())
+            || fence::is_docker_config(Path::new(&path))
             || (rel.is_empty() && fence::is_runnable_name(name));
         if hit {
             if let Ok(m) = e.metadata() {
@@ -985,10 +986,12 @@ fn walk(
             return;
         }
         let Ok(t) = e.file_type() else { continue };
-        if fence::is_secret_entry(name, t.is_dir()) {
+        let p = e.path();
+        if fence::is_secret_entry(name, t.is_dir())
+            || p.strip_prefix(root).is_ok_and(fence::is_docker_config)
+        {
             continue;
         }
-        let p = e.path();
         if t.is_dir() {
             if !skip_dir(name, &names) {
                 walk(&p, root, out, dl, max, stop, hit);

@@ -131,6 +131,10 @@ fn is_key_file(n: &str) -> bool {
     .any(|s| n.ends_with(s))
     // `terraform.tfstate.backup`, and the copy `terraform state mv` and `rm` leave: `terraform.tfstate.1700000000.backup`
     || (n.contains(".TFSTATE.") && n.ends_with(".BACKUP"))
+    // a Google Cloud key as it is downloaded: `<project>-<12 hex>.json`
+    || n.strip_suffix(".JSON").and_then(|s| s.rsplit_once('-')).is_some_and(|(project, id)| {
+        !project.is_empty() && id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
     // a host's private key; its `.pub` is public
     || (n.starts_with("SSH_HOST_") && n.ends_with("_KEY"))
 }
@@ -467,6 +471,16 @@ pub fn is_runnable_name(name: &str) -> bool {
     RUNNABLE.iter().any(|e| n.ends_with(e))
 }
 
+/// `docker/config.json`, which may hold registry logins; the folder itself holds Dockerfiles and stays visible.
+pub fn is_docker_config(p: &Path) -> bool {
+    let mut up = p
+        .components()
+        .rev()
+        .map(|c| win_name(&c.as_os_str().to_string_lossy()));
+    up.next().is_some_and(|n| unbacked(&n) == "CONFIG.JSON")
+        && up.next().as_deref() == Some("DOCKER")
+}
+
 // Deliberate: the denied names apply to every path component, so folders such as `secrets/`,
 // `.env.d/` and `credentials/` are hidden too. The last one may be a file and is held to the file rule (a template
 // is visible); the ones before it are folders, held to the folder rule.
@@ -483,6 +497,7 @@ fn secret_in(p: &Path) -> bool {
     };
     // `:` is an NTFS alternate data stream (`x.pem::$DATA`).
     normal.iter().any(|n| n.contains(':'))
+        || is_docker_config(p)
         || is_secret_entry(last, false)
         || dirs.iter().any(|n| is_secret_entry(n, true))
 }
@@ -1206,6 +1221,54 @@ mod tests {
             assert!(got.is_err_and(|e| e.contains("CLAUDE.md imports")), "{f}");
         }
         assert!(write_atomic(&root, "sub/own.md", b"y").is_ok());
+    }
+
+    #[test]
+    fn docker_config_and_cloud_key_files_are_hidden() {
+        for n in [
+            "my-project-3f2a9c1b7d4e.json",
+            "my-project-3F2A9C1B7D4E.json.bak",
+        ] {
+            assert!(is_secret_name(n), "{n}");
+        }
+        for n in [
+            "chart-3f2a9c1b7d4.json",
+            "3f2a9c1b7d4e.json",
+            "my-project-3f2a9c1b7d4z.json",
+        ] {
+            assert!(!is_secret_name(n), "{n}");
+        }
+        let d = crate::testutil::tmp("fence-docker");
+        std::fs::create_dir(d.0.join("Docker")).unwrap();
+        for f in [
+            "Docker/config.json",
+            "Docker/config.json.bak",
+            "Docker/compose.yml",
+            "config.json",
+        ] {
+            std::fs::write(d.0.join(f), "x").unwrap();
+        }
+        let root = canon_root(d.0.to_str().unwrap()).unwrap();
+        for f in ["docker/config.json", "Docker/config.json.bak"] {
+            assert!(open(&root, f).is_err(), "{f}");
+            assert!(write_atomic(&root, f, b"y").is_err(), "{f}");
+        }
+        assert!(open(&root, "Docker/compose.yml").is_ok() && open(&root, "config.json").is_ok());
+        let ctx = crate::tools::Ctx::new(
+            root,
+            1000,
+            crate::limits::Deadline::new(60),
+            crate::tools::MAX_ENTRIES,
+            false,
+            Vec::new(),
+        );
+        let listed = crate::tools::call(
+            &ctx,
+            "list_files",
+            &serde_json::json!({"pattern": "*"}),
+            1000,
+        );
+        assert_eq!(listed, "Docker/compose.yml\nconfig.json");
     }
 
     #[test]
