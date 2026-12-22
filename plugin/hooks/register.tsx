@@ -2066,7 +2066,9 @@ export const register: Register = (on, options) => {
     let { commands = [] } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
     commands = (commands as string[]).filter(c => c.trim()) // a blank one is no command: the engine refuses it, and it must not buy the "this chat" grant
-    const q = agentQuestion(role, backend, task, commands as string[])
+    // read anew: a model named in settings.json by hand a moment ago is asked about as what it is
+    const or = backend === 'ollama' ? undefined : (await agentsLoad($, python).catch(() => undefined))?.openrouter
+    const q = agentQuestion(role, backend, task, commands as string[], or?.on === true && or.paid?.[role] === true ? or[role] : undefined)
     if ('deny' in q) return q
     const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)

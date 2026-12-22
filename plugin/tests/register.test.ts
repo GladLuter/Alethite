@@ -5069,6 +5069,19 @@ test('cheap_agent: each role is asked about with its task and commands; No start
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
+test('cheap_agent: the question says paid for an OpenRouter model that is not free', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  spawning(on, [OKRUN])
+  const openrouter = { ...AGENTS.openrouter, scout: 'vendor/big', coder: 'vendor/small:free', paid: { scout: true, coder: false } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter }, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($, { backend: 'openrouter' })
+  await agentCall($) // auto may end on OpenRouter
+  await agentCall($, { backend: 'ollama' })
+  await agentCall($, { role: 'coder', backend: 'openrouter' })
+  expect(q.asked.map(a => a.includes(T.agentAskPaid('vendor/big')))).toEqual([true, true, false, false])
+  expect(q.asked[3]).not.toContain(T.agentAskPaid('vendor/small:free'))
+})
+
 test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
   const asked = answering(on, T.runAskYes)
   const seen = spawning(on, [OKRUN])

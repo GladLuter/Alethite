@@ -421,7 +421,7 @@ The main chat can hand rough work to a cheap model: a local Ollama or a free Ope
 
 Above 55 minutes a one-hour cache of the main chat may go cold while it waits, and the mod shows a warning. A 5-minute cache (an API key, a cloud provider or usage credits) goes cold after 5 minutes of waiting, so for it the warning comes above 5 minutes.
 
-The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`.
+The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`. When the OpenRouter model of the role is not free, the question before the run says it is paid. Only a model you named in `settings.json` yourself can be such: the check recommends free ones.
 
 Before an agent starts, the mod asks you with its task and commands. A command of a coder runs project code the agent can change. A coder with no commands is asked about each time: it has no "do not ask again in this chat" button.
 

@@ -339,6 +339,15 @@ def prefer(home):
     return out
 
 
+def is_free(model, home):
+    """Known to cost nothing: the :free ending, or a model the check listed (it takes only those the catalogue prices at 0 for prompt and
+    completion). Any other is called only because the owner named it in the settings, and the consent question says it is paid."""
+    orr = (last_check(home) or {}).get('openrouter')
+    tested = orr.get('tested') if isinstance(orr, dict) else None
+    return (model.endswith(':free') or model in prefer(home)
+            or any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else [])))
+
+
 def recheck(cfg, home, today=None):
     """{days, last, due}: due when a cheap agent is on and the last check is at least recheckDays old, or there was none. days 0: never due."""
     days, d = cfg['recheckDays'], last_check(home)

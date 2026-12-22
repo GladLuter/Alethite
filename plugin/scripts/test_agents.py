@@ -582,6 +582,15 @@ class CommandsTest(Base):
         code, out = self.cg('agents-status', '--cwd', self.cwd)
         self.assertEqual(out[-1]['recheck']['due'], False)
 
+    def test_status_says_which_openrouter_model_is_paid(self):  # the consent question of cheap_agent says it
+        def paid(scout, coder):
+            self.settings(settings_with(openrouter={'on': True, 'scout': scout, 'coder': coder}))
+            return self.cg('agents-status', '--cwd', self.cwd)[1][-1]['openrouter']['paid']
+        self.assertEqual(paid('vendor/big', 'vendor/small:free'), {'scout': True, 'coder': False})
+        self.assertEqual(paid('', 'vendor/zero'), {'scout': False, 'coder': True})
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'vendor/zero'}]}})  # the check runs only models priced 0 in the catalogue
+        self.assertEqual(paid('vendor/zero', 'vendor/big'), {'scout': False, 'coder': True})
+
     def test_set_switches_and_url(self):
         self.cg('agents-set', '--ollama', 'on', '--url', 'http://10.0.0.5:11434')
         a = self.read_settings()['agents']
