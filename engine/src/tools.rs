@@ -170,6 +170,7 @@ fn read_file(
         remember(ctx, fence::resolve(&ctx.root, path)?, hash);
     }
     f.rewind().map_err(bad)?;
+    let whole = limit.is_none();
     let (skip, take) = (
         // the model's numbers: a value past usize (a 32-bit build) means "the end", never a wrapped small one
         usize::try_from(offset.unwrap_or(1).max(1)).map_or(usize::MAX, |o| o - 1),
@@ -180,9 +181,11 @@ fn read_file(
     let mut r = BufReader::new(f);
     let (mut out, mut buf) = (String::new(), Vec::new());
     let (mut n, mut late) = (0usize, false);
-    let (mut replaced, mut split) = (false, false);
+    let (mut replaced, mut split, mut more) = (false, false, false);
     loop {
         if n >= skip.saturating_add(take) {
+            // the model set no limit of its own: it would take the part for the whole
+            more = whole && r.fill_buf().is_ok_and(|b| !b.is_empty());
             break;
         }
         buf.clear();
@@ -219,6 +222,15 @@ fn read_file(
         }
         split = buf.len() == 65536 && !buf.ends_with(b"\n");
         n += 1;
+    }
+    if more {
+        out.insert_str(
+            0,
+            &format!(
+                "[the file goes on after line {n}: read on with offset {}]\n",
+                n + 1
+            ),
+        );
     }
     if replaced {
         out.insert_str(0, "[not all of this is UTF-8 text: the marks \u{fffd} stand for bytes of another encoding, and write_file refuses this file]\n");
@@ -1342,12 +1354,55 @@ fn walk(
 
 /// Matching files and, when the walk was cut short, why.
 /// A pattern without `/` (`*.rs`) matches the file name at any depth; with `/` it matches the whole path.
+/// `a.{ts,tsx}` is `a.ts` and `a.tsx`: models write braces, which `glob` does not know. One level, no nesting.
+fn braces(p: &str) -> Vec<String> {
+    for (open, _) in p.match_indices('{') {
+        let Some(len) = p[open + 1..].find('}') else {
+            break;
+        };
+        let (inner, rest) = (&p[open + 1..open + 1 + len], &p[open + len + 2..]);
+        if inner.contains(',') {
+            let rest = braces(rest);
+            return inner
+                .split(',')
+                .flat_map(|a| rest.iter().map(move |r| format!("{}{a}{r}", &p[..open])))
+                .take(64)
+                .collect();
+        }
+    }
+    vec![p.into()]
+}
+
+/// The model's glob as patterns, each with whether it matches the file name alone. `./` goes; a folder means what is in it.
+fn patterns(root: &Path, glob: &str) -> Result<Vec<(glob::Pattern, bool)>, String> {
+    let mut g = glob;
+    while let Some(rest) = g.strip_prefix("./").or_else(|| g.strip_prefix(".\\")) {
+        g = rest;
+    }
+    let dir = g.trim_end_matches(['/', '\\']);
+    let inside = Path::new(dir)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let g = if dir.is_empty() || dir == "." {
+        "**/*".into()
+    } else if inside && !dir.contains(['*', '?', '[', '{']) && root.join(dir).is_dir() {
+        format!("{}/**/*", dir.replace('\\', "/"))
+    } else {
+        g.to_string()
+    };
+    braces(&g)
+        .iter()
+        .map(|p| {
+            let by_name = !p.contains(['/', '\\']);
+            glob::Pattern::new(p)
+                .map(|p| (p, by_name))
+                .map_err(|e| format!("bad glob: {e}"))
+        })
+        .collect()
+}
+
 fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
-    let pat = glob
-        .map(glob::Pattern::new)
-        .transpose()
-        .map_err(|e| format!("bad glob: {e}"))?;
-    let by_name = !glob.is_some_and(|g| g.contains('/') || g.contains('\\'));
+    let pats = glob.map(|g| patterns(&ctx.root, g)).transpose()?;
     // Windows file names ignore case: `*.CS` finds `a.cs`.
     let opts = glob::MatchOptions {
         require_literal_separator: true,
@@ -1355,15 +1410,17 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
         ..Default::default()
     };
     let hit = |f: &str| {
-        pat.as_ref().is_none_or(|p| {
-            p.matches_with(
-                if by_name {
-                    f.rsplit('/').next().unwrap_or(f)
-                } else {
-                    f
-                },
-                opts,
-            )
+        pats.as_ref().is_none_or(|pats| {
+            pats.iter().any(|(p, by_name)| {
+                p.matches_with(
+                    if *by_name {
+                        f.rsplit('/').next().unwrap_or(f)
+                    } else {
+                        f
+                    },
+                    opts,
+                )
+            })
         })
     };
     let (mut all, mut stop) = (Vec::new(), None);
@@ -1388,13 +1445,22 @@ fn note(stop: Option<&str>) -> String {
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
     let (f, stop) = files(ctx, Some(pattern))?;
-    Ok(note(stop) + &f.join("\n"))
+    let none = if f.is_empty() {
+        "No file matches this pattern."
+    } else {
+        ""
+    };
+    Ok(note(stop) + none + &f.join("\n"))
 }
 
 fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> {
     let re = regex::Regex::new(pattern).map_err(|e| format!("bad regex: {e}"))?;
     let (list, mut stop) = files(ctx, glob)?;
+    if list.is_empty() {
+        return Ok(note(stop) + "No file matches this pattern.");
+    }
     let mut hits = Vec::new();
+    let (mut searched, mut big, mut full) = (0usize, Vec::new(), false);
     'f: for f in list {
         if ctx.deadline.expired() {
             stop = Some("time limit");
@@ -1404,17 +1470,16 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         let Ok(file) = fence::open(&ctx.root, &f) else {
             continue;
         };
-        if file
-            .metadata()
-            .map(|m| m.len() > MAX_TEXT_FILE)
-            .unwrap_or(true)
-        {
+        let Ok(meta) = file.metadata() else { continue };
+        if meta.len() > MAX_TEXT_FILE {
+            big.push(f);
             continue;
         }
         let mut b = Vec::new();
         if file.take(MAX_TEXT_FILE).read_to_end(&mut b).is_err() {
             continue;
         }
+        searched += 1;
         for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
             if re.is_match(l) {
                 let cut = l.char_indices().nth(MAX_LINE).map(|(k, _)| &l[..k]);
@@ -1429,12 +1494,25 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
                     }
                 ));
                 if hits.len() >= 200 {
+                    full = true;
                     break 'f;
                 }
             }
         }
     }
-    Ok(note(stop) + &hits.join("\n"))
+    // the notes go first: `cut` keeps the start
+    let mut head = note(stop);
+    if full {
+        head += "[stopped at 200 matches, there may be more]\n";
+    }
+    if !big.is_empty() {
+        let names = big.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+        head += &format!("[not searched, over 1 MB ({}): {names}]\n", big.len());
+    }
+    if hits.is_empty() {
+        return Ok(format!("{head}no matches in {searched} files"));
+    }
+    Ok(head + &hits.join("\n"))
 }
 
 #[cfg(test)]
@@ -1691,6 +1769,44 @@ mod tests {
             start_hint("cargo.exe", Path::new("cargo.exe"), true, bat),
             ""
         );
+    }
+    #[test]
+    fn a_search_says_what_it_could_not_do() {
+        let d = tmp("says");
+        std::fs::create_dir_all(d.0.join("src")).unwrap();
+        std::fs::write(d.0.join("src/a.ts"), "needle\n").unwrap();
+        std::fs::write(d.0.join("src/b.tsx"), "needle\n").unwrap();
+        std::fs::write(d.0.join("many.txt"), "many\n".repeat(2500)).unwrap();
+        std::fs::write(d.0.join("big.cs"), "bigneedle\n".repeat(120_000)).unwrap();
+        let ctx = ctx(&d, 100_000, 60, 100);
+        let run = |n: &str, a: Value| call(&ctx, n, &a, usize::MAX);
+        let both = "src/a.ts\nsrc/b.tsx";
+        for p in ["**/*.{ts,tsx}", "src/*.{ts,tsx}", "./src/*", "src", "src/"] {
+            assert_eq!(run("list_files", json!({ "pattern": p })), both, "{p}");
+        }
+        assert!(run("list_files", json!({})).contains("many.txt"));
+        let none = "No file matches this pattern.";
+        assert_eq!(run("list_files", json!({"pattern": "*.rs"})), none);
+        assert_eq!(run("grep", json!({"pattern": "x", "glob": "*.rs"})), none);
+        assert_eq!(
+            run("grep", json!({"pattern": "absent", "glob": "*.{ts,tsx}"})),
+            "no matches in 2 files"
+        );
+        let r = run("grep", json!({"pattern": "bigneedle"}));
+        assert_eq!(
+            r,
+            "[not searched, over 1 MB (1): big.cs]\nno matches in 3 files"
+        );
+        let r = run("grep", json!({"pattern": "many", "glob": "*.txt"}));
+        assert!(r.starts_with("[stopped at 200 matches"), "{r}");
+        let r = run("read_file", json!({"path": "many.txt"}));
+        assert!(r.starts_with("[the file goes on after line 2000"), "{r}");
+        for a in [
+            json!({"path": "many.txt", "limit": 2}),
+            json!({"path": "src/a.ts"}),
+        ] {
+            assert!(!run("read_file", a).starts_with('['));
+        }
     }
     #[test]
     fn a_folder_named_for_secrets_is_not_walked() {
