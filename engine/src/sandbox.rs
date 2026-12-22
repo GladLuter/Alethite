@@ -36,10 +36,8 @@ pub struct GrantTask {
 pub struct SandboxTask {
     work: PathBuf,
     command: String,
-    #[serde(default)]
-    cwd: String,
-    #[serde(default)]
-    stdin: String,
+    cwd: Option<String>,
+    stdin: Option<String>,
     seconds: Option<u64>,
     result_chars: Option<usize>,
 }
@@ -373,28 +371,42 @@ fn environment(work: &Path) -> Result<Vec<(OsString, OsString)>, String> {
         .collect())
 }
 
+/// The extensions a name of a program is taken to end in; after any other dot the name goes on (`python3.11`).
+const EXTENSIONS: &[&str] = &["exe", "com", "cmd", "bat", "ps1", "vbs", "js", "wsf", "py"];
+
 /// The program file of `arg0`: a name with a folder is below `cwd`, a bare one is looked up on the sandbox PATH.
 fn program(arg0: &str, cwd: &Path, path: &OsStr) -> Result<PathBuf, String> {
-    let mut name = PathBuf::from(arg0);
-    if name.extension().is_none() {
-        name.set_extension("exe");
-    }
-    let script = !name
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
-    let found = if arg0.contains(['/', '\\', ':']) {
-        Some(cwd.join(&name)).filter(|p| p.is_file())
-    } else {
-        std::env::split_paths(path)
-            .filter(|d| d.is_absolute())
-            .map(|d| d.join(&name))
-            .find(|p| p.is_file())
+    let find = |name: String| {
+        if arg0.contains(['/', '\\', ':']) {
+            Some(cwd.join(name)).filter(|p| p.is_file())
+        } else {
+            std::env::split_paths(path)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join(&name))
+                .find(|p| p.is_file())
+        }
     };
-    found.filter(|_| !script).ok_or_else(|| {
-        format!(
+    let ext = Path::new(arg0)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .filter(|e| EXTENSIONS.contains(&e.as_str()));
+    let found = match ext {
+        Some(_) => find(arg0.to_owned()),
+        None => find(format!("{arg0}.exe")),
+    };
+    let script = match (&ext, &found) {
+        (Some(e), Some(_)) => e != "exe" && e != "com",
+        (None, None) => ["cmd", "bat"]
+            .iter()
+            .any(|e| find(format!("{arg0}.{e}")).is_some()),
+        _ => false,
+    };
+    if script {
+        return Err(format!(
             "cannot start {arg0}: only an .exe or .com is started directly; for a .cmd or .bat script use cmd /c {arg0}"
-        )
-    })
+        ));
+    }
+    found.ok_or_else(|| format!("cannot find {arg0}: no such program in the sandbox"))
 }
 
 /// What the container may do beyond reading what it was given: nothing, so no network and no user folders.
@@ -427,7 +439,8 @@ fn wait(process: HANDLE, millis: u32) -> Result<(bool, i32), String> {
 fn try_run(t: SandboxTask) -> Result<Value, String> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
-    let cwd = Path::new(&t.cwd);
+    let asked = t.cwd.unwrap_or_default();
+    let cwd = Path::new(&asked);
     let below = cwd
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
@@ -440,10 +453,15 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
             .zip(real(&t.work))
             .is_some_and(|(d, w)| d.starts_with(w));
     if !inside {
-        return Err(format!("cwd must be a folder inside work: {:?}", t.cwd));
+        return Err(format!("cwd must be a folder inside work: {asked:?}"));
     }
-    let argv = split_args(&t.command)
-        .filter(|a| !a.is_empty() && !t.command.trim().is_empty())
+    // Windows would cut the line at a NUL, and reads a leading space as an empty program name
+    let command = t.command.trim_start();
+    if command.contains('\0') {
+        return Err("command holds a NUL character".into());
+    }
+    let argv = split_args(command)
+        .filter(|a| !a.is_empty() && !command.is_empty())
         .ok_or("cannot split the command into arguments")?;
     let env = environment(&t.work)?;
     let path = env
@@ -477,7 +495,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
 
     let app = wide(&prog);
-    let mut line = wide(&t.command); // the program reads its arguments as they were written
+    let mut line = wide(command); // the program reads its arguments as they were written
     let at = wide(&dir);
     // SAFETY: two plain C structs for which all zeroes is valid.
     let (mut start, mut info): (STARTUPINFOEXW, PROCESS_INFORMATION) =
@@ -534,7 +552,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         drain(std::fs::File::from(our_out)),
         drain(std::fs::File::from(our_err)),
     );
-    let input = t.stdin.into_bytes();
+    let input = t.stdin.unwrap_or_default().into_bytes();
     std::thread::spawn(move || {
         // a program that does not read its input breaks the pipe, which is its right
         let _ = std::fs::File::from(our_in).write_all(&input);
@@ -892,11 +910,48 @@ mod tests {
         let (_t, work) = sandbox("sb-name");
         std::fs::write(work.join("tools").join("npm.cmd"), "@echo off").unwrap();
         assert_eq!(sh(&work, "cmd /c echo hi")["exit"], 0);
-        for command in ["npm install", r"tools\npm.cmd"] {
+        for command in [r"tools\npm.cmd"] {
             let v = go(&work, json!({"command": command}));
             assert_eq!(v["ok"], false, "{v}");
             assert!(text(&v, "error").contains("cmd /c"), "{v}");
         }
+    }
+
+    #[test]
+    fn leading_space_is_trimmed_and_a_nul_refused() {
+        let (_t, work) = sandbox("sb-line");
+        assert_eq!(sh(&work, " \n cmd.exe /c exit 0")["exit"], 0);
+        let v = go(&work, json!({"command": "cmd.exe /c echo a\u{0} b"}));
+        assert!(v["ok"] == false && text(&v, "error").contains("NUL"), "{v}");
+    }
+
+    #[test]
+    fn a_dot_in_a_name_is_no_extension_and_a_typo_is_not_found() {
+        let (_t, work) = sandbox("sb-dot");
+        let python = work.join(r"tools\python");
+        std::fs::create_dir(&python).unwrap();
+        std::fs::copy(
+            system32().unwrap().join("cmd.exe"),
+            python.join("al-py3.11.exe"),
+        )
+        .unwrap();
+        assert_eq!(sh(&work, "al-py3.11 /c exit 0")["exit"], 0);
+        let v = go(&work, json!({"command": "al-pyhton -V"}));
+        let why = text(&v, "error");
+        assert!(
+            why.contains("cannot find") && !why.contains("cmd /c"),
+            "{v}"
+        );
+        std::fs::write(python.join("al-shim.cmd"), "@echo off").unwrap();
+        let v = go(&work, json!({"command": "al-shim install"}));
+        assert!(text(&v, "error").contains("cmd /c"), "{v}");
+    }
+
+    #[test]
+    fn null_in_an_optional_field_is_no_field() {
+        let (_t, work) = sandbox("sb-null");
+        let task = json!({"command": "cmd.exe /c exit 0", "cwd": null, "stdin": null, "seconds": null, "resultChars": null});
+        assert_eq!(go(&work, task)["ok"], true);
     }
 
     #[test]
