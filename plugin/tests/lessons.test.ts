@@ -120,6 +120,11 @@ test('save args: scope all adds --scope=all, any other value nothing', () => {
   expect(lessonSaveArgs({ action: 'a', scope: 'x' }, 'C:/w', 'm').join(' ')).not.toContain('--scope')
 })
 
+test('save args: a long field goes cut as lessons.py cuts it, the command line holds 32767 (review 0.14 final R1 #6)', () => {
+  const args = lessonSaveArgs({ cause: 'a  b\n'.repeat(8000) }, 'C:/w', 'm')
+  expect(args.at(-1)).toBe(`--cause=${'a b '.repeat(75).slice(0, 299)}…`)
+})
+
 test('list: a global lesson is marked', () => {
   expect(formatLessons([rule(2, 'f')], new Set(), [])).toBe(`pos=2 [2026-10-20 NOTEBOOK] ${T.lessonGlobalMark}Action: a2`)
 })

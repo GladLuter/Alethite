@@ -21,7 +21,7 @@ export const SHOWN_CHARS = 1500 // a lesson in the owner's dialog: memdb.expand 
 const RULE_CHARS = 300 // one rule of the section: lessons.py caps `fix` before redaction and a synced one is not capped, so the mod clips it
 
 // Each value one `--field=…` item: one starting with `-` must not be read as a flag. An empty or a non-text value is left out, and
-// cg.py says what is missing.
+// cg.py says what is missing. Cut here as lessons.py cuts it: a whole log as a field would pass the command line's 32767 and Python would not start.
 export const lessonSaveArgs = (input: Record<string, unknown>, cwd: string, model: string) => [
   'lesson-save',
   '--cwd',
@@ -30,7 +30,8 @@ export const lessonSaveArgs = (input: Record<string, unknown>, cwd: string, mode
   model,
   ...FIELDS.flatMap(k => {
     const v = input[k]
-    return typeof v === 'string' && v.trim() ? [`--${k}=${v}`] : []
+    const field = typeof v === 'string' ? cleanField(v) : ''
+    return field ? [`--${k}=${field}`] : []
   }),
   ...(input.scope === 'all' ? ['--scope=all'] : []),
 ]
