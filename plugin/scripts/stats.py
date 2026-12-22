@@ -3,6 +3,7 @@ memory takes of the context (stage 3: measure before compressing more)."""
 import math
 import os
 import time
+from itertools import zip_longest
 import cc_token_audit
 import memdb
 import savings
@@ -24,7 +25,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     kept = cc_token_audit.missing(projects, saved)  # once: the audit and the memory figures must agree on which chats are gone
     R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept, once=True)
     for s in kept:  # a removed chat: its lines were counted when the snapshot was taken
-        add(s['mem'])
+        add([*e, i] for e, i in zip_longest(s['mem'], s.get('ids') or ()))  # a snapshot of 0.14.0 has no ids
     meta = R['meta']
     if meta['files_unreadable']:
         errors.append({'path': 'audit', 'error': 'files_unreadable: %d' % meta['files_unreadable']})

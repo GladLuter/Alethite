@@ -25,7 +25,8 @@ def snapshot(conn, projects, path):
     for p in (q for q in _files(path) if q.endswith('.jsonl')):  # the same list the gate checks, the main transcript first
         mem, ours = [], set()
         ev, ch = cc_token_audit.read_chain(p, Counter(), lambda q, o: mem.extend(stats._mem_event(q, o, ours)))
-        chains.append({'rel': os.path.relpath(p, root).replace(os.sep, '/'), 'mtime': os.path.getmtime(p), 'ev': ev, 'ch': dict(ch), 'mem': mem})
+        chains.append({'rel': os.path.relpath(p, root).replace(os.sep, '/'), 'mtime': os.path.getmtime(p), 'ev': ev, 'ch': dict(ch), 'mem': [e[:3] for e in mem],
+                       'ids': [e[3] for e in mem]})  # a key of their own: 0.14.0 unpacks exactly three values of `mem`
         if p != lp(path) and (a := savings.agent_start(p)):  # a subagent's start: the lean-agent savings outlive the file
             agents[chains[-1]['rel']] = a
     row = conn.execute('SELECT chains, read_new, agents FROM removed WHERE conv = ?', (conv,)).fetchone()

@@ -69,6 +69,16 @@ class CleanupTest(unittest.TestCase):
         self.assertNotEqual(self.metrics(), m1)  # the snapshot is what makes up for the file
         self.assertEqual(self.metrics(cleanup.saved_chains(self.conn)), m1)
 
+    def test_a_snapshot_is_read_by_0_14_and_still_counts_a_resumed_line_once(self):
+        self.write('P/%s.jsonl' % A, [dict(user(block(C), T), uuid='u1'), call('a1', T, cr=OLD)])
+        self.write('P/%s.jsonl' % B, [dict(user(block(C), T), uuid='u1'), call('b1', T, cr=OLD)])  # the same line in a resumed chat
+        m1 = self.metrics()
+        cleanup.snapshot(self.conn, self.projects, self.path(A))
+        self.remove(A)
+        saved = cleanup.saved_chains(self.conn)
+        self.assertEqual([len(e) for c in saved for e in c['mem']], [3])  # 0.14.0: `for kind, day, chars in events`
+        self.assertEqual(self.metrics(saved), m1)
+
     def test_saved_ignored_while_file_exists(self):
         self.chat_a()
         m1 = self.metrics()
