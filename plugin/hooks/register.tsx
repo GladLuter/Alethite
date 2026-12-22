@@ -707,6 +707,8 @@ const pruneTurnsNow = async ($: EngineInterface) => {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
     await $.store.delete(`allowRun:${k.slice('turn:'.length)}`) // what the owner allowed for that chat
+    await $.store.delete(`lessonsShown:${k.slice('turn:'.length)}`)
+    await $.store.delete(`lessonsStopped:${k.slice('turn:'.length)}`)
     const own = `lessonCounts:${k.slice('turn:'.length)}`
     const mine = (await $.store.get(own)) as Counts | undefined
     if (mine === undefined) continue
@@ -1100,6 +1102,18 @@ const indexTurn = async ($: EngineInterface, python: string, t: TurnIndex) => {
   }
 }
 
+// What a chat was shown and stopped on, by lessonKey (a row id is given out again after a forget). Kept in the store as `rulesShown:<id>` is, so
+// /reload-plugins does not show a lesson again or stop a command again; `m` is the copy in memory.
+type Seen = 'lessonsShown' | 'lessonsStopped'
+const seenSet = async ($: EngineInterface, m: Map<string, Set<string>>, kind: Seen, id: string) => {
+  if (!m.has(id)) {
+    const kept = await $.store.get(`${kind}:${id}`).catch(() => undefined)
+    if (!m.has(id)) m.set(id, new Set(Array.isArray(kept) ? (kept as string[]) : [])) // a call beside this one may have read it first
+  }
+  return m.get(id)!
+}
+const keepSeen = ($: EngineInterface, kind: Seen, id: string, set: Set<string>) => $.store.set(`${kind}:${id}`, [...set]).catch(() => {})
+
 // The /al-lessons helpers sit at the top level, as the mod validator requires of every function that takes $: the register's state they read
 // comes in as `c`, and the ones that re-read the lesson list hand it back.
 type LessonsCtx = {
@@ -1250,8 +1264,8 @@ export const register: Register = (on, options) => {
   // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
   const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
   const OPEN_HELD_MAX = HIDE_MAX / 2 // all of them go into argv, beside the held rows of the list
-  const shownIn = new Map<string, Set<number>>()
-  const stoppedIn = new Map<string, Set<number>>()
+  const shownIn = new Map<string, Set<string>>()
+  const stoppedIn = new Map<string, Set<string>>() // `<agent>\n<lessonKey>`: a subagent has its own stop
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
   // Also kept in the store as `rulesShown:<id>`, so /reload-plugins does not rebuild it from the current list.
   const rulesShown = new Map<string, string | null>()
@@ -1259,7 +1273,6 @@ export const register: Register = (on, options) => {
   const suggestShown = new Map<string, { groups: SuggestGroup[]; all: boolean }>() // by chat: what /al-lessons suggest numbered last; gone after /reload-plugins
   let isFirstRead = false // the first read of the lesson list came in
   const takeFirst = (l: Lesson[]) => ((lessonList = l), (isFirstRead = true), l)
-  const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
   let readyIn = '' // the chat whose New worker button was ready at the last draw ('' when none)
   const REVIEW_EDITS = 5 // unreviewed code edits from which the main chat is told to offer /ponytail-review
   const reviewDue = new Map<string, number>() // by chat: the edits count of a review hint the main chat has not been told yet
@@ -2183,16 +2196,17 @@ export const register: Register = (on, options) => {
     if (own.length && e.text.trim().length >= 12) {
       try {
         const [root, id] = await Promise.all([$.session.root(), $.session.id()])
-        const shown = setOf(shownIn, id)
+        const shown = await seenSet($, shownIn, 'lessonsShown', id)
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
-        const found = own.every(l => shown.has(l.id))
+        const found = own.every(l => shown.has(lessonKey(l)))
           ? []
           : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)).lessons as Found[])
-        const fresh = (await usable($, found.filter(l => !shown.has(l.id)))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
+        const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
           const block = lessonContext(fresh)
           blocks.push(block)
-          for (const l of fresh) shown.add(l.id)
+          for (const l of fresh) shown.add(lessonKey(l))
+          await keepSeen($, 'lessonsShown', id, shown)
           await countLessons($, 'shown', fresh.length)
           await countLessons($, 'chars', block.length)
         }
@@ -2219,10 +2233,15 @@ export const register: Register = (on, options) => {
     if (!isLessonsOn || lessonList.length === 0) return next(e)
     let lesson: Lesson | undefined
     try {
-      const stopped = setOf(stoppedIn, `${await $.session.id()}:${e.agentId ?? ''}`) // a subagent has its own stop
-      lesson = gateFor(e.command, await usable($, lessonList), stopped)
+      const id = await $.session.id()
+      const stopped = await seenSet($, stoppedIn, 'lessonsStopped', id)
+      const lessons = await usable($, lessonList)
+      const agent = `${e.agentId ?? ''}\n`
+      // no await from here to the add: a call beside this one must see the stop
+      lesson = gateFor(e.command, lessons, new Set([...stopped].filter(k => k.startsWith(agent)).map(k => k.slice(agent.length))))
       if (lesson !== undefined) {
-        stopped.add(lesson.id)
+        stopped.add(agent + lessonKey(lesson))
+        await keepSeen($, 'lessonsStopped', id, stopped)
         await countLessons($, 'stopped', 1)
       }
     } catch {
@@ -2261,7 +2280,9 @@ export const register: Register = (on, options) => {
       if (e.trigger !== 'precompute' && e.agentId === undefined && r.skip === undefined) {
         const id = await $.session.id()
         shownIn.delete(id)
-        for (const k of stoppedIn.keys()) if (k.startsWith(`${id}:`)) stoppedIn.delete(k)
+        stoppedIn.delete(id)
+        await $.store.delete(`lessonsShown:${id}`)
+        await $.store.delete(`lessonsStopped:${id}`)
         await $.store.delete(`rulesShown:${id}`)
         rulesShown.delete(id) // the new text is read at the next compose, the cache is rewritten by the compaction anyway
       }
@@ -2533,8 +2554,8 @@ export const register: Register = (on, options) => {
       const kept = await $.store.get(`rulesShown:${chatId}`).catch(() => undefined)
       pinned = typeof kept === 'string' ? kept || null : undefined // not pinned yet: no rules to count
     }
-    const stopped = [...stoppedIn].reduce((n, [k, v]) => (k.startsWith(`${chatId}:`) ? n + v.size : n), 0)
-    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg, agentsInfo?.openrouter?.on ? (agentsInfo.openrouter.today ?? 0) : null)
+    const stopped = (await seenSet($, stoppedIn, 'lessonsStopped', chatId)).size
+    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), await seenSet($, shownIn, 'lessonsShown', chatId), stopped), bg, agentsInfo?.openrouter?.on ? (agentsInfo.openrouter.today ?? 0) : null)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (

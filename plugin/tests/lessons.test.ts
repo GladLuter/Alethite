@@ -7,7 +7,7 @@ const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, co
 test('gate: the first lesson whose trigger the command holds, in any case, not one that stopped already, never one without a trigger', () => {
   const all = [lesson(1, null), lesson(2, 'npm publish'), lesson(3, 'NPM PUBLISH --tag')]
   expect(gateFor('npm Publish --tag next', all, new Set())?.id).toBe(2)
-  expect(gateFor('npm Publish --tag next', all, new Set([2]))?.id).toBe(3)
+  expect(gateFor('npm Publish --tag next', all, new Set(['c:2']))?.id).toBe(3)
   expect(gateFor('git status', all, new Set())).toBeUndefined()
   expect(gateFor(undefined, all, new Set())).toBeUndefined()
 })
@@ -138,7 +138,7 @@ test('a lesson text is cut on a whole character', () => {
 test('lessonsView: rules by their lines, shown lessons by the lines lessonContext sends', () => {
   const project = [lesson(1, null), lesson(2, null), lesson(3, null)]
   const pinned = '## head\n- one\n- two\nplain'
-  const v = lessonsView(true, pinned, project, new Set([2, 3, 9]), 1)
+  const v = lessonsView(true, pinned, project, new Set(['c:2', 'c:3', 'c:9']), 1)
   expect(v).toEqual({ isOn: true, rules: 2, rulesTokens: tokensOf(pinned.length), project: 3, shown: 2, shownTokens: tokensOf('- Action: a2'.length) + tokensOf('- Action: a3'.length), stopped: 1 })
   expect(lessonsView(false, null, [], new Set(), 0)).toEqual({ isOn: false, rules: 0, rulesTokens: 0, project: 0, shown: 0, shownTokens: 0, stopped: 0 })
   expect(lessonsView(true, '', project, new Set(), 0).rules).toBe(0)

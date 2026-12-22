@@ -5507,3 +5507,27 @@ test('the cache lives as long as the last request wrote it for; a request that w
   }
   expect(m.store.get('turn:id')).toMatchObject({ ttl: 3_600_000 })
 })
+
+const KEY = 'lessons-abc:1792000000000'
+
+test('lessons: what a chat was shown and stopped on survives a reload of the plugin, and a compaction forgets it', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  on('session.compact', () => ({ messages: kept }))
+  const store = new Map<string, unknown>([['lessonsShown:id', [KEY]], ['lessonsStopped:id', [`\n${KEY}`]]]) // written by the load before the reload
+  const { contexts } = await lessonRig($, on, undefined, undefined, { store })
+  await typed($, 'call gh api for all the repositories')
+  expect(contexts.at(-1)).toEqual([])
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ result: 'ran' })
+  await ($ as any).session.compact({ messages: kept })
+  expect([store.has('lessonsShown:id'), store.has('lessonsStopped:id')]).toEqual([false, false])
+})
+
+test('lessons: a lesson that got the row id of a forgotten one is shown and stops as a new one', async ($, on) => {
+  const store = new Map<string, unknown>([['lessonsShown:id', ['lessons-abc:1']], ['lessonsStopped:id', ['\nlessons-abc:1']]])
+  const { contexts } = await lessonRig($, on, undefined, undefined, { store })
+  await typed($, 'call gh api for all the repositories')
+  expect(contexts.at(-1)).toHaveLength(1)
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ deny: gateText() })
+  expect(store.get('lessonsShown:id')).toEqual(['lessons-abc:1', KEY])
+  expect(store.get('lessonsStopped:id')).toEqual(['\nlessons-abc:1', `\n${KEY}`])
+})

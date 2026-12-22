@@ -150,8 +150,8 @@ export const reorder = <T>(items: readonly T[], nums: readonly number[]) =>
 
 // What the lessons cost this chat, for the "Lessons" tile: the pinned rules by their `- ` lines, the shown lessons by the lines lessonContext sends.
 export type LessonsView = { isOn: boolean; rules: number; rulesTokens: number; project: number; shown: number; shownTokens: number; stopped: number }
-export const lessonsView = (isOn: boolean, pinned: string | null | undefined, project: readonly Lesson[], shownIds: ReadonlySet<number>, stopped: number): LessonsView => {
-  const shown = project.filter(l => shownIds.has(l.id))
+export const lessonsView = (isOn: boolean, pinned: string | null | undefined, project: readonly Lesson[], shownKeys: ReadonlySet<string>, stopped: number): LessonsView => {
+  const shown = project.filter(l => shownKeys.has(lessonKey(l)))
   return {
     isOn,
     rules: pinned ? pinned.split('\n').filter(l => l.startsWith('- ')).length : 0,
@@ -166,10 +166,10 @@ export const lessonsView = (isOn: boolean, pinned: string | null | undefined, pr
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 
 // The lesson whose trigger the command holds (any case), if one does and it has not stopped a command in this chat yet.
-export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<number>) => {
+export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<string>) => {
   if (typeof command !== 'string') return undefined
   const c = command.toLowerCase()
-  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(l.id) && c.includes(l.trigger.toLowerCase()))
+  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && c.includes(l.trigger.toLowerCase()))
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.
