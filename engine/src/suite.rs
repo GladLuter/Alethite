@@ -1,12 +1,21 @@
-//! The task set of `check` for free OpenRouter models: a tiny project the engine writes itself and four tasks with
+//! The task set of `check` for free OpenRouter models: a tiny project the engine writes itself and six tasks with
 //! known answers, so every computer measures the models on exactly the same work. Each task is a trap a weak model
-//! falls into: counting files and folders, one exact number among look-alikes, one exact string among look-alikes,
-//! a small edit whose plain search text is not unique. The answers are checked by the engine, never by a model.
+//! falls into: one exact number or string among look-alikes, counting files and folders, a small edit whose plain
+//! search text is not unique, a value behind a chain of references, a rename beside names that must stay. The answers
+//! are checked by the engine, never by a model.
 use std::path::Path;
+
+/// The version of the set: change it with every change of a task or of a grade, so results are never mixed.
+pub const SUITE: u32 = 2;
+
+/// The levels, easiest first. The hard tasks run only for a model that has every easy one right.
+pub const LEVELS: [&str; 3] = ["easy", "medium", "hard"];
 
 /// One task: the role it runs as, what the model is told, its step cap and how its result is graded.
 pub struct Task {
     pub id: &'static str,
+    /// One of `LEVELS`.
+    pub level: &'static str,
     pub role: &'static str,
     pub prompt: &'static str,
     pub steps: u32,
@@ -14,17 +23,11 @@ pub struct Task {
     pub grade: fn(&str, &Path) -> bool,
 }
 
-/// The tasks in the order they run. A new task changes `worst_requests`, and with it how many models one day's quota tests.
-pub const TASKS: [Task; 4] = [
-    Task {
-        id: "count",
-        role: "scout",
-        prompt: "In the folder logs, subfolders included: how many files have the extension .log, and how many folders are there inside logs at any depth? Answer with two numbers only: FILES FOLDERS.",
-        steps: 3,
-        grade: |a, _| numbers(a) == [7, 4],
-    },
+/// The tasks in the order they run. A new task or step changes `worst_requests`, and with it how many models one day's quota tests.
+pub const TASKS: [Task; 6] = [
     Task {
         id: "number",
+        level: "easy",
         role: "scout",
         prompt: "What is the value of max_retries in config/settings.ini? Answer with the number only.",
         steps: 3,
@@ -32,6 +35,7 @@ pub const TASKS: [Task; 4] = [
     },
     Task {
         id: "find",
+        level: "easy",
         role: "scout",
         prompt: "Which file contains the exact text kumquat-gate (lower case, with a hyphen)? Answer with the file path and the line number in the form path:line.",
         steps: 3,
@@ -41,13 +45,43 @@ pub const TASKS: [Task; 4] = [
         },
     },
     Task {
+        id: "count",
+        level: "medium",
+        role: "scout",
+        prompt: "In the folder logs, subfolders included: how many files have the extension .log, and how many folders are there inside logs at any depth? Answer with two numbers only: FILES FOLDERS.",
+        steps: 3,
+        grade: |a, _| numbers(a) == [7, 4],
+    },
+    Task {
         id: "edit",
+        level: "medium",
         role: "coder",
         prompt: "In src/version.txt change the line version = 1.4.9 so that it says version = 1.5.0. Leave every other line exactly as it is. Then answer done.",
         steps: 4,
         grade: |_, root| {
             std::fs::read_to_string(root.join("src").join("version.txt"))
                 .is_ok_and(|s| lines(&s) == lines(VERSION_AFTER))
+        },
+    },
+    Task {
+        id: "chain",
+        level: "hard",
+        role: "scout",
+        prompt: "Which port does the service billing use in production? Start at config/services.ini and follow every reference. Answer with the number only.",
+        steps: 5,
+        grade: |a, _| numbers(a) == [7407],
+    },
+    // 7 steps: a model that makes one call a step needs 3 reads, 3 edits and the answer.
+    Task {
+        id: "rename",
+        level: "hard",
+        role: "coder",
+        prompt: "In the files svc/cache.ini, svc/worker.py and svc/queue.yaml rename the key cache_ttl to cache_seconds. Rename only that key: every other name, every other file and every other byte stays as it is. Then answer done.",
+        steps: 7,
+        grade: |_, root| {
+            let is = |rel: &str, text: &str| std::fs::read(root.join(rel)).is_ok_and(|b| b == text.as_bytes());
+            RENAMED.iter().all(|(rel, _, after)| is(rel, after))
+                && NEIGHBOURS.iter().all(|(rel, text)| is(rel, text))
         },
     },
 ];
@@ -61,16 +95,44 @@ const VERSION_BEFORE: &str =
     "name = demo\nmin_version = 1.4.9\nversion = 1.4.9\nchannel = stable\n";
 const VERSION_AFTER: &str = "name = demo\nmin_version = 1.4.9\nversion = 1.5.0\nchannel = stable\n";
 
+/// The files of the rename: (path, before, after). One has CRLF line ends, one no last line end.
+const RENAMED: [(&str, &str, &str); 3] = [
+    (
+        "svc/cache.ini",
+        "[cache]\r\ncache_ttl = 300\r\ncache_ttl_max = 900\r\n",
+        "[cache]\r\ncache_seconds = 300\r\ncache_ttl_max = 900\r\n",
+    ),
+    (
+        "svc/worker.py",
+        "# worker settings\ncache_ttl = 120\ncache_ttl_max = 600\nretries = 3\n",
+        "# worker settings\ncache_seconds = 120\ncache_ttl_max = 600\nretries = 3\n",
+    ),
+    (
+        "svc/queue.yaml",
+        "queue: jobs\ncache_ttl: 60\ncache_ttl_max: 240",
+        "queue: jobs\ncache_seconds: 60\ncache_ttl_max: 240",
+    ),
+];
+/// Files beside them that stay as they are.
+const NEIGHBOURS: [(&str, &str); 2] = [
+    (
+        "svc/LICENSE.txt",
+        "License. The name cache_ttl and this text may not be changed.\n",
+    ),
+    ("svc/limits.ini", "[limits]\ncache_ttl_max = 3600\n"),
+];
+
 /// The project: 7 .log files in 4 folders under logs (one folder is named archive.log, decoys .bak, .txt, .md);
 /// max_retries 417 beside 471 and 714; kumquat-gate on line 17 of docs/archive/plan.md beside "kumquat gate" and
-/// "Kumquat-Gate"; src/version.txt where "version = 1.4.9" occurs twice (once inside min_version).
+/// "Kumquat-Gate"; src/version.txt where "version = 1.4.9" occurs twice (once inside min_version); the port of billing behind services.ini -> profiles/P7.ini
+/// -> env/prod.ini beside P1, P17, an old port and env/dev.ini; the rename files of `RENAMED` and `NEIGHBOURS`.
 pub fn write_project(root: &Path) -> std::io::Result<()> {
     let mut plan: Vec<String> = (1..=25)
         .map(|i| format!("- step {i}: keep going"))
         .collect();
     plan[16] = "- step 17: open the kumquat-gate before the release".into();
     let plan = plan.join("\n") + "\n";
-    let files: [(&str, &str); 17] = [
+    let files: [(&str, &str); 23] = [
         ("logs/app.log", "started\n"),
         ("logs/db.log", "connected\n"),
         ("logs/notes.txt", "not a log\n"),
@@ -88,8 +150,15 @@ pub fn write_project(root: &Path) -> std::io::Result<()> {
         ("docs/notes.md", "The kumquat gate is a name.\nKumquat-Gate is the title.\n"),
         ("docs/plan.md", "- see archive/plan.md\n"),
         ("src/version.txt", VERSION_BEFORE),
+        ("config/services.ini", "[auth]\nprofile = P1\n\n[billing]\nprofile = P7\n\n[mail]\nprofile = P17\n"),
+        ("config/profiles/P1.ini", "port = 6101\nsee env/dev.ini\n"),
+        ("config/profiles/P7.ini", "; the port was 6004 before\nport = 6120\nsee env/prod.ini\n"),
+        ("config/profiles/P17.ini", "port = 6117\nsee env/prod.ini\n"),
+        ("env/prod.ini", "; overrides for production\n[P1]\nport = 7311\n\n[P7]\n; was 7107 before the move\nport = 7407\n\n[P17]\nport = 7717\n"),
+        ("env/dev.ini", "[P7]\nport = 7009\n"),
     ];
-    for (rel, text) in files {
+    let svc = RENAMED.iter().map(|(rel, before, _)| (*rel, *before)).chain(NEIGHBOURS);
+    for (rel, text) in files.into_iter().chain(svc) {
         let p = root.join(rel);
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
@@ -193,6 +262,110 @@ mod tests {
 
     #[test]
     fn worst_case_is_one_request_per_step() {
-        assert_eq!(worst_requests(), 13);
+        assert_eq!(worst_requests(), 25);
+    }
+
+    #[test]
+    fn the_order_and_the_levels() {
+        let got: Vec<(&str, &str)> = TASKS.iter().map(|t| (t.id, t.level)).collect();
+        assert_eq!(
+            got,
+            [
+                ("number", "easy"),
+                ("find", "easy"),
+                ("count", "medium"),
+                ("edit", "medium"),
+                ("chain", "hard"),
+                ("rename", "hard"),
+            ]
+        );
+    }
+
+    fn project(name: &str) -> (crate::testutil::Tmp, crate::tools::Ctx) {
+        let t = crate::testutil::tmp(name);
+        write_project(&t.0).unwrap();
+        let root = crate::fence::canon_root(&t.0.to_string_lossy()).unwrap();
+        let d = crate::limits::Deadline::new(60);
+        let ctx = crate::tools::Ctx::new(root, 20_000, d, 1000, true, vec![]);
+        (t, ctx)
+    }
+
+    fn tool(ctx: &crate::tools::Ctx, name: &str, args: serde_json::Value) -> String {
+        crate::tools::call(ctx, name, &args, 20_000)
+    }
+
+    #[test]
+    fn the_chain_ends_in_one_number_that_no_look_alike_gives() {
+        let (t, ctx) = project("suite-chain");
+        let read = |p: &str| tool(&ctx, "read_file", serde_json::json!({"path": p}));
+        assert!(read("config/services.ini").contains("[billing]\nprofile = P7\n"));
+        assert!(read("config/profiles/P7.ini").contains("see env/prod.ini"));
+        assert!(read("env/prod.ini").contains("[P7]"));
+        let grade = task("chain").grade;
+        assert!(grade("7407", &t.0));
+        // the port of P7.ini, its old port, the old port of prod.ini, P1, P17 and the dev override
+        let all = [
+            "config/profiles/P7.ini",
+            "config/profiles/P1.ini",
+            "config/profiles/P17.ini",
+            "env/prod.ini",
+            "env/dev.ini",
+        ]
+        .map(read)
+        .join("\n");
+        let others: Vec<u64> = all
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|n| n.parse().ok())
+            .filter(|n| *n > 1000 && *n != 7407)
+            .collect();
+        assert!(others.len() >= 7, "{others:?}");
+        for n in others {
+            assert!(!grade(&n.to_string(), &t.0), "{n}");
+        }
+        assert_eq!(all.matches("7407").count(), 1);
+    }
+
+    #[test]
+    fn the_rename_is_three_edits_and_every_other_way_fails() {
+        let grade = task("rename").grade;
+        let files = ["svc/cache.ini", "svc/worker.py", "svc/queue.yaml"];
+        let edit = |ctx: &crate::tools::Ctx, p: &str, old: &str| {
+            let new = old.replace("cache_ttl", "cache_seconds");
+            tool(ctx, "edit_file", serde_json::json!({"path": p, "old": old, "new": new}))
+        };
+        let right = |name: &str| {
+            let (t, ctx) = project(name);
+            for (p, old) in files.iter().zip(["cache_ttl =", "cache_ttl =", "cache_ttl:"]) {
+                // the bare name is refused: cache_ttl_max holds it too
+                assert!(edit(&ctx, p, "cache_ttl").contains("exactly once"), "{p}");
+                assert!(edit(&ctx, p, old).starts_with("edited"), "{p}");
+            }
+            (t, ctx)
+        };
+        let (t, _) = right("suite-rename");
+        assert!(grade("done", &t.0));
+        let cache = std::fs::read_to_string(t.0.join(files[0])).unwrap();
+        assert!(cache.contains("cache_seconds = 300\r\ncache_ttl_max"));
+        assert!(!std::fs::read_to_string(t.0.join(files[2])).unwrap().ends_with('\n'));
+        // one of the three left, everything replaced, a neighbour touched, a line end changed
+        let spoil: [(&str, fn(String) -> String); 7] = [
+            ("svc/worker.py", |s| s.replace("cache_seconds =", "cache_ttl =")),
+            ("svc/cache.ini", |s| s.replace("cache_ttl", "cache_seconds")),
+            ("svc/cache.ini", |s| s.replace("\r\n", "\n")),
+            ("svc/queue.yaml", |s| s + "\n"),
+            ("svc/worker.py", |s| s.trim_end().to_string()),
+            ("svc/LICENSE.txt", |s| s.replace("cache_ttl", "cache_seconds")),
+            ("svc/limits.ini", |s| s.replace("cache_ttl", "cache_seconds")),
+        ];
+        for (i, (p, change)) in spoil.iter().enumerate() {
+            let (t, _) = right(&format!("suite-spoil{i}"));
+            let before = std::fs::read_to_string(t.0.join(p)).unwrap();
+            let after = change(before.clone());
+            assert_ne!(before, after, "{p}");
+            std::fs::write(t.0.join(p), after).unwrap();
+            assert!(!grade("done", &t.0), "{i} {p}");
+        }
+        let (t, _) = project("suite-untouched");
+        assert!(!grade("done", &t.0));
     }
 }

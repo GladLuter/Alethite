@@ -31,6 +31,7 @@ pub fn run(task: CheckTask) -> CheckReport {
     });
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport {
+        suite: crate::suite::SUITE,
         pull: Pull {
             class: pull_class(vram).into(),
         },
@@ -263,27 +264,42 @@ fn order(free: &[(String, u64)], prefer: &[String]) -> Vec<String> {
 /// A model that ran the whole task set.
 struct Tested {
     model: String,
-    correct: Vec<bool>,
+    /// Per task, in the order of `TASKS`; None: not run.
+    correct: Vec<Option<bool>>,
     seconds: f64,
 }
 
 impl Tested {
     fn score(&self) -> usize {
-        self.correct.iter().filter(|c| **c).count()
+        self.correct.iter().filter(|c| **c == Some(true)).count()
     }
     fn passed(&self, id: &str) -> bool {
         crate::suite::TASKS
             .iter()
             .zip(&self.correct)
-            .any(|(t, ok)| t.id == id && *ok)
+            .any(|(t, ok)| t.id == id && *ok == Some(true))
+    }
+    /// (right, of) at one level.
+    fn level(&self, level: &str) -> (usize, usize) {
+        let of = crate::suite::TASKS.iter().zip(&self.correct);
+        let of = of.filter(|(t, _)| t.level == level);
+        (of.clone().filter(|(_, ok)| **ok == Some(true)).count(), of.count())
     }
     fn json(&self) -> Value {
         let tasks: Vec<Value> = crate::suite::TASKS
             .iter()
             .zip(&self.correct)
-            .map(|(t, ok)| json!({"id": t.id, "ok": ok}))
+            .map(|(t, ok)| json!({"id": t.id, "ok": *ok == Some(true), "level": t.level, "ran": ok.is_some()}))
             .collect();
-        json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds, "tasks": tasks})
+        let levels: serde_json::Map<String, Value> = crate::suite::LEVELS
+            .iter()
+            .map(|l| {
+                let (right, of) = self.level(l);
+                (l.to_string(), json!([right, of]))
+            })
+            .collect();
+        json!({"model": self.model, "score": self.score(), "of": self.correct.len(), "seconds": self.seconds,
+            "tasks": tasks, "levels": levels})
     }
 }
 
@@ -332,6 +348,7 @@ fn test_models(
     tested.sort_by(|a, b| {
         b.score()
             .cmp(&a.score())
+            .then(b.level("hard").0.cmp(&a.level("hard").0))
             .then(a.seconds.total_cmp(&b.seconds))
     });
     (tested, skipped, daily)
@@ -371,9 +388,18 @@ fn test_model(
         }
     };
     let start = std::time::Instant::now();
-    let (mut correct, mut requests) = (vec![], 0u32);
+    let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
     for task in &crate::suite::TASKS {
+        // a model that misses an easy task spends no quota on the hard ones; the easy tasks run first
+        let weak = crate::suite::TASKS
+            .iter()
+            .zip(&correct)
+            .any(|(t, ok)| t.level == "easy" && *ok != Some(true));
+        if task.level == "hard" && weak {
+            correct.push(None);
+            continue;
+        }
         let ctx = crate::tools::Ctx::new(
             root.clone(),
             20_000,
@@ -400,13 +426,13 @@ fn test_model(
         let said = crate::run::talk(&talk, &ctx, task.prompt, &mut res);
         requests += res.requests;
         match said {
-            Ok(text) => correct.push((task.grade)(&text, &root)),
+            Ok(text) => correct.push(Some((task.grade)(&text, &root))),
             Err(crate::run::Stop::Other(e)) if e == chat::BUSY => outcome = Some(Outcome::Busy),
             Err(crate::run::Stop::Other(e)) if e == chat::DAILY_LIMIT => {
                 outcome = Some(Outcome::Daily)
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
-            Err(_) => correct.push(false), // steps used up, the task's own time, a refused or broken request: a wrong answer
+            Err(_) => correct.push(Some(false)), // steps used up, the task's own time, a refused or broken request: a wrong answer
         }
         if outcome.is_some() {
             break;

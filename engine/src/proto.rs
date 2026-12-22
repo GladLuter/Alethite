@@ -76,6 +76,8 @@ pub struct Pull {
 
 #[derive(Serialize)]
 pub struct CheckReport {
+    /// `suite::SUITE` of the engine that made the report.
+    pub suite: u32,
     pub hardware: Hardware,
     pub ollama: Option<OllamaReport>,
     pub pull: Pull,
