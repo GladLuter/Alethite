@@ -1438,7 +1438,7 @@ export const register: Register = (on, options) => {
           }),
       ),
     )
-    await guarded($, 'session.start', () => refresh($, python), true)
+    void guarded($, 'session.start', () => refresh($, python), true) // not awaited: a slow last-turn must not hold the commands and tools back
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off

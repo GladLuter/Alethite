@@ -3231,6 +3231,13 @@ test('a reload in the middle of a launch does not leave "Starting..." for good',
   await press.catch(() => {})
 })
 
+test('a hanging last-turn does not hold the start: the commands and tools are there', SLOW, async ($, on) => {
+  let release: (v: unknown) => void = () => {}
+  const m = await started($, on, () => ran('{}'), [], noSize, {}, () => new Promise(r => (release = r)))
+  expect(m.specs).toHaveLength(8)
+  release(noTurn())
+})
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {
