@@ -314,6 +314,27 @@ class CgTest(unittest.TestCase):
         self.assertIn(backup, out['note'])  # the text stays in that copy, and the answer says so
         self.assertEqual(self.run_cg('recall', '--query', 'ёжик77', '--all')[1]['hits'], [])
 
+    def test_forget_takes_the_handoff_texts_of_the_chats_and_names_what_still_holds_the_text(self):
+        for name in ('S1', 'S2', 'S3'):
+            self.write('P/%s.jsonl' % name, [owner_line('мой пароль ёжик77' if name != 'S3' else 'другое')])
+        self.run_cg('index')
+        self.run_cg('handoff', '--session', 'S1', '--today', '2026-10-13')
+        folder, old = os.path.dirname(self.db), os.path.join(self.tmp, 'old')
+        md = lambda name: os.path.join(folder, 'handoffs', name)
+        with open(md('S1.md'), encoding='utf-8') as f:
+            self.assertIn('ёжик77', f.read())
+        for name in ('S1.sent', 'S2.md', 'S3.md'):
+            open(md(name), 'w').close()
+        os.makedirs(old)
+        open(os.path.join(old, 'index.db'), 'w').close()
+        with contextlib.closing(memdb.connect(self.db)) as conn:
+            indexdir._set_old(conn, [old, os.path.join(self.tmp, 'gone'), folder])  # the second was deleted by hand, the third is the index itself
+        os.remove(os.path.join(self.projects, 'P', 'S2.jsonl'))
+        code, out = self.run_cg('forget', '--conv', 'S1', '--pos', '0')
+        self.assertEqual((code, out['forgotten'], sorted(os.listdir(md('')))), (0, 2, ['S1.sent', 'S3.md']))
+        use_lang(self, 'en')
+        self.assertEqual(out['note'], t('forget_backup', path=old) + ' ' + t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl')))
+
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
         self.write('A/S1/subagents/agent-a1.jsonl', [owner_line('суб', cwd='')])  # no cwd of its own: the parent's project
@@ -1363,7 +1384,7 @@ class CgTest(unittest.TestCase):
             conn.close()
         with contextlib.closing(sqlite3.connect(os.path.join(far, 'index.db'))) as conn:
             pos = conn.execute("SELECT pos FROM chunks WHERE text LIKE '%hunter2xyz%'").fetchone()[0]
-        self.assertEqual(self.main_home('forget', '--conv', 'S1', '--pos', str(pos))[1], {'forgotten': 1})
+        self.assertEqual(self.main_home('forget', '--conv', 'S1', '--pos', str(pos))[1]['forgotten'], 1)
         with open(os.path.join(home, indexdir.FORGETS), 'rb') as f:  # kept at home by that run: keys, no text
             kept = f.read()
         self.assertEqual((len(json.loads(kept)), b'hunter2xyz' in kept), (1, False))

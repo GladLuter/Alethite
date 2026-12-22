@@ -2831,7 +2831,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(([p['skipped'] for p in st['peers'] if p['machine'] == 'HOMEPC'], st['last']['errors']), ([[2]], 1))
         self.assertEqual(run(self.b, 'sync', '--sync-dir', self.share, '--skip-batch', 'HOMEPC', 'x')['error'].split(':')[0], 'ValueError')
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
-        self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos)), {'forgotten': 1})
+        self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos))['forgotten'], 1)
 
 
 class ShareLinksTest(unittest.TestCase):

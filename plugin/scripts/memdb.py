@@ -348,13 +348,13 @@ def vacuum_forgotten(conn):
 
 
 def forget_preview(conn, conv, pos):
-    """What `forget` would remove at (conv, pos), nothing deleted: the texts there and the number of other copies of them (other convs or
-    occurrences) that go with them."""
+    """What `forget` would remove at (conv, pos), nothing deleted: the texts there, the number of other copies of them (other convs or
+    occurrences) that go with them, and every conv that holds one."""
     rows = conn.execute('SELECT c.text, k.cls, k.hash, k.id FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ? ORDER BY c.rowid',
                         (conv, pos)).fetchall()
     ids = {r[3] for r in rows}
-    copies = {i for cls, h in {(r[1], r[2]) for r in rows} for (i,) in conn.execute('SELECT id FROM keys WHERE cls = ? AND hash = ?', (cls, h))}
-    return {'texts': [r[0] for r in rows], 'copies': len(copies - ids)}
+    copies = dict(x for cls, h in {(r[1], r[2]) for r in rows} for x in conn.execute('SELECT id, conv FROM keys WHERE cls = ? AND hash = ?', (cls, h)))
+    return {'texts': [r[0] for r in rows], 'copies': len(copies.keys() - ids), 'convs': set(copies.values())}
 
 
 def _records(conn, conv, recs, whole, mark, clean):

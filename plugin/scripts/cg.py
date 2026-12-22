@@ -516,12 +516,27 @@ def _index_dir(a):
 
 def _forget(a):
     conn = memdb.connect(a.db)
+    found = memdb.forget_preview(conn, a.conv, a.pos)
+    convs = found.pop('convs')
     if a.dry_run:
-        return memdb.forget_preview(conn, a.conv, a.pos)
+        return found
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
-    backup = os.path.join(os.path.dirname(a.db), 'index.before-stage2.db')  # forget does not reach into it
-    if out['forgotten'] and os.path.exists(backup):
-        out['note'] = texts.t('forget_backup', path=backup)
+    if not out['forgotten']:
+        return out
+    folder = os.path.dirname(a.db)
+    chats = [p.removeprefix('\\\\?\\') for (p,) in conn.execute('SELECT path FROM files ORDER BY path') if os.path.basename(p)[:-len('.jsonl')] in convs and os.path.exists(p)]
+    for p in indexdir._handoffs_in(folder):  # by the files that are there: a conv read from a share is no name to delete by
+        if p.endswith('.md') and os.path.basename(p)[:-len('.md')] in convs:  # it quotes the chat; the .sent mark stays, the cleanup goes by it
+            try:
+                os.remove(p)
+            except OSError:
+                chats.append(p)
+    backup = os.path.join(folder, 'index.before-stage2.db')  # forget does not reach into it, nor into a copy left by /al-index-dir
+    copies = [backup] * os.path.exists(backup) + [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy'))
+                                                  if crypto.norm(d) != crypto.norm(folder) and os.path.isfile(os.path.join(d, 'index.db'))]
+    notes = [texts.t('forget_backup', path=p) for p in copies] + ([texts.t('forget_chats', paths=', '.join(chats))] if chats else [])
+    if notes:
+        out['note'] = ' '.join(notes)
     return out
 
 
