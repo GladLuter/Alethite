@@ -1958,6 +1958,7 @@ export const register: Register = (on, options) => {
     const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
     if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
+    if (/[\r\n]/.test(command.trim())) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
     let cwd: string
     try {

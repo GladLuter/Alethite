@@ -478,6 +478,7 @@ export const en = {
   bgAskStatus: (file: string) => `\n\nStatus file: ${file}. Alethite reads it: its last line shows above the box, and its last 5 lines go into the chat as quoted data when the run ends.`,
   bgAskNewWorker: '\n\nIf the cache has gone cold when it ends: Alethite clears this chat and starts a New worker with the result as your message, without asking again.',
   bgAskShow: '\n\nIf the cache has gone cold when it ends: the result is only shown.',
+  bgOneLine: 'Alethite: the command has several lines and only the first one would run. Join them with && or write a script file; nothing was started.',
   bgStatusOutside: (cwd: string) => `Alethite: status_file must be a file inside cwd (${cwd}), as a full path; nothing was started.`,
   agentAsk: (who: string, backend: string, task: string, more: string) => `The model wants a cheap ${who} on ${backend}:\n\n${task}${more}\n\nWhat it reads may go to the model's service. Start it?`,
   agentScout: 'scout (it reads project files)',

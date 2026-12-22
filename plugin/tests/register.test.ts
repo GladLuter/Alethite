@@ -4415,6 +4415,13 @@ test('background_run: a second call queues behind the running one, the chain goe
   expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
 })
 
+test('background_run: a command of several lines is refused: only its first line would run', async ($, on) => {
+  const { m } = await runRig($, on)
+  expect(await bgCall($, { command: 'echo first\nexit 3' })).toEqual({ deny: T.bgOneLine })
+  expect(await bgCall($, { command: 'echo first\rexit 3' })).toEqual({ deny: T.bgOneLine })
+  expect(bgVerbs(m)).toEqual([])
+})
+
 test('background_run: a bad report or expected_minutes starts nothing', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { report: 'later' })).toEqual({ deny: T.bgBadInput })
