@@ -206,8 +206,10 @@ def _absorb(conn):
         conn.execute('INSERT OR REPLACE INTO main.removed(conv, path, at, last_usage, read_new, chains, agents) '
                      'SELECT conv, path, at, last_usage, read_new, chains, coalesce(%s, (SELECT agents FROM main.removed m WHERE m.conv = r.conv)) FROM tmp.removed r' % col)
     # how far each transcript was read: without it the next update reads again what came over, and adds it as new records
-    conn.execute('INSERT INTO main.files(path, size, offset) SELECT path, size, offset FROM tmp.files WHERE true '
-                 'ON CONFLICT(path) DO UPDATE SET size = excluded.size, offset = excluded.offset WHERE excluded.offset > files.offset')
+    marks = 'tail, mtime' if 'tail' in [r[1] for r in conn.execute('PRAGMA tmp.table_info(files)')] else 'NULL, NULL'
+    conn.execute('INSERT INTO main.files(path, size, offset, tail, mtime) SELECT path, size, offset, %s FROM tmp.files WHERE true '
+                 'ON CONFLICT(path) DO UPDATE SET size = excluded.size, offset = excluded.offset, tail = excluded.tail, mtime = excluded.mtime '
+                 'WHERE excluded.offset > files.offset' % marks)
     # the batches the temporary index put out as this computer are the next ones of this one: the farther one (a new generation counts first) is right
     conn.execute('INSERT INTO main.peers(machine, last_batch, skipped, model, digest, error, gen) SELECT machine, last_batch, skipped, model, digest, error, gen '
                  'FROM tmp.peers WHERE true ON CONFLICT(machine) DO UPDATE SET last_batch = excluded.last_batch, skipped = excluded.skipped, '

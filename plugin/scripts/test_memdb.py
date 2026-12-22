@@ -476,6 +476,28 @@ class MemdbTest(unittest.TestCase):
         self.conn.execute('PRAGMA busy_timeout = 200')  # connect waits 30 s
         self.assertIsNone(memdb._file(self.conn, path, 'S', '', False, None))  # update itself still ends with a write of last_update
 
+    def test_a_file_rewritten_to_the_same_or_a_greater_length_is_read_again_from_the_start(self):
+        for new in (['три', 'два'], ['четыре', 'пять', 'шесть']):
+            path = self.write('P/S.jsonl', [owner_line('раз'), owner_line('два')])
+            self.update()
+            self.write('P/S.jsonl', [owner_line(t) for t in new])
+            os.utime(path, ns=(0, os.stat(path).st_mtime_ns + 10 ** 9))  # two writes within one tick of the clock would look alike
+            self.update()
+            texts = {r[0] for r in self.conn.execute('SELECT text FROM chunks')}
+            self.assertTrue({'раз', 'два', *new} <= texts, texts)
+
+    def test_a_read_mark_without_a_hash_gets_one_and_the_file_is_not_read_again(self):
+        self.write('P/S.jsonl', [owner_line('раз')])
+        self.update()
+        mark = self.conn.execute('SELECT tail, mtime FROM files').fetchone()
+        self.conn.execute('UPDATE files SET tail = NULL, mtime = NULL')
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+        self.assertEqual(self.conn.execute('SELECT tail, mtime FROM files').fetchone(), mark)
+        os.utime(self.conn.execute('SELECT path FROM files').fetchone()[0], ns=(0, mark[1] + 10 ** 9))  # touched, not rewritten
+        with mock.patch.object(memdb, 'read_records', side_effect=AssertionError('read again')):
+            self.assertEqual(self.update()['errors'], [])
+
     def test_shorter_file_keeps_what_was_indexed(self):  # stage 2 §6: text that got into the index never leaves it
         self.write('P/S.jsonl', [owner_line('одна'), owner_line('две'), owner_line('три')])
         self.update()
