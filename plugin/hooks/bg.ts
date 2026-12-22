@@ -7,10 +7,10 @@ import { askBlock, askLine, cut, lengthOf, linesOf, oneLine, overLong } from './
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
-export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean }) => {
+export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean; ttl?: number }) => {
   if (i.isWorking) return 'wait'
   const isSpent = i.limits.some(l => l.percentUsed >= 100)
-  if (i.at !== null && i.now - i.at <= CACHE_MS - 120_000 && !isSpent) return 'wake'
+  if (i.at !== null && i.now - i.at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
   if (i.ifCold === 'show') return 'show'
   if (!isSpent) return 'newWorker'
   const [afterReset] = delayTimes(i.limits, i.now)

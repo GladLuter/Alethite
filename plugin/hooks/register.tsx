@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { isStale, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -20,7 +20,7 @@ import { healthLines, homeNotesOf, indexProblemOf, isPythonScript, message, pars
 import type { LastError } from './py'
 import { jobArgs, jobHealth } from './job'
 import type { JobRun } from './job'
-import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, formatShare, lessonShareArg } from './lessons'
+import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, forgetArg, forgetPreview, formatCatalog, formatLessons, formatSuggest, formatWhy, canHideText, gateFor, heldPreview, lessonContext, lessonKey, lessonPreview, lessonSaveArgs, lessonsMatchArgs, lessonsView, oneLine, orderArg, orderedRules, plain, reorder, ruleCost, ruleLine, RULES_CONV, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, formatShare, lessonShareArg } from './lessons'
 import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
@@ -139,6 +139,13 @@ const noteError = async ($: EngineInterface, where: string, err: unknown) => {
   } catch {} // unloading ($.clock.now refused), or a store that fails
 }
 
+let loadedAt = 0 // when the latest start of the mod began: an error older than that is not this start's first cause
+// For what fails at a start or because of it: an error noted since then stays, it is the first cause.
+const noteFirst = async ($: EngineInterface, where: string, err: unknown) => {
+  const last = (await $.store.get('lastError').catch(() => undefined)) as LastError | undefined
+  if (!last || last.at < loadedAt) await noteError($, where, err)
+}
+
 // An owner-started action failed: tell them now and keep it for /al-health.
 const fail = async ($: EngineInterface, where: string, err: unknown) => {
   toast($, T.failed(where, message(err)))
@@ -146,12 +153,14 @@ const fail = async ($: EngineInterface, where: string, err: unknown) => {
 }
 
 // cg.py skips transcripts it cannot read and retries them next time, but the owner must hear of it: on the status line when nobody asked, in a toast when they did.
-const indexErrors = async ($: EngineInterface, where: string, errors: IndexError[], isAsked: boolean) => {
+const indexErrors = async ($: EngineInterface, where: string, errors: IndexError[], isAsked: boolean, isStart = false) => {
   if (errors.length === 0) return
   const text = T.indexErrors(errors.length)
   if (isAsked) toast($, text)
   else showStatus($, text)
-  await noteError($, where, T.indexErrorFirst(errors.length, errors[0]!.path, errors[0]!.error))
+  const why = T.indexErrorFirst(errors.length, errors[0]!.path, errors[0]!.error)
+  if (isStart) await noteFirst($, where, why)
+  else await noteError($, where, why)
 }
 
 // An owner-started command failed: the reason in a toast and /al-health, and in the reply too.
@@ -220,13 +229,14 @@ const memoryFiles = async ($: EngineInterface) => (await $.session.usage({ break
 const memoryDir = async ($: EngineInterface) => autoMemDir(await memoryFiles($))
 
 // The periodic and background paths: the error goes to the status line (a toast every 30 s would be spam) and is kept for /al-health.
-const guarded = async ($: EngineInterface, where: string, work: () => Promise<unknown>) => {
+const guarded = async ($: EngineInterface, where: string, work: () => Promise<unknown>, isStart = false) => {
   try {
     await work()
     return true
   } catch (err) {
     showStatus($, T.statusError(message(err)))
-    await noteError($, where, err)
+    if (isStart) await noteFirst($, where, err)
+    else await noteError($, where, err)
     return false
   }
 }
@@ -415,7 +425,7 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
-    const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, now, limits: s?.limits ?? [], isWorking })
+    const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
     const tails = await Promise.all(jobs.map(j => tailOf($, j.status_file)))
@@ -467,19 +477,19 @@ const runSync = async ($: EngineInterface, python: string, syncDir: string, mode
 // (the rest waits for the next start), then push our new records and take in the other computers'.
 // Returns the steps that failed, if any did. The index run carries --follow-job (as /al-health's status does): cg.py points the background job at this copy of itself.
 const catchUp = async ($: EngineInterface, python: string, model: string, syncDir: string, shareCipher: string) => {
-  const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false))
+  const isIndexed = await guarded($, 'index', async () => indexErrors($, 'index', (await runCg($, python, ['--follow-job', 'index'], 600_000)).errors as IndexError[], false, true), true)
   if (!isIndexed) return 'index' // the same database would fail the same way, and the first cause must stay in /al-health
   const isEmbedded = await guarded($, 'embed', async () => {
     const [first] = (await runCg($, python, ['embed', '--model', model, '--max-seconds', '120'], 180_000)).errors as { error: string }[]
     if (first) throw new Error(first.error)
-  })
+  }, true)
   // records without vectors go out all the same, and their vectors with a later batch
   const isSynced =
     syncDir === '' ||
     (await guarded($, 'sync', async () => {
       const failure = syncFailure(await runSync($, python, syncDir, model, shareCipher))
       if (failure) throw new Error(failure)
-    }))
+    }, true))
   const failed = [...(isEmbedded ? [] : ['embed']), ...(isSynced ? [] : ['sync'])]
   return failed.length ? failed.join(', ') : null
 }
@@ -709,6 +719,8 @@ const pruneTurnsNow = async ($: EngineInterface) => {
     await $.store.delete(k)
     await $.store.delete(`rulesShown:${k.slice('turn:'.length)}`) // the pinned rules text of that chat
     await $.store.delete(`allowRun:${k.slice('turn:'.length)}`) // what the owner allowed for that chat
+    await $.store.delete(`lessonsShown:${k.slice('turn:'.length)}`)
+    await $.store.delete(`lessonsStopped:${k.slice('turn:'.length)}`)
     const own = `lessonCounts:${k.slice('turn:'.length)}`
     const mine = (await $.store.get(own)) as Counts | undefined
     if (mine === undefined) continue
@@ -724,11 +736,13 @@ const asked = new Set<string>()
 
 // The start of the latest request of the main chat's turn: the cache lifetime counts from it, not from the turn's end (a few seconds on).
 let stepAt: { id: string; turn: string; at: number } | undefined
+// By chat: the cache lifetime the latest main-chat request wrote; kept in `turn:<id>` for a reload.
+const ttlOf = new Map<string, number>()
 
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
-  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null } | undefined
+  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number } | undefined
   if (rec === undefined && !asked.has(id)) {
     asked.add(id)
     try {
@@ -736,7 +750,8 @@ const refresh = async ($: EngineInterface, python: string) => {
       rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null }
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
-      await fail($, 'last-turn', err)
+      toast($, T.failed('last-turn', message(err)))
+      await noteFirst($, 'last-turn', err)
     }
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
@@ -755,10 +770,11 @@ const refresh = async ($: EngineInterface, python: string) => {
     tokens: usage.context.tokens ?? rec?.tokens ?? null,
     // the turn's request already refreshed the cache though the turn is still running
     at: stepAt?.id === id ? Math.max(rec?.at ?? 0, stepAt.at) : rec?.at ?? null,
+    ttl: ttlOf.get(id) ?? rec?.ttl,
     cost: usage.cost?.usd ?? null,
     limits,
   }
-  showStatus($, statusText(fresh.tokens, fresh.at, now))
+  showStatus($, statusText(fresh.tokens, fresh.at, now, fresh.ttl))
   await update($, snap, () => fresh)
 }
 
@@ -859,15 +875,13 @@ const runShare = async ($: EngineInterface, python: string, days: number, instal
 // What the band's «База» and «сэкономлено» draw from: asked of cg.py when something changes, never while drawing. A field that did not come is null;
 // the first failure of a load goes to /al-health, no toast (a broken index would repeat it every 10 minutes).
 let isInfoNoted = false
-let loadedAt = 0 // when this load of the mod started: an error older than that is not this load's first cause
 let isSyncOn = false // the sync folder is set: a stored sync error means something only then
 let infoSeq = 0 // an older, slower answer must not replace a newer one
 // The flag goes up before anything is awaited (two failures at once note one); an error of this load stays, it is the first cause (a broken index fails these too).
 const noteInfoOnce = async ($: EngineInterface, err: unknown) => {
   if (isInfoNoted) return
   isInfoNoted = true
-  const last = (await $.store.get('lastError')) as LastError | undefined
-  if (!last || last.at < loadedAt) await noteError($, 'band', err)
+  await noteFirst($, 'band', err)
 }
 const refreshInfo = async ($: EngineInterface, python: string) => {
   const seq = ++infoSeq
@@ -1041,11 +1055,11 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
 // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
 // else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
 // and says yes, as for a rule from the catalog.
-const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }) => {
+const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }, about = '') => {
   if (typedByOwner(e.origin)) return true
   const line = `/${e.command} ${e.args.trim()}`.trim()
   if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
-  const yes = await $.ui.ask(T.cmdAsk(askBlock(line)), [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
+  const yes = await $.ui.ask(T.cmdAsk(askBlock(line)) + about, [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
   return yes === T.cmdAskYes
 }
 
@@ -1099,6 +1113,36 @@ const indexTurn = async ($: EngineInterface, python: string, t: TurnIndex) => {
   }
 }
 
+// What a chat was shown and stopped on, by lessonKey (a row id is given out again after a forget). Kept in the store as `rulesShown:<id>` is, so
+// /reload-plugins does not show a lesson again or stop a command again; `m` is the copy in memory.
+type Seen = 'lessonsShown' | 'lessonsStopped'
+const seenSet = async ($: EngineInterface, m: Map<string, Set<string>>, kind: Seen, id: string) => {
+  if (!m.has(id)) {
+    const kept = await $.store.get(`${kind}:${id}`).catch(() => undefined)
+    if (!m.has(id)) m.set(id, new Set(Array.isArray(kept) ? (kept as string[]) : [])) // a call beside this one may have read it first
+  }
+  return m.get(id)!
+}
+// Another window on the same chat writes the same key: read it again and add only what this one has new, so neither drops the other's
+// (nor brings back what the other's compaction dropped). In this process the writes and deletes run one at a time, so none undoes another.
+// shortcut: two windows are two processes, between them the read-merge-write stays best effort
+let seenChain: Promise<void> = Promise.resolve()
+const inSeenOrder = (step: () => Promise<void>) => {
+  const run = seenChain.then(step)
+  seenChain = run.catch(() => {}) // a failure is the caller's, the next step still runs
+  return run
+}
+const keepSeen = ($: EngineInterface, kind: Seen, id: string, added: readonly string[]) =>
+  inSeenOrder(async () => {
+    const kept = await $.store.get(`${kind}:${id}`)
+    await $.store.set(`${kind}:${id}`, [...new Set([...(Array.isArray(kept) ? (kept as string[]) : []), ...added])])
+  }).catch(() => {})
+const forgetSeen = ($: EngineInterface, id: string) =>
+  inSeenOrder(async () => {
+    await $.store.delete(`lessonsShown:${id}`)
+    await $.store.delete(`lessonsStopped:${id}`)
+  })
+
 // The /al-lessons helpers sit at the top level, as the mod validator requires of every function that takes $: the register's state they read
 // comes in as `c`, and the ones that re-read the lesson list hand it back.
 type LessonsCtx = {
@@ -1128,7 +1172,13 @@ const catalogWhy = async ($: EngineInterface, c: LessonsCtx, ref: number | strin
   const id = typeof ref === 'number' ? c.catalogShown.get(await $.session.id())?.[ref - 1]?.id : ref
   if (!id) return T.catalogShowAgain
   const r = await runCg($, c.python, ['catalog-why', '--id', id, '--model', c.embedModel])
-  return formatWhy(id, r.hits as WhyHit[], r.state as string)
+  return await ownerText($, shows => formatWhy(id, r.hits as WhyHit[], r.state as string, !shows))
+}
+
+// A command's text that holds records of past chats: for the owner's eyes only, or without the records where the engine cannot keep it from the model.
+const ownerText = async ($: EngineInterface, build: (shows: boolean) => string) => {
+  const shows = canHideText((await $.session.version()).version)
+  return { text: build(shows), ...(shows ? { isTextDisplayOnly: true as const } : {}) }
 }
 
 // After lesson_save or /al-lessons add: the list read again, and for a new rule the rules noted and the windows told. `stale`: the read failed,
@@ -1170,24 +1220,25 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
 
 // /al-lessons suggest: the groups of repeated errors with no lesson (cg.py lessons-suggest); a pick goes to the agent of this chat as the
 // owner's message, at once only when the owner typed the command, else after a Yes (another plugin or the SDK must not start the agent).
-const suggestCmd = async ($: EngineInterface, c: LessonsCtx, origin: unknown, s: NonNullable<ReturnType<typeof suggestArg>>) => {
+const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: string; args: string; origin?: unknown }, s: NonNullable<ReturnType<typeof suggestArg>>) => {
   const id = await $.session.id()
   if (s.verb === 'suggest') {
     const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
     const groups = r.groups as SuggestGroup[]
     c.suggestShown.set(id, { groups, all: s.all })
-    return formatSuggest(groups, s.all)
+    return await ownerText($, shows => formatSuggest(groups, s.all, !shows))
   }
   const shown = c.suggestShown.get(id)
   const g = shown?.groups[s.n - 1]
   if (!shown || !g) return T.suggestShowAgain
   if (s.verb === 'no') {
+    if (!(await ownerTyped($, e, T.suggestNoWhich(askBlock(clip(g.sample, 200)))))) return T.cmdDeclined // no undo, as /al-lessons forget
     await runCg($, c.python, ['lessons-suggest-no', '--key', g.key])
     return T.suggestDismissed
   }
   const text = suggestPrompt(g, shown.all)
-  if (!typedByOwner(origin)) {
-    const yes = await $.ui.ask(T.suggestAsk(text), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
+  if (!typedByOwner(e.origin)) {
+    const yes = await $.ui.ask(T.suggestAsk(askBlock(text)), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
     if (yes !== T.suggestAskYes) return T.suggestDeclined
   }
   const r = await $.prompt.submit({ text, asUser: true })
@@ -1242,8 +1293,8 @@ export const register: Register = (on, options) => {
   // lessons of an open share a search found held, by rowid: a later search leaves them out before the limit while the owner's answer holds them
   const openHeld = new Map<number, { conv: string; pos: number; hash: string }>()
   const OPEN_HELD_MAX = HIDE_MAX / 2 // all of them go into argv, beside the held rows of the list
-  const shownIn = new Map<string, Set<number>>()
-  const stoppedIn = new Map<string, Set<number>>()
+  const shownIn = new Map<string, Set<string>>()
+  const stoppedIn = new Map<string, Set<string>>() // `<agent>\n<lessonKey>`: a subagent has its own stop
   // The rules section of each chat, fixed at its first prompt.compose (null: no rules then): a text that changed mid-chat would rewrite the chat's cache.
   // Also kept in the store as `rulesShown:<id>`, so /reload-plugins does not rebuild it from the current list.
   const rulesShown = new Map<string, string | null>()
@@ -1251,7 +1302,6 @@ export const register: Register = (on, options) => {
   const suggestShown = new Map<string, { groups: SuggestGroup[]; all: boolean }>() // by chat: what /al-lessons suggest numbered last; gone after /reload-plugins
   let isFirstRead = false // the first read of the lesson list came in
   const takeFirst = (l: Lesson[]) => ((lessonList = l), (isFirstRead = true), l)
-  const setOf = (m: Map<string, Set<number>>, id: string) => m.get(id) ?? m.set(id, new Set()).get(id)!
   let readyIn = '' // the chat whose New worker button was ready at the last draw ('' when none)
   const REVIEW_EDITS = 5 // unreviewed code edits from which the main chat is told to offer /ponytail-review
   const reviewDue = new Map<string, number>() // by chat: the edits count of a review hint the main chat has not been told yet
@@ -1283,7 +1333,7 @@ export const register: Register = (on, options) => {
           // the keys of a later version: the job reads this file only, cg.py adds them under the lock the other writers take; never awaited
           if (file.missing.length) {
             const values = JSON.stringify(Object.fromEntries(file.missing.map(k => [k, options[k]])))
-            void runCg($, python, ['settings-fill', `--values=${values}`], 20_000).catch(err => noteError($, 'settings', err))
+            void runCg($, python, ['settings-fill', `--values=${values}`], 20_000).catch(err => noteFirst($, 'settings', err))
           }
         } else await $.fs.write(settingsFile, `${JSON.stringify(options, null, 2)}\n`)
       } catch (err) {
@@ -1330,7 +1380,7 @@ export const register: Register = (on, options) => {
           }),
       ),
     )
-    await guarded($, 'session.start', () => refresh($, python))
+    await guarded($, 'session.start', () => refresh($, python), true)
     agentsRuleOf.clear()
     // not awaited: a slow Python must not hold session.start; the first compose waits for it a little (2 s)
     agentsStart = agentsLoad($, python, 8_000).catch(() => undefined) // silent: the feature may be off
@@ -1358,7 +1408,7 @@ export const register: Register = (on, options) => {
       await update($, isDetails, () => isOpen)
       const { at } = await waitOf($, await $.session.id()) // a wait outlives a restart
       await update($, delayedAt, () => at)
-    })
+    }, true)
 
     // after the status line and the timers: a refusal of one schema must not leave the owner without the rest
     // two short schemas in every request cost less than the extra ToolSearch turn a deferred tool needs in each new chat
@@ -1520,7 +1570,11 @@ export const register: Register = (on, options) => {
     const at = e.agentId === undefined ? Promise.all([$.session.id(), $.clock.now()]).catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
     const r = yield* next(e)
     const t = await at
-    if (t !== undefined) stepAt = { id: t[0], turn: e.turnId, at: t[1] }
+    if (t !== undefined) {
+      stepAt = { id: t[0], turn: e.turnId, at: t[1] }
+      const ttl = r.usage ? lifetimeOf(r.usage) : undefined
+      if (ttl !== undefined) ttlOf.set(t[0], ttl)
+    }
     return r
   })
 
@@ -1533,15 +1587,15 @@ export const register: Register = (on, options) => {
     }
     // roadmap 25: the main agent's turn, an interrupted one too (the owner's message is in the file already); a subagent's file is taken by the
     // next turn of the main agent. Never awaited: the reply is out, nobody waits for the index. An index that cannot be used is told elsewhere.
-    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($, python, turnIndex)
+    if (e.agentId === undefined && isIndexEachTurn && !indexProblem) void indexTurn($, python, turnIndex).catch(() => {})
     // a subagent's turn or one that cost nothing (interrupted, API error) does not move the cache clock
     if (e.agentId === undefined && e.usage !== undefined) {
       await guarded($, 'turn.complete', async () => {
         // an armed picker never outlives a turn
         await disarm($)
         const [id, now, usage] = await Promise.all([$.session.id(), $.clock.now(), $.session.usage()])
-        const prev = (await $.store.get(`turn:${id}`)) as { at: number | null } | undefined
-        await $.store.set(`turn:${id}`, { at: stepAt?.turn === e.turnId ? stepAt.at : now, tokens: usage.context.tokens ?? null })
+        const prev = (await $.store.get(`turn:${id}`)) as { at: number | null; ttl?: number } | undefined
+        await $.store.set(`turn:${id}`, { at: stepAt?.turn === e.turnId ? stepAt.at : now, tokens: usage.context.tokens ?? null, ttl: ttlOf.get(id) ?? prev?.ttl })
         await pruneTurns($)
         await refresh($, python)
         if (!prev?.at) void refreshInfo($, python) // the first reply of a chat (a new worker's): only now has its transcript a call for the savings to read
@@ -1979,11 +2033,13 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__alethite__cheap_agent' }, async ($, e, next) => {
     const input = e as unknown as { agentId?: string; role?: unknown; task?: unknown; commands?: unknown; backend?: unknown }
     if (input.agentId !== undefined) return { deny: T.agentsSubagent }
-    const { role, task, commands = [], backend = 'auto' } = input
+    const { role, task, backend = 'auto' } = input
+    let { commands = [] } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
+    commands = (commands as string[]).filter(c => c.trim()) // a blank one is no command: the engine refuses it, and it must not buy the "this chat" grant
     const q = agentQuestion(role, backend, task, commands as string[])
     if ('deny' in q) return q
-    const said = await ownerAllows($, { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
+    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
     const signal = next.signal as AbortSignal | undefined
     if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
@@ -2060,7 +2116,8 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        return { text: await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e.origin, sug) }
+        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug)
+        return typeof said === 'string' ? { text: said } : said
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
       }
@@ -2070,7 +2127,10 @@ export const register: Register = (on, options) => {
       try {
         const c = { python, embedModel, catalogShown, suggestShown }
         if (cat.verb === 'catalog') return { text: await showCatalog($, c, cat.category) }
-        if (cat.verb === 'why') return { text: await catalogWhy($, c, cat.ref) }
+        if (cat.verb === 'why') {
+          const why = await catalogWhy($, c, cat.ref)
+          return typeof why === 'string' ? { text: why } : why
+        }
         const before = lessonList
         const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
         if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
@@ -2168,16 +2228,17 @@ export const register: Register = (on, options) => {
     if (own.length && e.text.trim().length >= 12) {
       try {
         const [root, id] = await Promise.all([$.session.root(), $.session.id()])
-        const shown = setOf(shownIn, id)
+        const shown = await seenSet($, shownIn, 'lessonsShown', id)
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
-        const found = own.every(l => shown.has(l.id))
+        const found = own.every(l => shown.has(lessonKey(l)))
           ? []
           : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)).lessons as Found[])
-        const fresh = (await usable($, found.filter(l => !shown.has(l.id)))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
+        const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
           const block = lessonContext(fresh)
           blocks.push(block)
-          for (const l of fresh) shown.add(l.id)
+          for (const l of fresh) shown.add(lessonKey(l))
+          await keepSeen($, 'lessonsShown', id, fresh.map(lessonKey))
           await countLessons($, 'shown', fresh.length)
           await countLessons($, 'chars', block.length)
         }
@@ -2204,10 +2265,15 @@ export const register: Register = (on, options) => {
     if (!isLessonsOn || lessonList.length === 0) return next(e)
     let lesson: Lesson | undefined
     try {
-      const stopped = setOf(stoppedIn, `${await $.session.id()}:${e.agentId ?? ''}`) // a subagent has its own stop
-      lesson = gateFor(e.command, await usable($, lessonList), stopped)
+      const id = await $.session.id()
+      const stopped = await seenSet($, stoppedIn, 'lessonsStopped', id)
+      const lessons = await usable($, lessonList)
+      const agent = `${e.agentId ?? ''}\n`
+      // no await from here to the add: a call beside this one must see the stop
+      lesson = gateFor(e.command, lessons, new Set([...stopped].filter(k => k.startsWith(agent)).map(k => k.slice(agent.length))))
       if (lesson !== undefined) {
-        stopped.add(lesson.id)
+        stopped.add(agent + lessonKey(lesson))
+        await keepSeen($, 'lessonsStopped', id, [agent + lessonKey(lesson)])
         await countLessons($, 'stopped', 1)
       }
     } catch {
@@ -2246,7 +2312,8 @@ export const register: Register = (on, options) => {
       if (e.trigger !== 'precompute' && e.agentId === undefined && r.skip === undefined) {
         const id = await $.session.id()
         shownIn.delete(id)
-        for (const k of stoppedIn.keys()) if (k.startsWith(`${id}:`)) stoppedIn.delete(k)
+        stoppedIn.delete(id)
+        await forgetSeen($, id)
         await $.store.delete(`rulesShown:${id}`)
         rulesShown.delete(id) // the new text is read at the next compose, the cache is rewritten by the compaction anyway
       }
@@ -2303,7 +2370,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: ['Write', 'Edit'] }, async ($, e, next) => {
     const ran = await next(e)
     await guarded($, 'remembered', async () => {
-      if (ran.deny === undefined && !ran.isError && ran.result?.staged !== true && isMemoryFact(e.file_path)) toast($, T.remembered(e.file_path.split(/[\\/]/).pop()!.slice(0, -3)))
+      const config = await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)
+      if (ran.deny === undefined && !ran.isError && ran.result?.staged !== true && isMemoryFact(e.file_path, config)) toast($, T.remembered(e.file_path.split(/[\\/]/).pop()!.slice(0, -3)))
     })
     return ran
   })
@@ -2518,8 +2586,8 @@ export const register: Register = (on, options) => {
       const kept = await $.store.get(`rulesShown:${chatId}`).catch(() => undefined)
       pinned = typeof kept === 'string' ? kept || null : undefined // not pinned yet: no rules to count
     }
-    const stopped = [...stoppedIn].reduce((n, [k, v]) => (k.startsWith(`${chatId}:`) ? n + v.size : n), 0)
-    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), shownIn.get(chatId) ?? new Set(), stopped), bg, agentsInfo?.openrouter?.on ? (agentsInfo.openrouter.today ?? 0) : null)
+    const stopped = (await seenSet($, stoppedIn, 'lessonsStopped', chatId)).size
+    const cols = columns(s, data, isLit, !Svg, lessonsView(isLessonsOn, pinned, (await usable($, lessonList)).filter(l => !l.global), await seenSet($, shownIn, 'lessonsShown', chatId), stopped), bg, agentsInfo?.openrouter?.on ? (agentsInfo.openrouter.today ?? 0) : null)
     const body = Svg ? (
       <Svg source={cardSvg(cols)} alt={cardAlt(cols)} />
     ) : (

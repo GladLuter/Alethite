@@ -46,3 +46,11 @@ test('compression level: case and spaces forgiven, anything unknown is the defau
   expect(compressionLevel('')).toBe('ultra')
   expect(compressionLevel(undefined)).toBe('ultra')
 })
+
+test('memory fact paths: under CLAUDE_CONFIG_DIR, either slash and any case', () => {
+  const dir = 'D:\\cfg\\'
+  expect(isMemoryFact('d:/CFG/projects/X/memory/foo.md', dir)).toBe(true)
+  expect(isMemoryFact('D:\\cfg\\projects\\X\\memory\\MEMORY.md', dir)).toBe(false)
+  expect(isMemoryFact('D:\\cfg2\\projects\\X\\memory\\foo.md', dir)).toBe(false)
+  expect(isMemoryFact('D:\\cfg\\projects\\X\\memory\\foo.md')).toBe(false)
+})

@@ -4,7 +4,7 @@ import { ru } from '../hooks/lang/ru'
 import { uk } from '../hooks/lang/uk'
 import { notePath, summaryPath } from '../hooks/notes'
 import { CRYSTAL_SVG, SHIELD, when } from '../hooks/band'
-import { clip, END, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, tokensOf } from '../hooks/lessons'
+import { clip, END, lessonPreview, plain, RULES_CONV, START, ruleCost, ruleLine, rulesSection, suggestPrompt, tokensOf } from '../hooks/lessons'
 import { bgQuestion, progressBar, queueText } from '../hooks/bg'
 import { agentQuestion } from '../hooks/agents'
 import { askBlock, fenced } from '../hooks/quote'
@@ -33,20 +33,25 @@ const noTurn = () => ran('{"tokens":null,"at":null,"model":null}')
 
 // stands for the engine beneath the plugin; `statuses` collects what the status line was set to, `answerRun` answers cg.py
 const ids = { now: 'id' }
-const chat = { model: 'claude-opus-5-5', switches: true } // what /model does in the mock
+const chat = { model: 'claude-opus-5-5', switches: true, version: '2.1.295' } // what /model does in the mock
 const wire = (on: any, statuses: (string | undefined)[], answerUsage: () => unknown, answerRun: (_: unknown, e: { argv: string[] }) => unknown = noTurn, store = new Map<string, unknown>()) => {
   ids.now = 'id'
   chat.model = 'claude-opus-5-5'
   chat.switches = true
+  chat.version = '2.1.295'
   const clock = mock.clock(on, { now: 10_000_000_000 })
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
-  on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store.set(e.key, e.value), { value: undefined }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    const set = () => (store.set(e.key, e.value), { value: undefined })
+    const held = (store as { hold?: (key: string) => Promise<void> | undefined }).hold?.(e.key) // a test that keeps a write waiting
+    return held ? held.then(set) : set()
+  })
   on('store.keys', () => ({ value: [...store.keys()] }))
   on('store.delete', (_: unknown, e: { key: string }) => (store.delete(e.key), { value: undefined }))
   on('session.id', () => ({ value: ids.now }))
   on('session.model', () => ({ value: chat.model }))
   on('session.usage', answerUsage)
-  on('session.version', () => ({ value: { version: '2.1.295' } }))
+  on('session.version', () => ({ value: { version: chat.version } }))
   on('process.run', answerRun)
   on('ui.status', (_: unknown, e: { text?: string }) => (statuses.push(e.text), { value: undefined }))
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Text', children: ['no band'] }))
@@ -1265,13 +1270,13 @@ test('background: with no key the sync fails nothing at the start, and the error
   expect(m.toasts).toEqual([T.toast(T.catchUpFailed('embed'))])
 })
 
-test('background: a settings file the start could not read is told once, not again by the sync, and the error of the vectors stays the last one', { options: { syncDir: SHARE } }, async ($, on) => {
+test('background: a settings file the start could not read is told once, not again by the sync, and stays the error of this start in /al-health', { options: { syncDir: SHARE } }, async ($, on) => {
   settingsRig(on, '{ "language": ')
   const m = await started($, on, a => (a[0] === 'sync' ? synced() : a[0] === 'embed' ? failed('Ollama is not answering: x') : indexed()), [], undefined, home)
   expect(m.toasts).toHaveLength(1) // the file, at the start
   await m.clock.advance(3_000)
   expect(ofCg(m, 'sync')).toEqual([]) // cg.py would stop on the same file
-  expect(m.store.get('lastError')).toMatchObject({ where: 'embed' })
+  expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
   expect(m.toasts.slice(1)).toEqual([T.toast(T.catchUpFailed('embed'))])
 })
 
@@ -5059,8 +5064,8 @@ test('cheap_agent: each role is asked about with its task and commands; No start
   await agentCall($, { role: 'coder' })
   expect(q.asked).toHaveLength(4) // No, the closed one, scout once, then coder again: "this chat" was given for the scout
   await agentCall($, { role: 'coder', commands: ['npm test'] }) // coder with no commands was allowed for this chat, not with these
-  await agentCall($, { role: 'coder', commands: [] })
-  expect(q.asked).toHaveLength(5)
+  await agentCall($, { role: 'coder', commands: [] }) // a coder with no commands is never covered
+  expect(q.asked).toHaveLength(6)
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
@@ -5451,4 +5456,153 @@ test('the 10-minute tick embeds the turns, 30 s on mains power', SLOW, async ($,
   const m = await started($, on, () => ran('{}'), [], undefined, {}, noTurn)
   await m.clock.advance(600_000)
   expect(ofCg(m, 'embed').filter(r => r.argv.includes('--on-mains'))).toEqual([{ argv: ['embed', '--model', 'embeddinggemma', '--max-seconds', '30', '--on-mains'], timeoutMs: 60_000 }])
+})
+
+test('/al-lessons suggest no: not typed by the owner, it asks and keeps the error on the list', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const group = { key: 'k', sample: 'boom', convs: 3, projects: 1, last: '2026-12-11', command: null, catalog: null, examples: [] }
+  const m = await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : ran('{}')))
+  await ($ as any).command.run(typedCmd('al-lessons', 'suggest'))
+  expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest no 1'), origin: { kind: 'plugin', name: 'x' } })).toEqual({ text: T.cmdDeclined })
+  expect(q.asked).toEqual([T.cmdAsk(askBlock('/al-lessons suggest no 1')) + T.suggestNoWhich(askBlock('boom'))])
+  expect(ofCg(m, 'lessons-suggest-no')).toHaveLength(0)
+  expect((await ($ as any).command.run(typedCmd('al-lessons', 'suggest no 1'))).text).toBe(T.suggestDismissed)
+})
+
+for (const version of ['2.1.326', '2.1.325']) {
+  test(`record texts of /al-lessons never reach the model, engine ${version}`, async ($, on) => {
+    const group = { key: 'k', sample: 'SECRET-SAMPLE', convs: 3, projects: 2, last: '2026-12-11', command: 'SECRET-COMMAND', catalog: null, examples: [] }
+    const hits = [{ ts: '2026-12-01', project: 'site', kind: 'owner', text: 'SECRET-HIT' }]
+    const m = await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : a[0] === 'catalog-why' ? ran(JSON.stringify({ hits, state: 'ok' })) : ran('{}')))
+    chat.version = version
+    const shows = version === '2.1.326'
+    for (const args of ['suggest all', 'suggest', 'catalog why python-utf8-stdout']) {
+      const r = await ($ as any).command.run(typedCmd('al-lessons', args))
+      expect(r.text.includes('SECRET')).toBe(shows)
+      expect(r.isTextDisplayOnly === true).toBe(shows)
+    }
+  })
+}
+
+test('/al-lessons suggest <n>: the question shows the text as a block with its length', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const group = { key: 'k', sample: 'boom <!-- hidden -->', convs: 3, projects: 1, last: '2026-12-11', command: null, catalog: null, examples: [] }
+  await started($, on, a => (a[0] === 'lessons-suggest' ? ran(JSON.stringify({ groups: [group] })) : ran('{}')))
+  await ($ as any).command.run(typedCmd('al-lessons', 'suggest'))
+  expect(await ($ as any).command.run({ ...typedCmd('al-lessons', 'suggest 1'), origin: { kind: 'sdk' } })).toEqual({ text: T.suggestDeclined })
+  expect(q.asked).toEqual([T.suggestAsk(askBlock(suggestPrompt(group, false)))])
+})
+
+const stepWrites = (on: any, writes: { m5: number; h1: number }[]) =>
+  on('turn.step', async function* () {
+    const w = writes.shift()!
+    return { turnId: 't', index: 0, answer: '', toolUses: [], stopReason: null, usage: { ...turn.usage, cache_creation_input_tokens: w.m5 + w.h1, ephemeral_5m_input_tokens: w.m5, ephemeral_1h_input_tokens: w.h1 } }
+  })
+
+test('the cache lives as long as the last request wrote it for; a request that wrote nothing keeps the known lifetime', async ($, on) => {
+  stepWrites(on, [{ m5: 1000, h1: 0 }, { m5: 0, h1: 0 }, { m5: 0, h1: 500 }])
+  const statuses: (string | undefined)[] = []
+  const m = await started($, on, () => noTurn(), statuses)
+  for (const want of [5, 5, 60]) {
+    for await (const _ of stepOf($)) void _
+    await ($ as any).turn.complete(turn)
+    await ($ as any).command.run({ command: 'al-band', args: '' })
+    expect(statuses.at(-1)).toBe(T.ctx('512k', T.cacheLeft(want)))
+  }
+  expect(m.store.get('turn:id')).toMatchObject({ ttl: 3_600_000 })
+})
+
+const KEY = 'lessons-abc:1792000000000'
+
+test('lessons: what a chat was shown and stopped on survives a reload of the plugin, and a compaction forgets it', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  on('session.compact', () => ({ messages: kept }))
+  const store = new Map<string, unknown>([['lessonsShown:id', [KEY]], ['lessonsStopped:id', [`\n${KEY}`]]]) // written by the load before the reload
+  const { contexts } = await lessonRig($, on, undefined, undefined, { store })
+  await typed($, 'call gh api for all the repositories')
+  expect(contexts.at(-1)).toEqual([])
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ result: 'ran' })
+  await ($ as any).session.compact({ messages: kept })
+  expect([store.has('lessonsShown:id'), store.has('lessonsStopped:id')]).toEqual([false, false])
+})
+
+test('lessons: a lesson that got the row id of a forgotten one is shown and stops as a new one', async ($, on) => {
+  const store = new Map<string, unknown>([['lessonsShown:id', ['lessons-abc:1']], ['lessonsStopped:id', ['\nlessons-abc:1']]])
+  const { contexts } = await lessonRig($, on, undefined, undefined, { store })
+  await typed($, 'call gh api for all the repositories')
+  expect(contexts.at(-1)).toHaveLength(1)
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })).toEqual({ deny: gateText() })
+  expect(store.get('lessonsShown:id')).toEqual(['lessons-abc:1', KEY])
+  expect(store.get('lessonsStopped:id')).toEqual(['\nlessons-abc:1', `\n${KEY}`])
+})
+
+test('cheap_agent: a coder with no commands is asked about each time, with no "this chat" button', async ($, on) => {
+  const buttons: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (buttons.push(e.questions[0].options.map((o: any) => o.label)), { deny: 'closed' }))
+  spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', [grantKey({ kind: 'coder', backend: 'auto', commands: [] })]]]) })
+  await agentCall($, { role: 'coder' }) // a grant an older build kept does not count either
+  await agentCall($, { role: 'coder', commands: ['npm test'] })
+  expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo], [T.runAskYes, T.runAskChatAgent, T.ruleAskNo]])
+})
+
+test('remembered: a fact under CLAUDE_CONFIG_DIR is toasted too', async ($, on) => {
+  on('tool.call', { tool: 'Write' }, () => ({ result: 'ok' }))
+  const m = await started($, on, () => ran('{}'), [], undefined, { CLAUDE_CONFIG_DIR: 'D:\\cfg' })
+  await ($ as any).tool.call({ tool: 'Write', file_path: 'D:\\cfg\\projects\\X\\memory\\feedback_cache.md', content: 'x' })
+  expect(m.toasts).toEqual([T.toast(T.remembered('feedback_cache'))])
+})
+
+test('a settings file the start could not read stays the error of /al-health when last-turn fails too', async ($, on) => {
+  settingsRig(on, '{ "language": ')
+  const m = await started($, on, () => ran('{}'), [], undefined, home, () => failed('OperationalError: x'))
+  expect(m.toasts).toHaveLength(2)
+  expect(m.store.get('lastError')).toMatchObject({ where: 'settings' })
+})
+
+test('cheap_agent: blank commands are no commands, for the question, the grant and the engine', async ($, on) => {
+  const buttons: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (buttons.push(e.questions[0].options.map((o: any) => o.label)), { deny: 'closed' }))
+  spawning(on, [OKRUN])
+  await agentRig($, on)
+  await agentCall($, { role: 'coder', commands: ['', '  '] })
+  expect(buttons).toEqual([[T.runAskYes, T.ruleAskNo]])
+})
+
+test('lessons: a second window on the chat keeps what the first one wrote to the store', async ($, on) => {
+  const store = new Map<string, unknown>([['lessonsStopped:id', []]])
+  await lessonRig($, on, undefined, undefined, { store })
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  store.set('lessonsShown:id', ['other:1']) // the other window: its compaction dropped ours and it showed one of its own
+  await typed($, 'call gh api for all the repositories')
+  expect(store.get('lessonsShown:id')).toEqual(['other:1', KEY])
+  await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
+  store.set('lessonsStopped:id', ['other:2'])
+  await ($ as any).tool.call({ tool: 'Bash', agentId: 'a1', command: 'gh api /repos/x' })
+  expect(store.get('lessonsStopped:id')).toEqual(['other:2', `a1\n${KEY}`])
+})
+
+test('lessons: two commands stopped at once are both kept in the store', async ($, on) => {
+  const store = new Map<string, unknown>()
+  await lessonRig($, on, undefined, undefined, { store })
+  await Promise.all(['a1', 'a2'].map(agentId => ($ as any).tool.call({ tool: 'Bash', agentId, command: 'gh api /repos/x' })))
+  expect(store.get('lessonsStopped:id')).toEqual([`a1\n${KEY}`, `a2\n${KEY}`])
+})
+
+test('lessons: a compaction during a write of the stopped lessons leaves nothing in the store', async ($, on) => {
+  const kept: SessionMessage[] = [{ role: 'user', text: 'summary', toolUses: [] }]
+  on('session.compact', () => ({ messages: kept }))
+  let release = () => {}
+  let reached = () => {}
+  const gate = new Promise<void>(r => (release = r))
+  const writing = new Promise<void>(r => (reached = r))
+  const store = Object.assign(new Map<string, unknown>(), { hold: (key: string) => (key === 'lessonsStopped:id' ? (reached(), gate) : undefined) })
+  const { m } = await lessonRig($, on, undefined, undefined, { store })
+  const call = ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x' })
+  await writing
+  const compaction = ($ as any).session.compact({ messages: kept })
+  await m.clock.advance(20) // time for a delete that does not wait to go ahead of the write
+  release()
+  await Promise.all([call, compaction])
+  expect(store.has('lessonsStopped:id')).toBe(false)
 })
