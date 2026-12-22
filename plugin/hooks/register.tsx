@@ -184,7 +184,7 @@ let agentsInfo: AgentsStatus | undefined
 const agentsLoad = async ($: EngineInterface, python: string, timeoutMs = 20_000) => (agentsInfo = (await runCg($, python, ['agents-status', '--cwd', await $.session.root()], timeoutMs)) as AgentsStatus)
 // The first agents-status of a session start, running beside the rest of it, and what each chat's first compose made of it: the rule is fixed then,
 // so a change of settings does not rewrite the system prompt mid-chat.
-let agentsStart: Promise<unknown> | undefined // none until this load's session.start (or, after a /reload-plugins that fires none, the first compose) asks
+let agentsStart: Promise<unknown> | undefined // none until this load's session.start (a /reload-plugins raises it too) or a compose that comes before it asks
 const agentsRuleOf = new Map<string, boolean>()
 let agentRunSeq = 0 // each cheap_agent call gets a number: the row is the latest one's, and a call touches the row only while it is its own
 

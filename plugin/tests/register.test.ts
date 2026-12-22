@@ -5579,7 +5579,7 @@ test('the rule: a first compose that only timed out does not pin the chat off', 
   expect(await ids(($ as any).prompt.compose(facts))).toContain('alethite:cheap-agents')
 })
 
-// round 2: a compose before this load's session.start (a /reload-plugins fires none) must not pin the chat's rule off: it asks agents-status itself
+// round 2: a compose before this load's session.start must not pin the chat's rule off: it asks agents-status itself
 test('the rule: a compose before any session start asks for the roles itself and is not pinned off', async ($, on) => {
   on('prompt.compose', () => ({ sections: [] }))
   const ids = () => ($ as any).prompt.compose(facts).then((r: any) => r.sections.map((x: any) => x.id))
