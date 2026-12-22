@@ -237,6 +237,13 @@ class CatalogMatchTest(IndexCase):
         self.assertTrue(why['hits'][0]['text'].startswith('«UnicodeEncodeError»'))  # the words that matched keep the marks of the word search
         self.assertIn('no-such-model', why['state'])
         self.assertIn('error', run('catalog-why', '--id', 'no-such-record'))
+        self.assertEqual([h['own'] for h in why['hits']], [True])
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES('machine', 'THIS-PC')")
+        for origin, opened in (('HOMEPC', 0), ('THIS-PC', 1)):  # another computer's record, or one taken from an open generation
+            with self.subTest(origin=origin, opened=opened):
+                self.conn.execute('DELETE FROM keys')
+                self.conn.execute("INSERT INTO keys(id, conv, cls, hash, n, origin, open) SELECT rowid, conv, kind, rowid, 0, ?, ? FROM chunks", (origin, opened))
+                self.assertEqual([h['own'] for h in run('catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model')['hits']], [False])
 
 
 class CatalogFuzzyTest(IndexCase):

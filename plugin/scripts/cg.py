@@ -610,7 +610,8 @@ def _catalog_why(a):
             continue
         row = conn.execute('SELECT project FROM conv_projects WHERE conv = ? LIMIT 1', (h.get('parent') or h['conv'],)).fetchone()
         name = re.split(r'[\\/]', row[0].rstrip('\\/'))[-1] if row else ''
-        hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS]})
+        hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS],
+                     'own': h['origin'] is None and not h['open']})  # the mod shows which records it did not get from this computer
         if len(hits) == WHY_HITS:
             break
     return {'hits': hits, 'state': state}
