@@ -5,6 +5,7 @@ import random
 import re
 import time
 import unittest
+from unittest import mock
 import crypto
 import redact as redact_module
 from redact import redact
@@ -228,6 +229,43 @@ WRITERS = {'lessons.save': ('lessons.save',),
            'memdb._mask': ('memdb.sweep_imports', 'memdb._remask'),
            'sync._import': ('sync._import',)}  # not the text of our own folder: a masked one would not match its hash when it goes out again
 _WRITE = re.compile(r'\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+chunks\b(?!\s*\(\s*chunks\b)|\bUPDATE\s+chunks\s+SET\b[^?]*?\btext\s*=', re.I)
+
+
+class ForCutTest(unittest.TestCase):
+    PEM = '-----BEGIN PRIVATE KEY-----\n' + ('Zm9vYmFy' * 8 + '\n') * 49 + '-----END PRIVATE KEY-----'  # as long as a 4096-bit key
+
+    def cut(self, text, head, tail=0):
+        """What for_cut gave, its two ends checked against the masked whole, and the longest text it masked."""
+        seen = []
+        with mock.patch.object(redact_module, 'redact', side_effect=lambda s: seen.append(len(s)) or redact(s)):
+            out = redact_module.for_cut(text, head, tail)
+        whole = redact(text)
+        self.assertTrue(whole.startswith(redact(out[:head])), redact(out[:head])[-80:])
+        if tail:
+            self.assertTrue(whole.endswith(redact(out[-tail:])), redact(out[-tail:])[:80])
+        return out, max(seen)
+
+    def test_a_secret_across_a_cut_of_a_long_text_and_no_more_work_for_a_longer_one(self):
+        for secret in ('ghp_' + 'a1B2' * 9, 'password=Qq1' + 'z' * 60, self.PEM):
+            for size in (200_000, 600_000):
+                for head, tail in ((200, 300), (300, 0)):
+                    fill = ('word ' * (size // 5))
+                    at = [fill[:head - 20] + secret + ' ' + fill]
+                    if tail:
+                        at.append(fill + ' ' + secret + fill[:tail - 20])
+                    for text in at:
+                        with self.subTest((secret[:8], size, head, tail, text.index(secret))):
+                            _, longest = self.cut(text, head, tail)
+                            self.assertLessEqual(longest, max(head, tail) + redact_module.WINDOW)
+
+    def test_a_long_text_without_secrets_and_a_short_one_stay_as_they_are(self):
+        for text in ('word ' * 40_000, 'x password=Qq1zzzz ' * 3):
+            self.assertIs(self.cut(text, 5000, 5000)[0], text) if 'password' not in text else self.cut(text, 20, 20)
+
+    def test_a_key_longer_than_the_window_does_not_show_its_end(self):
+        key = '-----BEGIN PRIVATE KEY-----\n' + ('Zm9vYmFy' * 8 + '\n') * 150 + '-----END PRIVATE KEY-----'
+        out, _ = self.cut('word ' * 40_000 + key + ' done', 200, 300)
+        self.assertNotIn('Zm9v', out[-300:])
 
 
 class IndexWritersTest(unittest.TestCase):

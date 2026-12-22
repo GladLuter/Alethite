@@ -82,10 +82,25 @@ def redact(text):
     return text
 
 
+WINDOW = 4000  # read past a cut: a 4096-bit PEM key is about 3.2 KB
+
+
 def for_cut(text, head, tail=0):
     """`text` as it may be cut down to its first `head` and last `tail` characters: a half of a secret would not be known for one. As it is
-    when masking each kept piece alone shows what masking the whole shows there (what was kept before stays the same), else masked first."""
+    when masking each kept piece alone shows what masking the whole shows there (what was kept before stays the same), else masked first.
+    Of a long text only a window around each cut is read, so the work does not grow with its length."""
+    if len(text) > head + WINDOW + (tail + WINDOW if tail else 0):
+        first = redact(text[:head + WINDOW])
+        last = redact(text[-(tail + WINDOW):]) if tail else ''
+        # the whole after all when masking took so much that the edge of a window comes near the cut, or a key began before the window
+        spare = WINDOW // 8
+        if len(first) >= head + spare and (not tail or len(last) >= tail + spare) and 'PRIVATE KEY-----' not in last:
+            if first.startswith(redact(text[:head])) and (not tail or last.endswith(redact(text[-tail:]))):
+                return text
+            return first + ' ' + last if tail else first
     masked = redact(text)
+    if masked == text:  # nothing to hide: no need to mask the pieces
+        return text
     if masked.startswith(redact(text[:head])) and (not tail or masked.endswith(redact(text[-tail:]))):
         return text
     return masked
