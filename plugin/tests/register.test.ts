@@ -4555,6 +4555,12 @@ const chainRig = async ($: any, on: any, jobs: object[], o: { delivered?: number
 }
 const told = (log: string[]) => log.filter(l => l.startsWith('submit') && !l.startsWith('submit h'))
 
+test('background_run: bg-start has a minute: Python may take longer than 40 s with its own waits', async ($, on) => {
+  const { m } = await runRig($, on)
+  await bgCall($)
+  expect(bgVerbs(m).find(v => v.argv[0] === 'bg-start')).toMatchObject({ timeoutMs: 60_000 })
+})
+
 test('background_run: a second call queues behind the running one, the chain goes to cg.py, the answer is the place', async ($, on) => {
   const { m, fs } = await chainRig($, on, [jb(1, RUNNING)])
   fs.start = { queued: true, position: 2, chain: BG_DIR, job: 3, log: `${BG_DIR}/3/log.txt`, pid: 7 }

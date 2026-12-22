@@ -2003,7 +2003,7 @@ export const register: Register = (on, options) => {
       // a closed chain is over: the new run starts a chain of its own; any other (even one that cannot be read) is joined, Python decides
       const join = isChain(old) && !oldQueue?.closed ? [`--chain=${old.chain}`] : []
       const args = ['bg-start', `--session=${id}`, `--name=${name}`, `--cwd=${cwd}`, `--if-cold=${ifCold}`, `--command=${command}`, `--report=${report}`, ...(statusFile ? [`--status-file=${statusFile}`] : []), ...(minutes !== undefined ? [`--expected-minutes=${minutes}`] : []), ...join]
-      const r = await runCg($, python, args, 40_000) // the wrapper may wait up to 15 s for its lock
+      const r = await runCg($, python, args, 60_000) // the wrapper may take 20 s to start and wait 15 s for its lock, besides Python's own start
       const now = await $.clock.now()
       chainAlive.set(String(r.chain), true)
       let notes = ''
