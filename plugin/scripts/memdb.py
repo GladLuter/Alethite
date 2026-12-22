@@ -53,6 +53,7 @@ SELECT conv, pos, ts, kind, snippet(chunks, 0, '«', '»', '…', 24),
        (SELECT parent FROM convs WHERE convs.conv = chunks.conv), rowid,
        (SELECT open FROM keys WHERE keys.id = chunks.rowid), (SELECT origin FROM keys WHERE keys.id = chunks.rowid)
 FROM chunks WHERE chunks MATCH :q AND NOT (kind = 'tool' AND (""" + ' OR '.join("text GLOB '%s*'" % p for p in MOD_TOOL_PREFIXES) + """)) AND """ + IN_PROJECT + """
+  AND (:k = 'null' OR kind IN (SELECT value FROM json_each(:k)))
 ORDER BY bm25(chunks) * CASE WHEN kind IN ('sub', 'tool') THEN 0.5 ELSE 1.0 END LIMIT :n
 """
 
@@ -701,13 +702,13 @@ def source(conn, open_, origin):
     return {'origin': origin, 'open': bool(open_)}
 
 
-def word_hits(conn, query, project=None, n=50):
+def word_hits(conn, query, project=None, n=50, kinds=None):
     """At most `n` hits containing all the words of the query, else any of them; best first, repeats still in. `project`: None (every
-    project) or a list of project keys."""
+    project) or a list of project keys. `kinds`: only records of these kinds, chosen before the `n` best."""
     terms = ['"%s"' % w for w in re.findall(r'\w+', query)]
     rows = []
     for q in ((' '.join(terms), ' OR '.join(terms)) if terms else ()):
-        rows = conn.execute(_SEARCH, {'q': q, 'p': json.dumps(project), 'n': n}).fetchall()
+        rows = conn.execute(_SEARCH, {'q': q, 'p': json.dumps(project), 'n': n, 'k': json.dumps(kinds)}).fetchall()
         if rows:
             break
     return [{'conv': conv, 'parent': parent or '', 'ts': ts, 'kind': kind, 'pos': pos, 'snippet': snippet, 'id': rowid, **source(conn, o, origin)}

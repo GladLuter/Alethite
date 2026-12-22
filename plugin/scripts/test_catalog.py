@@ -246,6 +246,17 @@ class CatalogMatchTest(IndexCase):
                 self.assertEqual([h['own'] for h in run('catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model')['hits']], [False])
 
 
+    def test_why_finds_the_counted_record_behind_many_closer_records_of_other_kinds(self):
+        words = catalog.queries_of(catalog.find(catalog.load(), 'python-utf8-stdout'))
+        for i in range(60):  # Claude's words hold every wording the record is looked for by, more often than the error does
+            self.record('t%d' % i, 'claude', ' '.join(words * 2) + str(i))
+        self.record('c1', 'error', words[0] + ' padding' * 3000)
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        out = subprocess.run([sys.executable, cg, '--db', self.db, '--lang', 'en', 'catalog-why', '--id', 'python-utf8-stdout', '--model', 'no-such-model'],
+                             capture_output=True).stdout
+        self.assertEqual([h['kind'] for h in json.loads(out.decode('utf-8'))['hits']], ['error'])
+
+
 class CatalogFuzzyTest(IndexCase):
     """Roadmap 23: records close in meaning count apart from the exact words, from the vectors the index already has."""
 

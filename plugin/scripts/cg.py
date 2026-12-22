@@ -603,11 +603,9 @@ def _catalog_why(a):
         return {'hits': [], 'state': texts.t('catalog_no_index')}
     conn = memdb.connect(a.db)
     first, *why = catalog.queries_of(e)
-    found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why)
+    found, state = vectors.hybrid_search(conn, first, None, limit=20, budget=10 ** 6, model=a.model, also=why, kinds=catalog.COUNT_KINDS)
     hits = []
     for h in found:
-        if h['kind'] not in catalog.COUNT_KINDS:
-            continue
         row = conn.execute('SELECT project FROM conv_projects WHERE conv = ? LIMIT 1', (h.get('parent') or h['conv'],)).fetchone()
         name = re.split(r'[\\/]', row[0].rstrip('\\/'))[-1] if row else ''
         hits.append({'ts': (h['ts'] or '')[:10], 'project': name, 'kind': h['kind'], 'text': ' '.join(h['snippet'].split())[:WHY_CHARS],

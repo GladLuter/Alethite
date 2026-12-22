@@ -141,13 +141,15 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
             'model': model, 'errors': errors}
 
 
-def search_many(conn, qvecs, project, limit=50):
+def search_many(conn, qvecs, project, limit=50, kinds=None):
     """For each query vector, (chunks.rowid, cosine) pairs, best first; of several pieces of one record the best counts. The vectors are read
     once for all queries. Same project scope as memdb.word_hits."""
     # shortcut: brute force over all vectors in numpy (the scan is C, the Python loop stops at `limit` records); switch to sqlite-vec past ~500k vectors
     np = _np()
     # a BLOB of another length (a broken write, another model) would break the matrix: such rows are left out
-    rows = conn.execute('SELECT chunk, vec FROM vecs WHERE length(vec) = :n AND ' + memdb.IN_PROJECT, {'p': json.dumps(project), 'n': 4 * DIMS}).fetchall()
+    of_kinds = '' if kinds is None else ' AND chunk IN (SELECT rowid FROM chunks WHERE kind IN (SELECT value FROM json_each(:k)))'
+    rows = conn.execute('SELECT chunk, vec FROM vecs WHERE length(vec) = :n AND ' + memdb.IN_PROJECT + of_kinds,
+                        {'p': json.dumps(project), 'n': 4 * DIMS, 'k': json.dumps(kinds)}).fetchall()
     if not rows:
         return [[] for _ in qvecs]
     matrix = np.frombuffer(b''.join(r[1] for r in rows), dtype='float32').reshape(len(rows), DIMS)
@@ -193,12 +195,12 @@ def _best_piece(conn, rowid, qvec):
     return chunks_of(conn.execute('SELECT text FROM chunks WHERE rowid = ?', (rowid,)).fetchone()[0])[part][:300]
 
 
-def _ranked(conn, query, project, limit, qvec, vec, hide=frozenset(), rows=frozenset()):
+def _ranked(conn, query, project, limit, qvec, vec, hide=frozenset(), rows=frozenset(), kinds=None):
     """The hits of one query, best first and not cut yet, and their RRF scores: the word hits, merged with the vector hits when `qvec`
     is given (`vec`: its vector hits). `hide`: (conv, pos) of records the caller must not show, `rows`: rowids of such records, both
     dropped from both legs before the merge."""
     # repeats are cut only at the end: both copies of a message are word hits with one snippet there, but the vector leg shows one of them with another
-    words = [h for h in memdb.word_hits(conn, query, project, 50) if (h['conv'], h['pos']) not in hide and h['id'] not in rows]
+    words = [h for h in memdb.word_hits(conn, query, project, 50, kinds) if (h['conv'], h['pos']) not in hide and h['id'] not in rows]
     if qvec is None:
         return words, rrf_scores([[h['id'] for h in words]], [1.0])
     info = {r[0]: r[1:] for r in conn.execute(
@@ -229,13 +231,14 @@ def open_row(conn, rowid, h, conv):
                         (int(rowid), str(h), str(conv))).fetchone() is not None
 
 
-def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, embed_fn=ollama_embed, also=(), hide=(), hide_rows=()):
+def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, embed_fn=ollama_embed, also=(), hide=(), hide_rows=(), kinds=None):
     """memdb.word_hits merged with the vector search by RRF: (hits as in memdb.cut, 'ok' or why only the words were used).
     `also`: other wordings of the same search (stage 4: a past error is found by its trace, the error text, as often as by the action
     that caused it), each searched the same way; the lists are merged by RRF, the main query first, within the one budget and limit.
     `hide`: (conv, pos) pairs that never reach the result (the mod's held lessons), left out before the merge and the limit.
     `hide_rows`: rowids of single records left out the same way (a held lesson of an open share: a copy of ours at the same conv:pos
-    stays); the caller passes only those open_row still finds (cg.py recall)."""
+    stays); the caller passes only those open_row still finds (cg.py recall).
+    `kinds`: only records of these kinds, in both legs, before the merge and the limit."""
     hide = frozenset((str(c), int(p)) for c, p in hide)
     rows = frozenset(int(r) for r in hide_rows)
     queries = [query] + [q for q in also if q.strip() and q != query][:ALSO]
@@ -249,10 +252,10 @@ def hybrid_search(conn, query, project=None, limit=8, budget=7000, model=MODEL, 
         qvecs = [pack(v) for v in embed_fn([QUERY_PREFIX + q for q in queries], model, timeout=45)]
         if len(qvecs) != len(queries):  # zip would quietly drop the wordings without a vector
             raise RuntimeError(t('wrong_count', got=len(qvecs), want=len(queries)))
-        lists = [_ranked(conn, q, project, limit, v, h, hide, rows) for q, v, h in zip(queries, qvecs, search_many(conn, qvecs, project, 50))]
+        lists = [_ranked(conn, q, project, limit, v, h, hide, rows, kinds) for q, v, h in zip(queries, qvecs, search_many(conn, qvecs, project, 50, kinds))]
     except Exception as e:
         state = str(e) or type(e).__name__
-        lists = [_ranked(conn, q, project, limit, None, None, hide, rows) for q in queries]
+        lists = [_ranked(conn, q, project, limit, None, None, hide, rows, kinds) for q in queries]
     if len(lists) == 1:
         return memdb.cut(lists[0][0], budget, limit), state
     # the scores add up across the wordings: a record found by the words and the vectors of one wording leads one that only the vectors
