@@ -651,9 +651,11 @@ const orderOf = async ($: EngineInterface, onFail?: () => void) => {
   return Array.isArray(saved) && saved.every(n => typeof n === 'number') ? (saved as number[]) : []
 }
 const rulesOf = async ($: EngineInterface, list: readonly Lesson[], onFail?: () => void) => orderedRules(await usable($, list, onFail), await orderOf($, onFail)).map(l => l.fix!)
+// What a dialog gave back: `yes` is the labels that mean it, any other text is what the owner typed under Other.
+const saidOf = (answer: string | undefined, yes: string[]): Said => (answer === undefined || !answer.trim() ? 'none' : yes.includes(answer) ? 'yes' : answer === T.ruleAskNo ? 'no' : { words: answer })
 // The owner's yes to a new rule for all projects: its line in every request and its price, and `lesson`, the whole text the model reads of it.
 const ruleYes = async ($: EngineInterface, list: readonly Lesson[], fix: string, lesson: string) =>
-  (await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined)) === T.ruleAskYes
+  saidOf(await $.ui.ask(T.ruleAsk(ruleLine(fix), ruleCost(await rulesOf($, list), fix), lesson), [T.ruleAskYes, T.ruleAskNo]).catch(() => undefined), [T.ruleAskYes])
 
 // The owner typed the command, or said Yes to this very text, and the index has it already: a rule of the other computer held here (declined, or not
 // answered) is accepted now, else it would stay held for good. By the whole text: nothing else at that pos is accepted unseen. True when it was held.
@@ -1092,7 +1094,7 @@ const ownerAllows = async ($: EngineInterface, grant: Grant | null, question: st
   const forChat = grant === null ? undefined : chatLabel(grant)
   const answer = await $.ui.ask(question, forChat === undefined ? [T.runAskYes, T.ruleAskNo] : [T.runAskYes, forChat, T.ruleAskNo]).catch(() => undefined)
   if (grant !== null && answer === forChat) await grantNow($, key, grantKey(grant)).catch(() => {})
-  return answer === T.runAskYes || (forChat !== undefined && answer === forChat) ? 'yes' : answer === T.ruleAskNo ? 'no' : 'none'
+  return saidOf(answer, forChat === undefined ? [T.runAskYes] : [T.runAskYes, forChat])
 }
 // The list is read again as it is written, one write at a time: another question answered "this chat" while this one was open must keep its
 // grant. The questions themselves are not queued, so one the engine never closes (an interrupted turn) does not hold every later one.
@@ -1224,7 +1226,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (isRule && !typedByOwner(origin)) {
-    if (!(await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson))))) return { text: T.ruleDeclined, lessons }
+    if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
   const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
@@ -1293,7 +1295,7 @@ const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agen
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
-type Said = 'yes' | 'no' | 'none' // the owner's answer to a question of ownerAllows
+type Said = 'yes' | 'no' | 'none' | { words: string } // the owner's answer to a question of ownerAllows; `words`: typed under Other
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1914,7 +1916,7 @@ export const register: Register = (on, options) => {
     }),
   )
 
-  const refusalOf = (said: Said) => ({ deny: said === 'no' ? T.runDeclined : T.runUnanswered })
+  const refusalOf = (said: Said) => ({ deny: typeof said === 'object' ? T.runOther(said.words) : said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
     served($, 'lesson_save', async () => {
@@ -1930,11 +1932,12 @@ export const register: Register = (on, options) => {
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
-        if (!(await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))))) return T.ruleDeclined // the whole lesson, as for one of the project
+        const said = await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))) // the whole lesson, as for one of the project
+        if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : T.ruleDeclined
       } else if (input.scope !== 'all') {
         // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
         const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
-        if (said !== 'yes') return said === 'no' ? T.lessonDeclined : T.lessonUnanswered
+        if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
       if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))

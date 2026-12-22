@@ -470,6 +470,7 @@ export const en = {
   runAskChatLesson: 'Yes, and do not ask again in this chat about project lessons',
   runDeclined: 'Alethite: the owner said no; nothing was done.',
   runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
+  runOther: (words: string) => `Alethite: the owner did not say yes; nothing was done. The owner wrote instead: ${JSON.stringify(words)}`,
   runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was done.',
   cmdAsk: (command: string) => `This command did not come from the input line of your terminal (it may come from the desktop app, a remote session, the SDK, another plugin or the model). It changes a setting, deletes data or sends data out. Run it?\n\n${command}`,
   cmdAskYes: 'Yes, run it',
@@ -492,6 +493,7 @@ export const en = {
   lessonAsk: (text: string) => `The model wants to save a lesson for this project (it comes back in later chats and goes to your other computers with the sync):\n\n${text}\n\nSave it?`,
   lessonDeclined: 'The lesson was not saved: the owner said no.',
   lessonUnanswered: 'The lesson was not saved: the owner gave no answer (the question was closed, or it cannot be shown with -p, in headless mode or where AskUserQuestion is missing).',
+  lessonOther: (words: string) => `The lesson was not saved. The owner wrote instead of yes: ${JSON.stringify(words)}`,
   lessonFieldNames: { action: 'Action', symptom: 'Symptom', cause: 'Cause', fix: 'Fix', trigger: 'Trigger' } as Record<string, string>,
   laterAsk: (note: string, at: string) => `The model wants a new worker ${at} that starts with this message as yours:\n\n${note}\n\nSet it?`,
 }

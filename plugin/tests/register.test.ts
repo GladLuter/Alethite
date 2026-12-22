@@ -1419,6 +1419,17 @@ test('lesson_save: a project lesson waits for the owner; No or a closed question
   expect(m.store.get('allowRun:id')).toEqual(['lesson'])
 })
 
+test('what the owner types under Other reaches the model as a refusal with his words', async ($, on) => {
+  const words = 'yes, but with --epochs 3'
+  answering(on, words)
+  const { m } = await lessonRig($, on)
+  expect(await bgCall($)).toEqual({ deny: T.runOther(words) })
+  expect(await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c' })).toMatchObject({ result: T.lessonOther(words) })
+  expect(await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: 'd', scope: 'all' })).toMatchObject({ result: T.lessonOther(words) })
+  expect(ofCg(m, 'lesson-save')).toEqual([])
+  expect(ofCg(m, 'bg-start')).toEqual([])
+})
+
 test('lesson_save from a subagent: the owner is asked each time, "this chat" of the main chat does not cover it and is not offered', async ($, on) => {
   const seen: string[] = []
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => (seen.push(JSON.stringify(e)), { result: { answers: { [e.questions[0].question]: T.runAskYes } } }))
