@@ -263,6 +263,15 @@ def forget_key(conn, conv, cls, h, n, push=True):
         conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget', 'key': [conv, cls, h, n]}, ensure_ascii=False),))
 
 
+def _forgotten(conn, cls, h, *older):
+    """Whether a text is forgotten: by its own hash, or by one of `older`, the hashes of what an older filter or parser made of its line. These
+    do not count once the text itself is in the index: then a rebuild forgot the old form of the line, not the owner the line."""
+    if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+        return True
+    return any(conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, x)).fetchone() for x in older) and not conn.execute(
+        'SELECT 1 FROM keys WHERE cls = ? AND hash = ?', (cls, h)).fetchone()
+
+
 def forget_text(conn, cls, h, push=True):
     """Forget every copy of a text (class, hash) in any conv and any occurrence. Inside the caller's transaction. The number of keys taken."""
     keys = conn.execute('SELECT conv, n FROM keys WHERE cls = ? AND hash = ?', (cls, h)).fetchall()
@@ -361,8 +370,7 @@ def _records(conn, conv, recs, whole, mark, clean):
     for rid, c, h, n, pos in conn.execute('SELECT k.id, k.cls, k.hash, k.n, c.pos FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)):
         have[(c, h, n)] = (rid, pos)
         top[(c, h)] = max(top.get((c, h), 0), n + 1)
-    gone = {tuple(k) for k in conn.execute('SELECT cls, hash, n FROM forgotten WHERE conv = ?', (conv,))}
-    for c, h, n in gone:
+    for c, h, n in conn.execute('SELECT cls, hash, n FROM forgotten WHERE conv = ?', (conv,)):
         top[(c, h)] = max(top.get((c, h), 0), n + 1)
     # the last sub text of a subagent is its report; a newer one demotes the previous report
     last = max((i for i, r in enumerate(recs) if r['kind'] == 'sub'), default=None)
@@ -373,16 +381,18 @@ def _records(conn, conv, recs, whole, mark, clean):
         c, h = cls_of(kind), text_hash(text)
         k = seen.get((c, h), 0)
         seen[(c, h)] = k + 1
-        plan.append((r, kind, text, (c, h, k if whole else top.get((c, h), 0) + k)))
+        was = {r['text'], *((r['was'], redact(r['was'])) if 'was' in r else ())} - {text}
+        # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript); asked before this read forgets anything
+        out = _forgotten(conn, c, h, *map(text_hash, was))
+        plan.append((r, kind, text, out, (c, h, k if whole else top.get((c, h), 0) + k)))
     mine = meta(conn, 'machine')
     olds = _olds(conn, have, plan, mine, mark) if mark is not None else {}
     added, report = 0, None
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         found = olds.get(i)
         for _, old, ours in found or ():
             _drop(conn, conv, old, ours)
-        # a forgotten text stays out under any conv (a resumed session copies its history into a new transcript)
-        if key in gone or conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
+        if out:
             continue
         if key in have:
             rid = have[key][0]
@@ -471,16 +481,15 @@ def _olds(conn, have, plan, mine, mark):
             by_text.setdefault((key[0], redact(old)), []).append(row)
         by_place.setdefault((pos, key[0]), []).append(row)
     picks, taken, tied, heard = {}, set(), set(), history_texts(conn)
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         same = by_text.pop((key[0], text), None)
         if same:
             picks[i] = [(rid, old, True) for rid, old, *_ in same]
             taken.update(x[0] for x in same)
             tied.add(key[:2])
-    for i, (r, kind, text, key) in enumerate(plan):
+    for i, (r, kind, text, out, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or key[:2] not in heard and conn.execute(
-                'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', key[:2]).fetchone():
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and key[:2] not in heard:
             continue
         best = max(x[2:] for x in place)
         place = [x for x in place if x[2:] == best]

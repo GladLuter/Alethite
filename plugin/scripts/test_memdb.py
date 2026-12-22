@@ -811,6 +811,48 @@ class MemdbTest(unittest.TestCase):
         kept, texts, out = self.forgotten_new(True, heard=False)
         self.assertEqual((kept, texts, out), (True, ['ключ zq-0123456789 и всё', 'ответ'], []))
 
+    def test_a_text_forgotten_as_an_older_version_read_it_stays_out(self):
+        key = 'ghp_' + 'A1b2C3d4E5f6' * 3
+        command = 'ssh ann@10.0.0.7 ' + 'x' * 265 + ' ' + key
+        trace = 'x' * 180 + ' ' + key + ' ' + 'y' * 900
+        lines = [owner_line('мой ключ ' + key), tool_line('Bash', command=command),
+                 dict(owner_line(''), message={'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't', 'is_error': True, 'content': trace}]})]
+        # as 0.14 kept them: the filter missed the first, the other two were cut before they were masked
+        olds = [('owner', 'мой ключ ' + key), ('tool', 'Bash: ' + command[:300]), ('error', trace[:200] + ' … ' + trace[-300:])]
+        half = [('tool', 'Bash: ' + 'echo password=hunter22 ' + 'x' * 260 + ' ' + key[:16])]  # and what it masked in the cut piece
+        lines.append(tool_line('Bash', command='echo password=hunter22 ' + 'x' * 260 + ' ' + key))
+        for cls, text in olds + [(c, memdb.redact(t)) for c, t in half]:
+            self.conn.execute("INSERT INTO forgotten VALUES('S', ?, ?, 0)", (cls, memdb.text_hash(text)))
+        self.write('P/S.jsonl', [*lines, owner_line('остаётся')])
+        self.write('P/T.jsonl', lines)  # a resumed copy
+        for rebuild in (False, True):
+            self.update(rebuild=rebuild)
+            self.assertEqual([r[0] for r in self.conn.execute('SELECT text FROM chunks')], ['остаётся'])
+
+    def test_what_stands_at_the_place_of_a_text_forgotten_as_an_older_version_read_it_stays(self):
+        # the line of a text is forgotten: a row there is of a line the transcript lost, not of this one
+        self.write('P/S.jsonl', [owner_line('единственная копия плана')])
+        self.update()
+        self.write('P/S.jsonl', [owner_line('ключ sk-abcdefghijklmnopqrstuvwx73')])
+        self.conn.execute('DELETE FROM file_tails')  # a mark of 0.14 has no hash
+        self.conn.execute("INSERT INTO forgotten VALUES('S', 'owner', ?, 0)", (memdb.text_hash('ключ sk-abcdefghijklmnopqrstuvwx73'),))
+        self.update(rebuild=True)
+        self.assertEqual([r[0] for r in self.conn.execute('SELECT text FROM chunks')], ['единственная копия плана'])
+
+    def test_a_copy_of_a_line_a_rebuild_masked_still_comes_in(self):
+        # the rebuild forgot the line as it was, not the line: its masked text is in the index
+        old = 'ключ zq-0123456789 и всё'
+        for conv in 'AB':
+            self.write('P/%s.jsonl' % conv, [owner_line(old), claude_line('ответ ' + conv)])
+        self.update()
+        with mock.patch.object(memdb, 'redact', lambda t: t.replace('zq-0123456789', '[скрыто]')):
+            self.assertEqual(self.update(rebuild=True)['rows'], 2)
+            self.write('P/C.jsonl', [owner_line(old), owner_line(old)])  # a resumed chat
+            self.assertEqual(self.update()['rows'], 2)
+            self.assertEqual(self.update(rebuild=True)['rows'], 0)
+        self.assertEqual(self.conn.execute("SELECT conv, text FROM chunks WHERE kind = 'owner' ORDER BY conv").fetchall(),
+                         [(c, 'ключ [скрыто] и всё') for c in 'ABCC'])
+
     def test_a_fixed_filter_forgets_our_old_row_wherever_it_stands(self):
         # a fresh index of the new version never read the old row from its transcript: it stands where our open history put it
         old = 'ключ zq-0123456789 и всё'
