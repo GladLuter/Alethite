@@ -100,15 +100,15 @@ def older_version(machine):
         with open(os.path.join(gen.path, 'batch-%08d%s' % (n, crypto.EXT[None])), 'xb') as f:
             f.write(gzip.compress(''.join(l + '\n' for l in lines).encode('utf-8'), mtime=0))
 
-    def read_facts(gen, name, project, secret):  # open facts were a file each, in a folder of the project
+    def read_facts(gen, name, project, secret, *most):  # open facts were a file each, in a folder of the project
         if gen.cipher:
-            return real_read_facts(gen, name, project, secret)
+            return real_read_facts(gen, name, project, secret, *most)
         folder = os.path.join(gen.path, 'memory', project_folder(project))
         return {n: cgsync._read(os.path.join(folder, n)) for n in cgsync._facts(folder)}
 
-    def write_facts(gen, name, project, secret, facts):
+    def write_facts(gen, name, project, secret, facts, gone=()):
         if gen.cipher:
-            return real_write_facts(gen, name, project, secret, facts)
+            return real_write_facts(gen, name, project, secret, facts, gone)
         folder = os.path.join(gen.path, 'memory', project_folder(project))
         os.makedirs(folder, exist_ok=True)
         for n, data in facts.items():
@@ -831,6 +831,71 @@ class SyncTest(unittest.TestCase):
         self.a.fact('f.md', 'v2')
         self.a.sync()
         self.assertIn('v2', self.a.shared_facts()['f.md'])
+
+    def test_a_fact_the_owner_deleted_or_renamed_goes_out_of_our_folder(self):
+        self.a.fact('wrong.md', 'v1')
+        self.assertEqual(self.a.sync()['memory']['pushed'], 1)
+        os.remove(os.path.join(self.a.memory, 'wrong.md'))
+        self.assertEqual((self.a.sync()['errors'], self.a.shared_facts()), ([], {}))
+        self.a.fact('old_name.md', 'v1')
+        self.a.fact('stays.md', 'v1')
+        self.a.sync()
+        os.rename(os.path.join(self.a.memory, 'old_name.md'), os.path.join(self.a.memory, 'new_name.md'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['memory']['pulled'], 2)
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'new_name.md', 'stays.md'])
+        os.remove(os.path.join(self.a.memory, 'stays.md'))
+        self.a.sync()
+        self.b.sync()
+        self.assertIn('stays.md', os.listdir(self.b.memory))  # what the other computer has taken in stays there
+
+    def test_facts_that_are_only_in_the_share_are_not_taken_for_deleted(self):
+        self.a.fact('kept.md', 'v1')
+        self.a.sync()
+        with self.subTest('another folder at that place'):  # the chats of this project were deleted, or Windows reinstalled
+            os.rename(self.a.memory, self.a.memory + '-gone')
+            os.makedirs(self.a.memory)
+            self.a.fact('new.md', 'v1')
+            self.a.sync()
+            self.assertEqual(sorted(self.a.shared_facts()), ['kept.md', 'new.md'])
+        with self.subTest('a new index'):
+            self.lost(self.a)
+            os.remove(os.path.join(self.a.memory, 'new.md'))
+            self.a.sync()
+            self.assertEqual(sorted(self.a.shared_facts()), ['kept.md', 'new.md'])
+
+    def test_past_the_cap_the_newest_facts_go_on_and_the_owner_is_told_once(self):
+        def put(*names):
+            for i, name in enumerate(names):
+                self.a.fact(name, name)
+                os.utime(os.path.join(self.a.memory, name), (1e9 + self.clock, 1e9 + self.clock))
+                self.clock += 1
+        self.clock = 0
+        put('f1.md', 'f2.md', 'f3.md')
+        with mock.patch.object(cgsync, 'FACTS_MAX', 3):
+            self.assertEqual(self.a.sync()['errors'], [])
+            put('f4.md')
+            error, = self.a.sync()['errors']
+            self.assertEqual(error['error'], t('facts_over', dir=self.a.memory, n=4, most=3))
+            self.assertEqual(sorted(self.a.shared_facts()), ['f2.md', 'f3.md', 'f4.md'])
+            put('f1.md')  # edited: it is the newest now
+            r = self.a.sync()
+            self.assertEqual((r['errors'], r['memory']['pushed'], sorted(self.a.shared_facts())), ([], 1, ['f1.md', 'f3.md', 'f4.md']))
+            self.assertEqual((self.a.sync()['memory']['pushed'], self.b.sync()['memory']['pulled']), (0, 3))
+            os.remove(os.path.join(self.a.memory, 'f1.md'))
+            self.assertEqual((self.a.sync()['errors'], sorted(self.a.shared_facts())), ([], ['f2.md', 'f3.md', 'f4.md']))
+            put('f5.md')
+            self.assertEqual(len(self.a.sync()['errors']), 1)  # over it again: told again
+
+    def test_a_memory_file_0_14_wrote_past_the_cap_is_read_by_its_own_computer_and_cut(self):
+        for name in ('f1.md', 'f2.md', 'f3.md', 'f4.md'):
+            self.a.fact(name, name)
+        self.a.sync()  # 0.14 wrote any number
+        with mock.patch.object(cgsync, 'FACTS_MAX', 3):
+            self.assertIn('HOMEPC', self.b.sync()['errors'][0]['error'])  # and nobody could read it
+            self.assertEqual([e['error'] for e in self.a.sync()['errors']], [t('facts_over', dir=self.a.memory, n=4, most=3)])
+            r = self.b.sync()
+            self.assertEqual((r['errors'], r['memory']['pulled']), ([], 3))
 
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
@@ -3192,7 +3257,7 @@ class SyncTest(unittest.TestCase):
         with open(path, 'rb') as f:
             self.assertEqual(f.read(), b'not a sealed file')
 
-    def test_encrypted_memory_is_rewritten_only_on_a_change_and_keeps_its_facts(self):
+    def test_encrypted_memory_is_rewritten_only_on_a_change(self):
         key = secrets.token_bytes(32)
         for cipher in crypto.CIPHERS:
             with self.subTest(cipher=cipher):
@@ -3209,7 +3274,7 @@ class SyncTest(unittest.TestCase):
                 a.fact('f2.md', 'v2')
                 self.assertEqual(a.sync(key=key, cipher=cipher)['memory']['pushed'], 1)
                 b.sync(key=key, cipher=cipher)
-                self.assertEqual(sorted(os.listdir(b.memory)), ['MEMORY.md', 'f1.md', 'f2.md'])  # a fact deleted here stays in the share
+                self.assertEqual(sorted(os.listdir(b.memory)), ['MEMORY.md', 'f2.md'])  # a fact deleted here is out of the share
                 a.fact('f2.md', 'v3')
                 a.sync(key=key, cipher=cipher)
                 self.assertEqual(b.sync(key=key, cipher=cipher)['memory']['pulled'], 1)
@@ -3628,7 +3693,7 @@ class AskSyncedFactsTest(unittest.TestCase):
         self.gens = {'NOTEBOOK': sealed, 'HOMEPC': sealed}
 
     def run_memory(self, ask_all):
-        theirs = lambda gen, who, key, secret: {'f.md': b'body'} if who == 'HOMEPC' else {}
+        theirs = lambda gen, who, key, secret, most: {'f.md': b'body'} if who == 'HOMEPC' else {}
         with mock.patch.object(cgsync, '_read_facts', theirs), mock.patch.object(cgsync, '_refusal', lambda *a: None), \
                 mock.patch.object(cgsync, '_write_facts', lambda *a: None):
             return cgsync.sync_memory(self.b.conn, self.share, 'NOTEBOOK', ['HOMEPC'], self.b.memory, 'p', self.gens, b'k' * 32, [], ask_all)

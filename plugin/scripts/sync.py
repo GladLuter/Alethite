@@ -765,10 +765,10 @@ def _memory_file(gen, machine, project, secret):
     return _memory_at(gen, machine, crypto.opaque(secret, project))
 
 
-def _read_facts(gen, machine, project, secret):
+def _read_facts(gen, machine, project, secret, most=FACTS_MAX):
     """{name: bytes} of the facts `machine` shares for `project` in sealed generation `gen`, from its single sealed file. The share is
-    untrusted: a file that is not what it says, or holds a name that is no fact file (one that leads out of the memory folder, MEMORY.md),
-    is a ValueError and none of it is used."""
+    untrusted: a file that is not what it says, holds more than `most` facts (None: our own, where 0.14 wrote any number), or a name that is
+    no fact file (one that leads out of the memory folder, MEMORY.md), is a ValueError and none of it is used."""
     path, aad = _memory_file(gen, machine, project, secret)
     try:
         data = _read(path, MEMORY_FILE)
@@ -777,7 +777,7 @@ def _read_facts(gen, machine, project, secret):
             raise
         return {}
     lines = crypto.unseal(data, gen.cipher, secret, aad)
-    if len(lines) > FACTS_MAX + 1:
+    if most and len(lines) > most + 1:
         raise ValueError(t('batch_too_big'))
     head = json.loads(lines[0])
     if not (isinstance(head, dict) and head.get('type') == 'memory' and head.get('machine') == machine and head.get('gen') == gen.n):
@@ -797,11 +797,11 @@ def _linked(folder):
     return any(os.path.lexists(p) and not _real(p, True) for p in (os.path.dirname(folder), folder))
 
 
-def _write_facts(gen, machine, project, secret, facts):
-    """Add `facts` ({name: bytes}) to those of `machine` for `project` in sealed generation `gen`; the others stay. Its one file is read,
-    extended and put back whole (tmp + replace), and only when that changes it."""
-    have = _read_facts(gen, machine, project, secret)
-    merged = {**have, **facts}
+def _write_facts(gen, machine, project, secret, facts, gone=()):
+    """Add `facts` ({name: bytes}) to those of `machine` for `project` in sealed generation `gen` and take the names in `gone` out; the others
+    stay. Its one file is read, changed and put back whole (tmp + replace), and only when that changes it."""
+    have = _read_facts(gen, machine, project, secret, None)
+    merged = {n: d for n, d in {**have, **facts}.items() if n not in gone}
     if merged == have:
         return
     _put_memory(gen, machine, crypto.opaque(secret, project), secret,
@@ -892,8 +892,8 @@ def decide_facts(conn, ids, yes):
 
 
 def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None, ask_all=False):
-    """Facts made on this computer go into its folder; facts of the other computers come into `memory_dir` when it lacks them. A file here
-    is never overwritten unless it is a copy taken in earlier and left as it was; a fact the owner deleted after it came does not come back.
+    """Facts made on this computer go into its folder, the newest FACTS_MAX of them, and one the owner deleted here goes out of it; facts of
+    the other computers come into `memory_dir` when it lacks them. A file here is never overwritten unless it is a copy taken in earlier and left as it was; a fact the owner deleted after it came does not come back.
     `key` is the project's; `gens` holds the current generation of this computer and of each of `peers`, `secret` the encryption key or None.
     A computer whose generation we may not read (`_refusal`) is passed over, its batch pull told why; a memory file that cannot be read is an
     entry in `errors`, and none of its facts come in (ours is then not written over). `ask_all` (settings.askSyncedFacts): a fact from an
@@ -907,7 +907,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
 
     def read(gen, who):
         try:
-            return _read_facts(gen, who, key, secret)
+            return _read_facts(gen, who, key, secret, None if who == machine else FACTS_MAX)
         except Exception as e:
             if _passing(e):
                 raise
@@ -921,10 +921,19 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
 
     mine, new = read(gens[machine], machine), {}
     if mine is not None:
-        for name in _facts(memory_dir):
-            # a copy from another computer is not ours to push: it would come back to where it came from
-            if name in taken or any(name[:-3].endswith('--' + p) for p in peers):
-                continue
+        # a copy from another computer is not ours to push: it would come back to where it came from
+        ours = [n for n in _facts(memory_dir) if n not in taken and not any(n[:-3].endswith('--' + p) for p in peers)]
+        many = len(ours)
+        if many > FACTS_MAX:  # no computer reads a file of more
+            ours = sorted(ours, key=lambda n: os.stat(os.path.join(memory_dir, n)).st_mtime, reverse=True)[:FACTS_MAX]
+        # deleted here: it was in this very folder at an earlier sync. Another folder at that place (Windows reinstalled, the chats deleted) or
+        # a new index tells of no deletion, and what is in the share may be the last copy
+        k, place = 'shared:' + key, os.stat(memory_dir).st_ino
+        was = json.loads(memdb.meta(conn, k) or '{}')
+        gone = (set(was['names']) if was.get('place') == place else set()) - set(ours)
+        rest = [n for n in mine if n not in gone and n not in ours]  # only in the share
+        gone |= set(rest[max(FACTS_MAX - len(ours), 0):])
+        for name in ours:
             try:
                 data = _read(os.path.join(memory_dir, name))
             except ValueError:  # one file over its limit is left out, not the whole memory sync
@@ -932,8 +941,13 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 continue
             if mine.get(name) != data:
                 new[name] = data
-        if new:
-            _write_facts(gens[machine], machine, key, secret, new)
+        if new or gone & set(mine):
+            _write_facts(gens[machine], machine, key, secret, new, gone)
+        now = {'place': place, 'names': sorted(ours), 'over': many > FACTS_MAX}
+        if now['over'] and not was.get('over'):  # once, not at every sync
+            errors.append({'where': 'memory', 'machine': machine, 'error': t('facts_over', dir=memory_dir, n=many, most=FACTS_MAX)})
+        if now != was:
+            conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(now, ensure_ascii=False)))
     out['pushed'] = len(new)
     read_of = {peer: read(gens[peer], peer) or {} for peer in peers if peer in gens and not _refusal(gens[peer], secret, peer)}
     added = []
