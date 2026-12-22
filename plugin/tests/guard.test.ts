@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isRealIndex, isStale, lifetimeOf, ownerCommands, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
+import { isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
 import { setLanguage } from '../hooks/text'
 import type { Snap } from '../types'
 
@@ -155,4 +155,20 @@ test('isRealIndex: a copy passes, the home index and the one of indexDir do not'
   expect(isRealIndex('~/.claude/cacheguard/index.db', undefined)).toBe(true)
   expect(isRealIndex('/d/mem/index.db', 'D:\\mem\\')).toBe(true)
   expect(isRealIndex('D:\\copy\\index.db', 'D:\\mem')).toBe(false)
+})
+
+test('isRealIndex: the path is normalized first; one that cannot be resolved is no copy; settings that cannot be read', () => {
+  for (const p of ['~/.claude/./alethite/index.db', 'C:/u/.claude/x/../alethite/index.db', '%USERPROFILE%\\.CLAUDE\\alethite\\x\\..\\INDEX.DB', '${env:USERPROFILE}/.claude//alethite/./index.db'])
+    expect([p, isRealIndex(p, undefined)]).toEqual([p, true])
+  expect(isRealIndex('D:/mem/a/../index.db', 'D:/mem/.')).toBe(true)
+  expect(isRealIndex('~/mem/index.db', 'C:\\Users\\Ann\\mem', 'C:\\Users\\Ann')).toBe(true)
+  expect(isRealIndex('$HOME/mem/index.db', '%USERPROFILE%/mem', 'C:/Users/Ann')).toBe(true)
+  expect(isRealIndex('C:/tmp/x/index.db', null)).toBe(true)
+  expect(isRealIndex('C:/tmp/x/copy.db', null)).toBe(false)
+  for (const c of ['--db (Join-Path $HOME ".claude/alethite/index.db")', '--db="$(pwd)/index.db"', '--db $db', '--db "%TEMP%\\index.db"', '--db `pwd`/index.db', '--d=$env:TEMP/index.db']) {
+    const [o] = ownerCommands(`python cg.py ${c} forget`)
+    expect([c, o?.sub, isUnresolved(o!.db!)]).toEqual([c, 'forget', true])
+  }
+  expect(ownerCommands('(python cg.py --db C:/tmp/index.db forget)')[0]!.db).toBe('C:/tmp/index.db')
+  for (const p of ['C:/tmp/x/index.db', '~/copy/index.db', '$env:USERPROFILE\\copy\\index.db', 'C:\\Program Files (x86)\\index.db']) expect([p, isUnresolved(p)]).toEqual([p, false])
 })

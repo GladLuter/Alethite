@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { CACHE_MS, isRealIndex, isStale, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -2287,8 +2287,19 @@ export const register: Register = (on, options) => {
     let deny: string | undefined
     try {
       for (const { sub, db, line } of ownerCommands(e.command)) {
-        // indexDir is read from the file only now: it matters for a --db alone
-        if (db !== undefined && !isRealIndex(db, settingsFile && (await $.fs.exists(settingsFile)) ? (JSON.parse(await $.fs.read(settingsFile)) as { indexDir?: string }).indexDir : undefined)) continue
+        if (db !== undefined) {
+          if (isUnresolved(db)) {
+            deny = T.ownerDbPath(sub)
+            break
+          }
+          let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
+          try {
+            if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
+          } catch {
+            indexDir = null
+          }
+          if (!isRealIndex(db, indexDir, homeDir)) continue
+        }
         deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
         break
       }

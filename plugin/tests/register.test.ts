@@ -5649,6 +5649,15 @@ test("the owner's cg.py commands are refused each time, to the main chat and to 
   expect(await run('python cg.py --db C:/tmp/x/index.db forget')).toEqual({ result: 'ran' })
   expect(await run('python cg.py --db C:/u/.claude/alethite/index.db forget')).toEqual(refused)
   expect(await run('python cg.py status')).toEqual({ result: 'ran' })
+  expect(await run('python cg.py --db "$db" forget')).toEqual({ deny: T.ownerDbPath!('forget') })
+})
+
+test("the owner's cg.py commands: with a settings.json that cannot be read, any index.db is the real one", async ($, on) => {
+  settingsRig(on, '{ "indexDir": "D:/mem", }')
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, () => ({ result: 'ran' }))
+  await started($, on, () => ran('{}'), [], undefined, home)
+  expect(await bash($, { command: 'python cg.py --db D:/mem/index.db forget' })).toEqual({ deny: T.ownerSlash('forget', '/al-index forget') })
+  expect(await bash($, { command: 'python cg.py --db D:/mem/copy.db forget' })).toEqual({ result: 'ran' })
 })
 
 test('lesson_save: a trigger too wide is not saved and not asked about; a narrow one is saved and says how wide it is', async ($, on) => {

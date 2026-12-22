@@ -75,7 +75,8 @@ export const ownerCommands = (command: unknown) => {
   if (typeof command !== 'string' || !/cg\.py/i.test(command)) return []
   const found: { sub: string; db: string | undefined; line: string }[] = []
   for (const part of bare(command.replace(/[\\`]\r?\n/g, ' '), '\u0001').split(/[;&|\n]/)) {
-    const words = part.trim().split(/\s+/).map(unbracket)
+    const raw = part.trim().split(/\s+/)
+    const words = raw.map(unbracket)
     const script = words.findIndex(w => /(?:^|[\/\\])cg\.py$/i.test(w))
     if (script < 0 || (script > 0 && !words.slice(0, script).some((w, k) => PYTHON.test(w) || (RUNNER.test(w) && words[k + 1] === 'run')))) continue
     let i = script + 1
@@ -83,8 +84,11 @@ export const ownerCommands = (command: unknown) => {
     for (; words[i]?.startsWith('-'); i++) {
       const [name, value] = words[i]!.split(/=(.*)/s)
       if (!/^--(?:d|p|l)/.test(name!)) continue // --follow-job takes no value
-      const v = value ?? words[++i]
-      if (name!.startsWith('--d')) db = v?.replaceAll('\u0001', ' ')
+      let v = value ?? raw[++i] ?? ''
+      if (/^[$@]?\(/.test(v)) // `(Join-Path $HOME x)`: one value up to its closing bracket
+        for (let open = v.split('(').length - v.split(')').length; open > 0 && i + 1 < raw.length; open += raw[i]!.split('(').length - raw[i]!.split(')').length) v += ` ${raw[++i]}`
+      else v = v.replace(/\)+$/, '')
+      if (name!.startsWith('--d')) db = v.replaceAll('\u0001', ' ')
     }
     const sub = words[i] ?? ''
     const rest = words.slice(i + 1)
@@ -95,7 +99,21 @@ export const ownerCommands = (command: unknown) => {
 }
 
 // A `--db` that is not the owner's index: development and tests on copies. The real one is in the home folder of the mod, or in indexDir.
-const pathForm = (p: string) => p.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/([a-z])\//i, '$1:/').replace(/\/$/, '').toLowerCase()
-// shortcut: a relative path or one held in a variable passes as a copy
-export const isRealIndex = (db: string, indexDir: string | undefined) =>
-  /(?:^|\/)\.claude\/(?:alethite|cacheguard)\/index\.db$/.test(pathForm(db)) || (!!indexDir && pathForm(db) === `${pathForm(indexDir)}/index.db`)
+const HOME_WORD = /^(?:~|%userprofile%|\$\{?(?:env:)?(?:home|userprofile)\}?)(?=\/|$)/i
+const slashes = (p: string) => p.replace(/\\/g, '/')
+const pathForm = (p: string, home: string) => {
+  const out: string[] = []
+  for (const x of slashes(p).replace(HOME_WORD, () => slashes(home)).replace(/^\/([a-z])\//i, '$1:/').toLowerCase().split('/'))
+    if (x === '..' && out.length && out.at(-1) !== '..') out.pop()
+    else if (x && x !== '.') out.push(x)
+  return out.join('/')
+}
+// A variable or an expression other than the home folder: what it names is not known here.
+export const isUnresolved = (db: string) => /[$`]|%[^%\/]+%|^[(@]/.test(slashes(db).replace(HOME_WORD, ''))
+// `indexDir` null: settings.json cannot be read, so any index.db may be the real one.
+// shortcut: a relative path is compared as it is written, the folder it starts from is not followed
+export const isRealIndex = (db: string, indexDir: string | null | undefined, home = '~') => {
+  const p = pathForm(db, home)
+  if (indexDir === null) return /(?:^|\/)index\.db$/.test(p)
+  return /(?:^|\/)\.claude\/(?:alethite|cacheguard)\/index\.db$/.test(p) || (!!indexDir && p === `${pathForm(indexDir, home)}/index.db`)
+}
