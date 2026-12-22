@@ -68,6 +68,15 @@ Have a lesson that saved you time? Send it with the [lesson form](https://github
 - **Add:** `/al-lessons add dry-run-exact-args`
 - **Or ask your agent:** "Save a lesson for this project: Action: Checked a command with --dry-run, then ran it for real with other arguments | Symptom: The real run did something the dry run never showed | Cause: The arguments changed between the two runs | Fix: Run the real command with exactly the arguments of the dry run, only without --dry-run" (lesson_save)
 
+## Rust
+
+### rust-target-cleanup · project lesson · ≈113 tokens when it fits
+
+- **Without it:** The build folders of Rust projects take gigabytes and fill the disk.
+- **Text:** `Action: Built and tested Rust projects with cargo for days | Symptom: The target folders took gigabytes and the disk filled up | Cause: cargo never cleans target by itself, and every worktree has its own | Fix: After cargo work run a script that deletes target/*/incremental and any target untouched for 14 days. Take only a target with cargo's CACHEDIR.TAG beside a Cargo.toml, dry run first`
+- **Add:** `/al-lessons add rust-target-cleanup`
+- **Or ask your agent:** "Save a lesson for this project: Action: Built and tested Rust projects with cargo for days | Symptom: The target folders took gigabytes and the disk filled up | Cause: cargo never cleans target by itself, and every worktree has its own | Fix: After cargo work run a script that deletes target/*/incremental and any target untouched for 14 days. Take only a target with cargo's CACHEDIR.TAG beside a Cargo.toml, dry run first" (lesson_save)
+
 ## Machine learning and numbers
 
 ### float-sum-order · project lesson · ≈100 tokens when it fits

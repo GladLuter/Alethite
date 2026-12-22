@@ -12,7 +12,7 @@ import lessons
 from transcripts import MOD_TOOL_PREFIXES
 
 PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'lessons.json')
-CATEGORIES = ('all', 'python', 'js', 'ml', 'windows', 'git', 'docs')
+CATEGORIES = ('all', 'python', 'js', 'rust', 'ml', 'windows', 'git', 'docs')
 SCOPES = ('all', 'project')
 LANGS = ('en', 'ru', 'uk')
 SIGNALS_MAX = 3
@@ -142,7 +142,7 @@ PAGE = {
         'intro': ['Ready lessons for Claude Code with Alethite. A lesson comes back to the agent only where it fits, so a mistake from one chat does not repeat in the next. Pick the ones you miss.',
                   'In Claude Code, `/al-lessons catalog` shows this list with how often each problem came up in your own chats (counted on your computer, nothing is sent). `/al-lessons add <name>` adds a lesson and tells its price.',
                   'Have a lesson that saved you time? Send it with the [lesson form](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
-        'categories': {'all': 'For all projects', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Machine learning and numbers', 'windows': 'Windows', 'git': 'Git and GitHub', 'docs': 'Documents'},
+        'categories': {'all': 'For all projects', 'python': 'Python', 'js': 'JavaScript', 'rust': 'Rust', 'ml': 'Machine learning and numbers', 'windows': 'Windows', 'git': 'Git and GitHub', 'docs': 'Documents'},
         'rule': 'rule for all projects', 'lesson': 'project lesson',
         'rule_cost': '≈{n} {tokens} in every chat', 'lesson_cost': '≈{n} {tokens} when it fits', 'tokens': ('token', 'tokens', 'tokens'),
         'without': 'Without it', 'text': 'Text', 'trigger': 'Stops a command that holds', 'add': 'Add',
@@ -155,7 +155,7 @@ PAGE = {
         'intro': ['Готовые уроки для Claude Code с Alethite. Урок возвращается к агенту только там, где он к месту, и ошибка из одного чата не повторяется в следующем. Возьмите те, которых вам не хватает.',
                   'В Claude Code `/al-lessons catalog` показывает этот список и сколько раз каждая проблема была в ваших чатах (считается на вашем компьютере, ничего не отправляется). `/al-lessons add <имя>` добавляет урок и называет его цену.',
                   'Есть урок, который сэкономил вам время? Пришлите его через [форму урока](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
-        'categories': {'all': 'Для всех проектов', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Машинное обучение и числа', 'windows': 'Windows', 'git': 'Git и GitHub', 'docs': 'Документы'},
+        'categories': {'all': 'Для всех проектов', 'python': 'Python', 'js': 'JavaScript', 'rust': 'Rust', 'ml': 'Машинное обучение и числа', 'windows': 'Windows', 'git': 'Git и GitHub', 'docs': 'Документы'},
         'rule': 'правило для всех проектов', 'lesson': 'урок проекта',
         'rule_cost': '≈{n} {tokens} в каждом чате', 'lesson_cost': '≈{n} {tokens}, когда к месту', 'tokens': ('токен', 'токена', 'токенов'),
         'without': 'Без него', 'text': 'Текст', 'trigger': 'Останавливает команду, в которой есть', 'add': 'Добавить',
@@ -168,7 +168,7 @@ PAGE = {
         'intro': ['Готові уроки для Claude Code з Alethite. Урок повертається до агента лише там, де він доречний, і помилка з одного чату не повторюється в наступному. Візьміть ті, яких вам бракує.',
                   'У Claude Code `/al-lessons catalog` показує цей список і скільки разів кожна проблема траплялася у ваших чатах (рахується на вашому комп\'ютері, нічого не надсилається). `/al-lessons add <ім\'я>` додає урок і називає його ціну.',
                   'Маєте урок, який заощадив вам час? Надішліть його через [форму уроку](https://github.com/GladLuter/Alethite/issues/new?template=lesson-suggestion.yml).'],
-        'categories': {'all': 'Для всіх проєктів', 'python': 'Python', 'js': 'JavaScript', 'ml': 'Машинне навчання і числа', 'windows': 'Windows', 'git': 'Git і GitHub', 'docs': 'Документи'},
+        'categories': {'all': 'Для всіх проєктів', 'python': 'Python', 'js': 'JavaScript', 'rust': 'Rust', 'ml': 'Машинне навчання і числа', 'windows': 'Windows', 'git': 'Git і GitHub', 'docs': 'Документи'},
         'rule': 'правило для всіх проєктів', 'lesson': 'урок проєкту',
         'rule_cost': '≈{n} {tokens} у кожному чаті', 'lesson_cost': '≈{n} {tokens}, коли доречний', 'tokens': ('токен', 'токени', 'токенів'),
         'without': 'Без нього', 'text': 'Текст', 'trigger': 'Зупиняє команду, у якій є', 'add': 'Додати',

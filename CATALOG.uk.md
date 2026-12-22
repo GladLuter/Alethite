@@ -68,6 +68,15 @@
 - **Додати:** `/al-lessons add dry-run-exact-args`
 - **Або попросіть агента:** «Збережи урок для цього проєкту: Action: Checked a command with --dry-run, then ran it for real with other arguments | Symptom: The real run did something the dry run never showed | Cause: The arguments changed between the two runs | Fix: Run the real command with exactly the arguments of the dry run, only without --dry-run» (lesson_save)
 
+## Rust
+
+### rust-target-cleanup · урок проєкту · ≈113 токенів, коли доречний
+
+- **Без нього:** Теки збірки Rust-проєктів займають гігабайти й забивають диск.
+- **Текст:** `Action: Built and tested Rust projects with cargo for days | Symptom: The target folders took gigabytes and the disk filled up | Cause: cargo never cleans target by itself, and every worktree has its own | Fix: After cargo work run a script that deletes target/*/incremental and any target untouched for 14 days. Take only a target with cargo's CACHEDIR.TAG beside a Cargo.toml, dry run first`
+- **Додати:** `/al-lessons add rust-target-cleanup`
+- **Або попросіть агента:** «Збережи урок для цього проєкту: Action: Built and tested Rust projects with cargo for days | Symptom: The target folders took gigabytes and the disk filled up | Cause: cargo never cleans target by itself, and every worktree has its own | Fix: After cargo work run a script that deletes target/*/incremental and any target untouched for 14 days. Take only a target with cargo's CACHEDIR.TAG beside a Cargo.toml, dry run first» (lesson_save)
+
 ## Машинне навчання і числа
 
 ### float-sum-order · урок проєкту · ≈100 токенів, коли доречний

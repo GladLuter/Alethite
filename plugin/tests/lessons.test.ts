@@ -157,7 +157,7 @@ test('catalog list: categories in the page order, the most seen first inside one
   expect(catalogList(all, null)!.map(e => e.id)).toEqual(['r1', 'p1', 'g2', 'g1', 'g3'])
   expect(catalogList(all, 'git')!.map(e => e.id)).toEqual(['g2', 'g1', 'g3'])
   expect(catalogList(all, 'js')).toEqual([])
-  expect(catalogList(all, 'rust')).toBeUndefined()
+  expect(catalogList(all, 'cobol')).toBeUndefined()
 })
 
 test('catalog text: a number for add, the price as a chat pays it, the counts only when the index was read, why in the language or English', () => {

@@ -213,6 +213,21 @@
         "uk": "Пробний прогін виглядав безпечно, а справжній зробив інше."
       },
       "signals": ["--dry-run"]
+    },
+    {
+      "id": "rust-target-cleanup",
+      "category": "rust",
+      "scope": "project",
+      "action": "Built and tested Rust projects with cargo for days",
+      "symptom": "The target folders took gigabytes and the disk filled up",
+      "cause": "cargo never cleans target by itself, and every worktree has its own",
+      "fix": "After cargo work run a script that deletes target/*/incremental and any target untouched for 14 days. Take only a target with cargo's CACHEDIR.TAG beside a Cargo.toml, dry run first",
+      "why": {
+        "en": "The build folders of Rust projects take gigabytes and fill the disk.",
+        "ru": "Папки сборки Rust-проектов занимают гигабайты и забивают диск.",
+        "uk": "Теки збірки Rust-проєктів займають гігабайти й забивають диск."
+      },
+      "signals": ["cargo clean", "No space left on device", "os error 112"]
     }
   ]
 }

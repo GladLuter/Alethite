@@ -49,7 +49,7 @@ class CatalogFileTest(unittest.TestCase):
 
     def test_each_mistake_is_refused_with_its_reason(self):
         self.refused(lambda e: e.update(id='Bad Id'), 'bad id')
-        self.refused(lambda e: e.update(category='rust'), 'unknown category')
+        self.refused(lambda e: e.update(category='cobol'), 'unknown category')
         self.refused(lambda e: e.update(scope='team'), 'unknown scope')
         self.refused(lambda e: e.pop('cause'), 'missing cause')
         self.refused(lambda e: e.update(trigger='git'), 'trigger shorter than 8')
