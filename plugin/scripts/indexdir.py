@@ -30,9 +30,11 @@ MB = 2 ** 20
 LOCK_BYTE = 0x40000000  # where SQLite's lock-byte page starts, in a file over 1 GB: it never stores data there
 CHUNK = 2 ** 20
 CLOUD = ('OneDrive', 'OneDriveCommercial', 'OneDriveConsumer')  # the folders a cloud service syncs: no index there
-# the keys of the temporary index (tmp) that the index (main) has neither as a record nor as a forgotten text (in any conv), and the forgets it lacks
-_NEW = ('SELECT conv, cls, hash, n FROM tmp.keys k WHERE NOT EXISTS (SELECT 1 FROM main.forgotten f WHERE f.cls = k.cls AND f.hash = k.hash) '
-        'EXCEPT SELECT conv, cls, hash, n FROM main.keys')
+# the keys of the temporary index (tmp) that the index (main) has neither as a record nor as a forgotten text (in any conv, under either class
+# of memdb._kin), and the forgets it lacks
+_NEW = ('SELECT conv, cls, hash, n FROM tmp.keys k WHERE NOT EXISTS (SELECT 1 FROM main.forgotten f WHERE f.cls IN (k.cls, CASE k.cls %s END) '
+        'AND f.hash = k.hash) EXCEPT SELECT conv, cls, hash, n FROM main.keys'
+        % ' '.join("WHEN '%s' THEN '%s'" % (c, other) for c, kin in memdb._KIN.items() for other in kin if other != c))
 _UNFORGOTTEN = 'SELECT conv, cls, hash, n FROM tmp.forgotten EXCEPT SELECT conv, cls, hash, n FROM main.forgotten'
 
 
@@ -337,8 +339,7 @@ def apply_forgets(db, push=False):
                 conn.execute('BEGIN IMMEDIATE')
                 with conn:
                     # a text forgotten here before, or by an unmarked key of the file, stays trusted: it is not marked as heard
-                    trusted = {k[1:3] for k in keys if len(k) == 4} | {k[1:3] for k in todo if conn.execute(
-                        'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', k[1:3]).fetchone()}
+                    trusted = {(c, k[2]) for k in keys if len(k) == 4 for c in memdb._kin(k[1])} | {k[1:3] for k in todo if memdb._forgotten(conn, *k[1:3])}
                     for k in todo:
                         memdb.forget_key(conn, *k[:4], push=push)
                         memdb.forget_text(conn, k[1], k[2], push=False)

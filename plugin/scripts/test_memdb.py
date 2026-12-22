@@ -754,7 +754,7 @@ class MemdbTest(unittest.TestCase):
     def test_rebuild_forgets_an_old_row_read_from_our_open_sync_folder_whose_text_it_cannot_tell_only_as_one_read_there(self):
         # anyone who can write an open share could have put that row there, with another computer's text: no forget of ours for it
         old, out = self.parser_fix('THIS-PC', 1)
-        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {tuple(old[1:3])}))
+        self.assertEqual((out, memdb.history_texts(self.conn)), ([{'type': 'forget_open', 'key': old}], {(c, old[2]) for c in ('owner', 'task')}))
 
     def test_a_fix_of_the_parser_replaces_the_oldest_row_of_its_place_never_read_from_an_open_share(self):
         # an older row at our place, read from our open folder (open 1) and of origin NULL as after a new generation: a planted one
@@ -928,7 +928,7 @@ class MemdbTest(unittest.TestCase):
         key = lambda t: ['S', 'claude', memdb.text_hash(t), 0]
         self.assertEqual([json.loads(l) for (l,) in self.conn.execute('SELECT line FROM outbox')],
                          [{'type': 'forget', 'key': key('ключ zq-0123456789 наш')}, {'type': 'forget_open', 'key': key('ключ zq-0123456789 из шары')}])
-        self.assertEqual(memdb.history_texts(self.conn), {('claude', memdb.text_hash('ключ zq-0123456789 из шары'))})
+        self.assertEqual(memdb.history_texts(self.conn), {(c, memdb.text_hash('ключ zq-0123456789 из шары')) for c in ('claude', 'sub')})
         self.assertEqual(self.update(rebuild=True)['rows'], 0)  # without a fix of the filter, a rebuild takes nothing
         self.assertEqual(self.rows_of('S'), 7)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outbox').fetchone()[0], 2)
@@ -1200,6 +1200,12 @@ class MemdbTest(unittest.TestCase):
         self.write('P/S2.jsonl', [owner_line('план 7')])
         self.update()
         self.assertEqual(self.rows_of('S2'), 0)
+
+    def test_a_row_of_a_helper_dropped_as_read_in_our_open_folder_leaves_the_owners_forget_of_its_text_trusted(self):
+        h = memdb.text_hash('секрет 42')
+        memdb.forget_key(self.conn, 'S1', 'owner', h, 0)
+        memdb._drop(self.conn, 'agent-a1', ('task', h, 0), False)
+        self.assertEqual(memdb.history_texts(self.conn), set())
 
     def test_forget_takes_both_records_of_one_pos_in_every_copy(self):  # a text block and a tool call in one assistant line
         line = claude_line('секрет 42')

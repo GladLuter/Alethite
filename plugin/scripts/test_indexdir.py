@@ -751,6 +751,25 @@ class AbsorbTest(unittest.TestCase):
         self.assertEqual(self.absorb()['records'], 1)
         self.assertEqual(texts_of(self.a), ['fine'])
 
+    def test_a_text_forgotten_here_does_not_come_in_from_the_transcript_of_a_helper(self):  # the words of the owner are a task there
+        put(self.a, 'S', 'secret', pos=1)
+        put(self.a, 'S', 'reply', kind='claude', pos=2)
+        for pos in (1, 2):
+            memdb.forget(self.a, 'S', pos)
+        for pos, (text, kind) in enumerate((('secret', 'task'), ('reply', 'sub'), ('fine', 'task'))):
+            put(self.b, 'agent-1', text, kind=kind, pos=pos)
+        self.assertEqual(self.absorb()['records'], 1)
+        self.assertEqual(texts_of(self.a), ['fine'])
+
+    def test_a_forget_the_temporary_index_only_read_in_our_open_history_takes_nothing_here_for_the_copy_of_a_helper(self):
+        for conn in (self.a, self.b):
+            put(conn, 'S', 'line', pos=1)
+        put(self.b, 'agent-1', 'line', kind='task', pos=1)
+        h = memdb.text_hash('line')
+        self.assertEqual(memdb.forget_text(self.b, 'owner', h, push=False), 2)
+        memdb.add_history_texts(self.b, [('owner', h)])
+        self.assertEqual((self.absorb()['forgets'], texts_of(self.a)), (0, ['line']))
+
     def test_a_report_of_the_temporary_index_replaces_the_one_here(self):
         put(self.a, 'AG', 'first', kind='sub', pos=1)
         put(self.a, 'AG', 'last', kind='report', pos=2)
@@ -1649,7 +1668,7 @@ class ForgetsFileTest(unittest.TestCase):
         indexdir.apply_forgets(self.standin)  # a stand-in forgets both, and keeps the mark
         with contextlib.closing(memdb.connect(self.standin)) as conn:
             self.assertEqual(sorted(conn.execute('SELECT conv, cls, hash, n FROM forgotten').fetchall()), sorted([heard, own]))
-            self.assertEqual(memdb.history_texts(conn), {heard[1:3]})
+            self.assertEqual(memdb.history_texts(conn), {(c, heard[2]) for c in ('owner', 'task')})
 
     def test_a_marked_key_of_a_text_forgotten_before_leaves_that_forget_trusted(self):
         # the stand-in forgot the text itself, or the file holds an unmarked key of it too: the mark does not demote that forget
@@ -1663,6 +1682,17 @@ class ForgetsFileTest(unittest.TestCase):
         indexdir.apply_forgets(self.standin)
         with contextlib.closing(memdb.connect(self.standin)) as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM forgotten').fetchone(), (4,))
+            self.assertEqual(memdb.history_texts(conn), set())
+
+    def test_a_marked_key_leaves_the_forget_of_the_text_in_the_transcript_of_a_helper_trusted(self):  # there the owner's words are a task
+        one, two = (memdb.text_hash(x) for x in ('secret one', 'secret two'))
+        with open(self.file, 'w') as f:
+            json.dump([['X', 'owner', one, 0, indexdir.HEARD], ['Y', 'owner', two, 0, indexdir.HEARD], ['agent-2', 'task', two, 0]], f)
+        with contextlib.closing(memdb.connect(self.standin)) as conn:
+            put(conn, 'agent-1', 'secret one', kind='task')
+            memdb.forget(conn, 'agent-1', 1)
+        indexdir.apply_forgets(self.standin)
+        with contextlib.closing(memdb.connect(self.standin)) as conn:
             self.assertEqual(memdb.history_texts(conn), set())
 
     def test_a_file_that_cannot_be_written_stops_no_run(self):

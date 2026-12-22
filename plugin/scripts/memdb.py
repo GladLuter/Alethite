@@ -77,9 +77,11 @@ def meta(conn, key):
 def history_texts(conn, schema='main'):
     """The texts (cls, hash) of the forgets sync took in from the history of our own open folder (meta.history_forgets of `schema`): the
     forget of one goes for every copy of it (`forget_text`), so the text, not the key the line named, is what the main index is never told of
-    and the others only as read in an open share (sync's `forget_open`). An index of before kept whole keys [conv, cls, hash, n]."""
+    and the others only as read in an open share (sync's `forget_open`). Under both classes a forget takes (`_kin`). An index of before kept
+    whole keys [conv, cls, hash, n]."""
     row = conn.execute("SELECT value FROM %s.meta WHERE key = 'history_forgets'" % schema).fetchone()
-    return {(k[1], k[2]) if len(k) == 4 else (k[0], k[1]) for k in json.loads(row[0] if row else '[]')}
+    texts = (k[1:3] if len(k) == 4 else k for k in json.loads(row[0] if row else '[]'))
+    return {(c, h) for cls, h in texts for c in _kin(cls)}
 
 
 def add_history_texts(conn, texts):
@@ -522,7 +524,7 @@ def _olds(conn, have, plan, mine, mark):
             tied.add(key[:2])
     for i, (r, kind, text, out, key) in enumerate(plan):
         place = [x for x in by_place.get((r['pos'], key[0]), ()) if x[0] not in taken]
-        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and not any((c, key[1]) in heard for c in _kin(key[0])):
+        if i in picks or r['pos'] >= mark or key in have or key[:2] in tied or not place or out and key[:2] not in heard:
             continue
         best = max(x[2:] for x in place)
         place = [x for x in place if x[2:] == best]
@@ -542,7 +544,7 @@ def _drop(conn, conv, old, ours):
     if ours:
         _mark_masked(conn, *old[:2])
     else:
-        if not conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', old[:2]).fetchone():
+        if not _forgotten(conn, *old[:2]):
             add_history_texts(conn, [old[:2]])  # a text forgotten here before stays as trusted as it was
         conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': [conv, *old]}, ensure_ascii=False),))
     forget_key(conn, conv, *old, push=ours)

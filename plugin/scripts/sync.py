@@ -546,7 +546,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     conv, cls, h, k = o['key']
                     if memdb.text_hash(o['text']) != h:
                         raise ValueError(t('bad_hash'))
-                    if conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                    if memdb._forgotten(conn, cls, h):
                         if own:  # forgotten when the mark of this batch was lost, so that forget did not take it out of the share
                             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         continue
@@ -602,8 +602,7 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                     # forget_open: one we only read in our own open history and sent again; as from an open generation
                     if own or gen.cipher and kind == 'forget':
                         # a text forgotten here before (the owner, the main index, a sealed computer) stays as trusted as it was
-                        if kind == 'forget_open' and not conn.execute(
-                                'SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (cls, h)).fetchone():
+                        if kind == 'forget_open' and not memdb._forgotten(conn, cls, h):
                             heard.append((cls, h))
                         # our copies under other convs too; first, as with `masked` a row of ours under this very key stays, masked
                         memdb.forget_text(conn, cls, h, push=False, masked=bool(o.get('masked')))
