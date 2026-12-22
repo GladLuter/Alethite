@@ -206,13 +206,15 @@ def own_unread(conn, gen, machine):
 def own_unread_below(conn, machine_dir, gen, machine, key):
     """Whether our folder holds, below its current generation `gen`, a sealed one under `key` that the index here (`conn`; None: there is
     none) has not read all of. A label is anyone's to write, the fingerprint of a key too: such a generation counts only once its first
-    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make. Oldest first, and at most OPEN_TRIES
+    batch opens with `key` as one of ours there (`_opened`), which nobody without the key can make. From both ends in turn (oldest, newest,
+    next oldest...), so planted labels on one side do not hide it, and at most OPEN_TRIES
     batches read (up to BATCH_FILE each): labels anyone can write must not hold a join long, and past them nothing is proven, which only
     leaves the question of `join` as it was."""
     fingerprint = crypto.fingerprint(key)
     tries = 0
-    for n, p in sorted(_gens(machine_dir).items()):
-        g = _label(p, n) if n < gen.n else None
+    below = sorted((n, p) for n, p in _gens(machine_dir).items() if n < gen.n)
+    for n, p in [x for pair in zip(below, below[::-1]) for x in pair][:len(below)]:
+        g = _label(p, n)
         if not (g and g.fingerprint == fingerprint and own_unread(conn, g, machine)):
             continue
         if tries == OPEN_TRIES:
