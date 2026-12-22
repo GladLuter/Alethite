@@ -75,16 +75,14 @@ fn shorten_calls(m: &mut Value) {
         return;
     };
     for c in calls {
-        let Some(n) = c["function"]["arguments"]
+        let Some((a, n)) = c["function"]["arguments"]
             .as_str()
-            .map(|a| a.chars().count())
-            .filter(|n| *n > 600)
+            .map(|a| (a, a.chars().count()))
+            .filter(|(_, n)| *n > 600)
         else {
             continue;
         };
-        let short = match serde_json::from_str::<Value>(
-            c["function"]["arguments"].as_str().unwrap_or(""),
-        ) {
+        let short = match serde_json::from_str::<Value>(a) {
             Ok(Value::Object(o)) => Value::Object(
                 o.into_iter()
                     .map(|(k, v)| match v.as_str().map(|s| s.chars().count()) {
@@ -125,18 +123,13 @@ fn trim_history(msgs: &mut Vec<Value>, budget: usize) {
         let before = size(m);
         if m["role"] == "assistant" {
             shorten_calls(m);
-        } else if let Some(n) = m["content"]
+        } else if let Some((c, n)) = m["content"]
             .as_str()
             .filter(|_| m["role"] == "tool")
-            .map(|c| c.chars().count())
-            .filter(|n| *n > 600)
+            .map(|c| (c, c.chars().count()))
+            .filter(|(_, n)| *n > 600)
         {
-            let head: String = m["content"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(300)
-                .collect();
+            let head: String = c.chars().take(300).collect();
             m["content"] = json!(format!("{head}\n[older result cut from {n} characters to keep the conversation within the model's context; call the tool again if you need the rest]"));
         }
         total = total + size(m) - before;
