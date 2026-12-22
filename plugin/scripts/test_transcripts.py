@@ -3,6 +3,8 @@ import os
 import tempfile
 import time
 import unittest
+from collections import Counter
+import cc_token_audit
 from transcripts import find_session, last_usage, project_key, project_keys, read_records, strip_handoff, _typed
 
 TS = '2026-10-13T10:00:00.000Z'
@@ -127,6 +129,13 @@ class TranscriptsTest(unittest.TestCase):
         self.assertEqual(self.owner_texts(path), ['/plan перенеси базу на Postgres,\nстарую не удаляй: <b>важно</b>', '/al-index forget abc 12', '/x два слова'])
         sub = self.write('S/subagents/agent-a1.jsonl', [u(echo('plan', 'два слова'))])
         self.assertEqual([(r['kind'], r['text']) for r in read_records(sub)[0]], [('task', '/plan два слова')])
+
+    def test_a_command_typed_with_an_exclamation_mark_and_its_output_are_not_the_owners_words(self):
+        shell = ['<bash-input>git status</bash-input>', '<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>', '<bash-stderr>no</bash-stderr>']
+        path = self.write('s.jsonl', [u('почини вход'), *map(u, shell), u('<bash-inputs> в тексте')])
+        self.assertEqual(self.owner_texts(path), ['почини вход', '<bash-inputs> в тексте'])
+        ev, _ = cc_token_audit.read_chain(path, Counter())
+        self.assertEqual([e[1] for e in ev], ['user_prompt'] + ['injected_meta'] * 3 + ['user_prompt'])
 
     def test_interrupt_markers_are_not_owner(self):
         path = self.write('s.jsonl', [u('[Request interrupted by user]'), u('[Request interrupted by user for tool use]'), u('продолжай')])

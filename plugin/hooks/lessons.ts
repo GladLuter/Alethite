@@ -73,7 +73,7 @@ export const clip = (s: string, max = LESSON_CHARS) => cut(s, max) // by code po
 // one can join the pieces around it into another.
 const MARKS = /\[\/?(?:al|cg)-lessons\]/g
 // A tag Claude Code injects, or a handoff mark, broken by a space so a lesson cannot pass for one (transcripts.py `defused`).
-const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))/gi
+const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))/gi
 const HANDOFF = /(\[\/?(?:al|cg)-handoff)\]/gi
 export const plain = (text: string) => {
   let t = oneLine(text).replace(TAGS, '< ').replace(HANDOFF, '$1 ]')

@@ -57,8 +57,8 @@ KEPT_UNSURE = {
     'prompt_snapshot': 'used for baseline:system_prompt (systemPrompt only; its tools field, avg 160k chars in about half the '
                        'snapshots, is not counted)',
 }
-# user text that Claude Code injects without isMeta (task notifications, local command output, reminders)
-INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder)')
+# user text that Claude Code injects without isMeta (task notifications, local command output, reminders, a command typed with ! and its output)
+INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|bash-(?:input|stdout|stderr)>)')
 
 
 def price(model, pt):

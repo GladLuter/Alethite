@@ -16,7 +16,7 @@ HANDOFF_BLOCK = re.compile(r'%s.*?(?:%s|\Z)' % (_OPEN, _CLOSE), re.S)
 # a whole block anywhere, an unclosed one only at the start: a mention of the marker in the owner's text must not cut the rest of it
 _HANDOFF = re.compile(r'\A\s*%s.*?(?:%s|\Z)|%s(?:(?!%s).)*?%s' % (_OPEN, _CLOSE, _OPEN, _OPEN, _CLOSE), re.S)
 # user text Claude Code injects without isMeta: cc_token_audit.INJECTED plus the echo of a typed slash command
-INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|command-(?:name|message)>)')
+INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|command-(?:name|message)>|bash-(?:input|stdout|stderr)>)')
 # the echo of a slash command: its tags (the name among them), then what was typed after it
 _SLASH = re.compile(r'(?:<(?!command-args)[\w-]+>[^<]*</[\w-]+>\s*)*<command-args>(.*)</command-args>', re.S)
 _NAME = re.compile(r'<command-name>([^<]*)<')
@@ -31,7 +31,7 @@ _TAIL = 256 * 1024
 
 
 # what a recalled text must not pass for when the model reads it: the tags of INJECTED and our own marks
-_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))', re.I)
+_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))', re.I)
 _MARKS = re.compile(r'\[/?(?:al|cg)-(?:handoff|lessons)(?=\])', re.I)
 
 
