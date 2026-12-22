@@ -3206,6 +3206,22 @@ test('a wait over a day past its time stays for its chat, which says so and drop
   expect([m.store.has('delayed:id'), m.store.has('delayed:other')]).toEqual([false, true])
 })
 
+test('a reload in the middle of a launch does not leave "Starting..." for good', SLOW, async ($, on) => {
+  const log: string[] = []
+  box(on, 'x', log)
+  let release: (v: unknown) => void = () => {}
+  await started($, on, a => (a[0] === 'handoff' ? new Promise(r => (release = r)) : ran('{}')))
+  const ui = await mountBand($)
+  const label = async (at: any) => JSON.stringify(await at.find({ key: 'launch' }))
+  await ui.press({ key: 'launch' })
+  const press = ui.press({ key: 'send' })
+  await until(async () => (await label(ui)).includes(T.busy))
+  await $.session.start({ cwd: 'C:/w', surface: null, isInteractive: false })
+  expect(await label(await mountBand($))).toContain(T.newWorker)
+  release(ran('{}')) // the engine waits for the old press
+  await press.catch(() => {})
+})
+
 // After reset with a model: /model goes first (the model holds through /clear, probe 2026-11-15), and a model that did not switch stops the send
 const withModel = (model: string, store = new Map<string, unknown>([['delayed:id', { at: SOON, model }]])) => store
 test('After reset with a model: the wait keeps it, the plain button keeps none', async ($, on) => {

@@ -1454,6 +1454,9 @@ export const register: Register = (on, options) => {
       void guarded($, 'bg', () => bgCheck($, python)) // never awaited: a slow Python must not hold session.start
       const isOpen = (await $.store.get('details')) === true
       await update($, isDetails, () => isOpen)
+      // $.state outlives a reload, the old copy's `finally` does not run: a launch or a cheap agent cut by it must not stay on the band
+      await update($, isBusy, () => false)
+      await update($, agentRun, () => null)
       const { at } = await waitOf($, await $.session.id()) // a wait outlives a restart
       await update($, delayedAt, () => at)
     }, true)
