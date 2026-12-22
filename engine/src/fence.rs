@@ -271,17 +271,6 @@ pub fn is_control_name(name: &str) -> bool {
         ".GITMODULES",
         ".GITHOOKS",
         ".HUSKY",
-        ".LEFTHOOK.YML",
-        "LEFTHOOK.YML",
-        ".LEFTHOOK.YAML",
-        "LEFTHOOK.YAML",
-        "LEFTHOOK-LOCAL.YML",
-        ".LEFTHOOK-LOCAL.YML",
-        "LEFTHOOK-LOCAL.YAML",
-        ".LEFTHOOK-LOCAL.YAML",
-        ".SIMPLE-GIT-HOOKS.JSON",
-        ".SIMPLE-GIT-HOOKS.CJS",
-        ".SIMPLE-GIT-HOOKS.JS",
         ".OVERCOMMIT.YML",
         ".PRE-COMMIT-CONFIG.YAML",
         // build tools that run what their settings name: a cargo alias or toolchain, yarn 1's yarn-path (.yarnrc.yml is a secret)
@@ -293,6 +282,15 @@ pub fn is_control_name(name: &str) -> bool {
     .contains(&n.as_str())
         // VS Code opens a workspace file with its own settings and tasks (`runOn: folderOpen`)
         || n.ends_with(".CODE-WORKSPACE")
+        || is_hook_config(n.trim_start_matches('.'))
+}
+
+/// A config of lefthook (any of its names and formats) or simple-git-hooks; `n` in `win_name` form, leading dots off.
+fn is_hook_config(n: &str) -> bool {
+    n.rsplit_once('.').is_some_and(|(stem, ext)| {
+        (stem.starts_with("LEFTHOOK") && ["YML", "YAML", "TOML", "JSON"].contains(&ext))
+            || (stem == "SIMPLE-GIT-HOOKS" && ["JS", "CJS", "MJS", "JSON"].contains(&ext))
+    })
 }
 
 /// Any normal component of `p` passes `f` (given the component as text).
@@ -980,6 +978,14 @@ mod tests {
             ".circleci/config.yml",
             ".githooks/pre-commit",
             "lefthook.yaml",
+            "lefthook.toml",
+            ".lefthook.json",
+            "lefthook-local.toml",
+            "lefthook_ci.yaml",
+            "simple-git-hooks.json",
+            "simple-git-hooks.mjs",
+            ".simple-git-hooks.cjs",
+            "simple-git-hooks.js",
             "GEMINI.md",
             ".cursor/rules/a.mdc",
             ".cursorrules",
@@ -996,6 +1002,9 @@ mod tests {
             "a/.vscode-like/x",
             "src/cursor.rs",
             "docs/jenkinsfile.md",
+            "lefthook.md",
+            "src/lefthook.rs",
+            "simple-git-hooks.md",
         ] {
             assert!(!control_in(Path::new(p)), "{p}");
         }
