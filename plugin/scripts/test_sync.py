@@ -3033,6 +3033,15 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual((a.sync()['errors'], self.lacks(a, b)), ([], []))
                 self.assertNotIn(self.forgot, a.texts())
 
+    def test_a_new_index_set_to_another_cipher_reads_the_older_generation_before_it_starts_its_own(self):
+        a, b, own = self.long_history('half-cipher')
+        left = self.half_sent(b)
+        self.lost(b)
+        with sealing():
+            self.assertEqual(b.sync(key=SHARE['key'], cipher='sqlcipher')['errors'], [])
+            self.assertEqual((b.texts(), os.listdir(own)), (left, ['gen-0003']))
+            self.assertEqual((a.sync(key=SHARE['key'])['errors'], self.lacks(a, b)), ([], []))
+
     def test_a_new_index_whose_read_of_both_generations_is_cut_goes_on_and_sends_nothing_before(self):
         a, b, own = self.long_history('half-cut')
         left = self.half_sent(b)

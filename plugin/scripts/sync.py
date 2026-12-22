@@ -286,9 +286,9 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     (meta.restart_share), else a new one. `sync` calls this only with a key.
     A sealed generation we leave is first all in the index here (a fresh index holds of our records only what it has read back, and the new
     generation sends everything of ours again): one we can read is taken in with `pull(gen)`. None: that is not all read yet (a broken
-    batch, the time cap); nothing starts and nothing is written. One we cannot read (another key, no package) and have not all read is `own_share_unread`, unless
-    its key is one the owner gave up for a new one (`old_keys`): then the new generation starts over it unread. An open
-    one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
+    batch, the time cap); nothing starts and nothing is written. One we cannot read (another key, no package) and have not all read is
+    `own_share_unread`, unless its key is one the owner gave up for a new one (`old_keys`): then the new generation starts over it unread. An
+    open one of ours is never read (`_refusal`): the new generation starts at once and holds what the index here has."""
     gen = generation(own)
     above = _above(own, gen)
     if above:
@@ -302,25 +302,26 @@ def _own_generation(conn, own, machine, cipher, key, pull):
         # there, and the others may have read past its end: everything goes again into a new generation, once what is there is read. The number
         # is kept, as that read moves our mark back to `gen`
         conn.execute("INSERT OR REPLACE INTO meta VALUES('own_gen', ?), ('restart_share', '1')", (str(row[0]),))
+    below = []
+    if gen.fingerprint == crypto.fingerprint(key) and (not row or row[0] < gen.n):
+        # a new index, or one whose mark is in an older generation: `gen` may never have been all out, and then only an older one is whole.
+        # Those are read first, the oldest first; the mark of our folder stays in the one that is not all read, and the next sync goes on there
+        older = [g for n, p in sorted(_gens(own).items()) if (row[0] if row else 1) <= n < gen.n for g in [_label(p, n)]
+                 if g and g.cipher and g.fingerprint not in old_keys(conn) and own_unread(conn, g, machine)]
+        below = [g for g in older[-OPEN_TRIES:] if g.fingerprint == gen.fingerprint and _opened(g, machine, key)]
+        closed = {os.path.basename(g.path) for g in older if g not in below}
+        if closed:
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('own_unread_below', ?)", (json.dumps(sorted(closed | unread_below(conn))),))
+        for g in below:
+            pull(g)
+            if own_unread(conn, g, machine):
+                return None
+        if below:
+            pull(gen)  # before the reset: a forget there finds its text, read from an older one, marked as sent, so the older ones are to go
+            if own_unread(conn, gen, machine):  # nothing tells the next sync what was read from the older ones: all goes out anew, once this is read
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
+                return None
     if (gen.cipher, gen.fingerprint) == (cipher, crypto.fingerprint(key)):
-        if not row or row[0] < gen.n:
-            # a new index, or one whose mark is in an older generation: `gen` may never have been all out, and then only an older one is whole.
-            # Those are read first, the oldest first; the mark of our folder stays in the one that is not all read, and the next sync goes on there
-            older = [g for n, p in sorted(_gens(own).items()) if (row[0] if row else 1) <= n < gen.n for g in [_label(p, n)]
-                     if g and g.cipher and g.fingerprint not in old_keys(conn) and own_unread(conn, g, machine)]
-            below = [g for g in older[-OPEN_TRIES:] if g.fingerprint == gen.fingerprint and _opened(g, machine, key)]
-            closed = {os.path.basename(g.path) for g in older if g not in below}
-            if closed:
-                conn.execute("INSERT OR REPLACE INTO meta VALUES('own_unread_below', ?)", (json.dumps(sorted(closed | unread_below(conn))),))
-            for g in below:
-                pull(g)
-                if own_unread(conn, g, machine):
-                    return None
-            if below:
-                pull(gen)  # before the reset: a forget there finds its text, read from an older one, marked as sent, so the older ones are to go
-                if own_unread(conn, gen, machine):  # nothing tells the next sync what was read from the older ones: all goes out anew, once this is read
-                    conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
-                    return None
         if row and row[0] < gen.n or not row and below:  # what is marked out is not in this generation (also a start killed after its label, before its reset)
             conn.execute('BEGIN IMMEDIATE')
             with conn:
@@ -906,7 +907,8 @@ def decide_facts(conn, ids, yes):
 
 def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None, ask_all=False):
     """Facts made on this computer go into its folder, the newest FACTS_MAX of them, and one the owner deleted here goes out of it; facts of
-    the other computers come into `memory_dir` when it lacks them. A file here is never overwritten unless it is a copy taken in earlier and left as it was; a fact the owner deleted after it came does not come back.
+    the other computers come into `memory_dir` when it lacks them. A file here is never overwritten unless it is a copy taken in earlier and
+    left as it was; a fact the owner deleted after it came does not come back.
     `key` is the project's; `gens` holds the current generation of this computer and of each of `peers`, `secret` the encryption key or None.
     A computer whose generation we may not read (`_refusal`) is passed over, its batch pull told why; a memory file that cannot be read is an
     entry in `errors`, and none of its facts come in (ours is then not written over). `ask_all` (settings.askSyncedFacts): a fact from an
