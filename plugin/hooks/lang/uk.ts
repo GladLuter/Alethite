@@ -145,6 +145,7 @@ export const uk: Partial<Texts> = {
   healthSyncError: (msg: string) => `Помилка синхронізації: ${msg}`,
   syncMemory: (m: { pushed: number; pulled: number; conflicts: number }) => `Коротка пам'ять: викладено фактів ${m.pushed}, влито ${m.pulled}, збігів імен ${m.conflicts}`,
   syncMemoryOff: "Коротка пам'ять: не синхронізується, папку автопам'яті в цей чат не завантажено",
+  syncMemoryWaits: "Коротка пам'ять: чекає, поки цей комп'ютер дочитає власні дані в папці синхронізації, /al-sync продовжить з цього місця",
   cgSyncDescription: "Синхронізувати пам'ять з іншими комп'ютерами зараз (skip <комп'ютер> <N>: іти далі без зіпсованої пачки)",
   cgSyncHint: "[skip <комп'ютер> <N>]",
   cgSyncOff: 'al-sync: синхронізацію вимкнено. Вкажіть спільну папку в «syncDir» файлу налаштувань (його шлях — у /al-health), потім /reload-plugins.',

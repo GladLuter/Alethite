@@ -100,15 +100,15 @@ def older_version(machine):
         with open(os.path.join(gen.path, 'batch-%08d%s' % (n, crypto.EXT[None])), 'xb') as f:
             f.write(gzip.compress(''.join(l + '\n' for l in lines).encode('utf-8'), mtime=0))
 
-    def read_facts(gen, name, project, secret):  # open facts were a file each, in a folder of the project
+    def read_facts(gen, name, project, secret, *most):  # open facts were a file each, in a folder of the project
         if gen.cipher:
-            return real_read_facts(gen, name, project, secret)
+            return real_read_facts(gen, name, project, secret, *most)
         folder = os.path.join(gen.path, 'memory', project_folder(project))
         return {n: cgsync._read(os.path.join(folder, n)) for n in cgsync._facts(folder)}
 
-    def write_facts(gen, name, project, secret, facts):
+    def write_facts(gen, name, project, secret, facts, gone=()):
         if gen.cipher:
-            return real_write_facts(gen, name, project, secret, facts)
+            return real_write_facts(gen, name, project, secret, facts, gone)
         folder = os.path.join(gen.path, 'memory', project_folder(project))
         os.makedirs(folder, exist_ok=True)
         for n, data in facts.items():
@@ -256,6 +256,10 @@ class Computer:
         """{name: text} of the facts of `project` in our current generation of the share."""
         with sealing():
             return {n: d.decode('utf-8') for n, d in cgsync._read_facts(self.gen(), self.name, project, SHARE['key']).items()}
+
+    def shared_memory(self, project='~\\work\\proj'):
+        """The path of the memory file of `project` in our current generation of the share."""
+        return cgsync._memory_file(self.gen(), self.name, project, SHARE['key'])[0]
 
     def fact(self, name, body, description='d'):
         with open(os.path.join(self.memory, name), 'w', encoding='utf-8', newline='\n') as f:
@@ -527,6 +531,29 @@ class SyncTest(unittest.TestCase):
         r = self.a.sync()
         self.assertEqual((r['errors'], r['peers']['NOTEBOOK']), ([], 2))
 
+    def test_a_batch_nothing_is_stuck_at_is_not_skipped(self):
+        self.ready(self.a, self.b)
+        self.b.sync()
+        self.assertEqual(self.a.sync()['errors'], [])
+        for machine, n in (('NOTEBOOK', 2), ('NOTEBOOK', 1), ('HOMEPC', 2)):  # not there yet, read already, the next one of our own
+            with self.subTest(machine=machine, n=n), self.assertRaises(ValueError) as e:
+                cgsync.skip_batch(self.a.conn, machine, n)
+            self.assertEqual(str(e.exception), t('skip_batch_not_stuck', machine=machine, n=n))
+        self.later(self.b)
+        newer = self.b.batch_lines(2)
+        newer[0]['format'] = cgsync.FORMAT + 1
+        self.b.put_batch(2, newer)
+        self.assertEqual(len(self.a.sync()['errors']), 1)
+        with self.assertRaises(ValueError):  # it waits for an update, and no skip was offered
+            cgsync.skip_batch(self.a.conn, 'NOTEBOOK', 2)
+        with mock.patch.object(cgsync, '_import', side_effect=OSError(64, 'network name no longer available')):
+            self.a.sync()
+        with self.assertRaises(ValueError):  # it waits for the network
+            cgsync.skip_batch(self.a.conn, 'NOTEBOOK', 2)
+        newer[0]['format'] = cgsync.FORMAT
+        self.b.put_batch(2, newer)
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
+
     def test_a_missing_batch_with_later_ones_is_an_error(self):
         self.ready(self.b)
         self.b.sync()
@@ -645,6 +672,44 @@ class SyncTest(unittest.TestCase):
             r = self.a.sync()
         self.assertEqual((r['errors'], r['peers']), ([], {}))
         self.assertEqual(self.a.q("SELECT count(*) FROM peers WHERE machine = 'private'"), 0)
+
+    def test_a_planted_last_number_does_not_hide_our_next_batch_while_it_counts_as_sent(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        planted = self.a.batch_path(99999999)
+        open(planted, 'w').close()
+        r = self.later(self.a)
+        self.assertIn(t('number_taken', path=planted), [e['error'] for e in r['errors']])
+        self.assertEqual((r['pushed'], cgsync.pending(self.a.conn), len(os.listdir(self.a.gen().path))), (0, True, 3))  # nothing written, nothing marked
+        os.remove(planted)  # by hand, as it says
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual((self.b.sync()['errors'], self.lacks(self.b, self.a)), ([], []))
+        os.makedirs(self.gen_dir(self.a, 999999999))  # the same for the number of a generation
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        self.assertEqual([e['error'] for e in self.a.sync()['errors']], [t('number_taken', path=self.gen_dir(self.a, 999999999))])
+        os.rmdir(self.gen_dir(self.a, 999999999))
+        self.assertEqual((self.a.sync()['errors'], self.a.gen().n), ([], 2))
+
+    def test_one_generation_folder_that_cannot_be_listed_stops_that_computer_only(self):
+        c = self.computer('THIRD')
+        c.say('SC', 'третий компьютер')
+        self.b.fact('f.md', 'v1')
+        self.ready(self.a, self.b, c)
+        c.sync()
+        self.b.sync()
+        bad, real = self.b.gen().path, os.listdir
+
+        def listdir(p='.'):
+            if os.path.normcase(os.fspath(p)) == os.path.normcase(bad):
+                raise PermissionError(13, 'Access is denied', bad)
+            return real(p)
+
+        with mock.patch.object(os, 'listdir', listdir):
+            r = self.a.sync()
+        self.assertEqual([(e['where'], e['machine']) for e in r['errors']], [('pull', 'NOTEBOOK')])
+        self.assertIn('PermissionError', r['errors'][0]['error'])
+        self.assertEqual((r['pulled'], r['pushed'], r['memory'] is not None), (1, 2, True))
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
 
     def test_a_folder_without_batches_is_no_computer(self):
         os.makedirs(os.path.join(self.share, 'notes'))
@@ -804,6 +869,149 @@ class SyncTest(unittest.TestCase):
         self.a.fact('f.md', 'v2')
         self.a.sync()
         self.assertIn('v2', self.a.shared_facts()['f.md'])
+
+    def test_a_fact_the_owner_deleted_or_renamed_goes_out_of_our_folder(self):
+        self.a.fact('wrong.md', 'v1')
+        self.assertEqual(self.a.sync()['memory']['pushed'], 1)
+        os.remove(os.path.join(self.a.memory, 'wrong.md'))
+        self.assertEqual((self.a.sync()['errors'], self.a.shared_facts()), ([], {}))
+        self.a.fact('old_name.md', 'v1')
+        self.a.fact('stays.md', 'v1')
+        self.a.sync()
+        os.rename(os.path.join(self.a.memory, 'old_name.md'), os.path.join(self.a.memory, 'new_name.md'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['memory']['pulled'], 2)
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'new_name.md', 'stays.md'])
+        os.remove(os.path.join(self.a.memory, 'stays.md'))
+        self.a.sync()
+        self.b.sync()
+        self.assertIn('stays.md', os.listdir(self.b.memory))  # what the other computer has taken in stays there
+
+    def test_facts_that_are_only_in_the_share_are_not_taken_for_deleted(self):
+        self.a.fact('kept.md', 'v1')
+        self.a.sync()
+        with self.subTest('another folder at that place'):  # the chats of this project were deleted, or Windows reinstalled
+            os.rename(self.a.memory, self.a.memory + '-gone')
+            os.makedirs(self.a.memory)
+            self.a.fact('new.md', 'v1')
+            self.a.sync()
+            self.assertEqual(sorted(self.a.shared_facts()), ['kept.md', 'new.md'])
+        with self.subTest('a new index'):
+            self.lost(self.a)
+            os.remove(os.path.join(self.a.memory, 'new.md'))
+            self.a.sync()
+            self.assertEqual(sorted(self.a.shared_facts()), ['kept.md', 'new.md'])
+
+    def test_past_the_cap_the_newest_facts_go_on_and_the_owner_is_told_once(self):
+        def put(*names):
+            for i, name in enumerate(names):
+                self.a.fact(name, name)
+                os.utime(os.path.join(self.a.memory, name), (1e9 + self.clock, 1e9 + self.clock))
+                self.clock += 1
+        self.clock = 0
+        put('f1.md', 'f2.md', 'f3.md')
+        with mock.patch.object(cgsync, 'FACTS_MAX', 3):
+            self.assertEqual(self.a.sync()['errors'], [])
+            put('f4.md')
+            error, = self.a.sync()['errors']
+            self.assertEqual(error['error'], t('facts_over', dir=self.a.memory, n=4, most=3))
+            self.assertEqual(sorted(self.a.shared_facts()), ['f2.md', 'f3.md', 'f4.md'])
+            put('f1.md')  # edited: it is the newest now
+            r = self.a.sync()
+            self.assertEqual((r['errors'], r['memory']['pushed'], sorted(self.a.shared_facts())), ([], 1, ['f1.md', 'f3.md', 'f4.md']))
+            self.assertEqual((self.a.sync()['memory']['pushed'], self.b.sync()['memory']['pulled']), (0, 3))
+            os.remove(os.path.join(self.a.memory, 'f1.md'))
+            self.assertEqual((self.a.sync()['errors'], sorted(self.a.shared_facts())), ([], ['f2.md', 'f3.md', 'f4.md']))
+            put('f5.md')
+            self.assertEqual(len(self.a.sync()['errors']), 1)  # over it again: told again
+
+    def test_a_memory_file_0_14_wrote_past_the_cap_is_read_by_its_own_computer_and_cut(self):
+        for name in ('f1.md', 'f2.md', 'f3.md', 'f4.md'):
+            self.a.fact(name, name)
+        self.a.sync()  # 0.14 wrote any number
+        with mock.patch.object(cgsync, 'FACTS_MAX', 3):
+            self.assertIn('HOMEPC', self.b.sync()['errors'][0]['error'])  # and nobody could read it
+            self.assertEqual([e['error'] for e in self.a.sync()['errors']], [t('facts_over', dir=self.a.memory, n=4, most=3)])
+            r = self.b.sync()
+            self.assertEqual((r['errors'], r['memory']['pulled']), ([], 3))
+
+    def test_a_fact_that_cannot_be_written_leaves_the_others_taken_in(self):
+        for name in ('one.md', 'two.md', 'three.md'):
+            self.a.fact(name, 'v1')
+        self.a.sync()
+        real = crypto.atomic_write
+
+        def busy(path, data):
+            if os.path.basename(path) == 'three.md':  # the second of the three
+                raise PermissionError(13, 'in use', path)
+            return real(path, data)
+
+        with mock.patch.object(crypto, 'atomic_write', busy):
+            r = self.b.sync()
+        path = os.path.join(self.b.memory, 'three.md')
+        self.assertEqual(r['errors'], [{'where': 'memory', 'machine': 'HOMEPC', 'error': t('fact_unwritten', path=path, e="PermissionError: [Errno 13] in use: %r" % path)}])
+        self.assertEqual((r['memory']['pulled'], self.b.read('MEMORY.md').count('](')), (2, 2))
+        self.a.fact('one.md', 'v2')  # the first one stayed the i3's: its new version replaces it, and nothing of it goes back
+        self.a.sync()
+        r = self.b.sync()
+        self.assertEqual((r['errors'], r['memory']), ([], {'pushed': 0, 'pulled': 2, 'conflicts': 0}))
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'one.md', 'three.md', 'two.md'])
+        self.assertIn('v2', self.b.read('one.md'))
+
+    def test_a_fact_with_windows_line_ends_makes_a_whole_pointer(self):
+        with open(os.path.join(self.a.memory, 'my.md'), 'wb') as f:
+            f.write('---\r\nname: My fact \r\ndescription: о чём он\r\n---\r\nтело\r\n'.encode('utf-8'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['errors'], [])
+        with open(os.path.join(self.b.memory, 'MEMORY.md'), 'rb') as f:
+            self.assertEqual(f.read().decode('utf-8'), '- [My fact](my.md) — о чём он\n')
+
+    def test_a_memory_index_that_is_no_utf_8_is_told_so_and_not_touched(self):
+        self.a.fact('f.md', 'v1')
+        self.a.sync()
+        index = os.path.join(self.b.memory, 'MEMORY.md')
+        with open(index, 'wb') as f:
+            f.write('- мои заметки\n'.encode('cp1251'))
+        self.assertEqual([e['error'] for e in self.b.sync()['errors']], [t('memory_index_not_utf8', path=index)])
+        with open(index, 'rb') as f:
+            self.assertEqual(f.read(), '- мои заметки\n'.encode('cp1251'))
+        with open(index, 'wb') as f:  # saved as UTF-8 since: the pointer waited
+            f.write('- мои заметки\n'.encode('utf-8'))
+        self.assertEqual((self.b.sync()['errors'], self.b.read('MEMORY.md').count('](f.md)')), ([], 1))
+
+    def test_a_fact_goes_out_with_its_secrets_masked_and_does_not_travel_back(self):
+        key = 'sk-' + 'a1B2' * 8
+        self.a.fact('keys.md', 'ключ %s лежит тут' % key)
+        raw = self.a.read('keys.md')
+        self.assertEqual(self.a.sync()['memory']['pushed'], 1)
+        self.assertEqual(self.a.shared_facts(), {'keys.md': raw.replace(key, '[скрыто]')})
+        self.assertEqual(self.a.read('keys.md'), raw)  # the file here stays as it is
+        self.b.fact('same.md', 'ключ ' + key)  # one the owner copied by hand: raw on both
+        self.a.fact('same.md', 'ключ ' + key)
+        for _ in range(2):
+            ra, rb = self.a.sync(), self.b.sync()
+        still = {'pushed': 0, 'pulled': 0, 'conflicts': 0}
+        self.assertEqual((ra['errors'], ra['memory'], rb['errors'], rb['memory']), ([], still, [], still))
+        self.assertEqual(sorted(os.listdir(self.a.memory)), ['MEMORY.md', 'keys.md', 'same.md'])
+        self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'keys.md', 'same.md'])
+        self.assertEqual((self.b.read('keys.md'), key in self.b.read('same.md')), (raw.replace(key, '[скрыто]'), True))
+        with open(os.path.join(self.a.memory, 'bytes.md'), 'wb') as f:
+            f.write(b'\xff\xfe not utf-8 \x80')
+        self.a.sync()
+        self.b.sync()
+        with open(os.path.join(self.b.memory, 'bytes.md'), 'rb') as f:
+            self.assertEqual(f.read(), b'\xff\xfe not utf-8 \x80')
+
+    def test_a_raw_fact_an_older_version_shared_is_replaced_by_the_masked_one(self):
+        key = 'sk-' + 'a1B2' * 8
+        self.a.fact('keys.md', key)
+        with mock.patch.object(cgsync, '_masked', lambda data: data):  # as 0.14 shared it
+            self.a.sync()
+        self.b.sync()
+        self.assertIn(key, self.b.read('keys.md'))
+        self.a.sync()
+        self.assertEqual(self.b.sync()['memory'], {'pushed': 0, 'pulled': 1, 'conflicts': 0})
+        self.assertNotIn(key, self.b.read('keys.md'))
 
     def test_no_memory_folder_known_no_memory_step(self):
         self.a.fact('f.md', 'v1')
@@ -1080,7 +1288,7 @@ class SyncTest(unittest.TestCase):
                 self.assertIn('кэш протух на ноутбуке', self.b.texts())
                 self.assertNotIn(text, self.b.texts())
                 self.assertEqual(self.b.q('SELECT count(*) FROM forgotten'), 0)
-                self.assertEqual(self.b.gen()[0::2], (2, SHARE['cipher']))
+                self.assertEqual(self.b.gen()[0:3:2], (2, SHARE['cipher']))
         self.assertEqual(sorted(os.listdir(g)), ['batch-00000001.jsonl.gz', 'generation.json'])  # nothing of ours went into it
         self.assertEqual(self.b.batches(), [1])  # all of ours, once
         self.assertEqual(self.b.q('SELECT count(*) FROM keys WHERE origin IS NULL AND pushed = 0'), 0)
@@ -1800,7 +2008,7 @@ class SyncTest(unittest.TestCase):
 
     def test_new_generation_is_read_again(self):
         self.exchange()
-        self.assertEqual(self.start(self.a), cgsync.Gen(2, self.gen_dir(self.a, 2), 'cryptography', crypto.fingerprint(SHARE['key'])))
+        self.assertEqual(self.start(self.a)[:4], (2, self.gen_dir(self.a, 2), 'cryptography', crypto.fingerprint(SHARE['key'])))
         r = self.a.sync()
         self.assertEqual(r['errors'], [])
         lines = self.gen_lines(self.a, 2)
@@ -2172,6 +2380,46 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
         self.assertNotIn('тумане', json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
 
+    def gone_from_the_share(self, text, syncs=3):
+        """The i3 syncs on until the text is in no batch of its folder; the laptop forgets it too."""
+        for _ in range(syncs):
+            self.assertEqual(self.a.sync()['errors'], [])
+        own = os.path.join(self.share, 'HOMEPC')
+        self.assertEqual(os.listdir(own), ['gen-0002'])
+        self.assertNotIn(text, json.dumps(self.gen_lines(self.a, 2), ensure_ascii=False))
+        self.assertIsNone(memdb.meta(self.a.conn, 'restart_share'))
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertNotIn(text, ' '.join(self.b.texts()))
+
+    def test_a_forget_while_its_batch_is_written_takes_the_text_out_of_the_share(self):
+        self.ready(self.a)
+        other = connect(self.a.db, home=self.a.home)  # another chat's cg.py forget, which takes no sync lock
+        self.addCleanup(other.close)
+        real = cgsync._write
+
+        def write(*args):
+            real(*args)
+            if not memdb.meta(other, 'restart_share') and other.execute("SELECT 1 FROM keys WHERE conv = 'SA' AND pushed = 0").fetchone():
+                memdb.forget(other, 'SA', other.execute("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'").fetchone()[0])
+
+        with mock.patch.object(cgsync, '_write', write):
+            self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(memdb.meta(self.a.conn, 'restart_share'), '1')
+        self.gone_from_the_share('тумане')
+
+    def test_a_forget_after_a_batch_whose_mark_was_lost_takes_the_text_out_of_the_share(self):
+        self.ready(self.a)
+        real = cgsync._write
+
+        def written_then_lost(*args):
+            real(*args)
+            raise OSError('the laptop fell asleep')
+
+        with mock.patch.object(cgsync, '_write', written_then_lost):
+            self.a.sync()
+        self.assertEqual(memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")), 1)
+        self.gone_from_the_share('тумане')
+
     def test_forget_of_unpushed_record_keeps_generation(self):
         self.ready(self.a)
         pos = self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'")
@@ -2206,6 +2454,7 @@ class SyncTest(unittest.TestCase):
 
     def test_a_failed_start_leaves_the_label_that_another_start_wrote(self):
         winner = self.start(self.a)
+        self.a.conn.execute('DELETE FROM peers')
         with mock.patch.object(cgsync, '_gens', return_value={}):  # a start that did not see the folder of the other one
             with self.assertRaises(FileExistsError):
                 self.start(self.a)
@@ -2325,6 +2574,114 @@ class SyncTest(unittest.TestCase):
         r = self.b.sync()
         self.assertEqual((r['errors'][0]['batch'], self.peer_row(self.b, 'HOMEPC')[1]), (1, 0))
         self.assertIn('HOMEPC', r['errors'][0]['error'])
+
+    # the share made anew, restored from a copy, or this computer's subfolder: the same number does not make it the same generation
+    def later(self, c):
+        """One more message of C, out in its next batch."""
+        self.said = getattr(self, 'said', 0) + 1
+        c.say(c.name + '-LATER%d' % self.said, 'строка %d с %s' % (self.said, c.name))
+        self.ready(c)
+        return c.sync()
+
+    def lacks(self, c, frm):
+        """The texts of `frm` that C does not have."""
+        return sorted(set(frm.texts()) - set(c.texts()))
+
+    def test_after_a_move_to_a_new_folder_the_other_computer_takes_everything(self):
+        self.ready(self.a, self.b)
+        for _ in range(3):
+            self.later(self.a)
+        self.b.sync()
+        self.assertEqual((self.peer_row(self.b, 'HOMEPC')[:2], self.lacks(self.b, self.a)), ((1, 3), []))
+        new = os.path.join(self.root, 'new-share')
+        os.makedirs(new)
+        self.a.share = self.b.share = new
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        self.assertEqual(self.later(self.a)['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(new, 'HOMEPC')), ['gen-0002'])  # never a number of ours the others have read already
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual((self.lacks(self.b, self.a), 'ёжик в тумане на i3' in self.b.texts()), ([], False))
+        self.assertEqual(self.a.sync()['pushed'], 0)  # once only
+
+    def test_after_a_reinstall_with_the_subfolder_deleted_the_other_computer_takes_everything(self):
+        self.ready(self.a, self.b)
+        for _ in range(3):
+            self.later(self.a)
+        self.b.sync()
+        self.a.close()
+        os.remove(self.a.db)
+        shutil.rmtree(os.path.join(self.share, 'HOMEPC'))
+        self.a.open()
+        with mock.patch.object(cgsync, '_now', lambda: '2030-01-01T00:00:00Z'):  # another day than the first start of this test
+            for _ in range(4):  # past the batch the laptop has read
+                self.later(self.a)
+        self.assertEqual((self.a.gen().n, self.a.batches()), (1, [1, 2, 3, 4]))  # nothing here knows the old number
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual((self.peer_row(self.b, 'HOMEPC')[:2], self.lacks(self.b, self.a)), ((1, 4), []))
+        self.assertEqual(self.b.sync()['batches']['pulled'], 0)  # read once
+
+    def test_after_the_share_is_restored_from_an_older_copy_the_lost_batches_go_out_again(self):
+        self.ready(self.a, self.b)
+        for _ in range(2):
+            self.later(self.a)
+        shutil.copytree(self.share, os.path.join(self.root, 'backup'))
+        for _ in range(2):
+            self.later(self.a)
+        self.b.sync()
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:2], (1, 4))
+        shutil.rmtree(self.share)
+        shutil.copytree(os.path.join(self.root, 'backup'), self.share)
+        self.assertEqual(self.later(self.a)['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
+        c = self.computer('THIRD')
+        for x in (self.b, c):
+            self.assertEqual(x.sync()['errors'], [])
+            self.assertEqual(self.lacks(x, self.a), [])
+
+    def test_a_number_our_index_knows_is_not_used_again_after_an_older_copy_with_a_forgotten_text_is_back(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        shutil.copytree(self.share, os.path.join(self.root, 'backup'))
+        for text in ('ёжик в тумане на i3', 'ответ про ёжика'):  # gen-0002, then gen-0003
+            self.later(self.a)
+            memdb.forget(self.a.conn, 'SA', self.a.q('SELECT pos FROM chunks WHERE text = ?', text))
+            self.a.sync()
+        self.b.sync()
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:2], (3, 1))
+        shutil.rmtree(self.share)
+        shutil.copytree(os.path.join(self.root, 'backup'), self.share)
+        ticks = iter(range(100))
+        self.a.sync(max_seconds=1, now=lambda: next(ticks))  # cut before anything of the older copy is read
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0004'])  # and the forgotten texts of gen-0001 are gone with it
+        self.assertEqual(self.b.sync()['errors'], [])
+        self.assertEqual(self.lacks(self.b, self.a), [])
+
+    def test_our_own_generation_of_the_same_number_in_another_folder_is_read_before_ours_starts_anew(self):
+        self.ready(self.a)
+        self.a.sync()
+        old = Computer(os.path.join(self.root, 'before'), os.path.join(self.root, 'other-share'), 'HOMEPC')  # what this computer had put into another folder before
+        self.addCleanup(old.close)
+        os.makedirs(old.share)
+        old.say('OLD', 'разговор из старой папки')
+        self.ready(old)
+        with mock.patch.object(cgsync, '_now', lambda: '2020-01-01T00:00:00Z'):
+            old.sync()
+        self.a.share = old.share
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertIn('разговор из старой папки', self.a.texts())
+        self.assertEqual(sum(l['type'] == 'chunk' for l in self.gen_lines(self.a, 2)), 3)
+
+    def test_an_index_of_before_keeps_its_place_in_the_generation_it_was_reading(self):
+        self.ready(self.a)
+        self.a.sync()
+        self.b.sync()
+        self.b.conn.execute('UPDATE peers SET created = NULL')  # 0.14 kept no `created`
+        self.later(self.a)
+        self.assertEqual(self.b.sync()['batches']['pulled'], 1)  # the new one only
+        self.assertIsNotNone(self.b.q("SELECT created FROM peers WHERE machine = 'HOMEPC'"))
+        self.b.conn.execute("UPDATE peers SET created = NULL, last_batch = 9 WHERE machine = 'HOMEPC'")  # past the end: of a folder that is no more
+        self.assertEqual(self.b.sync()['batches']['pulled'], 2)
 
     # 15. encrypted batches (stage 5): one key, one of two ciphers; a computer with the key takes nothing plain, one without it nothing sealed
     def pair(self, tag):
@@ -2631,6 +2988,220 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(b.sync(key=key)['errors'], [])
         self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, key)), 2)
 
+    # a new generation goes out over several syncs: when the index is lost before it is all out, only the older one is whole
+    def half_sent(self, b, times=1):
+        """B's newest generation cut after its first batch, `times` over: a forget starts each. What B still holds."""
+        for i in range(times):
+            real, out = cgsync._write, []
+
+            def write(*a):
+                if out:
+                    raise OSError('the share went away')
+                out.append(real(*a))
+
+            self.forgot = b.q('SELECT c.text FROM chunks c JOIN keys k ON k.id = c.rowid WHERE k.pushed = 1')  # one that is out: a restart
+            memdb.forget(b.conn, *b.conn.execute('SELECT conv, pos FROM chunks WHERE text = ?', (self.forgot,)).fetchone())
+            with mock.patch.object(cgsync, 'BATCH_BYTES', 300), mock.patch.object(cgsync, '_write', write):
+                self.assertTrue(b.sync()['errors'])
+        return b.texts()
+
+    def lost(self, b):
+        """B's index and the transcripts are gone: the sync folder is all that is left."""
+        b.close()
+        os.remove(b.db)
+        for path in glob.glob(os.path.join(b.projects, '*', '*.jsonl')):
+            os.remove(path)
+        b.open()
+
+    def long_history(self, tag):
+        a, b = self.pair(tag)
+        b.say('conv-long', *['запись номер %d' % i for i in range(12)])
+        self.ready(b)
+        self.assertEqual(b.sync()['errors'], [])
+        return a, b, os.path.join(b.share, 'NOTEBOOK')
+
+    def test_a_new_index_reads_the_older_generation_when_the_newest_was_never_all_out(self):
+        for tag, times in (('once', 1), ('twice', 2)):  # twice: the newest two are both cut short
+            with self.subTest(tag):
+                a, b, own = self.long_history('half-' + tag)
+                left = self.half_sent(b, times)
+                self.assertEqual(len(os.listdir(own)), times + 1)
+                self.lost(b)
+                self.assertEqual(b.sync()['errors'], [])
+                self.assertEqual(b.texts(), left)  # nothing lost, and the forgotten texts did not come back
+                self.assertEqual(os.listdir(own), ['gen-%04d' % (times + 1)])  # what the forget had begun is done: the old text is out
+                self.assertEqual((a.sync()['errors'], self.lacks(a, b)), ([], []))
+                self.assertNotIn(self.forgot, a.texts())
+
+    def test_a_new_index_set_to_another_cipher_reads_the_older_generation_before_it_starts_its_own(self):
+        a, b, own = self.long_history('half-cipher')
+        left = self.half_sent(b)
+        self.lost(b)
+        with sealing():
+            self.assertEqual(b.sync(key=SHARE['key'], cipher='sqlcipher')['errors'], [])
+            self.assertEqual((b.texts(), os.listdir(own)), (left, ['gen-0003']))
+            self.assertEqual((a.sync(key=SHARE['key'])['errors'], self.lacks(a, b)), ([], []))
+
+    def test_a_new_index_whose_read_of_both_generations_is_cut_goes_on_and_sends_nothing_before(self):
+        a, b, own = self.long_history('half-cut')
+        left = self.half_sent(b)
+        self.lost(b)
+        for _ in range(12):  # a few batches at a time
+            ticks = iter(range(1000))
+            r = b.sync(max_seconds=5, now=lambda: next(ticks))
+            self.assertEqual(r['errors'], [])
+            if r['pushed']:
+                break
+            self.assertNotIn('gen-0003', [n for n in os.listdir(own) if cgsync._batches(os.path.join(own, n), '.aesgcm')])
+        self.assertEqual((b.sync()['errors'], b.texts(), len(os.listdir(own))), ([], left, 1))
+        self.assertEqual((a.sync()['errors'], self.lacks(a, b), self.forgot in a.texts()), ([], [], False))
+
+    def test_a_new_index_sends_nothing_again_when_the_newest_generation_was_whole(self):
+        a, b, own = self.long_history('whole')
+        cgsync.start_generation(b.conn, own, 'NOTEBOOK', SHARE['cipher'], SHARE['key'])  # as after a change of the cipher: the older one stays
+        b.sync()
+        left, was = b.texts(), b.batches()
+        self.lost(b)
+        r = b.sync()
+        self.assertEqual((r['errors'], r['pushed'], b.texts(), sorted(os.listdir(own))), ([], 0, left, ['gen-0001', 'gen-0002']))
+        self.assertEqual(b.batches(), was)
+
+    # a share that is away, and a label that cannot be read, are not "nothing there"
+    GONE = {'the network path': 53, 'the network name': 67, 'the drive letter': 3}
+
+    def away(self, code, folder):
+        """The share goes away for the block: everything in `folder` fails with the Windows error `code`, which Python calls FileNotFoundError."""
+        real = {n: getattr(os, n) for n in ('listdir', 'lstat', 'stat')}
+        real_open, real_isdir = open, os.path.isdir
+
+        def refuse(fn):
+            def call(p='.', *a, **kw):
+                if isinstance(p, (str, os.PathLike)) and os.path.normcase(os.fspath(p)).startswith(os.path.normcase(folder)):
+                    raise OSError(0, 'the network path was not found', os.fspath(p), code) if os.name == 'nt' else FileNotFoundError(2, 'gone', os.fspath(p))
+                return fn(p, *a, **kw)
+            return call
+
+        stack = contextlib.ExitStack()
+        for n, fn in real.items():
+            stack.enter_context(mock.patch.object(os, n, refuse(fn)))
+        stack.enter_context(mock.patch('builtins.open', refuse(real_open)))
+        stack.enter_context(mock.patch.object(os.path, 'isdir', lambda p: not os.path.normcase(p).startswith(os.path.normcase(folder)) and real_isdir(p)))
+        return stack
+
+    def test_a_share_that_goes_away_after_our_push_is_told_and_not_taken_for_empty(self):
+        self.exchange()
+        self.later(self.b)
+        real = cgsync._push
+        for name, code in self.GONE.items():
+            with self.subTest(name):
+                before = self.peer_row(self.a, 'NOTEBOOK')[:3]
+                with contextlib.ExitStack() as stack:
+                    def push(*a):
+                        real(*a)
+                        stack.enter_context(self.away(code, self.share))  # our own push went through
+                    stack.enter_context(mock.patch.object(cgsync, '_push', push))
+                    r = self.a.sync(memory=False)
+                self.assertIn('NOTEBOOK', [e.get('machine') for e in r['errors']])
+                self.assertIn('could not be looked at now', self.peer_row(self.a, 'NOTEBOOK')[3])
+                self.assertEqual(self.peer_row(self.a, 'NOTEBOOK')[:3], before)
+        self.assertEqual((self.a.sync()['pulled'], self.lacks(self.a, self.b)), (1, []))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows error codes')
+    def test_one_look_at_our_own_folder_that_fails_starts_nothing_over_the_history_a_new_index_lacks(self):
+        b, own = self.reinstalled('own-away')
+        for name, fn, where in (('its folder', 'listdir', own), ('its generation', 'lstat', os.path.join(own, 'gen-0001')),
+                                ('its label', 'lstat', os.path.join(own, 'gen-0001', 'generation.json')), ('its batches', 'listdir', os.path.join(own, 'gen-0001'))):
+            for code in (53, 67):
+                real, failed = getattr(os, fn), []
+
+                def once(p='.', *a, **kw):
+                    if not failed and os.fspath(p) == where:
+                        failed.append(p)
+                        raise OSError(0, 'the network path was not found', p, code)
+                    return real(p, *a, **kw)
+
+                with self.subTest(name, code=code), mock.patch.object(os, fn, once):
+                    r = b.sync()
+                    self.assertEqual((len(failed), [e['where'] for e in r['errors']], r['pushed'], os.listdir(own)), (1, ['sync'], 0, ['gen-0001']))
+        self.assertEqual((b.sync()['errors'], b.rows(), os.listdir(own)), ([], 2, ['gen-0001']))
+
+    def damage(self, c, text='\0' * 100):
+        """The label of C's current generation, as a power cut leaves it."""
+        path = os.path.join(c.gen().path, 'generation.json')
+        with open(path, encoding='utf-8') as f:
+            was = f.read()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return path, was
+
+    def test_a_damaged_label_of_another_computer_is_told_and_nothing_older_is_read_for_it(self):
+        self.ready(self.a, self.b)
+        self.a.sync()
+        self.b.sync()
+        self.start(self.a)
+        self.a.sync()
+        self.b.sync()
+        before = self.peer_row(self.b, 'HOMEPC')[:3]
+        self.later(self.a)
+        path, was = self.damage(self.a)
+        c = self.computer('THIRD')
+        for x in (self.b, c):  # one that knows the computer, and one that does not
+            r = x.sync()
+            self.assertEqual([(e['where'], e['machine']) for e in r['errors']], [('pull', 'HOMEPC')])
+            self.assertIn(os.path.dirname(path), r['errors'][0]['error'])
+            self.assertEqual((r['pulled'], x.q("SELECT error IS NOT NULL FROM peers WHERE machine = 'HOMEPC'")), (2 if x is c else 0, 1))
+        self.assertEqual(self.peer_row(self.b, 'HOMEPC')[:3], before)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(was)
+        self.assertEqual((self.b.sync()['errors'], self.lacks(self.b, self.a)), ([], []))
+
+    def test_a_damaged_label_of_our_own_is_told_and_nothing_starts_over_it(self):
+        b, own = self.reinstalled('own-label')
+        path, was = self.damage(b)
+        for _ in range(2):
+            r = b.sync()
+            self.assertEqual([e['error'] for e in r['errors']], [t('own_label_broken', path=os.path.dirname(path))])
+            self.assertEqual((os.listdir(own), b.rows()), (['gen-0001'], 0))
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(was)
+        self.assertEqual((b.sync()['errors'], b.rows()), ([], 2))
+        self.damage(b)
+        shutil.rmtree(os.path.dirname(path))  # by hand, as it says: all the index has goes out again
+        self.assertEqual((b.sync()['errors'], os.listdir(own)), ([], ['gen-0002']))
+        self.assertEqual(sum(l['type'] == 'chunk' for l in self.sealed_lines(b, 2, SHARE['key'], SHARE['cipher'])), 2)
+
+    # a generation of a later version (its label has a higher format): 0.15 is the old side then
+    def newer(self, c):
+        """C's current generation as a later version labels it."""
+        path, was = self.damage(c)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(dict(json.loads(was), format=cgsync.FORMAT + 1, cipher={'of': 'a later version'}), f)
+        return path, was
+
+    def test_a_generation_of_a_later_version_of_another_computer_is_told(self):
+        self.exchange()
+        self.start(self.b)
+        self.later(self.b)
+        path, was = self.newer(self.b)
+        before = self.peer_row(self.a, 'NOTEBOOK')[:3]
+        for _ in range(2):
+            r = self.a.sync()
+            self.assertEqual([e['error'] for e in r['errors']], [t('batch_newer', n=1, machine='NOTEBOOK')])
+            self.assertEqual((r['pulled'], self.peer_row(self.a, 'NOTEBOOK')), (0, (*before, t('batch_newer', n=1, machine='NOTEBOOK'))))
+        with open(path, 'w', encoding='utf-8') as f:  # as this computer reads it once updated
+            f.write(was)
+        self.assertEqual((self.a.sync()['errors'], self.lacks(self.a, self.b)), ([], []))
+
+    def test_nothing_is_written_beside_a_generation_of_a_later_version_of_our_own(self):
+        self.exchange()
+        path, was = self.newer(self.a)
+        own = os.path.join(self.share, 'HOMEPC')
+        listing = lambda: sorted((d, sorted(fs)) for d, _, fs in os.walk(own))
+        before = listing()
+        self.a.fact('f.md', 'v1')
+        self.assertEqual([e['error'] for e in self.later(self.a)['errors']], [t('own_newer', path=os.path.dirname(path))])
+        self.assertEqual(listing(), before)
+
     def test_a_batch_copied_into_another_computers_folder_is_refused(self):  # same generation, same number: the computer is in what it is tied to
         key = secrets.token_bytes(32)
         for cipher in crypto.CIPHERS:
@@ -2742,6 +3313,58 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual((r['memory'], os.listdir(b.memory)), ({'pushed': 0, 'pulled': 0, 'conflicts': 0}, []))
                 self.assertFalse(os.path.exists(os.path.join(os.path.dirname(b.memory), 'evil.md')))  # out of the folder, where '..' leads
 
+    def other_project(self, c, tag='other', **facts):
+        """A sync of C from a chat in its project `tag`, whose memory folder holds `facts` beside what lies there; its memory folder."""
+        folder = os.path.join(c.dir, tag + '-memory')
+        os.makedirs(folder, exist_ok=True)
+        for name, body in facts.items():
+            with open(os.path.join(folder, name + '.md'), 'w', encoding='utf-8') as f:
+                f.write(body)
+        with sealing(), mock.patch.object(cgsync, '_accepted', lambda *a: True):
+            r = cgsync.sync(c.conn, c.share, c.name, memory_dir=folder, project_cwd=c.home + '\\work\\' + tag, home=c.home, digest=lambda m: None, **SHARE)
+        self.assertEqual(r['errors'], [])
+        return folder
+
+    def test_a_new_generation_takes_the_facts_of_the_other_projects_along(self):
+        self.exchange()
+        folder = self.other_project(self.a, fact_two='второй проект')
+        os.remove(os.path.join(folder, 'fact_two.md'))  # the share has the only one now
+        for text in ('ёжик в тумане на i3', 'ответ про ёжика'):  # one new generation after another
+            memdb.forget(self.a.conn, 'SA', self.a.q('SELECT pos FROM chunks WHERE text = ?', text))
+            self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0003'])
+        self.assertEqual(sorted(os.listdir(self.other_project(self.b))), ['MEMORY.md', 'fact_two.md'])
+
+    def test_the_facts_of_the_other_projects_come_along_when_the_cipher_changes_and_the_old_ones_stay(self):
+        key = secrets.token_bytes(32)
+        with mock.patch.dict(SHARE, key=key, cipher='sqlcipher'):
+            self.other_project(self.a, fact_two='второй проект')
+        with mock.patch.dict(SHARE, key=key):
+            self.assertEqual(self.a.sync()['errors'], [])
+            self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['gen-0001', 'gen-0002'])
+            self.assertEqual(sorted(os.listdir(self.other_project(self.b))), ['MEMORY.md', 'fact_two.md'])
+
+    def test_facts_that_cannot_be_taken_along_keep_the_old_generation_and_are_told(self):
+        self.ready(self.a)
+        self.other_project(self.a, 'one', fact_one='первый')
+        self.other_project(self.a, 'two', fact_two='второй')
+        path = self.a.shared_memory('~\\work\\one')
+        with open(path, 'rb') as f:
+            sound = f.read()
+        with open(path, 'wb') as f:
+            f.write(b'junk')
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        r = self.a.sync()
+        self.assertEqual([e['where'] for e in r['errors']], ['cleanup'])
+        self.assertIn(path, r['errors'][0]['error'])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['gen-0001', 'gen-0002'])
+        self.assertIn('fact_two.md', os.listdir(self.other_project(self.b, 'two')))  # the sound one is there already
+        with open(path, 'wb') as f:
+            f.write(sound)
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
+        self.assertIn('fact_one.md', os.listdir(self.other_project(self.b, 'one')))
+
     def test_an_own_memory_file_that_cannot_be_read_is_told_and_not_written_over(self):
         key = secrets.token_bytes(32)
         a, b = self.pair('memory-own-broken')
@@ -2759,7 +3382,7 @@ class SyncTest(unittest.TestCase):
         with open(path, 'rb') as f:
             self.assertEqual(f.read(), b'not a sealed file')
 
-    def test_encrypted_memory_is_rewritten_only_on_a_change_and_keeps_its_facts(self):
+    def test_encrypted_memory_is_rewritten_only_on_a_change(self):
         key = secrets.token_bytes(32)
         for cipher in crypto.CIPHERS:
             with self.subTest(cipher=cipher):
@@ -2776,7 +3399,7 @@ class SyncTest(unittest.TestCase):
                 a.fact('f2.md', 'v2')
                 self.assertEqual(a.sync(key=key, cipher=cipher)['memory']['pushed'], 1)
                 b.sync(key=key, cipher=cipher)
-                self.assertEqual(sorted(os.listdir(b.memory)), ['MEMORY.md', 'f1.md', 'f2.md'])  # a fact deleted here stays in the share
+                self.assertEqual(sorted(os.listdir(b.memory)), ['MEMORY.md', 'f2.md'])  # a fact deleted here is out of the share
                 a.fact('f2.md', 'v3')
                 a.sync(key=key, cipher=cipher)
                 self.assertEqual(b.sync(key=key, cipher=cipher)['memory']['pulled'], 1)
@@ -2806,7 +3429,7 @@ class SyncTest(unittest.TestCase):
         b.conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
         b.fact('f.md', 'v1')
         r = b.sync()
-        self.assertEqual((r['memory'], os.listdir(own)), (None, ['gen-0001']))
+        self.assertEqual((r['memory'], r['memory_waits'], os.listdir(own)), (None, True, ['gen-0001']))
 
     def test_cli_sync_and_forget(self):
         self.a.index()
@@ -2824,7 +3447,10 @@ class SyncTest(unittest.TestCase):
         out = run(self.b, 'sync', '--sync-dir', os.path.join(self.root, 'off'), '--machine', 'NOTEBOOK')
         self.assertEqual(out['errors'], needs)  # the folder is not even looked at
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '7')
-        self.assertIn('HOMEPC ждёт на пачке 2, а не 7', out['error'])  # a typo skips nothing
+        self.assertIn(RU['skip_batch_not_stuck'].format(machine='HOMEPC', n=7), out['error'])  # a typo skips nothing
+        self.b.conn.execute("UPDATE peers SET error = ? WHERE machine = 'HOMEPC'", (RU['batch_missing'].format(machine='HOMEPC', n=2),))
+        out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '7')
+        self.assertIn('HOMEPC ждёт на пачке 2, а не 7', out['error'])
         out = run(self.b, 'sync', '--sync-dir', self.share, '--machine', 'NOTEBOOK', '--skip-batch', 'HOMEPC', '2')
         self.assertEqual(out['errors'], needs)
         st = run(self.b, 'status', '--machine', 'NOTEBOOK')['sync']
@@ -3192,7 +3818,7 @@ class AskSyncedFactsTest(unittest.TestCase):
         self.gens = {'NOTEBOOK': sealed, 'HOMEPC': sealed}
 
     def run_memory(self, ask_all):
-        theirs = lambda gen, who, key, secret: {'f.md': b'body'} if who == 'HOMEPC' else {}
+        theirs = lambda gen, who, key, secret, most: {'f.md': b'body'} if who == 'HOMEPC' else {}
         with mock.patch.object(cgsync, '_read_facts', theirs), mock.patch.object(cgsync, '_refusal', lambda *a: None), \
                 mock.patch.object(cgsync, '_write_facts', lambda *a: None):
             return cgsync.sync_memory(self.b.conn, self.share, 'NOTEBOOK', ['HOMEPC'], self.b.memory, 'p', self.gens, b'k' * 32, [], ask_all)

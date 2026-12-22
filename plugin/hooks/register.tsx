@@ -511,8 +511,8 @@ const catchUp = async ($: EngineInterface, python: string, model: string, syncDi
   return failed.length ? failed.join(', ') : null
 }
 
-// Memory facts of other computers' open share folders wait in the share for the owner's Yes (cg.py `lessons` lists them, `facts-decide` answers).
-type HeldFact = { id: string; project: string; peer: string; name: string; line: string; sealed?: boolean } // sealed: from an encrypted computer, held by askSyncedFacts
+// Memory facts of other computers wait in the sync folder for the owner's Yes when askSyncedFacts is on (cg.py `lessons` lists them, `facts-decide` answers).
+type HeldFact = { id: string; project: string; peer: string; name: string; line: string; sealed?: boolean } // sealed: always true now, an unencrypted folder is not read
 let heldFacts: { python: string; items: HeldFact[] } = { python: '', items: [] }
 const factsAsked = new Set<string>() // as rulesAsked
 // The lessons of this chat's project (stage 4).
@@ -583,7 +583,7 @@ const askRule = async ($: EngineInterface, l: Lesson, list: Lesson[]) => {
     if ((answer === T.ruleSyncYes || answer === T.ruleAskNo) && (await $.store.get(key)) === undefined) (await $.store.set(key, answer === T.ruleSyncYes), answer === T.ruleSyncYes && (await rulesChanged($)))
   } catch {}
 }
-// The one question for what an open (unencrypted) share brought: rules, lessons of the project and memory facts, held back until Yes. `rulesSeen` is the same record as for a rule.
+// The one question for what is held back until Yes: rules and lessons of the project an older version read from an open (unencrypted) share, and memory facts (askSyncedFacts). `rulesSeen` is the same record as for a rule.
 const askHeld = async ($: EngineInterface, items: Lesson[], facts: HeldFact[], list: Lesson[], python: string) => {
   try {
     const todo: Lesson[] = []
@@ -1776,7 +1776,7 @@ export const register: Register = (on, options) => {
     const args = encryptArgs(e.args, syncDir, shareCipher, indexCipher, embedModel)
     if (args === null) return { text: T.cgEncryptUsage }
     const isState = args[1] === 'status'
-    // off puts this computer's whole history out unencrypted; on and join change the key of the index and the share
+    // off takes the encryption off the index and stops the sync here; on and join change the key of the index and the share
     if (!isState && !(await ownerTyped($, e))) return { text: T.cmdDeclined }
     try {
       if (!isState) toast($, T.encryptWindow)

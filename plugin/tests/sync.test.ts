@@ -64,6 +64,11 @@ test('report: a run that failed as a whole says why, not that the auto-memory fo
   expect(syncReport(r)).toEqual([T.cgSyncDone(r), T.cgSyncNoPeers, T.cgSyncError('the sync folder is unavailable')])
 })
 
+test('report: a memory step that waits for our own generation says so, not that the auto-memory folder is missing', () => {
+  const r = result({ memory: null, memory_waits: true, errors: [{ where: 'pull', machine: 'HOMEPC', batch: 2, error: 'batch 2 is broken' }] })
+  expect(syncReport(r)).toEqual([T.cgSyncDone(r), T.cgSyncPeers('NOTEBOOK 7'), T.syncMemoryWaits, T.cgSyncError('batch 2 is broken')])
+})
+
 const status: SyncStatus = {
   machine: 'HOMEPC',
   last: { at: '2026-10-19T10:00:00Z', dir: '\\\\NAS\\cg', pushed: 3, pulled: 5, memory: { pushed: 1, pulled: 0, conflicts: 0 }, errors: 1, error: 'boom' },

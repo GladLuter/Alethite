@@ -1,6 +1,7 @@
 """Stage 5: encrypt on, join, off and status, each one safe to repeat. Two computers as in test_sync, a temporary folder for the share.
 Every transcript here is synthetic; a window is a FakeUI that answers as told."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -760,6 +761,75 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.cmd(encrypt.on, a, ui, 'cryptography')['done'])  # another cipher: a new generation, and gen-0001 is old too
         self.assertEqual(ui.asked, [t('dlg_delete_old_share', n=2)])  # generation 0 with its two batches, and gen-0001: three paths
         self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])
+
+    def test_join_does_not_offer_the_only_whole_copy_for_deletion(self):  # a new generation half sent, then the index lost
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        a.say('conv-long', *['запись номер %d' % i for i in range(12)])
+        a.index()
+        a.sync(key=self.key(a))
+        code, key, real, out = crypto.make_code(self.key(a)), self.key(a), cgsync._write, []
+
+        def write(*args):
+            if out:
+                raise OSError('the share went away')
+            out.append(real(*args))
+
+        with mock.patch.object(cgsync, 'BATCH_BYTES', 300), mock.patch.object(cgsync, '_write', write):
+            ui = FakeUI()
+            self.assertFalse(self.cmd(encrypt.on, a, ui, 'cryptography')['done'])  # another cipher
+        self.assertEqual((ui.asked, sorted(os.listdir(self.own(a)))), ([], ['gen-0001', 'gen-0002']))
+        left = a.texts()
+        self.reinstall(a)
+        for path in glob.glob(os.path.join(a.projects, '*', '*.jsonl')):
+            os.remove(path)
+        ui = FakeUI(code=code)
+        with mock.patch.object(cgsync, '_write', side_effect=OSError('the share went away')):
+            self.assertFalse(self.cmd(encrypt.join, a, ui, 'cryptography')['done'])
+        self.assertEqual((ui.asked, a.texts()), ([], left))  # read back, but not out yet: no question
+        self.assertTrue(self.cmd(encrypt.join, a, ui, 'cryptography')['done'])
+        self.assertEqual((ui.asked, os.listdir(self.own(a))), ([t('dlg_delete_old_share', n=1)], ['gen-0002']))
+        self.reinstall(a)
+        self.assertTrue(self.cmd(encrypt.join, a, ui, 'cryptography')['done'])
+        self.assertEqual(a.texts(), left)  # all of it is in what stayed
+
+    def test_older_data_the_new_index_could_not_read_is_named_and_not_offered_for_deletion(self):
+        a, b = self.a, self.b
+        for c in (a, b):  # each under a key of its own
+            c.share = os.path.join(self.root, 'share-' + c.name)
+            os.makedirs(c.share)
+            self.assertTrue(self.on(c)['done'])
+        code = crypto.make_code(self.key(b))
+        self.off(a)
+        a.share = b.share
+        shutil.copytree(os.path.join(self.root, 'share-HOMEPC', 'HOMEPC'), os.path.join(a.share, 'HOMEPC'))
+        self.assertEqual(self.join(a, code, FakeUI([True, False]))['notes'], [t('note_old_share_kept')])  # known to be all out: asked, and kept
+        self.reinstall(a)
+        ui, old = FakeUI(), os.path.join(a.share, 'HOMEPC', 'gen-0001')
+        for _ in range(2):
+            self.assertEqual((self.join(a, code, ui)['notes'], ui.asked), ([t('note_old_share_unread', paths=old)], []))
+        a.say('conv-new', 'новый секрет', 'ответ')
+        a.index()
+        a.sync(key=self.key(a))
+        memdb.forget(a.conn, 'conv-new', a.q("SELECT pos FROM chunks WHERE text = 'новый секрет'"))
+        self.assertEqual(a.sync(key=self.key(a))['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(a.share, 'HOMEPC')), ['gen-0001', 'gen-0003'])  # a forget takes what was read, not this
+
+    def test_the_old_data_is_not_offered_for_deletion_while_facts_lie_only_there(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        memory = os.path.join(self.own(a), 'gen-0001', 'memory')
+        os.makedirs(memory, exist_ok=True)
+        path = os.path.join(memory, 'ab' * 16 + '.sqlcipher')  # the facts of another project, unreadable now
+        with open(path, 'wb') as f:
+            f.write(b'junk')
+        ui = FakeUI()
+        res = self.cmd(encrypt.on, a, ui, 'cryptography')
+        self.assertEqual((res['done'], res['notes'][0], ui.asked, self.flag(a)), (False, t('note_share_pending'), [], 'pending'))
+        self.assertIn(path, res['notes'][1])
+        os.remove(path)  # by hand, as it says
+        self.assertTrue(self.cmd(encrypt.on, a, ui, 'cryptography')['done'])
+        self.assertEqual((ui.asked, os.listdir(self.own(a))), ([t('dlg_delete_old_share', n=1)], ['gen-0002']))
 
     def test_flag_stays_when_the_cleanup_fails_midway(self):
         a = self.a

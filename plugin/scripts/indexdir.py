@@ -133,6 +133,7 @@ def absorb(db, src, key):
     conn = _connect(db, key)
     try:
         memdb._add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # an index from before the hold: its own transaction, before the merge's
+        memdb._add_column(conn, 'peers', 'created', 'TEXT')  # the same for one of 0.14
         if enc:  # SQLCipher reads the schema of a file at its ATTACH, so its page size is the default one by then: a pragma after the ATTACH is too late
             was = conn.execute('PRAGMA cipher_default_page_size').fetchone()[0]
             conn.execute('PRAGMA cipher_default_page_size = %d' % crypto.INDEX_PAGE)
@@ -200,6 +201,9 @@ def _absorb(conn):
     # the owner's answers for facts of an open share (yes, no) come over where main has none or still holds the fact
     conn.execute("INSERT OR REPLACE INTO main.meta SELECT t.key, t.value FROM tmp.meta t LEFT JOIN main.meta m ON m.key = t.key "
                  "WHERE t.key LIKE 'fact:%' AND (m.key IS NULL OR json_extract(m.value, '$.state') = 'held')")
+    # a forget of a text that index had put into the sync folder. Not 'old' as it may stand there: what of main went out before is marked as sent,
+    # though the new generation may not have all of it yet, so all goes out once more before the older ones are deleted
+    conn.execute("INSERT OR REPLACE INTO main.meta SELECT key, '1' FROM tmp.meta WHERE key = 'restart_share'")
     for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%'").fetchall():  # facts that wait for their pointer
         had = conn.execute('SELECT value FROM main.meta WHERE key = ?', (k,)).fetchone()
         both = dict.fromkeys(json.loads(had[0] if had else '[]') + json.loads(v))
@@ -217,10 +221,11 @@ def _absorb(conn):
         conn.execute('INSERT OR REPLACE INTO main.file_tails SELECT t.path, t.offset, t.tail, t.mtime FROM tmp.file_tails t '
                      'JOIN main.files f ON f.path = t.path AND f.offset = t.offset')
     # the batches the temporary index put out as this computer are the next ones of this one: the farther one (a new generation counts first) is right
-    conn.execute('INSERT INTO main.peers(machine, last_batch, skipped, model, digest, error, gen) SELECT machine, last_batch, skipped, model, digest, error, gen '
-                 'FROM tmp.peers WHERE true ON CONFLICT(machine) DO UPDATE SET last_batch = excluded.last_batch, skipped = excluded.skipped, '
-                 'model = excluded.model, digest = excluded.digest, error = excluded.error, gen = excluded.gen '
-                 'WHERE (excluded.gen, excluded.last_batch) > (peers.gen, peers.last_batch)')
+    created = 'created' if 'created' in [r[1] for r in conn.execute('PRAGMA tmp.table_info(peers)')] else 'NULL'  # a temporary index of 0.14 has none
+    conn.execute('INSERT INTO main.peers(machine, last_batch, skipped, model, digest, error, gen, created) SELECT machine, last_batch, skipped, model, digest, error, '
+                 'gen, %s FROM tmp.peers WHERE true ON CONFLICT(machine) DO UPDATE SET last_batch = excluded.last_batch, skipped = excluded.skipped, '
+                 'model = excluded.model, digest = excluded.digest, error = excluded.error, gen = excluded.gen, created = excluded.created '
+                 'WHERE (excluded.gen, excluded.last_batch) > (peers.gen, peers.last_batch)' % created)
     if conn.execute('SELECT count(*) FROM (%s)' % _NEW).fetchone()[0] or _unforgotten(conn):
         raise ValueError(t('index_merge_differs'))
     conn.execute("DELETE FROM main.meta WHERE key = 'merge_error'")

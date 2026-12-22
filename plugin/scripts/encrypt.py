@@ -306,12 +306,20 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
     _flag(conn, 'pending')
     report = sync.sync(conn, sync_dir, machine, key=key, cipher=cipher, **kw)
     own = os.path.join(sync_dir, machine)
-    gen = sync.generation(own)
-    if (gen.cipher, gen.fingerprint) != (cipher, crypto.fingerprint(key)) or sync.pending(conn) or any(e['where'] == 'sync' for e in report['errors']):
+    stop = ('sync', 'cleanup')  # cleanup: facts that lie only in the older data, or a file in use
+    gen = None if any(e['where'] in stop for e in report['errors']) else sync.generation(own)
+    old = sync.old_generations(own) if gen else []
+    # our mark is at the end of the new one: else an older one, or a broken batch of ours, is not all read, and the new one is not known to be whole
+    whole = gen and (conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() or (gen.n, 0)) == (
+        gen.n, max(sync._batches(gen.path, crypto.EXT[gen.cipher]), default=0))
+    if not gen or (gen.cipher, gen.fingerprint) != (cipher, crypto.fingerprint(key)) or sync.pending(conn) or old and not whole:
         notes.append(t('note_share_pending'))
-        notes += [e['error'] for e in report['errors'] if e['where'] == 'sync' or e.get('machine') == machine]
+        notes += [e['error'] for e in report['errors'] if e['where'] in stop or e.get('machine') == machine]
         return
-    old = sync.old_generations(own)
+    unread = [p for p in old if os.path.basename(p) in sync.unread_below(conn)]
+    if unread:
+        notes.append(t('note_old_share_unread', paths=', '.join(unread)))
+        old = [p for p in old if p not in unread]
     if old:
         _flag(conn, 'old')
         if not ui.confirm(t('dlg_delete_old_share', n=_generations(old))):

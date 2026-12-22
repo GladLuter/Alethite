@@ -14,6 +14,7 @@ export type SyncResult = {
   skipped_vectors: number
   peers: Record<string, number>
   memory: SyncMemory | null
+  memory_waits?: boolean // `memory` is null because this computer's own generation is not all read yet; absent from an older cg.py
   warnings: string[]
   errors: SyncError[]
 }
@@ -51,11 +52,12 @@ export const skipArgs = (args: string): string[] | null => {
 const list = (pairs: [string, number][]) => pairs.map(([name, n]) => `${name} ${n}`).join(', ')
 
 // The reply of /al-sync: what moved, how far each computer is, the short memory, and every warning and error. A run that failed as a
-// whole (an unavailable folder) never reached the memory: its error says why, not a missing auto-memory folder.
+// whole (an unavailable folder) never reached the memory: its error says why, not a missing auto-memory folder. Nor is that folder missing
+// when the memory step waits for our own generation.
 export const syncReport = (r: SyncResult) => [
   T.cgSyncDone(r),
   Object.keys(r.peers).length ? T.cgSyncPeers(list(Object.entries(r.peers))) : T.cgSyncNoPeers,
-  ...(r.memory ? [T.syncMemory(r.memory)] : r.errors.some(e => e.where === 'sync') ? [] : [T.syncMemoryOff]),
+  ...(r.memory ? [T.syncMemory(r.memory)] : r.errors.some(e => e.where === 'sync') ? [] : [r.memory_waits ? T.syncMemoryWaits : T.syncMemoryOff]),
   ...(r.forgotten ? [T.cgSyncForgotten(r.forgotten)] : []),
   ...(r.skipped_vectors ? [T.cgSyncSkippedVectors(r.skipped_vectors)] : []),
   ...r.warnings.map(T.cgSyncWarning),
