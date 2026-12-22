@@ -6,10 +6,10 @@ import { T } from './text'
 
 export type Grant =
   | { kind: 'bg'; command: string; cwd: string; name: string; statusFile?: string; ifCold: 'show' | 'new_worker'; report: 'now' | 'end' }
-  | { kind: 'scout' | 'coder'; backend: string; commands: readonly string[] } | { kind: 'lesson' }
+  | { kind: 'scout' | 'coder'; backend: string; commands: readonly string[]; paid?: string } | { kind: 'lesson' }
 
 // An older build kept the bare kind ('bg', 'scout', 'coder'): such a record matches no key here, so the owner is asked again.
-export const grantKey = (g: Grant) => (g.kind === 'lesson' ? 'lesson' : JSON.stringify(g.kind === 'bg' ? ['bg', g.cwd, g.command, g.name, g.statusFile ?? '', g.ifCold, g.report] : [g.kind, g.backend, [...new Set(g.commands)].sort()]))
+export const grantKey = (g: Grant) => (g.kind === 'lesson' ? 'lesson' : JSON.stringify(g.kind === 'bg' ? ['bg', g.cwd, g.command, g.name, g.statusFile ?? '', g.ifCold, g.report] : [g.kind, g.backend, [...new Set(g.commands)].sort(), ...(g.paid ? [g.paid] : [])]))
 
 // Whether a command came from the owner's own keys, for one that changes a setting, deletes data or sends data out: only the composer of the
 // terminal says so. `sdk` is any host of the Agent SDK (the desktop app's Code tab, but also a script that passes on text from elsewhere) and

@@ -5115,6 +5115,17 @@ test('cheap_agent: the question says paid for an OpenRouter model that is not fr
   expect(q.asked[3]).not.toContain(T.agentAskPaid('vendor/small:free'))
 })
 
+test('cheap_agent: "this chat" said for a free model does not cover a paid one', async ($, on) => {
+  const q = answeringAs(on, T.runAskChatAgent)
+  spawning(on, [OKRUN])
+  const openrouter = { ...AGENTS.openrouter, scout: 'vendor/big', paid: { scout: true, coder: false } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter } }) // AGENT_GRANTS: allowed while the model cost nothing
+  await agentCall($)
+  await agentCall($)
+  expect(q.asked).toHaveLength(1)
+  expect(q.asked[0]).toContain(T.agentAskPaid('vendor/big'))
+})
+
 test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
   const asked = answering(on, T.runAskYes)
   const seen = spawning(on, [OKRUN])
