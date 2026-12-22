@@ -284,6 +284,7 @@ pub(crate) struct Kept {
 impl Kept {
     /// The text in at most about `max` characters, its start and its end, with one note that counts all that is gone.
     pub(crate) fn text(&self, max: usize, decode: impl Fn(&[u8]) -> String) -> String {
+        let decode = |b: &[u8]| plain(decode(b));
         if self.cut == 0 {
             return cut_ends(decode(&[&self.head[..], &self.tail].concat()), max);
         }
@@ -303,6 +304,67 @@ impl Kept {
         let gone = total.saturating_sub(head.len() + tail.len());
         format!("{head}\n[... {gone} bytes cut ...]\n{tail}")
     }
+}
+
+/// `s` without terminal escape sequences (ANSI, OSC): colours cost tokens, and a title or a link target is text the
+/// owner does not see on a terminal. Everything else stays as it is, and so does the text of a sequence that never ends.
+fn plain(s: String) -> String {
+    if !s.contains(['\x1b', '\u{9b}', '\u{9d}']) {
+        return s;
+    }
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let (kind, mut j) = match c[i] {
+            '\x1b' => (c.get(i + 1).copied().unwrap_or(' '), i + 2),
+            '\u{9b}' => ('[', i + 1),
+            '\u{9d}' => (']', i + 1),
+            x => {
+                out.push(x);
+                i += 1;
+                continue;
+            }
+        };
+        let skip = |mut j: usize, from: char, to: char| {
+            while c.get(j).is_some_and(|x| (from..=to).contains(x)) {
+                j += 1;
+            }
+            j
+        };
+        match kind {
+            // CSI: parameters, intermediates, one final character
+            '[' => {
+                j = skip(skip(j, '0', '?'), ' ', '/');
+                if c.get(j).is_some_and(|x| ('@'..='~').contains(x)) {
+                    j += 1;
+                }
+            }
+            // OSC, DCS, SOS, PM, APC: a string up to BEL or ST on the same line
+            ']' | 'P' | 'X' | '^' | '_' => {
+                let end = (j..c.len())
+                    .take_while(|&k| c[k] != '\n')
+                    .find_map(|k| match c[k] {
+                        '\x07' | '\u{9c}' => Some(k + 1),
+                        '\x1b' if c.get(k + 1) == Some(&'\\') => Some(k + 2),
+                        _ => None,
+                    });
+                j = end.unwrap_or(j);
+            }
+            // intermediates and a final character (`ESC ( B`)
+            ' '..='/' => {
+                j = skip(j - 1, ' ', '/');
+                if c.get(j).is_some_and(|x| ('0'..='~').contains(x)) {
+                    j += 1;
+                }
+            }
+            '0'..='~' => {}
+            // a lone ESC: what follows it is text
+            _ => j = i + 1,
+        }
+        i = j.min(c.len());
+    }
+    out
 }
 
 pub(crate) fn lossy(b: &[u8]) -> String {
@@ -1471,6 +1533,37 @@ mod tests {
         // cut off in the middle of a character (a killed program): still UTF-8
         assert_eq!(decode(&"аб".as_bytes()[..3], 866), "а\u{fffd}");
         assert_eq!(decode(&[b'a', 0xFF], 0xDEAD), "a\u{fffd}");
+    }
+
+    #[test]
+    fn terminal_escapes_leave_command_output_and_the_rest_stays() {
+        let d = tmp("ansi");
+        let cmd = r#"python -c "import sys; sys.stdout.buffer.write(b'\x1b[1;31mred\x1b[0m\t\x1b]0;hidden title\x07kept\r\n\x1b]8;;http://hidden\x1b\\link\x1b]8;;\x1b\\ \x1b(Bz')""#;
+        let ctx = Ctx::new(
+            fence::canon_root(d.0.to_str().unwrap()).unwrap(),
+            2000,
+            Deadline::new(60),
+            MAX_ENTRIES,
+            true,
+            vec![cmd.into()],
+        );
+        let _starts = crate::testutil::spawning();
+        let r = call(&ctx, "run_command", &json!({"command": cmd}), usize::MAX);
+        assert_eq!(r, "exit code: 0\nstdout:\nred\tkept\r\nlink z\nstderr:\n");
+    }
+
+    #[test]
+    fn an_escape_that_never_ends_takes_no_text_with_it() {
+        for (with, without) in [
+            ("a\x1b]0;x\nb", "a0;x\nb"),
+            ("a\x1b]never", "anever"),
+            ("a\x1b[31\nb", "a\nb"),
+            ("a\x1b", "a"),
+            ("a\u{9b}31mb\u{9d}t\u{9c}c", "abc"),
+            ("привіт [31m ]0;", "привіт [31m ]0;"),
+        ] {
+            assert_eq!(plain(with.into()), without, "{with:?}");
+        }
     }
 
     #[test]
