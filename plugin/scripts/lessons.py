@@ -216,7 +216,7 @@ def bare(s, depth=0, quotes=False, lost=None):
         if c in '\\`' and nxt and nxt in (c, '"', "'", '#', '<'):
             out.append(c + nxt)
             i += 2
-        elif c == '#' and (i == 0 or s[i - 1].isspace() or s[i - 1] in ';&|('):
+        elif c == '#' and (i == 0 or s[i - 1].isspace() or s[i - 1] in ';&|(\ufeff'):
             end = s.find('\n', i)
             i = n if end < 0 else end
         elif c == '@' and (m := _HERESTRING.match(s, i)):

@@ -210,7 +210,7 @@ export const bare = (s: string, space?: string, depth = 0, o: { quotes?: boolean
     if ((c === '\\' || c === '`') && (next === c || next === '"' || next === "'" || next === '#' || next === '<')) {
       out.push(c + next)
       i += 2
-    } else if (c === '#' && (i === 0 || /[\s;&|(]/.test(s[i - 1]!))) {
+    } else if (c === '#' && (i === 0 || /[\s;&|(\x1c-\x1f\x85]/.test(s[i - 1]!))) {
       const end = s.indexOf('\n', i)
       i = end < 0 ? s.length : end
     } else if (c === '@' && (m = at(HERESTRING, s, i))) {

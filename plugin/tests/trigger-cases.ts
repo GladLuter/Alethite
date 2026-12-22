@@ -42,5 +42,8 @@ export const CASES: [string, string, string, boolean][] = [
   ["a message inside the code of -c does not count", "bash -c \"git commit -m 'do not npm publish'\"", "npm publish", false],
   ["escaped quotes inside the code of -c", "bash -c \"git commit -m \\\"do not npm publish\\\"\"", "npm publish", false],
   ["a -c of no interpreter is no code", "git log -c \"do not npm publish\"", "npm publish", false],
-  ["a -e of no interpreter after one is no code", "python x.py | grep -e \"do not npm publish\"", "npm publish", false]
+  ["a -e of no interpreter after one is no code", "python x.py | grep -e \"do not npm publish\"", "npm publish", false],
+  ["U+0085 before # starts a comment", "ls\u0085# npm publish", "npm publish", false],
+  ["U+001C before # starts a comment", "ls\u001c# npm publish", "npm publish", false],
+  ["U+FEFF before # starts a comment", "ls\ufeff# npm publish", "npm publish", false]
 ]
