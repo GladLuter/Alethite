@@ -441,7 +441,7 @@ Separately, the main chat has `worker_later`. It schedules a delayed "New worker
 ### What the mod runs, reads and sends
 
 - **`alethite-engine.exe`** is started only by `cg.py`, and only on Windows. GitHub Actions builds it. The downloaded file lies in `%USERPROFILE%\.claude\alethite\bin\<sha256>\alethite-engine.exe`. Check where it came from with `gh attestation verify <path to the file> -R GladLuter/Alethite`.
-- **Download.** The first `/al-agents check` on a computer fetches the exe, if no local build is found, from the address in `plugin/engine.json` and checks its sha256. If the sum does not match or the download was cut, the file is deleted and the rest of the mod keeps working. A local build, `engine/target/release/alethite-engine.exe`, is used first when you work from a clone.
+- **Download.** The first `/al-agents check` on a computer fetches the exe, if no local build is found, from the address in `plugin/engine.json` and checks its sha256. It does so again after an update that brings a new engine: cheap agents refuse until `/al-agents check` is run. If the sum does not match or the download was cut, the file is deleted and the rest of the mod keeps working. A local build, `engine/target/release/alethite-engine.exe`, is used first when you work from a clone.
 - **Requests** go to Ollama at the address you set and to OpenRouter, only when you turned them on.
 - **Reads.** An agent reads only project files, without secret-looking names. Those files and the task text go to external AI when it is allowed.
 
