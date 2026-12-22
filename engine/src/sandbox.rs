@@ -1022,11 +1022,9 @@ mod tests {
         let (_t, work) = sandbox("sb-name");
         std::fs::write(work.join("tools").join("npm.cmd"), "@echo off").unwrap();
         assert_eq!(sh(&work, "cmd /c echo hi")["exit"], 0);
-        for command in [r"tools\npm.cmd"] {
-            let v = go(&work, json!({"command": command}));
-            assert_eq!(v["ok"], false, "{v}");
-            assert!(text(&v, "error").contains("cmd /c"), "{v}");
-        }
+        let v = go(&work, json!({"command": r"tools\npm.cmd"}));
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(text(&v, "error").contains("cmd /c"), "{v}");
     }
 
     #[test]
