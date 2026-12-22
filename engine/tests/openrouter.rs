@@ -642,6 +642,27 @@ fn a_model_with_too_few_right_answers_is_no_pick() {
 }
 
 #[test]
+fn the_two_easy_tasks_alone_recommend_nobody() {
+    let m = Mock::start();
+    models(&m, &[("free/a", Skill::Right, 0)]);
+    m.route_fn(CHAT, |b| {
+        let prompt = b["messages"][1]["content"].as_str().unwrap();
+        let easy = prompt.contains("max_retries") || prompt.contains("kumquat-gate");
+        let next = if easy {
+            answer(Skill::Right, b)
+        } else {
+            say("no idea")
+        };
+        (200, next.to_string())
+    });
+    let d = tmp("two");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["tested"][0]["score"], 2, "{o}");
+    assert_eq!(o["recommend"], json!({}), "{o}");
+}
+
+#[test]
 fn busy_model_is_skipped_at_once_without_waiting() {
     let m = Mock::start();
     m.route(
