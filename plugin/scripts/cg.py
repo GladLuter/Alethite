@@ -544,7 +544,7 @@ def _lessons_suggest(a):
     conn = memdb.connect(a.db)
     keys = None if a.all else project_keys(a.cwd, _aliases(a))
     listed = lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
-    return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all), 'all': a.all}
+    return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all, aliases=_aliases(a)), 'all': a.all}
 
 
 def _lessons_suggest_no(a):

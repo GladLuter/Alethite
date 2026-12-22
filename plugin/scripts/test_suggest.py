@@ -108,6 +108,17 @@ class GroupsTest(unittest.TestCase):
         self.error('c1-sub', 3, parent='c1')
         self.assertEqual(self.groups(), [])
 
+    def test_with_all_a_lesson_of_one_project_covers_only_its_own_chats_and_a_general_one_every_chat(self):
+        fields = {'action': 'Printing', 'symptom': "'charmap' codec can't encode character", 'cause': 'code page', 'fix': 'Set PYTHONUTF8=1'}
+        for i, project in enumerate((r'd:\a', r'd:\b', r'd:\b', r'd:\c'), 1):
+            self.error('c%d' % i, i, project=project)
+        lessons.save(self.conn, r'd:\a', fields)
+        [g] = self.groups(project=None, examples=False)
+        self.assertEqual((g['convs'], g['projects']), (3, 2))
+        self.assertEqual(self.groups(project=None, examples=False, aliases={r'D:\B': [r'D:\A']}), [])  # d:\b reads the lessons of d:\a
+        lessons.save(self.conn, lessons.GLOBAL, fields)
+        self.assertEqual(self.groups(project=None, examples=False), [])
+
     def test_another_project_shows_only_with_all_and_then_without_raw_errors(self):
         self.error('c1', 1)
         self.error('c2', 2)

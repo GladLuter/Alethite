@@ -10,7 +10,7 @@ import re
 
 import lessons
 import memdb
-from transcripts import MOD_TOOL_PREFIXES
+from transcripts import MOD_TOOL_PREFIXES, project_key
 
 KIND = 'error'
 MIN_CONVS = 3
@@ -152,11 +152,12 @@ def catalog_added(entry, listed):
     return any(l['text'] == text for l in listed)
 
 
-def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMIT, examples=True):
+def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMIT, examples=True, aliases=None):
     """The groups of errors of `project` (a list of project keys; None: every project) seen in `min_convs` conversations or more (a subagent
     is its main chat), not covered by a lesson in `listed` and not turned down, most conversations first: [{'key', 'sample', 'convs',
     'projects', 'last', 'command', 'catalog', 'examples'}]. `catalog` names a record of `entries` that covers the group and is not added yet;
-    a group a record covers that is added is left out. `examples`: two raw errors as the index keeps them (never across projects)."""
+    a group a record covers that is added is left out. With `project` None a lesson of one project covers only the chats of that project
+    (and of a folder that reads it by `aliases`), and `min_convs` counts the chats left; a general lesson covers all. `examples`: two raw errors as the index keeps them (never across projects)."""
     rows = conn.execute("SELECT conv, pos, ts, text FROM chunks WHERE kind = 'error' AND " + memdb.IN_PROJECT, {'p': json.dumps(project)}).fetchall()
     parent = {c: p for c, p in conn.execute('SELECT conv, parent FROM convs')}
     projects = collections.defaultdict(set)
@@ -169,8 +170,11 @@ def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMI
     turned_down = set(dismissed(conn))
     picked = {k: v for k, v in found.items() if k not in turned_down and len({r[0] for r in v}) >= min_convs}
     calls = _commands(conn, {r[1] for v in picked.values() for r in v})
-    triggers = [l['trigger'].casefold() for l in listed if l.get('trigger') and len(l['trigger']) >= lessons.TRIGGER_MIN]
-    texts = [words(l['text']) for l in listed]
+    texts = {l['id']: words(l['text']) for l in listed}
+    readers = collections.defaultdict(set)  # {old folder: the folders that read its lessons too}
+    for new, olds in (aliases or {}).items():
+        for old in olds:
+            readers[project_key(old)].add(project_key(new))
     out = []
     for key, recs in picked.items():
         cmds = [_before(calls.get(r[1], ()), r[2]) for r in recs]
@@ -185,14 +189,18 @@ def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMI
         common = collections.Counter(normalize(c) for _, c in keep if c).most_common(1)
         command = common[0][0] if common else None
         raw = next((c for _, c in keep if c and normalize(c) == command), None)
-        if raw and any(t in raw.casefold() for t in triggers):
-            continue
-        if any(has_phrase(w, signal) for w in texts):
-            continue
         errs = [words(r[4]) for r, _ in keep]
         cat = next((e for e in entries if any(has_phrase(w, s) for s in e['signals'] for w in errs)), None)
-        if cat is not None and catalog_added(cat, listed):
-            continue
+        cover = [l for l in listed if has_phrase(texts[l['id']], signal) or cat is not None and catalog_added(cat, [l])
+                 or raw and len(l.get('trigger') or '') >= lessons.TRIGGER_MIN and l['trigger'].casefold() in raw.casefold()]
+        if cover:
+            if project is not None or any(l['global'] for l in cover):  # `listed` is then the lessons of this project and the general ones
+                continue
+            covered = {k for l in cover for p in projects.get(l['conv'], ()) for k in (p, *readers.get(p, ()))}
+            keep = [(r, c) for r, c in keep if not projects.get(r[0], set()) & covered]
+            mains = {r[0] for r, _ in keep}
+            if len(mains) < min_convs:
+                continue
         newest = sorted(keep, key=lambda rc: rc[0][3], reverse=True)
         out.append({'key': key, 'sample': sample[-SAMPLE_CHARS:], 'convs': len(mains),
                     'projects': len(set().union(*(projects.get(m, set()) for m in mains))), 'last': newest[0][0][3][:10],
