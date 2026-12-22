@@ -254,7 +254,7 @@ class TranscriptsTest(unittest.TestCase):
         self.write('P/W/subagents/workflows/wf_1/notes.jsonl', [u('не агент')])
         self.assertEqual(find_session(self.dir.name, 'W'), (None, [w1, w2]))
         self.assertEqual([r['kind'] for r in read_records(w2)[0]], ['task'])
-        self.assertEqual(last_usage(main), {'tokens': 1 + 2 + 3 + 4, 'at': at, 'model': 'claude-opus-5-5'})
+        self.assertEqual(last_usage(main), {'tokens': 1 + 2 + 3 + 4, 'at': at, 'model': 'claude-opus-5-5', 'ttl': 300_000})
 
     def test_last_usage_beyond_tail(self):
         at = '2026-10-13T10:00:00.000Z'

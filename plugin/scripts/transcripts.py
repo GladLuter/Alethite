@@ -203,13 +203,24 @@ def last_usage(path):
             window *= 2
 
 
+def _lifetime(u):
+    """The cache lifetime in ms one call wrote for, None when it wrote nothing: `lifetimeOf` of the mod's guard.ts."""
+    split = u.get('cache_creation') if isinstance(u.get('cache_creation'), dict) else {}
+    total, short, long = (v if isinstance(v, int) else 0 for v in (u.get('cache_creation_input_tokens'), split.get('ephemeral_5m_input_tokens'), split.get('ephemeral_1h_input_tokens')))
+    short = max(short, total - long)
+    return (300_000 if short > long else 3_600_000) if short + long else None
+
+
 def _last_usage(data):
-    best = None
+    best = ttl = None
     for raw in data.split(b'\n'):  # a line cut by the window is not valid JSON and is skipped
         o = _load(raw)
         m = o.get('message') if o and o.get('type') == 'assistant' else None
         u = m.get('usage') if isinstance(m, dict) and m.get('model') != '<synthetic>' else None
         if isinstance(u, dict):
+            ttl = _lifetime(u) or ttl
             best = {'tokens': sum(v for v in (u.get(k) for k in _USAGE) if isinstance(v, int)),
                     'at': o.get('timestamp') or '', 'model': m.get('model') or ''}
+            if ttl:
+                best['ttl'] = ttl
     return best

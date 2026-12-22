@@ -5148,6 +5148,23 @@ test('/al-agents key: agents-key runs, the key is in no argument and no answer',
   expect(r.text).toBe(T.agentsKeySaved)
 })
 
+test('/al-agents minutes: a chat on a 5-minute cache tells agents-set so', async ($, on) => {
+  const store = new Map<string, unknown>([['turn:id', { at: 10_000_000_000, tokens: 1, ttl: 300_000 }]])
+  const m = await agentRig($, on, { store, answer: a => (a[0] === 'agents-set' ? ran('{}') : undefined) })
+  await ($ as any).command.run(typedCmd('al-agents', 'minutes 6'))
+  expect(ofCg(m, 'agents-set')[0]!.argv).toEqual(['agents-set', '--minutes', '6', '--short-cache'])
+})
+
+test('after a restart a chat on a 5-minute cache does not show an hour', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const store = new Map<string, unknown>()
+  const at = new Date(10_000_000_000 - 6 * 60_000).toISOString()
+  wire(on, statuses, noSize, () => ran(JSON.stringify({ tokens: 300_000, at, model: 'm', ttl: 300_000 })), store)
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000 })
+})
+
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {
   const m = await agentRig($, on, { answer: a => (a[0] === 'agents-set' ? ran(JSON.stringify({ warning: 'WARM', maxMinutes: 90 })) : a[0] === 'agents-external' ? ran('{"external":true}') : undefined) })
   const run = (args: string) => ($ as any).command.run(typedCmd('al-agents', args))

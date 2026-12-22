@@ -418,7 +418,7 @@ The main chat can hand rough work to a cheap model: a local Ollama or a free Ope
 | `/al-agents minutes <N>` | Time limit of one agent, 1 to 1440 minutes, 45 by default |
 | `/al-agents recheck <N>` | Remind to check again after N days, 0 to 365, 7 by default, `0` is no reminder |
 
-Above 55 minutes a one-hour cache of the main chat may go cold while it waits, and the mod shows a warning. A 5-minute cache (an API key, a cloud provider or usage credits) goes cold after 5 minutes of waiting, and the mod does not warn about that.
+Above 55 minutes a one-hour cache of the main chat may go cold while it waits, and the mod shows a warning. A 5-minute cache (an API key, a cloud provider or usage credits) goes cold after 5 minutes of waiting, so for it the warning comes above 5 minutes.
 
 The main chat calls `cheap_agent` with one of two roles and with the backend `auto`, `ollama` or `openrouter`.
 

@@ -228,6 +228,15 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос'), claude_line('ответ')])
         self.assertEqual(self.run_cg('last-turn', '--session', 'S1'), (0, {'tokens': 18, 'at': TS, 'model': 'claude-opus-5-5'}))
 
+    def test_last_turn_tells_the_lifetime_the_latest_cache_write_had(self):
+        def call(ts, c5, c1):
+            u = {'input_tokens': 1, 'output_tokens': 1, 'cache_creation_input_tokens': c5 + c1,
+                 'cache_creation': {'ephemeral_5m_input_tokens': c5, 'ephemeral_1h_input_tokens': c1}}
+            return {'type': 'assistant', 'timestamp': ts, 'message': {'id': ts, 'model': 'claude-opus-5-5', 'usage': u}}
+        for calls, ttl in ((((0, 9),), 3_600_000), (((0, 9), (9, 0)), 300_000), (((9, 0), (0, 0)), 300_000), (((0, 0),), None)):
+            self.write('P/S1.jsonl', [call('2026-11-09T10:00:0%d.000Z' % i, *c) for i, c in enumerate(calls)])
+            self.assertEqual(self.run_cg('last-turn', '--session', 'S1')[1].get('ttl'), ttl, calls)
+
     def test_index_status_expand(self):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         code, out = self.run_cg('index')

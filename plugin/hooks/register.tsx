@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { CACHE_MS, isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -747,7 +747,7 @@ const refresh = async ($: EngineInterface, python: string) => {
     asked.add(id)
     try {
       const last = await runCg($, python, ['last-turn', '--session', id], 30_000)
-      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null }
+      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined }
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
       toast($, T.failed('last-turn', message(err)))
@@ -2019,7 +2019,8 @@ export const register: Register = (on, options) => {
         const r = await runCg($, python, ['agents-external', '--cwd', root, a.value === 'on' ? '--on' : '--off'])
         return { text: T.agentsExternalSet(r.external === true) }
       }
-      const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!])
+      const ttl = a.verb !== 'minutes' ? undefined : (ttlOf.get(await $.session.id()) ?? ((await $.store.get(`turn:${await $.session.id()}`)) as { ttl?: number } | undefined)?.ttl)
+      const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!, ...(ttl !== undefined && ttl < CACHE_MS ? ['--short-cache'] : [])])
       return { text: typeof r.warning === 'string' ? `${T.agentsSetDone}\n${r.warning}` : T.agentsSetDone }
     } catch (err) {
       return await failedCmd($, 'al-agents', new Error(message(err).replace(/^\w*(Error|Exception|Broken): /, ''))) // the reason cg.py gives, without the Python class

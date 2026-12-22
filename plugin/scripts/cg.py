@@ -804,8 +804,9 @@ def _agents_set(a):
         if not re.fullmatch(r'\d{1,4}', a.minutes) or not 1 <= int(a.minutes) <= 1440:
             raise ValueError(texts.t('agents_bad_minutes', value=a.minutes))
         change['maxMinutes'] = int(a.minutes)
-        if change['maxMinutes'] > agents.COOL_MINUTES:  # the main chat's cache is cold after that wait
-            out['warning'] = texts.t('agents_cool_warning')
+        cool = agents.SHORT_COOL_MINUTES if a.short_cache else agents.COOL_MINUTES
+        if change['maxMinutes'] > cool:  # the main chat's cache is cold after that wait
+            out['warning'] = texts.t('agents_cool_warning', minutes=cool)
     if a.recheck is not None:
         if not re.fullmatch(r'\d{1,3}', a.recheck) or not 0 <= int(a.recheck) <= 365:
             raise ValueError(texts.t('agents_bad_recheck', value=a.recheck))
@@ -996,6 +997,7 @@ def _parser():
     g.add_argument('--on', action='store_true')
     g.add_argument('--off', action='store_true')
     s = add('agents-set', _agents_set)
+    s.add_argument('--short-cache', action='store_true')  # the mod's: the main chat's last request wrote a 5-minute cache
     s.add_argument('--ollama', choices=('on', 'off'))
     s.add_argument('--openrouter', choices=('on', 'off'))
     s.add_argument('--url')
