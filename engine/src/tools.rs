@@ -293,7 +293,9 @@ fn edit_lock(ctx: &Ctx) -> Result<std::fs::File, String> {
     let mut h = DefaultHasher::new();
     h.write(ctx.root.to_string_lossy().to_lowercase().as_bytes());
     let p = std::env::temp_dir().join(format!("alethite-edit-{:016x}.lock", h.finish()));
-    crate::usage::lock_file(&p)
+    // one file per project ever edited would pile up in the temp folder
+    let gone = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    crate::usage::lock_file(&p, gone)
         .ok_or_else(|| "refused: another run is editing this project's files, try again".into())
 }
 

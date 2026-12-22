@@ -140,6 +140,7 @@ fn a_write_with_a_missing_or_wrong_typed_text_changes_nothing() {
                 json!({"path": "c.txt", "old": "two\n", "new": null}),
             ),
             // an empty text given on purpose is still a text
+            call("read_file", json!({"path": "d.txt"})),
             call("write_file", json!({"path": "d.txt", "content": ""})),
             call(
                 "edit_file",
@@ -451,6 +452,7 @@ fn failed_write_keeps_the_original_and_leaves_no_temp_file() {
     script(
         &m,
         vec![
+            call("read_file", json!({"path": "a.txt"})),
             call("write_file", json!({"path": "a.txt", "content": "new"})),
             call("write_file", json!({"path": "b.txt", "content": "ok"})),
         ],
@@ -458,7 +460,7 @@ fn failed_write_keeps_the_original_and_leaves_no_temp_file() {
     let r = run(&m, &root, &[], 30, 60);
     let res = tool_results(&m);
     ro(false);
-    assert!(res[0].starts_with("cannot write"), "{res:?}");
+    assert!(res[1].starts_with("cannot write"), "{res:?}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
     assert_eq!(listing(&root), ["a.txt", "b.txt"]);
     assert_eq!(r["filesChanged"], json!(["b.txt"]));

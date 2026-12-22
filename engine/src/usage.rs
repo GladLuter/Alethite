@@ -46,8 +46,9 @@ fn count(m: &Map<String, Value>, day: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Exclusive lock on `p` while the handle lives (Windows frees it when the process dies); None after ~2 s.
-pub(crate) fn lock_file(p: &std::path::Path) -> Option<std::fs::File> {
+/// Exclusive lock on `p` while the handle lives (Windows frees it when the process dies); None after ~2 s. `flags` go to
+/// CreateFileW.
+pub(crate) fn lock_file(p: &std::path::Path, flags: u32) -> Option<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -56,6 +57,7 @@ pub(crate) fn lock_file(p: &std::path::Path) -> Option<std::fs::File> {
             .create(true)
             .truncate(false)
             .share_mode(0)
+            .custom_flags(flags)
             .open(p)
         {
             Ok(f) => return Some(f),
@@ -88,7 +90,7 @@ impl Usage {
     fn lock(&self) -> Option<std::fs::File> {
         let mut p = self.0.clone().into_os_string();
         p.push(".lock");
-        lock_file(p.as_ref())
+        lock_file(p.as_ref(), 0)
     }
 
     /// +1 request today. Write errors are ignored: counting must never stop the work.
