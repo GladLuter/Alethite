@@ -10,7 +10,7 @@ from collections import Counter
 import cc_token_audit
 import savings
 import stats
-from transcripts import last_usage, lp
+from transcripts import _load as _record, last_usage, lp
 
 
 def _ids(c):
@@ -88,17 +88,35 @@ def mark_sent(handoffs_dir, conv):
     return True
 
 
+def _untouched(handoffs_dir, conv, path):
+    """`conv` has its mark and no message later than it: an owner who resumed the chat keeps it until the next handoff. Unreadable: no."""
+    try:
+        with open(os.path.join(handoffs_dir, conv + SENT), encoding='utf-8') as f:
+            mark = datetime.datetime.fromisoformat(f.read().strip())
+        with open(lp(path), 'rb') as f:
+            for raw in f:
+                o = _record(raw)
+                if o and o.get('type') in ('user', 'assistant') and o.get('timestamp'):
+                    at = datetime.datetime.fromisoformat(o['timestamp'].replace('Z', '+00:00'))
+                    if at.replace(microsecond=0) > mark:  # the mark holds whole seconds
+                        return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):  # TypeError: a time without a zone
+        return False
+
+
 def candidates(conn, projects, handoffs_dir=None):
     """Main transcripts on disk that a handoff names as its old chat: the transcripts that are on the disk now and the removed rows
     (a removed chat names its old one too). The current chat is none of them: nothing hands off from it yet.
     With `handoffs_dir`, only a chat the mod marked there as handed off (`<conv>.sent`, written once /clear and the first message went
     through) counts: a handoff block pasted by hand, or the saved text of a handoff that failed, names a chat that never handed off, and
-    that chat must not be removed. A chat with only the older `<conv>.md` (handed off before the mark existed) stays too."""
+    that chat must not be removed. A chat with only the older `<conv>.md` (handed off before the mark existed) stays too,
+    and so does one with a message later than its mark."""
     paths = savings._paths(projects)
     olds = {o for p in paths.values() if (o := _old(p))}
     olds |= {r['old'] for (s,) in conn.execute('SELECT read_new FROM removed') if (r := _load(s or 'null'))}
     if handoffs_dir is not None:
-        olds = {o for o in olds if os.path.isfile(os.path.join(handoffs_dir, o + SENT))}
+        olds = {o for o in olds if o in paths and _untouched(handoffs_dir, o, paths[o])}
     return [paths[c] for c in sorted(olds) if c in paths]
 
 

@@ -282,6 +282,23 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.handoffs, A + '.md')))
         self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
 
+    def test_a_resumed_chat_is_kept_until_it_hands_off_again(self):
+        self.ready()
+        mark = os.path.join(self.handoffs, A + cleanup.SENT)
+        with open(mark, 'w') as f:
+            f.write('2026-11-09T13:00:00+00:00')
+        self.write('P/%s.jsonl' % A, [user('the last words', '2026-11-09T13:00:00.900Z')], 'a')  # the mark holds whole seconds
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [self.path(A)])
+        self.write('P/%s.jsonl' % A, [user('go on', '2026-11-09T13:00:01.000Z')], 'a')
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [])
+        self.assertEqual(cleanup.preview(self.conn, self.projects, self.handoffs)['chats'], 0)
+        self.assertTrue(cleanup.mark_sent(self.handoffs, A))  # handed off again
+        self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [self.path(A)])
+        for bad in ('', 'soon', '2026-11-09T13:00:00'):
+            with open(mark, 'w') as f:
+                f.write(bad)
+            self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [], bad)
+
     def test_the_mark_is_written_only_beside_the_mods_handoff_text(self):
         os.makedirs(self.handoffs)
         self.assertFalse(cleanup.mark_sent(self.handoffs, A))
