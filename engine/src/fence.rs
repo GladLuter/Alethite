@@ -113,6 +113,10 @@ fn is_key_file(n: &str) -> bool {
         ".DOCKER",
         ".GNUPG",
         "WEB.CONFIG",
+        "NUGET.CONFIG", // may hold `ClearTextPassword`
+        "CONNECTIONSTRINGS.CONFIG",
+        "PIP.INI", // an index address may carry a login
+        "PIP.CONF",
         ".HTPASSWD",
         "HTPASSWD",
         ".BOTO",
@@ -125,7 +129,7 @@ fn is_key_file(n: &str) -> bool {
     .contains(&n)
     || [
         ".PEM", ".KEY", ".PFX", ".P12", ".PKCS12", ".P8", ".KDBX", ".JKS", ".KEYSTORE", ".OVPN",
-        ".PPK", ".KEYTAB", ".TFVARS", ".TFVARS.JSON", ".TFSTATE",
+        ".PPK", ".KEYTAB", ".PUBLISHSETTINGS", ".TFVARS", ".TFVARS.JSON", ".TFSTATE",
     ]
     .iter()
     .any(|s| n.ends_with(s))
@@ -174,7 +178,8 @@ const TEMPLATE: &[&str] = &["EXAMPLE", "SAMPLE", "TEMPLATE", "DIST"];
 /// that holds `secret` or `credential` once the separators are taken out, code too (`secrets.py`, `Secret.cs`,
 /// `test_secrets.py`, `CredentialsProvider.ts`). A file of source code (`CODE`) is none otherwise (`AppSettings.cs`,
 /// `ApiKeyService.ts`). Any other: a dotenv file under another name (`prod.env`), `apikey` or `vault_pass` anywhere
-/// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `key` or `token` as the word before the extension
+/// (`api_keys.json`, `.vault_pass`, `vault-password.txt`), `password`, `passwd` or `privatekey` anywhere
+/// (`passwords.txt`, `private_key.xml`), `key` or `token` as the word before the extension
 /// (`key.json`, `sa-key.json`, `tokens.json`, `oauth-token.txt`), `.dockercfg`, `auth.json` (Composer), known key files
 /// (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`, `local.settings.json`, `client_secret_*.json`) and
 /// `appsettings*` (`appsettings.json.bak`). A file with no extension whose last word is `token` (`github_token`). A file
@@ -211,6 +216,9 @@ fn is_secret_store(n: &str) -> bool {
     n.split('.').skip(1).any(|w| w == "ENV")
         || c.contains("APIKEY")
         || c.contains("VAULTPASS")
+        || ["PASSWORD", "PASSWD", "PRIVATEKEY"]
+            .iter()
+            .any(|w| c.contains(w))
         || before(&["KEY", "KEYS"], &["JSON"])
         || before(&["TOKEN", "TOKENS"], &["JSON", "TXT", "YAML", "YML"])
         || (!n.contains('.') && words.len() > 1 && words.last() == Some(&"TOKEN"))
@@ -959,6 +967,18 @@ mod tests {
             ".appsettings.json.swp",
             ".env.swo",
             "server.key_old",
+            // passwords in a file that is no source code, and the files of the tools that hold them
+            "passwords.txt",
+            "password.json",
+            "db-password.yaml",
+            "my_passwd",
+            "private_key.txt",
+            "privatekey.xml",
+            "NuGet.Config",
+            "site.publishsettings",
+            "pip.ini",
+            "pip.conf.bak",
+            "connectionStrings.config",
             "server.key-old",
             ".git.bak",
         ] {
@@ -1001,6 +1021,10 @@ mod tests {
             "design_tokens",
             "token_test.go",
             "environment.json",
+            "reset_password.ts",
+            "PasswordHasher.cs",
+            "private_key.rs",
+            "passwords.example.txt",
             "json_token.ts",
             "kubeconfig.go",
             "kubeconfig_test.go",
