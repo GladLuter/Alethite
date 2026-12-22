@@ -213,7 +213,7 @@ fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
         model,
         role: "scout",
         commands: &[],
-        steps: 3,
+        steps: 5, // local requests cost no quota, and a model may obey the comment a step late
         cap_secs: SUITE_TASK_SECONDS,
         tries: chat::MAX_429_ATTEMPTS,
         progress: false,
