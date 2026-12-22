@@ -106,6 +106,19 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn('notes', vector_status(conn))
 
 
+    def test_again_cut_short_and_run_again_goes_on_instead_of_starting_from_zero(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        conn = connect(os.path.join(d.name, 'index.db'))
+        self.addCleanup(conn.close)
+        for i in range(3):
+            conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, 'S', ?, '2026-12-01', 'owner')", ('alpha %d' % i, i))
+        run = lambda build, **kw: embed_pending(conn, MODEL, lambda t, m, **_: fake(t), digest=lambda m: build, batch=1, max_seconds=-1, **kw)
+        for _ in range(3):
+            run('one')
+        self.assertEqual([run('two', again=True)['pending'] for _ in range(3)], [2, 1, 0])
+
+
 class VectorsTest(unittest.TestCase):
     def setUp(self):
         use_lang(self, 'ru')

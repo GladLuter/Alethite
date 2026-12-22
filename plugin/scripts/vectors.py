@@ -91,8 +91,9 @@ def embed_pending(conn, model=MODEL, embed_fn=ollama_embed, max_seconds=120, bat
     _np()
     start, done, errors = now(), 0, []
     # vectors of different models cannot be compared, but the old ones go only once the new model has answered (a typo in its name costs nothing)
-    changed = again or memdb.meta(conn, 'embed_model') != model
     build = digest(model)
+    again = again and not (build and memdb.meta(conn, 'embed_digest') == build)  # the same command after a cut: it goes on
+    changed = again or memdb.meta(conn, 'embed_model') != model
     if build and not changed:
         _note_build(conn, build)
     todo = lambda: _RECORDS if changed else _PENDING  # until then every record is to be done again
