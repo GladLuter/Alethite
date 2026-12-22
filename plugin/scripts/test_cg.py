@@ -933,7 +933,7 @@ class CgTest(unittest.TestCase):
         self.addCleanup(gc.collect)
         a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'sync', '--sync-dir', other, '--machine', 'M', '--share-cipher', 'sqlcipher'])
         self.assertEqual(a.fn(a)['errors'], [])  # the flag wins over the file
-        self.assertEqual(sorted(os.listdir(os.path.join(other, 'M', 'gen-0001'))), ['batch-00000001.sqlcipher', 'generation.json'])
+        self.assertEqual(sorted(os.listdir(os.path.join(other, 'M', 'gen-0002'))), ['batch-00000001.sqlcipher', 'generation.json'])  # the numbers go on in another folder
         self.assertEqual(self.run_cg('sync', '--sync-dir', other, '--share-cipher', 'rot13')[0], 1)  # the flag knows two ciphers only
 
     # the index folder: where cg.py finds the index when no --db is given
