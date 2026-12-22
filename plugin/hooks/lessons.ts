@@ -72,8 +72,11 @@ export const clip = (s: string, max = LESSON_CHARS) => cut(s, max) // by code po
 // One line without the marks the index cuts out (transcripts.py): a lesson text holding one would end the block early. Repeated, as cutting
 // one can join the pieces around it into another.
 const MARKS = /\[\/?(?:al|cg)-lessons\]/g
+// A tag Claude Code injects, or a handoff mark, broken by a space so a lesson cannot pass for one (transcripts.py `defused`).
+const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))/gi
+const HANDOFF = /(\[\/?(?:al|cg)-handoff)\]/gi
 export const plain = (text: string) => {
-  let t = oneLine(text)
+  let t = oneLine(text).replace(TAGS, '< ').replace(HANDOFF, '$1 ]')
   for (let u = ''; u !== t; ) [u, t] = [t, t.replace(MARKS, '')]
   return t
 }
@@ -163,13 +166,136 @@ export const lessonsView = (isOn: boolean, pinned: string | null | undefined, pr
   }
 }
 
+// The command as a shell runs it: comments, here-document bodies and quoted texts out, for the triggers of the lessons and for the guard of
+// the owner's cg.py commands (guard.ts). One pass over the text. What an interpreter reads (a body, the string after -c, a command for ssh) is
+// code and stays.
+const RUNS_CODE = /(?:^|[\s;&|(\/\\])(?:python[\d.]*|py|node|bash|sh|pwsh|powershell|perl|ruby)(?:\.exe)?["']?(?=[\s;&|)<]|$)/i
+const CODE_FLAG = /\s-(?:c|lc|e|command)[ \t]+$/i
+const SSH = /(?:^|[\s\/\\(])ssh(?:\.exe)?[ \t]+(?:.*[ \t])?[^-\s]\S*[ \t]+$/i
+const IS_PATH = /^(?:[A-Za-z]:|[\/\\~$.])/
+const HEREDOC = /<<(-?)[ \t]*(["']?)\\?([A-Za-z_][\w.-]*)\2/y
+const HERESTRING = /@(["'])[ \t]*\r?\n/y
+const SUBSTITUTED = /"\$\([^"\n]{0,80}<</y // "$(cat <<'EOF' …)": a commit message, no path for all its `$`
+const at = (re: RegExp, s: string, i: number) => ((re.lastIndex = i), re.exec(s))
+
+// `space` replaces the white space of a quoted string that stays, for a reader that splits the answer into words.
+// `o.quotes`: every quoted string stays, as written; else `o.lost` says that one was dropped.
+export const bare = (s: string, space?: string, depth = 0, o: { quotes?: boolean; lost?: boolean } = {}): string => {
+  const out: string[] = []
+  const pending: { dash: boolean; word: string; keep: boolean }[] = []
+  let substitutions = 0
+  let line = { start: 0, end: -1, runs: false }
+  const body = (text: string) => (depth < 3 ? bare(text, space, depth + 1, o) : text)
+  const lineAt = (i: number) => {
+    if (i > line.end) {
+      const end = s.indexOf('\n', i)
+      const start = s.lastIndexOf('\n', i - 1) + 1
+      line = { start, end: end < 0 ? s.length : end, runs: RUNS_CODE.test(s.slice(start, end < 0 ? s.length : end)) }
+    }
+    return line
+  }
+  // shortcut: 300 characters back are looked at, a call that is longer than that before its quote is not taken for one
+  const isCode = (i: number) => {
+    const before = s.slice(Math.max(0, i - 300), i)
+    const flag = CODE_FLAG.test(before.slice(-20))
+    if (!flag && !before.includes('ssh')) return false
+    const part = before.slice(Math.max(...[';', '&', '|', '\n'].map(c => before.lastIndexOf(c))) + 1)
+    return flag ? RUNS_CODE.test(part) : SSH.test(part)
+  }
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]!
+    const next = s[i + 1] ?? ''
+    let m: RegExpExecArray | null
+    if ((c === '\\' || c === '`') && (next === c || next === '"' || next === "'" || next === '#' || next === '<')) {
+      out.push(c + next)
+      i += 2
+    } else if (c === '#' && (i === 0 || /[\s;&|(\x1c-\x1f\x85]/.test(s[i - 1]!))) {
+      const end = s.indexOf('\n', i)
+      i = end < 0 ? s.length : end
+    } else if (c === '@' && (m = at(HERESTRING, s, i))) {
+      const quote = m[1]!
+      const start = i + m[0].length
+      const found = s.indexOf(`\n${quote}@`, start - 1)
+      const end = found < 0 ? s.length : found
+      const after = found < 0 ? s.length : s.indexOf('\n', found + 1)
+      const keep = lineAt(i).runs || RUNS_CODE.test(s.slice(end + 3, after < 0 ? s.length : after)) // `'@ | python -` runs it too
+      out.push(`@${quote}\n`, keep ? body(s.slice(start, end)) : '', found < 0 ? '' : `\n${quote}@`)
+      i = found < 0 ? s.length : found + 3
+    } else if (c === '<' && next === '<' && s[i + 2] === '<') {
+      out.push('<<<')
+      i += 3
+    } else if (c === '<' && next === '<' && (m = at(HEREDOC, s, i))) {
+      pending.push({ dash: m[1] === '-', word: m[3]!, keep: lineAt(i).runs })
+      out.push(o.quotes ? m[0] : m[0].replace(/["']/g, ''))
+      i += m[0].length
+    } else if (c === '\n' && pending.length) {
+      out.push(c)
+      i++
+      for (const doc of pending.splice(0)) {
+        const start = i
+        let end = s.length
+        while (i < s.length) {
+          const nl = s.indexOf('\n', i)
+          const stop = nl < 0 ? s.length : nl
+          const text = s.slice(i, stop)
+          if ((doc.dash ? text.replace(/^\t+/, '') : text).trimEnd() === doc.word) {
+            end = i
+            i = stop + 1
+            break
+          }
+          i = stop + 1
+        }
+        if (doc.keep) out.push(body(s.slice(start, end)))
+      }
+    } else if (c === '"' && at(SUBSTITUTED, s, i)) {
+      substitutions++
+      if (o.quotes) out.push(c)
+      i++
+    } else if (c === ')' && next === '"' && substitutions) {
+      substitutions--
+      out.push(o.quotes ? ')"' : c)
+      i += 2
+    } else if (c === '"' || c === "'") {
+      let j = i + 1
+      if (c === "'") j = s.indexOf(c, j)
+      else while (j < s.length && s[j] !== c) j += s[j] === '\\' || s[j] === '`' ? 2 : 1
+      if (j < 0 || j >= s.length) {
+        out.push(s.slice(i)) // never closed: a doubt, the rest stays as it is
+        break
+      }
+      const text = s.slice(i + 1, j)
+      if (isCode(i)) out.push(o.quotes ? c + body(text) + c : body(c === '"' ? text.replace(/[\\`]"/g, '"') : text))
+      else if (o.quotes) out.push(s.slice(i, j + 1))
+      else if (!/\s/.test(text) || IS_PATH.test(text)) out.push(space === undefined ? text : text.replace(/\s/g, space))
+      else o.lost = true
+      i = j + 1
+    } else {
+      out.push(c)
+      i++
+    }
+  }
+  return out.join('')
+}
+
 const TRIGGER_MIN = 8 // as in lessons.py: a lesson from another computer or an older build may hold a shorter one, which would stop every command
 
-// The lesson whose trigger the command holds (any case), if one does and it has not stopped a command in this chat yet.
+const ran = (command: string, quotes: boolean) => bare(command, undefined, 0, { quotes }).toLowerCase()
+
+// Is the trigger in what the command runs (any case)? Both go through `bare`. A trigger that loses a quoted text there is compared as written
+// with the command that keeps its quotes; one with less than TRIGGER_MIN left of it, as written with the command. lessons.py `stops` is the same.
+export const stops = (command: string, trigger: string, run = (quotes: boolean) => ran(command, quotes)) => {
+  const o = { lost: false }
+  const t = bare(trigger, undefined, 0, o).trim()
+  if (o.lost) return run(true).includes(trigger.toLowerCase())
+  return t.length >= TRIGGER_MIN ? run(false).includes(t.toLowerCase()) : command.toLowerCase().includes(trigger.toLowerCase())
+}
+
+// The lesson whose trigger the command holds, if one does and it has not stopped a command in this chat yet.
 export const gateFor = (command: unknown, lessons: readonly Lesson[], stopped: ReadonlySet<string>) => {
   if (typeof command !== 'string') return undefined
-  const c = command.toLowerCase()
-  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && c.includes(l.trigger.toLowerCase()))
+  const done: string[] = [] // cleaned once each way, however many lessons
+  return lessons.find(l => l.trigger !== null && l.trigger.length >= TRIGGER_MIN && !stopped.has(lessonKey(l)) && stops(command, l.trigger, quotes => (done[+quotes] ??= ran(command, quotes))))
 }
 
 // /al-lessons: one line each, newest first, with the pos `forget` takes and the computer it came from.

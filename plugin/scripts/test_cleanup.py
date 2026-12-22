@@ -69,6 +69,16 @@ class CleanupTest(unittest.TestCase):
         self.assertNotEqual(self.metrics(), m1)  # the snapshot is what makes up for the file
         self.assertEqual(self.metrics(cleanup.saved_chains(self.conn)), m1)
 
+    def test_a_snapshot_is_read_by_0_14_and_still_counts_a_resumed_line_once(self):
+        self.write('P/%s.jsonl' % A, [dict(user(block(C), T), uuid='u1'), call('a1', T, cr=OLD)])
+        self.write('P/%s.jsonl' % B, [dict(user(block(C), T), uuid='u1'), call('b1', T, cr=OLD)])  # the same line in a resumed chat
+        m1 = self.metrics()
+        cleanup.snapshot(self.conn, self.projects, self.path(A))
+        self.remove(A)
+        saved = cleanup.saved_chains(self.conn)
+        self.assertEqual([len(e) for c in saved for e in c['mem']], [3])  # 0.14.0: `for kind, day, chars in events`
+        self.assertEqual(self.metrics(saved), m1)
+
     def test_saved_ignored_while_file_exists(self):
         self.chat_a()
         m1 = self.metrics()
@@ -299,6 +309,28 @@ class CleanupTest(unittest.TestCase):
             with open(mark, 'w') as f:
                 f.write(bad)
             self.assertEqual(cleanup.candidates(self.conn, self.projects, self.handoffs), [], bad)
+
+    def test_a_chat_that_grew_past_the_size_in_its_mark_is_kept_whatever_the_clock_says(self):
+        self.ready()
+        mark = os.path.join(self.handoffs, A + cleanup.SENT)
+        a = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'handoff-sent', '--session', A])
+        kept = lambda: cleanup.candidates(self.conn, self.projects, self.handoffs) == []
+        for line in (user('work after the handoff', '2020-01-01T00:00:00.000Z'), {'type': 'assistant', 'message': {'content': 'no time'}}, 'half a li'):
+            self.ready_again = a.fn(a)
+            self.assertFalse(kept(), line)
+            size = os.path.getsize(self.path(A))
+            self.write('P/%s.jsonl' % A, [line], 'a')
+            self.assertTrue(kept(), line)
+            os.truncate(self.path(A), size)
+        a.fn(a)
+        self.write('P/%s.jsonl' % A, [{'type': 'summary', 'summary': 'x'}], 'a')  # no message: nothing of the owner's to lose
+        self.assertFalse(kept())
+        with open(mark, encoding='utf-8') as f:
+            at, size = f.read().split()
+        with open(mark, 'w', encoding='utf-8') as f:  # the clock was ahead at the handoff: the size still tells
+            f.write('2099-01-01T00:00:00+00:00\n' + size)
+        self.write('P/%s.jsonl' % A, [user('go on', T)], 'a')
+        self.assertTrue(kept())
 
     def test_the_mark_is_written_only_beside_the_mods_handoff_text(self):
         os.makedirs(self.handoffs)

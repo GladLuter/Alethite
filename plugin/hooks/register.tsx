@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote } from './agents'
 import type { AgentsStatus } from './agents'
-import { isStale, lifetimeOf, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -747,7 +747,7 @@ const refresh = async ($: EngineInterface, python: string) => {
     asked.add(id)
     try {
       const last = await runCg($, python, ['last-turn', '--session', id], 30_000)
-      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null }
+      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined }
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
       toast($, T.failed('last-turn', message(err)))
@@ -920,7 +920,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   await $.store.delete(`delayed:${id}`)
   await update($, delayedAt, () => null)
   // false = nothing was launched (busy, the busy flag could not be set, or a step before /clear threw or failed): the wait goes back. A throw from startWorker's tail comes after the launch: no put-back.
-  const r = await startWorker($, python, 'send', compression, model, text, ids)
+  const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids)
   if (r) return
   if (r === null) {
     if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
@@ -1253,6 +1253,26 @@ const shareLesson = async ($: EngineInterface, python: string, pos: number) => {
   if (lesson && (await heldLessons($, lessons)).includes(lesson)) return { text: T.lessonShareHeld, lessons }
   return { text: formatShare((await runCg($, python, ['lessons-share', '--pos', String(pos), '--cwd', await $.session.root()])) as unknown as ShareResult), lessons }
 }
+
+// Who does each of the owner's cg.py commands for the owner; one with neither goes to the owner's terminal.
+const OWNER_SLASH: Record<string, string> = {
+  forget: '/al-index forget',
+  index: '/al-index rebuild',
+  sync: '/al-sync skip',
+  encrypt: '/al-encrypt',
+  'index-dir': '/al-index-dir',
+  cleanup: '/al-cleanup on|off',
+  job: '/al-job install|remove',
+  'lessons-suggest-no': '/al-lessons suggest no',
+  'lessons-share': '/al-lessons share',
+  'catalog-add': '/al-lessons add',
+  'agents-write': '/al-agents check',
+  'agents-key': '/al-agents key',
+  'agents-external': '/al-agents external on|off',
+  'agents-set': '/al-agents',
+  'bg-resume': '/al-bg resume',
+}
+const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agents-run': 'cheap_agent', 'bg-start': 'background_run', 'bg-queue': 'background_queue' }
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
@@ -1878,6 +1898,14 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
     served($, 'lesson_save', async () => {
       const input = e as unknown as Record<string, unknown>
+      // how wide the trigger is, before the owner is asked: a too wide one saves nothing. A count that fails says nothing and saves as before
+      let width: { commands?: number; chats?: number; wide?: boolean; partial?: boolean; example?: string | null } = {}
+      if (typeof input.trigger === 'string' && input.trigger.trim()) {
+        const args = ['lesson-width', ...lessonSaveArgs(input, await $.session.root(), embedModel).slice(1)]
+        width = await runCg($, python, args, 15_000).then(r => r as typeof width, () => ({})) // cg.py stops counting after 5 s
+        if (width.wide) return T.lessonTooWide(width.commands!, width.chats!, width.partial === true, fenced(oneLine(width.example ?? '')))
+      }
+      const howWide = width.commands !== undefined && (width.commands > 0 || !width.partial) ? ` ${T.lessonWidth(width.commands, width.chats!, width.partial === true)}` : ''
       // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
@@ -1895,10 +1923,10 @@ export const register: Register = (on, options) => {
       if (input.scope === 'all') {
         const g = { isOn: isLessonsOn, stale }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
-        return T.lessonSaved(String(r.text), g)
+        return T.lessonSaved(String(r.text), g) + howWide
       }
       toast($, T.lessonToast(oneLine(String(r.text))))
-      return T.lessonSaved(String(r.text))
+      return T.lessonSaved(String(r.text)) + howWide
     }, T.lessonSaveFailed),
   )
 
@@ -2039,7 +2067,8 @@ export const register: Register = (on, options) => {
         const r = await runCg($, python, ['agents-external', '--cwd', root, a.value === 'on' ? '--on' : '--off'])
         return { text: T.agentsExternalSet(r.external === true) }
       }
-      const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!])
+      const ttl = a.verb !== 'minutes' ? undefined : (ttlOf.get(await $.session.id()) ?? ((await $.store.get(`turn:${await $.session.id()}`)) as { ttl?: number } | undefined)?.ttl)
+      const r = await runCg($, python, ['agents-set', `--${a.verb}`, a.value!, ...(ttl !== undefined && ttl < CACHE_MS ? ['--short-cache'] : [])])
       return { text: typeof r.warning === 'string' ? `${T.agentsSetDone}\n${r.warning}` : T.agentsSetDone }
     } catch (err) {
       return await failedCmd($, 'al-agents', new Error(message(err).replace(/^\w*(Error|Exception|Broken): /, ''))) // the reason cg.py gives, without the Python class
@@ -2057,7 +2086,9 @@ export const register: Register = (on, options) => {
     let { commands = [] } = input
     if ((role !== 'scout' && role !== 'coder') || typeof task !== 'string' || !task.trim() || !Array.isArray(commands) || commands.some(c => typeof c !== 'string') || (backend !== 'auto' && backend !== 'ollama' && backend !== 'openrouter')) return { deny: T.agentsBadInput }
     commands = (commands as string[]).filter(c => c.trim()) // a blank one is no command: the engine refuses it, and it must not buy the "this chat" grant
-    const q = agentQuestion(role, backend, task, commands as string[])
+    // read anew: a model named in settings.json by hand a moment ago is asked about as what it is
+    const or = backend === 'ollama' ? undefined : (await agentsLoad($, python).catch(() => undefined))?.openrouter
+    const q = agentQuestion(role, backend, task, commands as string[], or?.on === true && or.paid?.[role] === true ? or[role] : undefined)
     if ('deny' in q) return q
     const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[] }, q.ask).catch(() => 'none' as const)
     if (said !== 'yes') return refusalOf(said)
@@ -2312,6 +2343,32 @@ export const register: Register = (on, options) => {
       }
     }
     return pass()
+  })
+
+  // The owner's cg.py commands (guard.ts) are refused each time, to the main chat and every subagent. The mod's own runs do not pass here
+  // ($.process), and a failure lets the command run.
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    let deny: string | undefined
+    try {
+      for (const { sub, db, line } of ownerCommands(e.command)) {
+        if (db !== undefined) {
+          if (isUnresolved(db)) {
+            deny = T.ownerDbPath(sub)
+            break
+          }
+          let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
+          try {
+            if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
+          } catch {
+            indexDir = null
+          }
+          if (!isRealIndex(db, indexDir, homeDir)) continue
+        }
+        deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
+        break
+      }
+    } catch {}
+    return deny === undefined ? next(e) : { deny }
   })
 
   // A lean agent asking for a background command is refused with the way to run it in the foreground; the main chat, other types, unknown

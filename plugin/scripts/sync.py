@@ -743,7 +743,7 @@ def _accepted(conn, project, peer, name, h, data):
     k = 'fact:' + _fact_id(project, peer, name, h)
     row = conn.execute('SELECT value FROM meta WHERE key = ?', (k,)).fetchone()
     if not row:
-        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': _pointer(name, data)[:300], 'sealed': True}
+        o = {'state': 'held', 'project': project, 'peer': peer, 'name': name, 'line': memdb.redact(_pointer(name, data))[:300], 'sealed': True}
         conn.execute('INSERT INTO meta VALUES(?, ?)', (k, json.dumps(o, ensure_ascii=False)))
     return bool(row) and json.loads(row[0])['state'] == 'yes'
 

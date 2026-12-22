@@ -30,6 +30,7 @@ GRACE = 60  # seconds over maxMinutes before cg.py kills the engine itself (the 
 CHECK_SECONDS = 540  # one budget for the whole check (a download too): well inside the mod's 600 s cap, so python answers first and the engine reports before it is killed
 DEFAULT_MINUTES = 45
 COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone cold
+SHORT_COOL_MINUTES = 5  # the same for a 5-minute cache (an API key, a cloud provider, usage credits)
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
 RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
@@ -375,6 +376,15 @@ def prefer(home):
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out
+
+
+def is_free(model, home):
+    """Known to cost nothing: the :free ending, or a model the check listed (it takes only those the catalogue prices at 0 for prompt and
+    completion). Any other is called only because the owner named it in the settings, and the consent question says it is paid."""
+    orr = (last_check(home) or {}).get('openrouter')
+    tested = orr.get('tested') if isinstance(orr, dict) else None
+    return (model.endswith(':free') or model in prefer(home)
+            or any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else [])))
 
 
 def recheck(cfg, home, today=None):

@@ -218,6 +218,7 @@ class StatsTest(unittest.TestCase):
         self.assertIn('host: PC-1', n)
         self.assertIn('date: 2026-11-13', n)
         self.assertIn('usd_per_owner_msg: 2.25', n)
+        self.assertIn('| $ на запрос к API (главные чаты) | — | $%.3f |' % (m['cost_main'] / m['main_calls']), n)
         self.assertIn('until: null', n)
         self.assertIn('5.2', n)
         self.assertIn('70% за 4,5 дня', n)

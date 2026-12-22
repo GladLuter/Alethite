@@ -2,6 +2,7 @@
 minutes: the index, the vectors (on mains power only), the sync with the other computers. It runs `cg.py maintain`, which reads the mod's
 own settings file. Windows first (the Task Scheduler); the other systems later, as Claude_DelayedMessage does them (cron, systemd, launchd)."""
 import datetime
+import hashlib
 import os
 import re
 import subprocess
@@ -29,6 +30,11 @@ def pythonw(python):
     return python
 
 
+def _mark(arguments):
+    """The arguments in ASCII, kept in the task's description: schtasks prints in the console code page, which may lack a letter of a path."""
+    return hashlib.sha256(os.path.normcase(arguments).encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+
+
 def task_xml(command, arguments, minutes, start, user=None):
     """The task: every `minutes` from `start`, only while the owner is logged on (no password kept), hidden, one at a time, stopped after
     30 minutes, at the priority below normal. A run missed while the computer slept starts when it wakes. It starts on batteries too:
@@ -38,7 +44,7 @@ def task_xml(command, arguments, minutes, start, user=None):
     return '''<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Alethite: the index, the vectors and the sync of the long memory, with no chat open</Description>
+    <Description>Alethite: the index, the vectors and the sync of the long memory, with no chat open [%s]</Description>
   </RegistrationInfo>
   <Triggers>
     <TimeTrigger>
@@ -73,7 +79,7 @@ def task_xml(command, arguments, minutes, start, user=None):
     </Exec>
   </Actions>
 </Task>
-''' % (minutes, start.strftime('%Y-%m-%dT%H:%M:%S'), user_id, escape(command), escape(arguments), escape(os.path.dirname(CG)))
+''' % (_mark(arguments), minutes, start.strftime('%Y-%m-%dT%H:%M:%S'), user_id, escape(command), escape(arguments), escape(os.path.dirname(CG)))
 
 
 def schtasks_exe():
@@ -135,16 +141,21 @@ def installed(run=subprocess.run, supported=is_supported, task=TASK):
 
 def target(run=subprocess.run, supported=is_supported, task=TASK):
     """The cg.py the task runs (the path in its Arguments); None where there is no scheduler or no such task."""
-    m = re.match(r'"([^"]+)"', _task_arguments(run, supported, task) or '')
+    m = re.match(r'"([^"]+)"', _arguments_in(_query(run, supported, task)) or '')
     return m.group(1) if m else None
 
 
-def _task_arguments(run, supported, task):
+def _query(run, supported, task):
+    """The XML of the task, '' where there is no scheduler or no such task."""
     if not supported():
-        return None
-    from xml.sax.saxutils import unescape  # here, not on top: see task_xml
+        return ''
     code, out = _schtasks(['/Query', '/TN', task, '/XML'], run)
-    m = re.search(r'<Arguments>([^<]+)</Arguments>', out) if code == 0 else None
+    return out if code == 0 else ''
+
+
+def _arguments_in(xml):
+    from xml.sax.saxutils import unescape  # here, not on top: see task_xml
+    m = re.search(r'<Arguments>([^<]+)</Arguments>', xml)
     return unescape(m.group(1)) if m else None
 
 
@@ -152,8 +163,9 @@ def follow(folder, python=sys.executable, run=subprocess.run, supported=is_suppo
     """Make the task run the cg.py of the mod that calls (on its transcript folder), with the interval it had: a task made from a plugin cache keeps running that version after
     an update. The notes for `home_notes` (none when all went well): a step that fails never stops the command."""
     try:
-        there = _task_arguments(run, supported, TASK)
-        if there and os.path.normcase(there) != os.path.normcase(_arguments(projects)):
+        xml = _query(run, supported, TASK)
+        there, wanted = _arguments_in(xml), _arguments(projects)
+        if there and os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml:
             install(folder, installed(run, supported) or MINUTES, python, run, supported=supported, projects=projects)
     except Exception as e:
         return [t('home_job_failed', e=e)]

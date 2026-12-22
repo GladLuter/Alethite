@@ -639,8 +639,14 @@ class CommandsTest(Base):
         self.assertEqual((out[-1]['maxMinutes'], 'warning' in out[-1]), (45, False))
         code, out = self.cg('agents-set', '--minutes', '90')
         self.assertEqual((out[-1]['maxMinutes'], 'warning' in out[-1]), (90, True))
-        self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning'))
+        self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning', minutes=55))
         self.assertEqual(self.read_settings()['agents']['maxMinutes'], 90)
+
+    def test_the_cool_warning_follows_a_five_minute_cache(self):
+        for minutes, warns in (('5', False), ('6', True)):
+            code, out = self.cg('agents-set', '--minutes', minutes, '--short-cache')
+            self.assertEqual('warning' in out[-1], warns, minutes)
+        self.assertEqual(out[-1]['warning'], texts.t('agents_cool_warning', minutes=5))
 
     def test_recheck_days_are_set_and_checked(self):
         self.settings({'other': 1})
@@ -662,6 +668,15 @@ class CommandsTest(Base):
         agents.save_check(self.home, {'hardware': {}})
         code, out = self.cg('agents-status', '--cwd', self.cwd)
         self.assertEqual(out[-1]['recheck']['due'], False)
+
+    def test_status_says_which_openrouter_model_is_paid(self):  # the consent question of cheap_agent says it
+        def paid(scout, coder):
+            self.settings(settings_with(openrouter={'on': True, 'scout': scout, 'coder': coder}))
+            return self.cg('agents-status', '--cwd', self.cwd)[1][-1]['openrouter']['paid']
+        self.assertEqual(paid('vendor/big', 'vendor/small:free'), {'scout': True, 'coder': False})
+        self.assertEqual(paid('', 'vendor/zero'), {'scout': False, 'coder': True})
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'vendor/zero'}]}})  # the check runs only models priced 0 in the catalogue
+        self.assertEqual(paid('vendor/zero', 'vendor/big'), {'scout': False, 'coder': True})
 
     def test_set_switches_and_url(self):
         self.cg('agents-set', '--ollama', 'on', '--url', 'http://10.0.0.5:11434')

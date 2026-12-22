@@ -25,7 +25,8 @@ def snapshot(conn, projects, path):
     for p in (q for q in _files(path) if q.endswith('.jsonl')):  # the same list the gate checks, the main transcript first
         mem, ours = [], set()
         ev, ch = cc_token_audit.read_chain(p, Counter(), lambda q, o: mem.extend(stats._mem_event(q, o, ours)))
-        chains.append({'rel': os.path.relpath(p, root).replace(os.sep, '/'), 'mtime': os.path.getmtime(p), 'ev': ev, 'ch': dict(ch), 'mem': mem})
+        chains.append({'rel': os.path.relpath(p, root).replace(os.sep, '/'), 'mtime': os.path.getmtime(p), 'ev': ev, 'ch': dict(ch), 'mem': [e[:3] for e in mem],
+                       'ids': [e[3] for e in mem]})  # a key of their own: 0.14.0 unpacks exactly three values of `mem`
         if p != lp(path) and (a := savings.agent_start(p)):  # a subagent's start: the lean-agent savings outlive the file
             agents[chains[-1]['rel']] = a
     row = conn.execute('SELECT chains, read_new, agents FROM removed WHERE conv = ?', (conv,)).fetchone()
@@ -79,21 +80,31 @@ def _old(path):
 SENT = '.sent'  # beside the handoff text <conv>.md: the handoff went through, the chat may be removed
 
 
-def mark_sent(handoffs_dir, conv):
-    """Mark `conv` as handed off, when the mod wrote its handoff text there: True when marked."""
+def mark_sent(handoffs_dir, conv, transcript=None):
+    """Mark `conv` as handed off, when the mod wrote its handoff text there: True when marked. The first line of the mark is the time, the
+    second the size of its main `transcript`: what lies past it came after the handoff (0.14.0 only looks whether the mark exists)."""
     if not os.path.isfile(os.path.join(handoffs_dir, conv + '.md')):  # no handoff of the mod: nothing to mark
         return False
     with open(os.path.join(handoffs_dir, conv + SENT), 'w', encoding='utf-8') as f:
         f.write(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'))
+        if transcript:
+            f.write('\n%d' % os.path.getsize(lp(transcript)))
     return True
 
 
 def _untouched(handoffs_dir, conv, path):
-    """`conv` has its mark and no message later than it: an owner who resumed the chat keeps it until the next handoff. Unreadable: no."""
+    """`conv` has its mark and no message after it: an owner who resumed the chat keeps it until the next handoff. Unreadable: no. A mark
+    with a size goes by the bytes past it, not by the clock, and a damaged line there keeps the chat too."""
     try:
         with open(os.path.join(handoffs_dir, conv + SENT), encoding='utf-8') as f:
-            mark = datetime.datetime.fromisoformat(f.read().strip())
+            first, *size = f.read().split()
+        mark = datetime.datetime.fromisoformat(first)
         with open(lp(path), 'rb') as f:
+            if size:
+                if os.fstat(f.fileno()).st_size < int(size[0]):  # written anew since: what is new in it cannot be told
+                    return False
+                f.seek(int(size[0]))
+                return not any(raw.strip() and ((o := _record(raw)) is None or o.get('type') in ('user', 'assistant')) for raw in f)
             for raw in f:
                 o = _record(raw)
                 if o and o.get('type') in ('user', 'assistant') and o.get('timestamp'):

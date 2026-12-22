@@ -241,6 +241,24 @@ class TaskTest(unittest.TestCase):
         job.follow(self.dir, run=s, supported=lambda: True, projects=os.path.join(os.path.expanduser('~'), '.claude', 'projects'))
         self.assertNotIn('--projects', s.tasks['Alethite'])
 
+    def test_a_folder_name_the_console_code_page_lacks_does_not_remake_the_task_at_every_start(self):
+        try:
+            '?'.encode('oem')
+        except LookupError:
+            self.skipTest('no OEM code page here')
+        s = Scheduler({'Alethite': (45, job.CG)})
+
+        def run(args, **kw):  # schtasks prints in the console code page: what it lacks comes out as '?'
+            r = s(args, **kw)
+            r.stdout = r.stdout.decode('utf-8').encode('oem', 'replace')
+            return r
+
+        for folder, creates in (('\u6f22', 1), ('\u5b57', 2)):  # another folder of the same lossy form still remakes it
+            projects = os.path.join(self.dir, folder, 'projects')
+            for _ in range(3):
+                self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True, projects=projects), [])
+            self.assertEqual([c[0] for c in s.calls].count('/Create'), creates)
+
     def test_follow_leaves_task_with_same_target(self):
         for script in (job.CG, job.CG.upper()):  # Windows paths differ in case only
             s = Scheduler({'Alethite': (45, script)})

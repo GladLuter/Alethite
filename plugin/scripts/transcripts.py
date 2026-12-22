@@ -4,6 +4,8 @@ import os
 import posixpath
 import re
 
+from redact import for_cut
+
 HANDOFF_START = '[al-handoff]'
 HANDOFF_END = '[/al-handoff]'
 # the transcripts written before the rename hold the old names, so the marks and the mod's tools are read in both
@@ -23,6 +25,17 @@ _WORKTREE = re.compile(r'[\\/]\.claude[\\/]worktrees(?:[\\/].*)?$')
 _ARGS = ('command', 'file_path', 'notebook_path', 'path', 'pattern', 'skill', 'url', 'query', 'description')
 _USAGE = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
 _TAIL = 256 * 1024
+
+
+# what a recalled text must not pass for when the model reads it: the tags of INJECTED and our own marks
+_TAGS = re.compile(r'<(?=/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args))(?![\w-])))', re.I)
+_MARKS = re.compile(r'\[/?(?:al|cg)-(?:handoff|lessons)(?=\])', re.I)
+
+
+def defused(text):
+    """`text` as it is shown: a tag or a mark in it broken by a space, the words stay; other `<` and `>` as they are. lessons.ts `plain`
+    does the same for a lesson."""
+    return _MARKS.sub(r'\g<0> ', _TAGS.sub('< ', text))
 
 
 def lp(p):
@@ -70,6 +83,20 @@ def project_keys(cwd, aliases, home=None):
     return list(dict.fromkeys([key] + [project_key(o, home) for n, olds in aliases.items() if project_key(n, home) == key for o in olds]))
 
 
+_CWD = re.compile(rb'"cwd":\s*("(?:[^"\\]|\\.)*")')
+
+
+def cwds(path):
+    """Every folder the records of a transcript were written in: the chat belongs to the project of each (memdb, conv_projects). Raw
+    bytes, no record is parsed; a file that cannot be read has none."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return set()
+    return {json.loads(s.decode('utf-8', errors='replace')) for s in set(_CWD.findall(data))} - {''}
+
+
 def _load(raw):
     try:
         o = json.loads(raw.decode('utf-8', errors='replace'))
@@ -104,7 +131,10 @@ def _tool(b):
     arg = next((inp[k] for k in _ARGS if isinstance(inp.get(k), str) and inp[k].strip()), '')
     path = inp.get('file_path') or inp.get('notebook_path')
     edit = path if name in ('Edit', 'Write', 'NotebookEdit') and isinstance(path, str) and path else None
-    return 'tool', name + ': ' + ' '.join(arg.split())[:300] if arg else name, edit
+    arg = ' '.join(arg.split())
+    if len(arg) > 300:
+        arg = for_cut(arg, 300)[:300]  # masked before the cut: the index masks what is left of it
+    return 'tool', name + ': ' + arg if arg else name, edit
 
 
 ERROR_CHARS = 500
@@ -119,6 +149,8 @@ def _error(b):
     text = ' '.join(_LESSONS.sub('', _REMINDER.sub('', text)).split())  # the gate's denial is the lesson's text, not an error to find again
     if _BARE_ERROR.fullmatch(text):
         return []
+    if len(text) > ERROR_CHARS:
+        text = for_cut(text, 200, ERROR_CHARS - 200)  # masked before the cut, as above
     if len(text) > ERROR_CHARS:
         text = text[:200] + ' … ' + text[-(ERROR_CHARS - 200):]  # a traceback ends with the error itself
     return [('error', text, None)] if text else []
@@ -203,13 +235,24 @@ def last_usage(path):
             window *= 2
 
 
+def _lifetime(u):
+    """The cache lifetime in ms one call wrote for, None when it wrote nothing: `lifetimeOf` of the mod's guard.ts."""
+    split = u.get('cache_creation') if isinstance(u.get('cache_creation'), dict) else {}
+    total, short, long = (v if isinstance(v, int) else 0 for v in (u.get('cache_creation_input_tokens'), split.get('ephemeral_5m_input_tokens'), split.get('ephemeral_1h_input_tokens')))
+    short = max(short, total - long)
+    return (300_000 if short > long else 3_600_000) if short + long else None
+
+
 def _last_usage(data):
-    best = None
+    best = ttl = None
     for raw in data.split(b'\n'):  # a line cut by the window is not valid JSON and is skipped
         o = _load(raw)
         m = o.get('message') if o and o.get('type') == 'assistant' else None
         u = m.get('usage') if isinstance(m, dict) and m.get('model') != '<synthetic>' else None
         if isinstance(u, dict):
+            ttl = _lifetime(u) or ttl
             best = {'tokens': sum(v for v in (u.get(k) for k in _USAGE) if isinstance(v, int)),
                     'at': o.get('timestamp') or '', 'model': m.get('model') or ''}
+            if ttl:
+                best['ttl'] = ttl
     return best

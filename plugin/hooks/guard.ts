@@ -1,5 +1,6 @@
 // Pure helpers: no engine calls, so the test runs them alone.
 import type { Snap } from '../types'
+import { bare } from './lessons'
 import { T } from './text'
 
 export const CACHE_MS = 3_600_000 // the cache lifetime while no request has told it
@@ -52,3 +53,67 @@ export const shouldDenyBackground = (type: string | undefined, background: unkno
 // A resume of a cold agent is stopped once: only an agent that is found, not running, not stopped for this end already, and older than its cache lasts.
 export const shouldStop = (a: { found: boolean; age: number | null; limit: number }, running: boolean, stoppedBefore: boolean) =>
   a.found && !running && !stoppedBefore && a.age !== null && a.age > a.limit
+
+// The cg.py commands that are the owner's: the mod asks before each, so the model must not start one through the terminal. A guard against a
+// mistake, not a wall: a command built in a quoted string or a variable gets through.
+const PYTHON = /(?:^|[\/\\])(?:python[\d.]*|pythonw|py)(?:\.exe)?$|^\$(?:env:)?\w*py\w*$/i
+const RUNNER = /(?:^|[\/\\])(?:uv|poetry|pipenv)(?:\.exe)?$/i
+// `(`, `$(`, `name=$(` before a word and `)` after it are the shell's; a bracket inside a path stays
+const unbracket = (w: string) => w.replace(/^(?:(?:\$?[\w:]+\+?=)?[$@]?\()+/, '').replace(/\)+$/, '')
+const ALWAYS = ['forget', 'index-dir', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'bg-start', 'bg-resume', 'handoff-sent']
+// these only when they change something
+const CHANGES: Record<string, (rest: string[]) => boolean> = {
+  encrypt: r => r[0] !== 'status',
+  cleanup: r => r[0] === 'on' || r[0] === 'off',
+  job: r => r[0] === 'install' || r[0] === 'remove',
+  'bg-queue': r => r.includes('order') || r.includes('remove'),
+  index: r => r.some(a => a.startsWith('--r')), // argparse takes --reb for --rebuild
+  sync: r => r.some(a => a.startsWith('--sk')),
+}
+
+export const ownerCommands = (command: unknown) => {
+  if (typeof command !== 'string' || !/cg\.py/i.test(command)) return []
+  const found: { sub: string; db: string | undefined; line: string }[] = []
+  for (const part of bare(command.replace(/[\\`]\r?\n/g, ' '), '\u0001').split(/[;&|\n]/)) {
+    const raw = part.trim().split(/\s+/)
+    const words = raw.map(unbracket)
+    const script = words.findIndex(w => /(?:^|[\/\\])cg\.py$/i.test(w))
+    if (script < 0 || (script > 0 && !words.slice(0, script).some((w, k) => PYTHON.test(w) || (RUNNER.test(w) && words[k + 1] === 'run')))) continue
+    let i = script + 1
+    let db: string | undefined
+    for (; words[i]?.startsWith('-'); i++) {
+      const [name, value] = words[i]!.split(/=(.*)/s)
+      if (!/^--(?:d|p|l)/.test(name!)) continue // --follow-job takes no value
+      let v = value ?? raw[++i] ?? ''
+      if (/^[$@]?\(/.test(v)) // `(Join-Path $HOME x)`: one value up to its closing bracket
+        for (let open = v.split('(').length - v.split(')').length; open > 0 && i + 1 < raw.length; open += raw[i]!.split('(').length - raw[i]!.split(')').length) v += ` ${raw[++i]}`
+      else v = v.replace(/\)+$/, '')
+      if (name!.startsWith('--d')) db = v.replaceAll('\u0001', ' ')
+    }
+    const sub = words[i] ?? ''
+    const rest = words.slice(i + 1)
+    if (rest.includes('--help') || rest.includes('-h') || !(ALWAYS.includes(sub) || CHANGES[sub]?.(rest))) continue
+    found.push({ sub, db, line: part.trim().replaceAll('\u0001', ' ') })
+  }
+  return found
+}
+
+// A `--db` that is not the owner's index: development and tests on copies. The real one is in the home folder of the mod, or in indexDir.
+const HOME_WORD = /^(?:~|%userprofile%|\$\{?(?:env:)?(?:home|userprofile)\}?)(?=\/|$)/i
+const slashes = (p: string) => p.replace(/\\/g, '/')
+const pathForm = (p: string, home: string) => {
+  const out: string[] = []
+  for (const x of slashes(p).replace(HOME_WORD, () => slashes(home)).replace(/^\/([a-z])\//i, '$1:/').toLowerCase().split('/'))
+    if (x === '..' && out.length && out.at(-1) !== '..') out.pop()
+    else if (x && x !== '.') out.push(x)
+  return out.join('/')
+}
+// A variable or an expression other than the home folder: what it names is not known here.
+export const isUnresolved = (db: string) => /[$`]|%[^%\/]+%|^[(@]/.test(slashes(db).replace(HOME_WORD, ''))
+// `indexDir` null: settings.json cannot be read, so any index.db may be the real one.
+// shortcut: a relative path is compared as it is written, the folder it starts from is not followed
+export const isRealIndex = (db: string, indexDir: string | null | undefined, home = '~') => {
+  const p = pathForm(db, home)
+  if (indexDir === null) return /(?:^|\/)index\.db$/.test(p)
+  return /(?:^|\/)\.claude\/(?:alethite|cacheguard)\/index\.db$/.test(p) || (!!indexDir && p === `${pathForm(indexDir, home)}/index.db`)
+}

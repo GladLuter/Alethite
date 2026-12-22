@@ -1,6 +1,11 @@
+import ast
+import glob
+import os
 import random
+import re
 import time
 import unittest
+from unittest import mock
 import crypto
 import redact as redact_module
 from redact import redact
@@ -78,11 +83,18 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact(ok), ok)
 
     def test_long_lines_of_the_new_rules_stay_linear(self):
-        for line in ('password=' + '1' * 100000, 'sqlcmd ' * 20000, 'htpasswd -b ' * 20000, 'ConvertTo-SecureString ' * 10000,
-                     'smbclient -U ' * 20000, 'redis-cli ' * 20000, 'az ' * 30000):
-            start = time.monotonic()
-            redact(line)
-            self.assertLess(time.monotonic() - start, 2, line[:12])
+        # a line against one twice as long, not against the clock: a busy PC slows both, only a quadratic pattern takes four times as long
+        def best(line):
+            times = []
+            for _ in range(3):
+                start = time.monotonic()
+                redact(line)
+                times.append(time.monotonic() - start)
+            return min(times)
+        for head, unit, n in (('password=', '1', 25000), ('', 'sqlcmd ', 5000), ('', 'htpasswd -b ', 2500), ('', 'ConvertTo-SecureString ', 2500),
+                              ('', 'smbclient -U ', 5000), ('', 'redis-cli ', 5000), ('', 'az ', 7500)):
+            short, long = best(head + unit * n), best(head + unit * n * 2)
+            self.assertLess(long, 3 * short + 0.1, unit)
 
     def test_prefix_tokens(self):
         for raw in ['shpat_' + 'a1' * 16, 'shpss_' + 'b2' * 16, 'hf_' + 'A' * 34, 'glpat-' + 'x' * 20, 'npm_' + 'Z' * 36,
@@ -206,6 +218,79 @@ class RedactTest(unittest.TestCase):
             raw = ''.join(rnd.choice(frags) for _ in range(rnd.randint(2, 8)))
             once = redact(raw)
             self.assertEqual(redact(once), once, raw)
+
+
+# a function that writes a text of the index -> the functions that mask what it writes. A new writer, or a new caller of one that does not
+# mask itself, goes in here only with its redact
+WRITERS = {'lessons.save': ('lessons.save',),
+           'memdb._records': ('memdb._records',),
+           'memdb._ours': ('memdb._records',),
+           'memdb._remask': ('memdb._remask',),
+           'memdb._mask': ('memdb.sweep_imports', 'memdb._remask'),
+           'sync._import': ('sync._import',)}  # not the text of our own folder: a masked one would not match its hash when it goes out again
+_WRITE = re.compile(r'\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+chunks\b(?!\s*\(\s*chunks\b)|\bUPDATE\s+chunks\s+SET\b[^?]*?\btext\s*=', re.I)
+
+
+class ForCutTest(unittest.TestCase):
+    PEM = '-----BEGIN PRIVATE KEY-----\n' + ('Zm9vYmFy' * 8 + '\n') * 49 + '-----END PRIVATE KEY-----'  # as long as a 4096-bit key
+
+    def cut(self, text, head, tail=0):
+        """What for_cut gave, its two ends checked against the masked whole, and the longest text it masked."""
+        seen = []
+        with mock.patch.object(redact_module, 'redact', side_effect=lambda s: seen.append(len(s)) or redact(s)):
+            out = redact_module.for_cut(text, head, tail)
+        whole = redact(text)
+        self.assertTrue(whole.startswith(redact(out[:head])), redact(out[:head])[-80:])
+        if tail:
+            self.assertTrue(whole.endswith(redact(out[-tail:])), redact(out[-tail:])[:80])
+        return out, max(seen)
+
+    def test_a_secret_across_a_cut_of_a_long_text_and_no_more_work_for_a_longer_one(self):
+        for secret in ('ghp_' + 'a1B2' * 9, 'password=Qq1' + 'z' * 60, self.PEM):
+            for size in (200_000, 600_000):
+                for head, tail in ((200, 300), (300, 0)):
+                    fill = ('word ' * (size // 5))
+                    at = [fill[:head - 20] + secret + ' ' + fill]
+                    if tail:
+                        at.append(fill + ' ' + secret + fill[:tail - 20])
+                    for text in at:
+                        with self.subTest((secret[:8], size, head, tail, text.index(secret))):
+                            _, longest = self.cut(text, head, tail)
+                            self.assertLessEqual(longest, max(head, tail) + redact_module.WINDOW)
+
+    def test_a_long_text_without_secrets_and_a_short_one_stay_as_they_are(self):
+        for text in ('word ' * 40_000, 'x password=Qq1zzzz ' * 3):
+            self.assertIs(self.cut(text, 5000, 5000)[0], text) if 'password' not in text else self.cut(text, 20, 20)
+
+    def test_a_key_longer_than_the_window_does_not_show_its_end(self):
+        key = '-----BEGIN PRIVATE KEY-----\n' + ('Zm9vYmFy' * 8 + '\n') * 150 + '-----END PRIVATE KEY-----'
+        out, _ = self.cut('word ' * 40_000 + key + ' done', 200, 300)
+        self.assertNotIn('Zm9v', out[-300:])
+
+
+class IndexWritersTest(unittest.TestCase):
+    def test_every_writer_of_the_index_masks_secrets(self):
+        functions = {}
+        for path in glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.abspath(__file__))), '*.py')):
+            module = os.path.basename(path)[:-3]
+            if not module.startswith('test_'):
+                with open(path, encoding='utf-8') as f:
+                    tree = ast.parse(f.read())
+                for node in tree.body:  # a method or a write outside any function lands under its class or under '?'
+                    functions.setdefault('%s.%s' % (module, getattr(node, 'name', '?')), []).extend(ast.walk(node))
+
+        def calls(nodes):
+            return {getattr(n.func, 'id', getattr(n.func, 'attr', None)) for n in nodes if isinstance(n, ast.Call)}
+        writers = {name for name, nodes in functions.items()
+                   if any(isinstance(n, ast.Constant) and isinstance(n.value, str) and _WRITE.search(n.value) for n in nodes)}
+        self.assertEqual(writers, set(WRITERS))
+        for writer, maskers in WRITERS.items():
+            for masker in maskers:
+                self.assertIn('redact', calls(functions[masker]), writer)
+            if writer not in maskers:  # masked by its callers: exactly those listed
+                short = writer.split('.')[1]
+                self.assertEqual({name for name, nodes in functions.items() if short in calls(nodes)}, set(maskers), writer)
+
 
 if __name__ == '__main__':
     unittest.main()

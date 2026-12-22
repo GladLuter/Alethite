@@ -17,10 +17,10 @@ import memdb
 import texts
 import vectors
 from compress import LEVELS, compress
-from transcripts import find_session, last_usage, project_key, project_keys, claude_dir
+from transcripts import defused, find_session, last_usage, project_key, project_keys, claude_dir
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state', 'lesson-width')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -131,8 +131,8 @@ EXACT = ('tool', 'error', 'lesson')  # a command, an error message and a lesson 
 
 def _squeeze(items, field, level):
     """`items` with `field` compressed at `level` (stage 3): what the model reads of the memory. A tool call is a command, an error is the
-    trace it is found by, a lesson its own words: as they are."""
-    return [i if i.get('kind') in EXACT else dict(i, **{field: compress(i[field], level)}) for i in items]
+    trace it is found by, a lesson its own words: as they are. In every kind a tag or a mark of ours is broken (`defused`)."""
+    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], level))}) for i in items]
 
 
 def _expand(a):
@@ -424,7 +424,8 @@ def _handoff(a):
 def _handoff_sent(a):
     """The mod's /clear and first message went through: the old chat is handed off and /al-cleanup may remove it."""
     import cleanup
-    return {'sent': cleanup.mark_sent(os.path.join(os.path.dirname(a.db), 'handoffs'), _session(a.session))}
+    sid = _session(a.session)
+    return {'sent': cleanup.mark_sent(os.path.join(os.path.dirname(a.db), 'handoffs'), sid, find_session(a.projects, sid)[0])}
 
 
 def _sync(a):
@@ -530,6 +531,14 @@ def _lesson_save(a):
     out = lessons.save(conn, lessons.GLOBAL if a.scope == 'all' else project_key(a.cwd), fields)
     out['vector'] = lessons.embed_one(conn, out['id'], a.model) if out['new'] else 'ok'
     return out
+
+
+def _lesson_width(a):
+    """How many commands of late the lesson's trigger would have stopped: the mod asks before it saves. {} with no trigger to count."""
+    trigger = lessons.trigger_of({k: getattr(a, k) for k in lessons.FIELDS})
+    if trigger is None:
+        return {}
+    return lessons.width(a.projects, None if a.scope == 'all' else project_keys(a.cwd, _aliases(a)), trigger)
 
 
 def _lessons(a):
@@ -752,7 +761,8 @@ def _agents_status(a):
     role = lambda r: not isinstance(agents.pick(r, 'auto', cfg, project, bool(key)), agents.Refusal)
     return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
             'ollama': cfg['ollama'],
-            'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home)},
+            'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home),
+                           'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home) for r in agents.ROLES}},
             'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes'],
             'recheck': agents.recheck(cfg, home), 'unsafe': agents.unsafe(home)}
 
@@ -830,8 +840,9 @@ def _agents_set(a):
         if not re.fullmatch(r'\d{1,4}', a.minutes) or not 1 <= int(a.minutes) <= 1440:
             raise ValueError(texts.t('agents_bad_minutes', value=a.minutes))
         change['maxMinutes'] = int(a.minutes)
-        if change['maxMinutes'] > agents.COOL_MINUTES:  # the main chat's cache is cold after that wait
-            out['warning'] = texts.t('agents_cool_warning')
+        cool = agents.SHORT_COOL_MINUTES if a.short_cache else agents.COOL_MINUTES
+        if change['maxMinutes'] > cool:  # the main chat's cache is cold after that wait
+            out['warning'] = texts.t('agents_cool_warning', minutes=cool)
     if a.recheck is not None:
         if not re.fullmatch(r'\d{1,3}', a.recheck) or not 0 <= int(a.recheck) <= 365:
             raise ValueError(texts.t('agents_bad_recheck', value=a.recheck))
@@ -940,12 +951,13 @@ def _parser():
     s.add_argument('--memory-dir')
     s.add_argument('--project-cwd')
     add('index-dir', _index_dir).add_argument('--path')  # a window chooses the folder without it
-    s = add('lesson-save', _lesson_save)
-    s.add_argument('--cwd', default=os.getcwd())
-    s.add_argument('--model', default=vectors.MODEL)
-    s.add_argument('--scope', choices=('project', 'all'), default='project')
-    for k in lessons.FIELDS:
-        s.add_argument('--' + k, required=k in lessons.REQUIRED)
+    for name, fn in (('lesson-save', _lesson_save), ('lesson-width', _lesson_width)):  # one set of flags: the mod builds both alike
+        s = add(name, fn)
+        s.add_argument('--cwd', default=os.getcwd())
+        s.add_argument('--model', default=vectors.MODEL)
+        s.add_argument('--scope', choices=('project', 'all'), default='project')
+        for k in lessons.FIELDS:
+            s.add_argument('--' + k, required=k in lessons.REQUIRED)
     s = add('lessons', _lessons)
     scope = s.add_mutually_exclusive_group()
     scope.add_argument('--cwd', default=os.getcwd())
@@ -1025,6 +1037,7 @@ def _parser():
     g.add_argument('--on', action='store_true')
     g.add_argument('--off', action='store_true')
     s = add('agents-set', _agents_set)
+    s.add_argument('--short-cache', action='store_true')  # the mod's: the main chat's last request wrote a 5-minute cache
     s.add_argument('--ollama', choices=('on', 'off'))
     s.add_argument('--openrouter', choices=('on', 'off'))
     s.add_argument('--url')

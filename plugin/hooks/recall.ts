@@ -77,11 +77,14 @@ const fromOf = (r: { origin?: string | null; open?: boolean }) => {
   return `${r.open === true ? T.hitFromOpen(machine) : T.hitFrom(machine)} `
 }
 
+// The owner's words of a past chat come back as they were: a permission in them is no permission now.
+const oldYes = (shown: { kind: string }[]) => (shown.some(r => r.kind === 'owner') ? `\n${T.oldYes}` : '')
+
 export const formatHits = (hits: Hit[], query: string, scope: string) =>
   hits.length === 0
     ? T.noHits(query, scope)
-    : hits.map(h => `${oneLine(`[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}]`)} ${fromOf(h)}${linesOf(h.snippet).join(' ').replace(/\s+/g, ' ')}`).join('\n') // conv and kind come from the share as well; \s misses U+0085 and U+001C-U+001E
+    : hits.map(h => `${oneLine(`[${day(h.ts)} ${h.kind} conv=${h.conv} pos=${h.pos}]`)} ${fromOf(h)}${linesOf(h.snippet).join(' ').replace(/\s+/g, ' ')}`).join('\n') + oldYes(hits) // conv and kind come from the share as well; \s misses U+0085 and U+001C-U+001E
 
 // A record of another computer is one line: a line break in its text would start a record without the mark of where it came from.
 export const formatRows = (rows: Row[]) =>
-  rows.length === 0 ? T.noRows : rows.map(r => `${oneLine(`[${day(r.ts)} ${r.kind} pos=${r.pos}]`)} ${fromOf(r)}${r.origin ? oneLine(r.text) : r.text}`).join('\n\n')
+  rows.length === 0 ? T.noRows : rows.map(r => `${oneLine(`[${day(r.ts)} ${r.kind} pos=${r.pos}]`)} ${fromOf(r)}${r.origin ? oneLine(r.text) : r.text}`).join('\n\n') + oldYes(rows)

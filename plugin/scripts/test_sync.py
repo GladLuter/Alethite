@@ -3047,6 +3047,13 @@ class HeldTest(OwnFolderForgeTest):
         self.assertEqual(sorted(os.listdir(self.b.memory)), ['MEMORY.md', 'f.md'])
         self.assertEqual(self.held_open(self.b), [])
 
+    def test_the_line_of_a_held_fact_is_masked_before_it_is_cut(self):
+        self.a.fact('f.md', 'body', description='x' * 270 + ' ghp_' + 'C' * 36)
+        self.a.sync()
+        self.b.sync(ask_facts=True)
+        line = cgsync.held_facts(self.b.conn)[0]['line']
+        self.assertNotIn('ghp_', line)
+
     def test_declined_fact_stays_out_and_is_not_asked_again(self):
         self.a.fact('f.md', 'body')
         self.a.sync()

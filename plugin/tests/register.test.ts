@@ -401,7 +401,7 @@ test('new worker, pick the model myself: the box refuses the text: readable reas
 
 // ---- long memory ----
 const hit = { conv: 'S', parent: '', ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, snippet: '«кэш» истёк' }
-const hitLine = '[2026-10-10 owner conv=S pos=42] «кэш» истёк'
+const hitLine = `[2026-10-10 owner conv=S pos=42] «кэш» истёк\n${T.oldYes}`
 const bad = { path: 'C:/p/a.jsonl', error: 'PermissionError: x' }
 const found = (extra: object = {}) => ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok', ...extra }))
 const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringify({ error }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -542,7 +542,7 @@ test('/al-index forget: bad arguments get the usage and run nothing', async ($, 
 
 test('recall_more: reads around a hit', async ($, on) => {
   const m = await started($, on, () => ran(JSON.stringify({ rows: [{ ts: '2026-10-10T08:00:00Z', kind: 'owner', pos: 42, text: 'привет' }] })))
-  expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: '[2026-10-10 owner pos=42] привет' })
+  expect(await $.tool.call({ tool: 'mcp__alethite__recall_more', conv: 'S', pos: 42 })).toEqual({ result: `[2026-10-10 owner pos=42] привет\n${T.oldYes}` })
   expect(ofCg(m, 'expand')[0]!.argv).toEqual(['expand', '--conv=S', '--pos=42', '--cwd', 'C:/w', '--compress', 'ultra'])
 })
 
@@ -4118,7 +4118,7 @@ test('worker_later refuses a bad time, a missing note and a subagent', async ($,
 test('the due agent wait starts the worker with the note', SLOW, async ($, on) => {
   const { m, log } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, text: 'plan X', by: 'agent' }]]))
   await m.clock.advance(SOON - NOW)
-  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + 'plan X'])
+  expect(log).toEqual(['/clear', 'submit h' + String.fromCharCode(10, 10) + T.agentNote + String.fromCharCode(10) + 'plan X'])
 })
 
 test('an agent wait that did not launch goes back still the agent’s', async ($, on) => {
@@ -5071,6 +5071,19 @@ test('cheap_agent: each role is asked about with its task and commands; No start
 })
 const OKRUN = JSON.stringify({ ok: true, text: 'found it', backend: 'ollama', model: 'qwen3:4b', steps: 3, requests: 3, seconds: 4, filesChanged: [], commandsRun: [] })
 
+test('cheap_agent: the question says paid for an OpenRouter model that is not free', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  spawning(on, [OKRUN])
+  const openrouter = { ...AGENTS.openrouter, scout: 'vendor/big', coder: 'vendor/small:free', paid: { scout: true, coder: false } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter }, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($, { backend: 'openrouter' })
+  await agentCall($) // auto may end on OpenRouter
+  await agentCall($, { backend: 'ollama' })
+  await agentCall($, { role: 'coder', backend: 'openrouter' })
+  expect(q.asked.map(a => a.includes(T.agentAskPaid('vendor/big')))).toEqual([true, true, false, false])
+  expect(q.asked[3]).not.toContain(T.agentAskPaid('vendor/small:free'))
+})
+
 test('cheap_agent: a task too long for the question to show whole is refused, nothing asked or started', async ($, on) => {
   const asked = answering(on, T.runAskYes)
   const seen = spawning(on, [OKRUN])
@@ -5148,6 +5161,23 @@ test('/al-agents key: agents-key runs, the key is in no argument and no answer',
   const r = await ($ as any).command.run(typedCmd('al-agents', 'key'))
   expect(ofCg(m, 'agents-key').map(x => x.argv)).toEqual([['agents-key']])
   expect(r.text).toBe(T.agentsKeySaved)
+})
+
+test('/al-agents minutes: a chat on a 5-minute cache tells agents-set so', async ($, on) => {
+  const store = new Map<string, unknown>([['turn:id', { at: 10_000_000_000, tokens: 1, ttl: 300_000 }]])
+  const m = await agentRig($, on, { store, answer: a => (a[0] === 'agents-set' ? ran('{}') : undefined) })
+  await ($ as any).command.run(typedCmd('al-agents', 'minutes 6'))
+  expect(ofCg(m, 'agents-set')[0]!.argv).toEqual(['agents-set', '--minutes', '6', '--short-cache'])
+})
+
+test('after a restart a chat on a 5-minute cache does not show an hour', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const store = new Map<string, unknown>()
+  const at = new Date(10_000_000_000 - 6 * 60_000).toISOString()
+  wire(on, statuses, noSize, () => ran(JSON.stringify({ tokens: 300_000, at, model: 'm', ttl: 300_000 })), store)
+  await ($ as any).command.run({ command: 'al-band', args: '' })
+  expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000 })
 })
 
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {
@@ -5684,4 +5714,43 @@ test('sandbox: take goes with a new copy only when the one who got the last has 
   await sbx($) // the main chat asks again itself
   await sbx($, { agentId: other }) // the main chat never counts as ended
   expect(tasks(m, 'sandbox-new').map(t => t.take)).toEqual([undefined, undefined, undefined, COPY, undefined, COPY, undefined])
+})
+
+test("the owner's cg.py commands are refused each time, to the main chat and to a subagent; a copy and another command pass", async ($, on) => {
+  await bgRig($, on, 'alethite:coder')
+  const run = (command: string, agentId?: string) => bash($, { command, ...(agentId ? { agentId } : {}) })
+  const refused = { deny: T.ownerSlash('forget', '/al-index forget') }
+  expect(await run('python cg.py forget --conv a --pos 1')).toEqual(refused)
+  expect(await run('python cg.py forget --conv a --pos 1')).toEqual(refused)
+  expect(await $.tool.call({ tool: 'PowerShell', command: 'python cg.py forget', agentId: AG })).toEqual(refused)
+  expect(await run('python cg.py lesson-save --action a', AG)).toEqual({ deny: T.ownerTool('lesson-save', 'lesson_save') })
+  expect(await run('python cg.py settings-fill --values x')).toEqual({ deny: T.ownerTerminal('settings-fill', 'python cg.py settings-fill --values x') })
+  expect(await run('python cg.py --db C:/tmp/x/index.db forget')).toEqual({ result: 'ran' })
+  expect(await run('python cg.py --db C:/u/.claude/alethite/index.db forget')).toEqual(refused)
+  expect(await run('python cg.py status')).toEqual({ result: 'ran' })
+  expect(await run('python cg.py --db "$db" forget')).toEqual({ deny: T.ownerDbPath!('forget') })
+})
+
+test("the owner's cg.py commands: with a settings.json that cannot be read, any index.db is the real one", async ($, on) => {
+  settingsRig(on, '{ "indexDir": "D:/mem", }')
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, () => ({ result: 'ran' }))
+  await started($, on, () => ran('{}'), [], undefined, home)
+  expect(await bash($, { command: 'python cg.py --db D:/mem/index.db forget' })).toEqual({ deny: T.ownerSlash('forget', '/al-index forget') })
+  expect(await bash($, { command: 'python cg.py --db D:/mem/copy.db forget' })).toEqual({ result: 'ran' })
+})
+
+test('lesson_save: a trigger too wide is not saved and not asked about; a narrow one is saved and says how wide it is', async ($, on) => {
+  let width: object = { commands: 40, chats: 9, wide: true, partial: false, example: 'npm publish --dry-run' }
+  const asked = answering(on, T.runAskYes)
+  const m = await started($, on, a => (a[0] === 'lesson-width' ? ran(JSON.stringify(width)) : a[0] === 'lesson-save' ? ran(JSON.stringify({ new: true, text: 'Action: a', pos: 1 })) : ran('{}')))
+  const save = () => $.tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 's', cause: 'c', trigger: 'npm publish' })
+  expect(await save()).toEqual({ result: T.lessonTooWide(40, 9, false, fenced('npm publish --dry-run')) })
+  expect(ofCg(m, 'lesson-save')).toEqual([])
+  expect(asked).toEqual([])
+
+  width = { commands: 3, chats: 2, wide: false, partial: true, example: 'x' }
+  expect(await save()).toEqual({ result: `${T.lessonSaved('Action: a')} ${T.lessonWidth(3, 2, true)}` })
+
+  width = { commands: 0, chats: 0, wide: false, partial: true, example: null } // the time ran out with nothing found: say nothing
+  expect(await save()).toEqual({ result: T.lessonSaved('Action: a') })
 })

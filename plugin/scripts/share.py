@@ -4,11 +4,12 @@ import datetime
 import json
 import os
 import re
-from stats import _int, _pct, _usd
+from stats import _int, _pct, _usd, _usd3
 from transcripts import HANDOFF_BLOCK, HANDOFF_MARK, MOD_TOOL_PREFIXES, _blocks, lp
 
 _HINT = re.compile('|'.join(map(re.escape, MOD_TOOL_PREFIXES)) + '|' + HANDOFF_MARK.pattern)  # a cheap look before json.loads: most lines hold neither
 ROWS = (('owner messages', 'owner_msgs', _int), ('API calls of main chats', 'main_calls', _int), ('$ per owner message', 'usd_per_owner_msg', _usd),
+        ('$ per API call of main chats', 'usd_per_main_call', _usd3),
         ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('of them after a pause of 60 min or more', 'idle60_share', _pct),
         ('median context of a main session', 'median_main_context', _int))
 
