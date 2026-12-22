@@ -258,6 +258,9 @@ EN = {
     'sandbox_bad_packages': 'packages is a list of package names.',
     'sandbox_no_package': 'No installed package folder starts with {name}.',
     'sandbox_python_kept': 'The Python of the sandbox could not be built anew, the earlier one is in use: {e}',
+    'sandbox_not_copied': 'Files of the project that could not be copied into the sandbox: {n}, the first is {name}.',
+    'sandbox_long_paths': 'Files whose path in the sandbox is 260 characters or more: {n}. A program inside may not open such a path.',
+    'sandbox_left_out': 'Submodules and nested repositories are not in the copy: {names}.',
 }
 
 RU = {
@@ -508,6 +511,9 @@ RU = {
     'sandbox_bad_packages': 'packages это список имён пакетов.',
     'sandbox_no_package': 'Нет папки установленного пакета, чьё имя начинается с {name}.',
     'sandbox_python_kept': 'Собрать Python песочницы заново не удалось, работает прежний: {e}',
+    'sandbox_not_copied': 'Файлы проекта, которые не удалось скопировать в песочницу: {n}, первый из них {name}.',
+    'sandbox_long_paths': 'Файлы, чей путь в песочнице от 260 знаков: {n}. Программа внутри может такой путь не открыть.',
+    'sandbox_left_out': 'Подмодулей и вложенных репозиториев в копии нет: {names}.',
 }
 
 UK = {
@@ -758,6 +764,9 @@ UK = {
     'sandbox_bad_packages': 'packages це список назв пакетів.',
     'sandbox_no_package': 'Немає теки встановленого пакета, чия назва починається з {name}.',
     'sandbox_python_kept': 'Зібрати Python пісочниці заново не вдалося, працює попередній: {e}',
+    'sandbox_not_copied': 'Файли проєкту, які не вдалося скопіювати в пісочницю: {n}, перший з них {name}.',
+    'sandbox_long_paths': 'Файли, чий шлях у пісочниці від 260 знаків: {n}. Програма всередині може такий шлях не відкрити.',
+    'sandbox_left_out': 'Підмодулів і вкладених репозиторіїв у копії немає: {names}.',
 }
 
 TABLES = {'en': EN, 'ru': RU, 'uk': UK}

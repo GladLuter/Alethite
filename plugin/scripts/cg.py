@@ -801,7 +801,7 @@ def _sandbox_run(a):  # {"copy", "command", "stdin"?, "seconds"?, "cwd"?} on std
 
 def _sandbox_state(a):  # {"project"} on stdin
     import sandbox
-    return sandbox.state(_stdin_task().get('project'))
+    return sandbox.state(_stdin_task().get('project'), _agents_home(a))
 
 
 def _agents_key(a):

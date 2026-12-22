@@ -2,6 +2,7 @@ import _winapi
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -280,6 +281,63 @@ class CopyTest(Base):
         self.assertTrue(os.path.exists(os.path.join(self.base, 'mine', 'keep.txt')))
 
 
+class LeftOutTest(Base):
+    def long_file(self, top, *parts):
+        path = sandbox.os.path.join(top, *parts)
+        os.makedirs('\\\\?\\' + os.path.dirname(path), exist_ok=True)
+        with open('\\\\?\\' + path, 'w') as f:
+            f.write('long')
+        return path
+
+    def test_long_paths_are_copied_and_said(self):
+        repo(self.project)
+        self.addCleanup(sandbox._delete, self.project)
+        self.addCleanup(sandbox._delete, self.base)
+        deep = ['d' * 100, 'e' * 100]
+        self.long_file(self.project, *deep, 'f' * (270 - len(self.project) - 203))  # long in the project
+        self.long_file(self.project, 'g' * (255 - len(self.project) - 1))  # long only in the sandbox
+        git(self.project, '-c', 'core.longpaths=true', 'add', '-A')
+        out = self.made()
+        self.assertEqual(out['files'], 3, out)
+        self.assertEqual(out['note'], texts.t('sandbox_long_paths', n=2))
+        write(os.path.join(self.root(out), 'scenarios', 'x'), 'x')
+        self.long_file(os.path.join(self.root(out), 'scenarios'), *deep, 'h' * 60)
+        self.assertTrue(self.made()['ok'])
+
+    def test_a_file_that_cannot_be_copied_is_counted_and_named(self):
+        repo(self.project, **{'b.txt': 'b', 'c.txt': 'c'})
+        real = shutil.copyfile
+
+        def copy(source, target):
+            if source.endswith(('a.txt', 'b.txt')):
+                raise FileNotFoundError(2, 'no')
+            return real(source, target)
+        with mock.patch.object(shutil, 'copyfile', copy):
+            out = self.made()
+        self.assertEqual(out['files'], 1)
+        self.assertEqual(out['note'], texts.t('sandbox_not_copied', n=2, name='a.txt'))
+
+    def test_the_sandboxes_are_never_copied(self):
+        self.home = os.path.join(self.project, 'Inner')
+        self.base = self.home + '-sandbox'
+        repo(self.project)
+        write(os.path.join(self.base, '0123456789ab', 'other.txt'), 'x')
+        out = self.made()
+        again = self.made()
+        self.assertFalse(os.path.exists(os.path.join(self.root(out), 'repo', 'Inner-sandbox')))
+        self.assertEqual((again['files'], again['state']), (1, out['state']))
+        self.assertEqual(sandbox.state(self.project, self.home)['state'], out['state'])
+
+    def test_submodules_and_nested_repositories_are_named(self):
+        repo(self.project)
+        repo(os.path.join(self.project, 'nested'))
+        repo(os.path.join(self.project, 'sub'))
+        git(self.project, 'add', 'sub')  # a gitlink, as a submodule is
+        out = self.made()
+        self.assertEqual(out['note'], texts.t('sandbox_left_out', names='nested, sub'))
+        self.assertEqual(out['files'], 1)
+
+
 class PythonTest(Base):
     def setUp(self):
         super().setUp()
@@ -372,7 +430,7 @@ class BusyAndStateTest(Base):
 
     def test_the_state_shows_a_later_edit_and_the_copy_does_not(self):
         out = self.made()
-        state = lambda: sandbox.state(self.project)['state']
+        state = lambda: sandbox.state(self.project, self.home)['state']
         self.assertEqual(state(), out['state'])
         self.assertRegex(out['state'], r'\A[0-9a-f]{12}\Z')
         write(os.path.join(self.project, 'a.txt'), 'later\n')

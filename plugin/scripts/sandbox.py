@@ -58,10 +58,17 @@ def _is_link(st):
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, 'st_reparse_tag', 0) & 0x20000000)
 
 
+def _long(path):
+    """The \\\\?\\ form of a path: names of 260 characters and more, and the ones a program made, are reached only so."""
+    path = os.path.abspath(path)
+    if path.startswith('\\\\?\\'):
+        return path
+    return '\\\\?\\UNC\\' + path[2:] if path.startswith('\\\\') else '\\\\?\\' + path
+
+
 def _delete(path):
     """Removes a file or tree; a link or junction goes itself and what it points at stays. Read-only files go too."""
-    path = os.path.abspath(path)
-    _delete_one('\\\\?\\' + path if path[1:2] == ':' else path)  # a program may have made names and depths only this form reaches
+    _delete_one(_long(path))
 
 
 def _delete_one(p):
@@ -98,7 +105,7 @@ def _size(path):
 # ---- the project
 
 def _git(root, *args):
-    p = handoff._run(root, *args)
+    p = handoff._run(root, '-c', 'core.longpaths=true', *args)
     if isinstance(p, str):
         raise _No(t('sandbox_no_git', e=p))
     if p.returncode:
@@ -115,7 +122,7 @@ def _top(project):
 
 def _plain(top, name, seen):
     """The stat of the file `name` of the project, or None: it is gone, not a file, or reached through a link or junction."""
-    path, st = top, None
+    path, st = _long(top), None
     for part in name.split('/'):
         path = os.path.join(path, part)
         st = seen.get(path)
@@ -129,26 +136,38 @@ def _plain(top, name, seen):
     return st if stat.S_ISREG(st.st_mode) else None
 
 
-def _files(top):
-    """[(name, size)] of the working tree without the ignored files."""
-    # shortcut: a submodule and a nested repository are listed as a folder and left out; list them by their own git when one is tested
-    names = _git(top, 'ls-files', '-co', '--exclude-standard', '-z').decode('utf-8', errors='surrogateescape').split('\0')
-    seen, out = {}, []
-    for name in dict.fromkeys(filter(None, names)):
-        st = _plain(top, name, seen)
+def _outside(top, base):
+    """The pathspec that leaves the sandboxes out when the project holds their folder (a home folder that is a repository)."""
+    base = os.path.realpath(base)
+    if not os.path.normcase(base).startswith(os.path.normcase(os.path.join(top, ''))):
+        return []
+    return ['--', '.', ':(exclude,literal,icase)' + os.path.relpath(base, top).replace('\\', '/')]
+
+
+def _files(top, base):
+    """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out)."""
+    # shortcut: a submodule and a nested repository are listed as a folder and only named; list them by their own git when one is tested
+    out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, base))
+    seen, files, left = {}, [], []
+    for name in dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0'))):
+        st = _plain(top, name.rstrip('/'), seen)
         if st:
-            out.append((name, st.st_size))
-    return out
+            files.append((name, st.st_size))
+            continue
+        folder = seen.get(os.path.join(_long(top), *name.rstrip('/').split('/')))
+        if folder and stat.S_ISDIR(folder.st_mode) and not _is_link(folder):
+            left.append(name.rstrip('/'))
+    return files, left
 
 
-def _state(top):
+def _state(top, base):
     """'<commit>', or '<commit>+<hash>' of the files that differ from it: the same code gives the same word, staged or not."""
     head = handoff._run(top, 'rev-parse', '--short=12', 'HEAD')
     commit = head.stdout.decode('ascii').strip() if not isinstance(head, str) and head.returncode == 0 else 'no-commit'
     off, why = handoff._filters_off(top)
     if why is not None:
         raise _No(t('sandbox_no_git', e=why))
-    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all')
+    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all', *_outside(top, base))
     if not out:
         return commit
     h, seen = hashlib.sha256(), {}
@@ -157,9 +176,12 @@ def _state(top):
         text = name.decode('utf-8', errors='surrogateescape')
         if _plain(top, text, seen):
             one = hashlib.sha256()
-            with open(os.path.join(top, text), 'rb') as f:
-                for chunk in iter(lambda: f.read(1 << 20), b''):
-                    one.update(chunk)
+            try:
+                with open(_long(os.path.join(top, text)), 'rb') as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b''):
+                        one.update(chunk)
+            except OSError:  # held by another program: `new` names it when it cannot be copied
+                one.update(b'unreadable')
             h.update(one.digest())
     return '%s+%s' % (commit, h.hexdigest()[:8])
 
@@ -359,10 +381,9 @@ def _new(project, packages, home, plugin_dir):
     top = _top(project)
     if 'windowsapps' in os.path.normcase(sys.base_prefix).split(os.sep):  # the Store's Python: its files cannot be copied to run
         raise _No(t('sandbox_store_python'))
-    files = _files(top)
-    if sum(size for _, size in files) > MAX_PROJECT:
-        raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     base = base_dir(home)
+    if sum(size for _, size in _files(top, base)[0]) > MAX_PROJECT:
+        raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     pid = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
@@ -376,7 +397,7 @@ def _new(project, packages, home, plugin_dir):
             victims = _victims(base, pid)
     try:
         _sweep(base, victims, home, plugin_dir)
-        return _build(os.path.join(base, pid), top, files, packages, record.get('python'), run, home, plugin_dir)
+        return _build(os.path.join(base, pid), top, packages, record.get('python'), run, home, plugin_dir)
     except BaseException:
         _touch(base, pid, run, free=True)
         raise
@@ -403,7 +424,26 @@ def _aside(root):
             os.rename(aside, python)
 
 
-def _build(root, top, files, packages, had, run, home, plugin_dir):
+def _copy_project(top, repo, files):
+    """(how many files went into `repo`, what there is to say about it). The content alone: no ACL, attributes or EFS of the source."""
+    # shortcut: the whole project is copied each time; compare by content once that takes more than 10 s
+    count, long, failed = 0, 0, []
+    for name, _ in files:
+        source, target = _long(os.path.join(top, name)), os.path.join(repo, name)
+        try:
+            os.makedirs(_long(os.path.dirname(target)), exist_ok=True)
+            shutil.copyfile(source, _long(target))
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError) or os.path.lexists(source):  # else deleted since it was listed
+                failed.append(name)
+            continue
+        count += 1
+        long += len(target) >= 260
+    notes = [t('sandbox_not_copied', n=len(failed), name=failed[0])] if failed else []
+    return count, notes + ([t('sandbox_long_paths', n=long)] if long else [])
+
+
+def _build(root, top, packages, had, run, home, plugin_dir):
     os.makedirs(root, exist_ok=True)
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
@@ -420,18 +460,17 @@ def _build(root, top, files, packages, had, run, home, plugin_dir):
         raise _No(granted.get('error'))
     python, note = _python(root, packages, had)
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
-    state = _state(top)
-    # shortcut: the whole project is copied each time; compare by content once that takes more than 10 s
-    count = 0
-    for name, _ in files:
-        target = os.path.join(root, 'repo', name)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with contextlib.suppress(FileNotFoundError):  # deleted since it was listed
-            shutil.copyfile(os.path.join(top, name), target)  # the content alone: no ACL, attributes or EFS of the source
-            count += 1
+    base = os.path.dirname(root)
+    state = _state(top, base)
+    files, left = _files(top, base)
+    count, notes = _copy_project(top, os.path.join(root, 'repo'), files)
+    if left:
+        notes.append(t('sandbox_left_out', names=', '.join(left)))
+    if note:
+        notes.insert(0, note)
     base, pid = os.path.split(root)
-    _touch(base, pid, run, used=_now(), python=python, bytes=_size(root))
-    return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': note} if note else {})}
+    _touch(base, pid, run, used=_now(), python=python, bytes=_size(_long(root)))
+    return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 
 def run(copy, command, stdin, seconds, home, plugin_dir, cwd=None):
@@ -454,9 +493,9 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     return out
 
 
-def state(project):
+def state(project, home):
     """The state of the project as it is now, to set beside the `state` that `new` gave."""
-    return _refusals(lambda: {'ok': True, 'state': _state(_top(project))})
+    return _refusals(lambda: {'ok': True, 'state': _state(_top(project), base_dir(home))})
 
 
 def stats(home):
