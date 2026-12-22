@@ -195,7 +195,10 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         .map_err(Stop::Other)?;
         let calls = m["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
-            return Ok(m["content"].as_str().unwrap_or("").to_string());
+            return match m["content"].as_str().filter(|t| !t.trim().is_empty()) {
+                Some(t) => Ok(t.to_string()),
+                None => Err(Stop::Other("the model gave an empty answer".into())),
+            };
         }
         if step == a.steps {
             break; // the model would never see these results: do not run them

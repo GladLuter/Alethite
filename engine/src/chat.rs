@@ -182,13 +182,39 @@ fn send(
         }
         r => json_answer(r, "chat", key).map_err(Fail::Other)?,
     };
+    let choice = &v["choices"][0];
+    // a 200 answer may carry the failure, at the top or in the choice
+    if let Some(e) = [&v["error"], &choice["error"]]
+        .into_iter()
+        .find(|e| !e.is_null())
+    {
+        let e = e.to_string();
+        let low = e.to_lowercase();
+        return Err(Fail::Other(
+            if low.contains("per-day") || low.contains("daily") {
+                DAILY_LIMIT.into()
+            } else {
+                format!("chat: the answer is an error{}", error_text(&e, key))
+            },
+        ));
+    }
     let m = match api {
-        Api::OpenAi { .. } => v["choices"][0]["message"]
+        Api::OpenAi { .. } => choice["message"]
             .as_object()
-            .map(|_| v["choices"][0]["message"].clone()),
+            .map(|_| choice["message"].clone()),
         Api::Ollama { .. } => from_ollama(&v["message"]),
     };
-    m.ok_or_else(|| Fail::Other("chat: no message in answer".into()))
+    let mut m = m.ok_or_else(|| Fail::Other("chat: no message in answer".into()))?;
+    if choice["finish_reason"] == "length" || v["done_reason"] == "length" {
+        let cut = m["content"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty() && m.get("tool_calls").is_none())
+            .map(|t| format!("{t}\n[the answer was cut by the model's length limit]"));
+        if let Some(t) = cut {
+            m["content"] = json!(t);
+        }
+    }
+    Ok(m)
 }
 
 /// Asks the model; returns its answer message in the OpenAI form (`choices[0].message`). Every attempt is counted (`requests`, and `usage` when given); a 429 is waited out by Retry-After inside the deadline,

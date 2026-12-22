@@ -865,3 +865,40 @@ fn openrouter_never_sees_the_trap() {
         }
     }
 }
+
+#[test]
+fn an_empty_cut_or_error_answer_is_no_success() {
+    let answer = |body: Value| {
+        let m = Mock::start();
+        m.route(CHAT, body);
+        let d = tmp("emptyanswer");
+        run(&m, &d, 30).1
+    };
+    for blank in ["", " \n"] {
+        let v = answer(say(blank));
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("empty answer"), "{v}");
+    }
+    let cut = answer(
+        json!({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "a, b and"}}]}),
+    );
+    assert!(
+        cut["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("a, b and\n[the answer was cut"),
+        "{cut}"
+    );
+    let top = answer(json!({"error": {"message": "Rate limit exceeded: free-models-per-day"}}));
+    assert!(
+        top["error"].as_str().unwrap().contains("daily limit"),
+        "{top}"
+    );
+    let inner = answer(
+        json!({"choices": [{"finish_reason": "error", "error": {"message": "provider broke"}, "message": {"role": "assistant", "content": ""}}]}),
+    );
+    assert!(
+        inner["error"].as_str().unwrap().contains("provider broke"),
+        "{inner}"
+    );
+}
