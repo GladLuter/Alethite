@@ -307,9 +307,10 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
     report = sync.sync(conn, sync_dir, machine, key=key, cipher=cipher, **kw)
     own = os.path.join(sync_dir, machine)
     gen = sync.generation(own)
-    if (gen.cipher, gen.fingerprint) != (cipher, crypto.fingerprint(key)) or sync.pending(conn) or any(e['where'] == 'sync' for e in report['errors']):
+    stop = ('sync', 'cleanup')  # cleanup: facts that lie only in the older data, or a file in use
+    if (gen.cipher, gen.fingerprint) != (cipher, crypto.fingerprint(key)) or sync.pending(conn) or any(e['where'] in stop for e in report['errors']):
         notes.append(t('note_share_pending'))
-        notes += [e['error'] for e in report['errors'] if e['where'] == 'sync' or e.get('machine') == machine]
+        notes += [e['error'] for e in report['errors'] if e['where'] in stop or e.get('machine') == machine]
         return
     old = sync.old_generations(own)
     if old:

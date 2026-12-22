@@ -111,6 +111,7 @@ EN = {
     'memory_dir_missing': 'the auto-memory folder is not there: {dir}',
     'memory_broken': 'the short memory of {machine} in the sync folder cannot be read ({e}); nothing of it is taken or changed',
     'memory_bad': 'a memory file of {machine} is not what it should be: another computer or generation, or a name that no fact file has',
+    'memory_not_carried': 'a file of the short memory of another project cannot be read ({e}), and it may be the only copy in the sync folder: {path}. If you do not need it, delete that file by hand',
     'share_cleanup_failed': 'the old data of this computer in the sync folder is not deleted yet ({e}). The next sync tries again',
 
     # crypto.py: the encryption key and the recovery code
@@ -386,6 +387,7 @@ RU = {
     'memory_dir_missing': 'папки автопамяти нет: {dir}',
     'memory_broken': 'короткая память {machine} в папке синхронизации не читается ({e}); ничего из неё не берётся и не меняется',
     'memory_bad': 'файл памяти {machine} не тот, что должен быть: чужой компьютер или поколение, либо имя, какого у файла факта быть не может',
+    'memory_not_carried': 'файл короткой памяти другого проекта не читается ({e}), а другой копии в папке синхронизации может не быть: {path}. Если он вам не нужен, удалите этот файл вручную',
     'share_cleanup_failed': 'старые данные этого компьютера в папке синхронизации ещё не удалены ({e}). Следующая синхронизация попробует снова',
 
     'code_bad': 'код восстановления неверный: сверьте каждую группу из четырёх символов с показанным',
@@ -657,6 +659,7 @@ UK = {
     'memory_dir_missing': "папки автопам'яті немає: {dir}",
     'memory_broken': "коротка пам'ять {machine} у папці синхронізації не читається ({e}); нічого з неї не береться і не змінюється",
     'memory_bad': "файл пам'яті {machine} не той, що має бути: чужий комп'ютер або покоління, чи ім'я, якого файл факту мати не може",
+    'memory_not_carried': "файл короткої пам'яті іншого проєкту не читається ({e}), а іншої копії в папці синхронізації може не бути: {path}. Якщо він вам не потрібен, видаліть цей файл вручну",
     'share_cleanup_failed': "старі дані цього комп'ютера в папці синхронізації ще не видалені ({e}). Наступна синхронізація спробує знову",
 
     'code_bad': 'код відновлення хибний: звірте кожну групу з чотирьох символів із показаним',

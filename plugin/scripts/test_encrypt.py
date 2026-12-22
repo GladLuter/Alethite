@@ -761,6 +761,22 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(ui.asked, [t('dlg_delete_old_share', n=2)])  # generation 0 with its two batches, and gen-0001: three paths
         self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0002'])
 
+    def test_the_old_data_is_not_offered_for_deletion_while_facts_lie_only_there(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        memory = os.path.join(self.own(a), 'gen-0001', 'memory')
+        os.makedirs(memory, exist_ok=True)
+        path = os.path.join(memory, 'ab' * 16 + '.sqlcipher')  # the facts of another project, unreadable now
+        with open(path, 'wb') as f:
+            f.write(b'junk')
+        ui = FakeUI()
+        res = self.cmd(encrypt.on, a, ui, 'cryptography')
+        self.assertEqual((res['done'], res['notes'][0], ui.asked, self.flag(a)), (False, t('note_share_pending'), [], 'pending'))
+        self.assertIn(path, res['notes'][1])
+        os.remove(path)  # by hand, as it says
+        self.assertTrue(self.cmd(encrypt.on, a, ui, 'cryptography')['done'])
+        self.assertEqual((ui.asked, os.listdir(self.own(a))), ([t('dlg_delete_old_share', n=1)], ['gen-0002']))
+
     def test_flag_stays_when_the_cleanup_fails_midway(self):
         a = self.a
         self.open_history(a)

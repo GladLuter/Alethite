@@ -690,11 +690,15 @@ def _facts(folder):
         return []
 
 
+def _memory_at(gen, machine, name):
+    """Path and aad of the sealed memory file `name` of an encrypted generation."""
+    return os.path.join(gen.path, 'memory', name + crypto.EXT[gen.cipher]), '%s/%d/memory/%s' % (machine, gen.n, name)
+
+
 def _memory_file(gen, machine, project, secret):
     """Path and aad of the one sealed memory file of `project` in an encrypted generation: its name says nothing, and the aad ties what is
     in it to that place, so a file moved under another project's name does not open."""
-    name = crypto.opaque(secret, project)
-    return os.path.join(gen.path, 'memory', name + crypto.EXT[gen.cipher]), '%s/%d/memory/%s' % (machine, gen.n, name)
+    return _memory_at(gen, machine, crypto.opaque(secret, project))
 
 
 def _read_facts(gen, machine, project, secret):
@@ -734,13 +738,48 @@ def _write_facts(gen, machine, project, secret, facts):
     merged = {**have, **facts}
     if merged == have:
         return
-    path, aad = _memory_file(gen, machine, project, secret)
+    _put_memory(gen, machine, crypto.opaque(secret, project), secret,
+                [_dumps({'name': n, 'data': base64.b64encode(d).decode('ascii')}) for n, d in sorted(merged.items())])
+
+
+def _put_memory(gen, machine, name, secret, lines):
+    """The sealed memory file `name` of generation `gen`, whole, of the `lines` of its facts."""
+    path, aad = _memory_at(gen, machine, name)
     if _linked(os.path.dirname(path)):
         raise ValueError(t('share_link', path=os.path.dirname(path)))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     head = _dumps({'type': 'memory', 'machine': machine, 'gen': gen.n})
-    crypto.atomic_write(path, crypto.seal([head] + [_dumps({'name': n, 'data': base64.b64encode(d).decode('ascii')}) for n, d in sorted(merged.items())],
-                           gen.cipher, secret, aad))
+    crypto.atomic_write(path, crypto.seal([head] + lines, gen.cipher, secret, aad))
+
+
+def _memories(gen):
+    """The names of the sealed memory files of a generation."""
+    ext = crypto.EXT[gen.cipher]
+    try:
+        return {n[:-len(ext)] for n in os.listdir(os.path.join(gen.path, 'memory')) if n.endswith(ext)}
+    except FileNotFoundError:
+        return set()
+
+
+def _carry_facts(own, machine, gen, key):
+    """The memory files that our generation `gen` lacks and an older one of ours under its key has go on into it, sealed anew: `sync_memory`
+    writes the facts of the project of the open chat only, and the older generations are deleted, with what may be the last copy. One that
+    cannot be read is a ValueError once the others are in. A generation under a key the owner gave up is not looked at: nobody reads it."""
+    bad = None
+    for n, p in sorted(_gens(own).items(), reverse=True):  # the newest first: it has the newest facts
+        old = _label(p, n) if n < gen.n else None
+        if not (old and old.cipher and old.fingerprint == gen.fingerprint):
+            continue
+        for name in sorted(_memories(old) - _memories(gen)):
+            path, aad = _memory_at(old, machine, name)
+            try:
+                lines = crypto.unseal(_read(path, MEMORY_FILE), old.cipher, key, aad)
+            except ValueError as e:
+                bad = bad or ValueError(t('memory_not_carried', path=path, e=e))
+                continue
+            _put_memory(gen, machine, name, key, lines[1:])
+    if bad:
+        raise bad
 
 
 def _pointer(name, data):
@@ -988,6 +1027,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
             _pull(conn, os.path.join(sync_dir, peer), peer, False, key, model, digest_once, deadline, now, report)
         if gen:  # after the pulls: a delete that fails (a file open on the other computer) must not stop them
             try:
+                _carry_facts(own, machine, gen, key)  # before anything of the older generations goes, and the others read only this one
                 # a forget is an erase: once the new generation holds all of ours, the older ones (never read again) leave the share
                 if memdb.meta(conn, 'restart_share') == 'old' and not pending(conn) and generation(own).n == gen.n:
                     for path in old_generations(own):

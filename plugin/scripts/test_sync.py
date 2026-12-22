@@ -257,6 +257,10 @@ class Computer:
         with sealing():
             return {n: d.decode('utf-8') for n, d in cgsync._read_facts(self.gen(), self.name, project, SHARE['key']).items()}
 
+    def shared_memory(self, project='~\\work\\proj'):
+        """The path of the memory file of `project` in our current generation of the share."""
+        return cgsync._memory_file(self.gen(), self.name, project, SHARE['key'])[0]
+
     def fact(self, name, body, description='d'):
         with open(os.path.join(self.memory, name), 'w', encoding='utf-8', newline='\n') as f:
             f.write('---\nname: %s\ndescription: %s\ntype: feedback\n---\n%s\n' % (name[:-3], description, body))
@@ -2890,6 +2894,58 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual([(e['where'], e['machine']) for e in r['errors']], [('memory', 'HOMEPC')])
                 self.assertEqual((r['memory'], os.listdir(b.memory)), ({'pushed': 0, 'pulled': 0, 'conflicts': 0}, []))
                 self.assertFalse(os.path.exists(os.path.join(os.path.dirname(b.memory), 'evil.md')))  # out of the folder, where '..' leads
+
+    def other_project(self, c, tag='other', **facts):
+        """A sync of C from a chat in its project `tag`, whose memory folder holds `facts` beside what lies there; its memory folder."""
+        folder = os.path.join(c.dir, tag + '-memory')
+        os.makedirs(folder, exist_ok=True)
+        for name, body in facts.items():
+            with open(os.path.join(folder, name + '.md'), 'w', encoding='utf-8') as f:
+                f.write(body)
+        with sealing(), mock.patch.object(cgsync, '_accepted', lambda *a: True):
+            r = cgsync.sync(c.conn, c.share, c.name, memory_dir=folder, project_cwd=c.home + '\\work\\' + tag, home=c.home, digest=lambda m: None, **SHARE)
+        self.assertEqual(r['errors'], [])
+        return folder
+
+    def test_a_new_generation_takes_the_facts_of_the_other_projects_along(self):
+        self.exchange()
+        folder = self.other_project(self.a, fact_two='второй проект')
+        os.remove(os.path.join(folder, 'fact_two.md'))  # the share has the only one now
+        for text in ('ёжик в тумане на i3', 'ответ про ёжика'):  # one new generation after another
+            memdb.forget(self.a.conn, 'SA', self.a.q('SELECT pos FROM chunks WHERE text = ?', text))
+            self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0003'])
+        self.assertEqual(sorted(os.listdir(self.other_project(self.b))), ['MEMORY.md', 'fact_two.md'])
+
+    def test_the_facts_of_the_other_projects_come_along_when_the_cipher_changes_and_the_old_ones_stay(self):
+        key = secrets.token_bytes(32)
+        with mock.patch.dict(SHARE, key=key, cipher='sqlcipher'):
+            self.other_project(self.a, fact_two='второй проект')
+        with mock.patch.dict(SHARE, key=key):
+            self.assertEqual(self.a.sync()['errors'], [])
+            self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['gen-0001', 'gen-0002'])
+            self.assertEqual(sorted(os.listdir(self.other_project(self.b))), ['MEMORY.md', 'fact_two.md'])
+
+    def test_facts_that_cannot_be_taken_along_keep_the_old_generation_and_are_told(self):
+        self.ready(self.a)
+        self.other_project(self.a, 'one', fact_one='первый')
+        self.other_project(self.a, 'two', fact_two='второй')
+        path = self.a.shared_memory('~\\work\\one')
+        with open(path, 'rb') as f:
+            sound = f.read()
+        with open(path, 'wb') as f:
+            f.write(b'junk')
+        memdb.forget(self.a.conn, 'SA', self.a.q("SELECT pos FROM chunks WHERE text = 'ёжик в тумане на i3'"))
+        r = self.a.sync()
+        self.assertEqual([e['where'] for e in r['errors']], ['cleanup'])
+        self.assertIn(path, r['errors'][0]['error'])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.share, 'HOMEPC'))), ['gen-0001', 'gen-0002'])
+        self.assertIn('fact_two.md', os.listdir(self.other_project(self.b, 'two')))  # the sound one is there already
+        with open(path, 'wb') as f:
+            f.write(sound)
+        self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(os.listdir(os.path.join(self.share, 'HOMEPC')), ['gen-0002'])
+        self.assertIn('fact_one.md', os.listdir(self.other_project(self.b, 'one')))
 
     def test_an_own_memory_file_that_cannot_be_read_is_told_and_not_written_over(self):
         key = secrets.token_bytes(32)
