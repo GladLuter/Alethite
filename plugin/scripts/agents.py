@@ -364,9 +364,10 @@ def _rank(entry):
     return -(entry.get('score') or 0), -hard[0], entry.get('seconds') or 0
 
 
-def _keep_better(home, orr):
-    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one. `orr`'s
-    recommendation is changed in place; the kept scores are returned, for the check after this one."""
+def _keep_better(home, orr, suite):
+    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one, or there is no
+    new one. A score on another set of tasks than `suite` compares with none. `orr`'s recommendation is changed in place; the kept scores
+    are returned, for the check after this one."""
     old = last_check(home) or {}
     picks, _ = _last_openrouter(home)
     was = old.get('openrouter') if isinstance(old.get('openrouter'), dict) else {}
@@ -374,14 +375,15 @@ def _keep_better(home, orr):
     tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
     free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
     rec = dict(orr.get('recommend') or {})
-    kept = {}
+    kept, same = {}, old.get('suite') == suite
     for role, model in picks.items():
         if isinstance(model, str) and model in free and model not in tested and model in scores:
             new = tested.get(rec.get(role))
-            if new is None or _rank(scores[model]) < _rank(new):
-                rec[role], kept[model] = model, scores[model]
-    if kept:
-        orr['recommend'] = rec
+            if new is None or same and _rank(scores[model]) < _rank(new):
+                rec[role] = model
+                if same:
+                    kept[model] = scores[model]
+    orr['recommend'] = rec
     return list(kept.values())
 
 
@@ -396,11 +398,13 @@ def save_check(home, rep, today=None, engine=''):
             if isinstance(m.get('tasks'), list):
                 kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
             tested.append(kept)
-    untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
-    tested += _keep_better(home, orr) if orr else []
+    later = [(str(s.get('reason', '')), s.get('model')) for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    # a model the check's time ran out on waits behind the others: tested first it would use up the next check too
+    untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith('not finished: the check time'))]
+    tested += _keep_better(home, orr, rep.get('suite')) if orr else []
     picks = recommendations(rep)
-    if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
-        # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
+    if not orr.get('tested') and not orr.get('skipped'):
+        # OpenRouter off, its catalog did not open, or it refused the key: this check found nothing, so the queue and picks of the last one stay
         was, untested = _last_openrouter(home)
         picks['openrouter'] = was or picks['openrouter']
     safe = _ollama_safe(last_check(home) or {})
@@ -625,6 +629,7 @@ def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):
         return {'ok': False, 'error': t('agents_no_engine')}
     minutes = cfg['maxMinutes']
     seconds = int(minutes * 60)
+    b['external'] = allowed(project_key(cwd), cfg)  # the engine refuses a cloud model under another name without it
     job = {'role': task.get('role'), 'task': task.get('task', ''), 'commands': task.get('commands') or [], 'root': os.path.abspath(cwd), 'backend': b,
            'limits': {'steps': 30, 'seconds': seconds, 'resultChars': 20000}, 'usageFile': os.path.join(home, 'agents-usage.json')}
     return _exec(cmd + ['run'], job, key if b['kind'] == 'openrouter' else None, minutes * 60 + GRACE, out)
@@ -672,7 +677,19 @@ def _report_text(rep, off=False, or_off=False):
     for kind in ('ollama', 'openrouter'):
         if rec[kind]['scout'] or rec[kind]['coder']:
             lines.append(t('agents_report_rec', kind=kind, scout=rec[kind]['scout'] or '-', coder=rec[kind]['coder'] or '-'))
+    refused = _all_refused(orr or {})
+    if refused:
+        lines.insert(0, t('agents_report_or_all_refused', e=refused))
     return '\n'.join(lines)
+
+
+def _all_refused(orr):
+    """The text of the first refusal (404, 5xx) when nobody was tested and every model that was asked ended so; else None."""
+    if orr.get('tested'):
+        return None
+    why = [str(s.get('reason', '')) for s in orr.get('skipped') or [] if isinstance(s, dict)]
+    asked = [w for w in why if not w.startswith('not tested:')]
+    return asked[0] if asked and all(w.startswith(('chat HTTP 404', 'chat HTTP 5')) for w in asked) else None
 
 
 SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget', 'agents_report_or_no_budget'),

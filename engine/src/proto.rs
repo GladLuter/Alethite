@@ -47,7 +47,6 @@ pub struct ModelReport {
     pub name: String,
     pub params_b: Option<f64>,
     pub tools: bool,
-    pub fully_in_gpu: bool,
     pub prefill_tps: f64,
     pub gen_tps: f64,
     pub start_seconds: f64,
@@ -72,17 +71,11 @@ pub struct OllamaReport {
 }
 
 #[derive(Serialize)]
-pub struct Pull {
-    pub class: String,
-}
-
-#[derive(Serialize)]
 pub struct CheckReport {
     /// `suite::SUITE` of the engine that made the report.
     pub suite: u32,
     pub hardware: Hardware,
     pub ollama: Option<OllamaReport>,
-    pub pull: Pull,
     pub openrouter: Option<Value>,
 }
 
@@ -91,6 +84,9 @@ pub struct Backend {
     pub kind: String,
     pub url: String,
     pub model: String,
+    /// The project may use an external AI (cg.py); absent: it may not.
+    #[serde(default)]
+    pub external: bool,
 }
 
 #[derive(Deserialize)]

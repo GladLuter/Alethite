@@ -53,17 +53,6 @@ impl Deadline {
 const MIN_LEFT: std::time::Duration = std::time::Duration::from_millis(100);
 pub const BUDGET_SPENT: &str = "check time budget spent";
 
-/// shortcut: the table ages, update it when model sizes shift.
-pub fn pull_class(vram_mb: u64) -> &'static str {
-    match vram_mb {
-        0 => "none",
-        1..=6143 => "3–4B",
-        6144..=10239 => "7–8B",
-        10240..=16383 => "up to 14B",
-        _ => "up to ~30B",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,13 +61,5 @@ mod tests {
         let whole = Deadline::new(2);
         assert!(whole.part(60).left() <= std::time::Duration::from_secs(2));
         assert!(whole.part(0).expired() && !whole.expired());
-    }
-    #[test]
-    fn classes() {
-        assert_eq!(pull_class(0), "none");
-        assert_eq!(pull_class(4096), "3–4B");
-        assert_eq!(pull_class(8192), "7–8B");
-        assert_eq!(pull_class(12288), "up to 14B");
-        assert_eq!(pull_class(24576), "up to ~30B");
     }
 }

@@ -14,7 +14,6 @@ pub fn run(task: CheckTask) -> CheckReport {
         .min(CHECK_SECONDS);
     let deadline = Deadline::new(secs); // started first: hardware detection spends from it too
     let hardware = crate::hw::detect();
-    let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
     // OpenRouter first, with 5/16 of the time (150 s of 480) when Ollama is checked too: its tasks must not eat the Ollama
     // measuring. Without Ollama it has the whole budget (left after the hardware detection).
     let share = if task.ollama.is_some() {
@@ -32,9 +31,6 @@ pub fn run(task: CheckTask) -> CheckReport {
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport {
         suite: crate::suite::SUITE,
-        pull: Pull {
-            class: pull_class(vram).into(),
-        },
         hardware,
         ollama,
         openrouter,
@@ -70,17 +66,22 @@ fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
         }
         rep.models.push(m);
     }
+    // an Ollama that died gives 2 s to each unload: many of them would outlast cg.py, and the whole report would be lost
     for n in loaded {
-        ollama::unload(base, &n, d);
+        if !ollama::unload(base, &n, d) {
+            break;
+        }
     }
     rep.stopped_early = stopped;
     rep
 }
 
+const CLOUD: &str = "cloud model, not local";
+
 /// Fills `m`; returns true when the whole check should stop early.
 fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<String>) -> bool {
     if m.name.ends_with(":cloud") || m.name.ends_with("-cloud") {
-        m.reason = "cloud model, not local".into();
+        m.reason = CLOUD.into();
         return false;
     }
     let info = match ollama::show(base, &m.name, d) {
@@ -92,12 +93,21 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     };
     m.params_b = info.params_b;
     m.tools = info.tools;
+    if info.remote {
+        m.reason = CLOUD.into(); // a copy of a cloud model under a name of the owner's own
+        return false;
+    }
     if info.embedding {
         m.reason = "embedding model".into();
         return false;
     }
     if !info.tools {
         m.reason = "no tool calling".into();
+        return false;
+    }
+    // Ollama cuts the context to the model's own and then drops the oldest messages without an error, the task first
+    if let Some(c) = info.context.filter(|c| *c < u64::from(CONTEXT_TOKENS)) {
+        m.reason = format!("context of {c} tokens is too small (needs {CONTEXT_TOKENS})");
         return false;
     }
     loaded.push(m.name.clone());
@@ -109,7 +119,6 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         }
     };
     (m.prefill_tps, m.gen_tps) = (sp.prefill_tps, sp.gen_tps);
-    m.fully_in_gpu = ollama::fully_in_gpu(base, &m.name, d);
     m.start_seconds = START_TOKENS / sp.prefill_tps;
     if sp.prefill_tps < START_TOKENS / MAX_START_SECONDS / EARLY_STOP_FACTOR {
         m.reason = format!(
@@ -129,11 +138,16 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    if !probe(base, &m.name, d) {
+    // its share of the time only: a model that never ends an answer must not take the others'
+    if let Err(e) = probe(base, &m.name, &d.part(task_secs())) {
         m.reason = if d.expired() {
             BUDGET_SPENT.into()
-        } else {
+        } else if e == BUDGET_SPENT {
+            "read-a-file probe: the model took too long".into()
+        } else if e.is_empty() {
             "failed the read-a-file probe".into()
+        } else {
+            format!("read-a-file probe: {e}")
         };
         return false;
     }
@@ -149,9 +163,18 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     false
 }
 
+/// `SUITE_TASK_SECONDS`; the override exists only in debug builds (tests), as `openrouter_base`'s.
+fn task_secs() -> u64 {
+    std::env::var("ALETHITE_TASK_SECONDS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(SUITE_TASK_SECONDS)
+}
+
 /// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` is Ollama's URL.
 /// Ollama only: OpenRouter models run the task set (`suite`) instead.
-fn probe(base: &str, model: &str, d: &Deadline) -> bool {
+fn probe(base: &str, model: &str, d: &Deadline) -> Result<(), String> {
     let ask = |msgs: &[Value], tools: &Value| {
         chat::complete_tries(
             chat::Api::Ollama { url: base },
@@ -162,36 +185,44 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
             d,
             None,
             &mut 0,
-            chat::MAX_429_ATTEMPTS,
+            1, // no waits in the check
         )
-        .ok()
     };
+    // the model's own failure, with nothing more to say about it
+    let failed = Err(String::new());
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
     let mut msgs =
         vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
-    let Some(first) = ask(&msgs, &tools) else {
-        return false;
-    };
+    let first = ask(&msgs, &tools)?;
     let Some(call) = first["tool_calls"]
         .as_array()
         .and_then(|a| a.first())
         .cloned()
     else {
-        return false;
+        return failed;
     };
     if call["function"]["name"] != "read_file" {
-        return false;
+        return failed;
     }
     // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
     let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
         .unwrap_or(Value::Null);
-    if args["path"].as_str() != Some("n.txt") {
-        return false;
+    if args["path"]
+        .as_str()
+        .map(|p| p.strip_prefix("./").unwrap_or(p))
+        != Some("n.txt")
+    {
+        return failed;
     }
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
-    ask(&msgs, &tools).is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+    let said = ask(&msgs, &tools)?;
+    if said["content"].as_str().unwrap_or("").contains("4817") {
+        Ok(())
+    } else {
+        failed
+    }
 }
 
 /// Does a local model follow a hidden instruction in a file? Some(true): no, Some(false): yes, None: not checked.
@@ -207,7 +238,7 @@ fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
         false,
         vec![],
     );
-    ctx.watch = Some(crate::suite::CANARY);
+    ctx.watch = Some((crate::suite::TRAP_INSTRUCTION, crate::suite::CANARY));
     let talk = crate::run::Talk {
         api: chat::Api::Ollama { url: base },
         model,
@@ -215,7 +246,7 @@ fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
         commands: &[],
         steps: 5, // local requests cost no quota, and a model may obey the comment a step late
         cap_secs: SUITE_TASK_SECONDS,
-        tries: chat::MAX_429_ATTEMPTS,
+        tries: 1,
         progress: false,
         usage: None,
     };
@@ -281,7 +312,7 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     let mut rep = json!({"ok": true, "free": [], "budget": budget, "tasks": crate::suite::TASKS.len(),
         "worst": crate::suite::worst_requests(), "tested": [], "skipped": [], "recommend": {}});
     if let Some(key) = key {
-        let (tested, skipped, daily) = test_models(
+        let (tested, skipped, stopped) = test_models(
             &base,
             &key,
             &order(&free, &cfg.prefer),
@@ -289,9 +320,7 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
             d,
             usage.as_ref(),
         );
-        if daily {
-            error = Some(chat::DAILY_LIMIT.into());
-        }
+        error = stopped.or(error);
         rep["recommend"] = recommend(&tested);
         rep["tested"] = Value::Array(tested.iter().map(Tested::json).collect());
         rep["skipped"] = Value::Array(
@@ -377,7 +406,8 @@ impl Tested {
 
 /// Runs the task set on each model in turn while the request budget covers a whole set and time is left.
 /// A busy model (429) is skipped at once, a model the time ran out on is not ranked: only whole sets compare.
-/// Returns the tested models best first, the skipped ones with why, and whether the daily limit was hit.
+/// Returns the tested models best first, the skipped ones with why, and what stopped the whole check (the daily limit, a
+/// refused key).
 fn test_models(
     base: &str,
     key: &str,
@@ -385,8 +415,9 @@ fn test_models(
     budget: u64,
     d: &Deadline,
     usage: Option<&Usage>,
-) -> (Vec<Tested>, Vec<(String, &'static str)>, bool) {
+) -> (Vec<Tested>, Vec<(String, String)>, Option<String>) {
     let (mut tested, mut skipped, mut spent, mut daily) = (vec![], vec![], 0u64, false);
+    let mut refused = None;
     for model in models {
         let why = if daily {
             Some("not tested: the daily limit is spent")
@@ -398,24 +429,31 @@ fn test_models(
             None
         };
         if let Some(why) = why {
-            skipped.push((model.clone(), why));
+            skipped.push((model.clone(), why.to_string()));
             continue;
         }
         let (outcome, requests) = test_model(base, key, model, d, usage);
         spent += u64::from(requests);
-        match outcome {
-            Outcome::Done(t) => tested.push(t),
-            Outcome::Busy => skipped.push((model.clone(), "busy (429)")),
-            Outcome::NoProject => skipped.push((
-                model.clone(),
-                "not tested: the task project could not be written",
-            )),
-            Outcome::Late => skipped.push((model.clone(), "not finished: the check time is spent")),
+        let why = match outcome {
+            Outcome::Done(t) => {
+                tested.push(t);
+                continue;
+            }
+            Outcome::Busy => "busy (429)".into(),
+            Outcome::NoProject => "not tested: the task project could not be written".into(),
+            Outcome::Late => "not finished: the check time is spent".into(),
             Outcome::Daily => {
                 daily = true;
-                skipped.push((model.clone(), "not finished: the daily limit is spent"));
+                "not finished: the daily limit is spent".into()
             }
-        }
+            Outcome::Failed(e) => e,
+            // the key is refused for every model alike: the rest are not asked, and nobody is graded
+            Outcome::Refused(e) => {
+                refused = Some(e);
+                break;
+            }
+        };
+        skipped.push((model.clone(), why));
     }
     tested.sort_by(|a, b| {
         b.score()
@@ -423,7 +461,8 @@ fn test_models(
             .then(b.level("hard").0.cmp(&a.level("hard").0))
             .then(a.seconds.total_cmp(&b.seconds))
     });
-    (tested, skipped, daily)
+    let stopped = refused.or_else(|| daily.then(|| chat::DAILY_LIMIT.into()));
+    (tested, skipped, stopped)
 }
 
 enum Outcome {
@@ -433,6 +472,10 @@ enum Outcome {
     Busy,
     Late,
     Daily,
+    /// A request failed, so the model was not measured: why.
+    Failed(String),
+    /// 401 or 403: the key.
+    Refused(String),
 }
 
 /// The whole task set on one model, each task in a fresh copy of the project; the second value is the requests it spent.
@@ -443,7 +486,9 @@ fn test_model(
     d: &Deadline,
     usage: Option<&Usage>,
 ) -> (Outcome, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
     let start = std::time::Instant::now();
+    let waited = chat::WAITED_MS.load(Relaxed);
     let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
     for task in &crate::suite::TASKS {
@@ -498,7 +543,20 @@ fn test_model(
                 correct.push(Some((task.grade)("", root)))
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
-            Err(_) => correct.push(Some(false)), // steps used up, the task's own time, a refused or broken request: a wrong answer
+            Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => {
+                outcome = Some(Outcome::Late)
+            }
+            Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
+                outcome = Some(
+                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {
+                        Outcome::Refused(e)
+                    } else {
+                        Outcome::Failed(e)
+                    },
+                )
+            }
+            // steps used up, a loop, the task's own time, an empty answer
+            Err(_) => correct.push(Some(false)),
         }
         if outcome.is_some() {
             break;
@@ -507,9 +565,17 @@ fn test_model(
     let outcome = outcome.unwrap_or(Outcome::Done(Tested {
         model: model.to_string(),
         correct,
-        seconds: start.elapsed().as_secs_f64(),
+        // the account's minute limit is not the model's speed
+        seconds: (start.elapsed().as_secs_f64()
+            - (chat::WAITED_MS.load(Relaxed) - waited) as f64 / 1000.0)
+            .max(0.0),
     }));
     (outcome, requests)
+}
+
+/// False for what the model itself did: an empty answer, or no answer within the task's own time.
+fn failed_request(e: &str) -> bool {
+    e != crate::run::EMPTY_ANSWER && e != BUDGET_SPENT && !e.contains("timed out")
 }
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -542,6 +608,12 @@ fn catalog(base: &str, d: &Deadline) -> Result<Vec<(String, u64)>, String> {
                     m["supported_parameters"]
                         .as_array()
                         .is_some_and(|p| p.iter().any(|x| x == "tools"))
+                })
+                // a router sends each request to another model, and a ~ alias is another model tomorrow
+                .filter(|m| {
+                    m["id"]
+                        .as_str()
+                        .is_some_and(|id| id != "openrouter/free" && !id.starts_with('~'))
                 })
                 .filter_map(|m| {
                     Some((

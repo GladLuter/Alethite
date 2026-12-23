@@ -148,7 +148,7 @@ fn daily_counter_counts_failures() {
     let _ = run(&m, &d, 30);
     assert_eq!(
         day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
-        json!(2)
+        json!(3) // the failed request and the one that tried again
     );
     // a second run adds to the same day: 1 more request
     let m2 = Mock::start();
@@ -156,7 +156,7 @@ fn daily_counter_counts_failures() {
     let _ = run(&m2, &d, 30);
     assert_eq!(
         day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
-        json!(3)
+        json!(4)
     );
 }
 
@@ -458,7 +458,7 @@ fn best_model_wins_by_correct_answers_then_by_speed() {
         "{o}"
     );
     assert_eq!(o["tested"][2]["score"], 0, "{o}");
-    assert_eq!(v["suite"], 2, "{v}");
+    assert_eq!(v["suite"], 3, "{v}");
     assert_eq!(
         o["tested"][0]["levels"],
         json!({"easy": [2, 2], "medium": [2, 2], "hard": [2, 2]}),
@@ -900,5 +900,186 @@ fn an_empty_cut_or_error_answer_is_no_success() {
     assert!(
         inner["error"].as_str().unwrap().contains("provider broke"),
         "{inner}"
+    );
+}
+
+/// Five free models that all answer right, except where `bad` says otherwise.
+fn five_free(m: &Mock, mut bad: impl FnMut(&str) -> Option<(u16, String)> + Send + 'static) {
+    let data: Vec<Value> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|n| model(&format!("v/{n}:free"), "0", 100, true))
+        .collect();
+    m.route("/api/v1/models", json!({ "data": data }));
+    m.route_fn(CHAT, move |b| {
+        bad(b["model"].as_str().unwrap())
+            .unwrap_or_else(|| (200, answer(Skill::Right, b).to_string()))
+    });
+}
+
+#[test]
+fn a_refused_key_stops_the_check_and_grades_nobody() {
+    for code in [401, 403] {
+        let m = Mock::start();
+        five_free(&m, move |_| {
+            Some((code, r#"{"error":{"message":"No auth"}}"#.into()))
+        });
+        let d = tmp("refused");
+        let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+        let o = &v["openrouter"];
+        assert_eq!(
+            (&o["ok"], &o["tested"], &o["skipped"]),
+            (&json!(false), &json!([]), &json!([])),
+            "{o}"
+        );
+        assert!(
+            o["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("HTTP {code}")),
+            "{o}"
+        );
+        assert_eq!(m.count(CHAT), 1);
+    }
+}
+
+#[test]
+fn a_failed_request_is_no_wrong_answer() {
+    let m = Mock::start();
+    five_free(&m, |id| match id {
+        "v/a:free" => Some((404, r#"{"error":{"message":"No endpoints found"}}"#.into())),
+        "v/b:free" => Some((503, "{}".into())),
+        "v/c:free" => Some((200, r#"{"error":{"code":429,"message":"slow"}}"#.into())),
+        _ => None,
+    });
+    let d = tmp("failed");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 2, "{o}");
+    assert!(skipped(o, "v/a:free").starts_with("chat HTTP 404"), "{o}");
+    assert!(skipped(o, "v/b:free").starts_with("chat HTTP 503"), "{o}");
+    assert_eq!(skipped(o, "v/c:free"), "busy (429)", "{o}");
+}
+
+const PER_MIN: &str = r#"{"error":{"message":"Rate limit exceeded: free-models-per-min"}}"#;
+
+#[test]
+fn the_minute_limit_of_the_account_is_waited_out_in_a_check() {
+    let m = Mock::start();
+    let mut n = 0;
+    five_free(&m, move |_| {
+        n += 1;
+        (n % 30 == 7).then(|| (429, PER_MIN.into()))
+    });
+    m.reset_in(500);
+    let d = tmp("minute");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 500})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 5, "{o}");
+    assert!(
+        o["tested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["score"] == 6),
+        "{o}"
+    );
+}
+
+#[test]
+fn the_minute_limit_is_no_try_of_a_run() {
+    let m = Mock::start();
+    let mut n = 0;
+    m.route_fn(CHAT, move |_| {
+        n += 1;
+        if n <= 5 {
+            (429, PER_MIN.into())
+        } else {
+            (200, say("done").to_string())
+        }
+    });
+    m.reset_in(200);
+    let d = tmp("minute-run");
+    let (_, v, _) = run(&m, &d, 30);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(m.count(CHAT), 6);
+}
+
+#[test]
+fn a_reset_far_away_is_the_daily_limit() {
+    let m = Mock::start();
+    m.route_fn(CHAT, |_| (429, "{}".into()));
+    m.reset_in(3_600_000);
+    let d = tmp("far");
+    let (_, v, _) = run(&m, &d, 30);
+    assert_eq!(
+        v["error"], "OpenRouter daily limit of free requests is spent",
+        "{v}"
+    );
+    assert_eq!(m.count(CHAT), 1);
+}
+
+/// A run whose fake server answers each of these in turn (status, body; status 0 drops the connection), the last one repeating.
+fn run_through(name: &str, answers: Vec<(u16, String)>) -> (Value, usize) {
+    let m = Mock::start();
+    let mut i = 0;
+    m.route_fn(CHAT, move |_| {
+        let a = answers[i.min(answers.len() - 1)].clone();
+        i += 1;
+        a
+    });
+    let d = tmp(name);
+    let (_, v, _) = run(&m, &d, 30);
+    (v, m.count(CHAT))
+}
+
+#[test]
+fn a_passing_failure_of_a_provider_does_not_end_a_run() {
+    let done = || (200, say("done").to_string());
+    for (name, bad) in [
+        ("503", (503, "{}".to_string())),
+        (
+            "inside",
+            (200, r#"{"error":{"code":502,"message":"x"}}"#.to_string()),
+        ),
+        (
+            "limit-inside",
+            (200, r#"{"error":{"code":429,"message":"x"}}"#.to_string()),
+        ),
+        ("dropped", (0, String::new())),
+    ] {
+        let (v, n) = run_through(name, vec![bad, done()]);
+        assert_eq!((v["ok"].clone(), n), (json!(true), 2), "{name}: {v}");
+    }
+    let (v, n) = run_through(
+        "twice",
+        vec![(0, String::new()), (0, String::new()), done()],
+    );
+    assert_eq!(
+        (v["ok"].clone(), n),
+        (json!(false), 2),
+        "a second dropped connection ends it: {v}"
+    );
+    let (v, n) = run_through("down", vec![(503, r#"{"error":"over"}"#.into())]);
+    assert!(
+        v["error"].as_str().unwrap().starts_with("chat HTTP 503: "),
+        "{v}"
+    );
+    assert_eq!(n, 4);
+}
+
+#[test]
+fn a_router_and_an_alias_are_no_models() {
+    let m = Mock::start();
+    let data: Vec<Value> = ["openrouter/free", "~z-ai/glm-latest:free", "v/a:free"]
+        .iter()
+        .map(|id| model(id, "0", 100, true))
+        .collect();
+    m.route("/api/v1/models", json!({ "data": data }));
+    let d = tmp("router");
+    let (_, v) = spawn_key("check", probe_task(&d, &m), false);
+    assert_eq!(
+        v["openrouter"]["free"],
+        json!([{"id": "v/a:free", "context": 100}]),
+        "{v}"
     );
 }

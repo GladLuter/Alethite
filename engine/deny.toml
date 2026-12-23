@@ -4,6 +4,7 @@ targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
 # RustSec: a vulnerability or unsound advisory always fails; so does a yanked or unmaintained crate
+unsound = "all"  # by default only a direct dependency fails
 yanked = "deny"
 unmaintained = "all"
 ignore = []

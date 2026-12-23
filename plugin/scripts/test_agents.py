@@ -230,7 +230,7 @@ class RunTest(Base):
         self.assertNotIn(KEY, json.dumps(r['argv']) + r['stdin'])
         job = json.loads(r['stdin'])
         self.assertEqual(job['limits'], {'steps': 30, 'seconds': 2700, 'resultChars': 20000})
-        self.assertEqual(job['backend'], {'kind': 'openrouter', 'url': '', 'model': 'a:free'})
+        self.assertEqual(job['backend'], {'kind': 'openrouter', 'url': '', 'model': 'a:free', 'external': True})
         self.assertEqual(job['usageFile'], os.path.join(self.home, 'agents-usage.json'))
 
     def test_a_refusal_does_not_start_the_engine(self):
@@ -432,12 +432,28 @@ class RunTest(Base):
                                                           ('t/c:free', 'not finished: the check time is spent'), ('t/d:free', 'not finished: the daily limit is spent'),
                                                           ('t/e:free', 'not tested: the task project could not be written'), ('t/f:free', 'something new'))]
         agents.save_check(self.home, {'openrouter': {'tested': [], 'skipped': skipped, 'recommend': {'scout': 'p/q:free', 'coder': ''}}})
-        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['t/a:free', 't/b:free', 't/c:free', 't/d:free'])
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['t/a:free', 't/b:free', 't/d:free', 't/c:free'])  # one the time ran out on goes last
         agents.save_check(self.home, {'hardware': {}, 'openrouter': {'ok': False, 'error': 'no network'}})  # the catalog did not open
         agents.save_check(self.home, {'hardware': {}})  # OpenRouter off
         last = agents.last_check(self.home)
-        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
-        self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
+        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/d:free', 't/c:free'], {'scout': 'p/q:free', 'coder': ''}))
+        self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/d:free', 't/c:free'])
+
+    def test_a_refused_key_keeps_the_queue_and_the_picks(self):
+        agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
+                                                     'skipped': [{'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
+        agents.save_check(self.home, {'openrouter': {'ok': False, 'error': 'chat HTTP 401: No auth', 'free': [{'id': 'p/q:free'}], 'tested': [], 'skipped': [], 'recommend': {}}})
+        last = agents.last_check(self.home)
+        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']['scout']), (['t/a:free'], 'p/q:free'))
+
+    def test_when_every_model_refuses_the_report_says_so_on_top(self):
+        orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'a:free', 'reason': 'chat HTTP 404: No endpoints found'},
+                                                     {'model': 'b:free', 'reason': 'not tested: the request budget is spent'}]}
+        top = texts.t('agents_report_or_all_refused', e='chat HTTP 404: No endpoints found')
+        self.assertEqual(agents._report_text({'openrouter': orr}).split('\n')[0], top)
+        for other in ('busy (429)', 'not finished: the check time is spent'):
+            orr['skipped'][1]['reason'] = other
+            self.assertNotIn(top, agents._report_text({'openrouter': orr}))
 
     def test_a_worse_model_never_replaces_a_better_pick_that_was_not_tested(self):
         def rep(model, right, free=('a/a:free', 'b/b:free')):
@@ -455,6 +471,20 @@ class RunTest(Base):
         self.assertEqual(pick(), 'b/b:free')
         agents.save_check(self.home, rep('a/a:free', 5))
         self.assertEqual(pick(), 'a/a:free')  # a better one does replace
+
+    def test_a_score_on_another_set_of_tasks_compares_with_none(self):
+        def rep(suite, model, right):
+            tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5}] if model else []
+            return {'suite': suite, 'openrouter': {'free': [{'id': 'a/a:free'}, {'id': 'b/b:free'}], 'tested': tested, 'skipped': [{'model': 'c', 'reason': 'busy (429)'}],
+                                                   'recommend': {'scout': model} if model else {}}}
+
+        last = lambda: agents.last_check(self.home)
+        agents.save_check(self.home, rep(2, 'a/a:free', 6))
+        agents.save_check(self.home, rep(3, None, 0))  # nobody new to take its place: the pick stays, its old score does not
+        self.assertEqual((last()['recommend']['openrouter']['scout'], last()['openrouter']['tested']), ('a/a:free', []))
+        agents.save_check(self.home, rep(2, 'a/a:free', 6))
+        agents.save_check(self.home, rep(3, 'b/b:free', 4))
+        self.assertEqual(last()['recommend']['openrouter']['scout'], 'b/b:free')
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:

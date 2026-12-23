@@ -3,6 +3,7 @@ use crate::limits::{Deadline, CONTEXT_TOKENS};
 use crate::usage::Usage;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Where a model is asked. Ollama goes to its own /api/chat, the one that takes the context size: its /v1 has no way to
@@ -20,13 +21,33 @@ pub enum Api<'a> {
 /// Wait after a 429 without Retry-After.
 const DEFAULT_WAIT_SECS: u64 = 2;
 
+/// A reset of the account's minute limit at most this far away is waited for; a later one is the daily limit.
+const MINUTE_RESET_MS: u64 = 65_000;
+/// Waits for that reset in one call, then the 429 counts as any other (each request may spend quota).
+const MAX_RESET_WAITS: u32 = 5;
+/// Milliseconds slept for such resets: the check takes them off a model's time.
+pub static WAITED_MS: AtomicU64 = AtomicU64::new(0);
+
 /// Tries per call when OpenRouter keeps answering 429 (each try spends free quota).
 pub const MAX_429_ATTEMPTS: u32 = 4;
 
 enum Fail {
-    /// 429: body text and Retry-After seconds.
-    Limited(String, Option<u64>),
+    /// 429: body text, Retry-After seconds, and the milliseconds until X-RateLimit-Reset (an account limit only).
+    Limited(String, Option<u64>, Option<u64>),
+    /// 500 to 504, as the status or inside a 200 answer: a provider's passing failure.
+    Server(String),
+    /// The connection broke before the answer was in.
+    Dropped(String),
     Other(String),
+}
+
+/// A request that failed without a status: a dropped connection, unless the time ran out.
+fn lost(e: String) -> Fail {
+    if e.contains("timed out") {
+        Fail::Other(e)
+    } else {
+        Fail::Dropped(e)
+    }
 }
 
 /// One agent for every request of the engine, so a connection is kept alive between requests (OpenRouter's TLS handshake
@@ -178,9 +199,27 @@ fn send(
     let v = match req.send_string(&body.to_string()) {
         Err(ureq::Error::Status(429, r)) => {
             let wait = r.header("Retry-After").and_then(|s| s.trim().parse().ok());
-            return Err(Fail::Limited(body_text(r), wait));
+            let reset = r
+                .header("X-RateLimit-Reset")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|at| {
+                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                    at.saturating_sub(now.as_millis() as u64)
+                });
+            return Err(Fail::Limited(body_text(r), wait, reset));
         }
-        r => json_answer(r, "chat", key).map_err(Fail::Other)?,
+        Ok(r) if r.status() < 300 => {
+            let s = r.into_string().map_err(|e| lost(format!("chat: {e}")))?;
+            serde_json::from_str(&s).map_err(|e| Fail::Other(format!("chat: {e}")))?
+        }
+        r => {
+            let fail: fn(String) -> Fail = match &r {
+                Err(ureq::Error::Status(500..=504, _)) => Fail::Server,
+                Err(ureq::Error::Transport(_)) => lost,
+                _ => Fail::Other,
+            };
+            json_answer(r, "chat", key).map_err(fail)?
+        }
     };
     let choice = &v["choices"][0];
     // a 200 answer may carry the failure, at the top or in the choice
@@ -188,15 +227,23 @@ fn send(
         .into_iter()
         .find(|e| !e.is_null())
     {
+        let code = e["code"]
+            .as_u64()
+            .or_else(|| e["code"].as_str()?.parse().ok());
         let e = e.to_string();
         let low = e.to_lowercase();
-        return Err(Fail::Other(
-            if low.contains("per-day") || low.contains("daily") {
-                DAILY_LIMIT.into()
-            } else {
-                format!("chat: the answer is an error{}", error_text(&e, key))
-            },
-        ));
+        if low.contains("per-day") || low.contains("daily") {
+            return Err(Fail::Other(DAILY_LIMIT.into()));
+        }
+        if code == Some(429) {
+            return Err(Fail::Limited(e, None, None));
+        }
+        let e = format!("chat: the answer is an error{}", error_text(&e, key));
+        return Err(if matches!(code, Some(500..=504)) {
+            Fail::Server(e)
+        } else {
+            Fail::Other(e)
+        });
     }
     let m = match api {
         Api::OpenAi { .. } => choice["message"]
@@ -217,9 +264,18 @@ fn send(
     Ok(m)
 }
 
+fn scrub(api: Api, e: String) -> String {
+    match api {
+        Api::OpenAi { key: Some(k), .. } => e.replace(k, "***"),
+        _ => e,
+    }
+}
+
 /// Asks the model; returns its answer message in the OpenAI form (`choices[0].message`). Every attempt is counted (`requests`, and `usage` when given); a 429 is waited out by Retry-After inside the deadline,
 /// a spent daily limit stops at once.
-/// With one try a 429 is not waited out but returned as `BUSY` (the check skips a busy model instead of spending its
+/// With more tries (a run) a 500 to 504 is waited out as a 429, and a dropped connection is tried once more.
+/// The account's minute limit (a 429 with a reset within a minute) is waited for in both cases, and is no try.
+/// With one try any other 429 is not waited out but returned as `BUSY` (the check skips a busy model instead of spending its
 /// time and the free quota on it).
 #[allow(clippy::too_many_arguments)]
 pub fn complete_tries(
@@ -234,46 +290,69 @@ pub fn complete_tries(
     tries: u32,
 ) -> Result<Value, String> {
     let tries = tries.max(1);
-    for attempt in 1..=tries {
+    let (mut attempt, mut resets, mut dropped) = (0, 0, false);
+    loop {
+        attempt += 1;
         let timeout = d.cap(cap_secs)?;
         *requests += 1;
         if let Some(u) = usage {
             u.bump();
         }
-        match send(api, model, messages, tools, timeout) {
+        // the wait before the next try, and the error when there is none left
+        let (wait, gave_up) = match send(api, model, messages, tools, timeout) {
             Ok(m) => return Ok(m),
-            Err(Fail::Other(e)) => {
-                return Err(match api {
-                    Api::OpenAi { key: Some(k), .. } => e.replace(k, "***"),
-                    _ => e,
-                })
+            Err(Fail::Dropped(_)) if tries > 1 && !dropped => {
+                dropped = true;
+                attempt -= 1;
+                std::thread::sleep(Duration::from_secs(1).min(d.left()));
+                continue;
             }
-            Err(Fail::Limited(body, wait)) => {
+            Err(Fail::Server(e)) if tries > 1 => (None, scrub(api, e)),
+            Err(Fail::Other(e) | Fail::Server(e) | Fail::Dropped(e)) => return Err(scrub(api, e)),
+            Err(Fail::Limited(body, wait, reset)) => {
                 let low = body.to_lowercase();
-                if low.contains("per-day") || low.contains("daily") {
+                if low.contains("per-day")
+                    || low.contains("daily")
+                    || reset.is_some_and(|ms| ms > MINUTE_RESET_MS)
+                {
                     return Err(DAILY_LIMIT.into());
+                }
+                if let Some(ms) = reset.filter(|_| resets < MAX_RESET_WAITS) {
+                    let wait = Duration::from_millis(ms + 500);
+                    if d.left() <= wait + Duration::from_millis(200) {
+                        return Err(RATE_WAIT.into());
+                    }
+                    std::thread::sleep(wait);
+                    WAITED_MS.fetch_add(wait.as_millis() as u64, Ordering::Relaxed);
+                    (attempt, resets) = (attempt - 1, resets + 1);
+                    continue;
                 }
                 if tries == 1 {
                     return Err(BUSY.into());
                 }
-                if attempt == tries {
-                    break;
-                }
-                // 2, 4, 8 s without Retry-After.
-                let wait =
-                    Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
-                // Never sleep past the deadline.
-                if d.left() <= wait + Duration::from_millis(200) {
-                    return Err("rate limit (429) did not clear within the time limit".into());
-                }
-                std::thread::sleep(wait);
+                let busy = format!("rate limit (429): the model stayed busy after {tries} tries");
+                (wait, busy)
             }
+        };
+        if attempt == tries {
+            return Err(gave_up);
         }
+        // 2, 4, 8 s without Retry-After.
+        let wait = Duration::from_secs(wait.unwrap_or(DEFAULT_WAIT_SECS << (attempt - 1)).max(1));
+        // Never sleep past the deadline.
+        if d.left() <= wait + Duration::from_millis(200) {
+            return Err(if gave_up.starts_with("rate limit") {
+                RATE_WAIT.into()
+            } else {
+                gave_up
+            });
+        }
+        std::thread::sleep(wait);
     }
-    Err(format!(
-        "rate limit (429): the model stayed busy after {tries} tries"
-    ))
 }
+
+/// A wait for a rate limit that did not fit the deadline.
+pub const RATE_WAIT: &str = "rate limit (429) did not clear within the time limit";
 
 /// A 429 that was not waited out (one try): the model is busy now.
 pub const BUSY: &str = "model busy (429)";

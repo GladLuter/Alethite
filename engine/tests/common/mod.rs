@@ -36,7 +36,7 @@ pub fn task(
     seconds: u64,
 ) -> Value {
     json!({"role": role, "task": "work", "commands": commands, "root": root,
-        "backend": {"kind": kind, "url": url, "model": "m"},
+        "backend": {"kind": kind, "url": url, "model": "m", "external": true},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"})
 }
 
@@ -127,6 +127,7 @@ pub struct Mock {
     routes: Arc<Mutex<HashMap<String, Handler>>>,
     log: Arc<Mutex<Vec<Req>>>,
     retry: Arc<Mutex<Option<u64>>>,
+    reset: Arc<Mutex<Option<u64>>>,
 }
 
 impl Mock {
@@ -136,11 +137,12 @@ impl Mock {
         let routes: Arc<Mutex<HashMap<String, Handler>>> = Default::default();
         let log: Arc<Mutex<Vec<Req>>> = Default::default();
         let retry: Arc<Mutex<Option<u64>>> = Default::default();
-        let (r, l, ra) = (routes.clone(), log.clone(), retry.clone());
+        let reset: Arc<Mutex<Option<u64>>> = Default::default();
+        let (r, l, ra, rs) = (routes.clone(), log.clone(), retry.clone(), reset.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (r, l, ra) = (r.clone(), l.clone(), ra.clone());
-                std::thread::spawn(move || serve(stream, r, l, ra));
+                let (r, l, ra, rs) = (r.clone(), l.clone(), ra.clone(), rs.clone());
+                std::thread::spawn(move || serve(stream, r, l, ra, rs));
             }
         });
         Mock {
@@ -148,6 +150,7 @@ impl Mock {
             routes,
             log,
             retry,
+            reset,
         }
     }
     /// Constant 200 answer.
@@ -179,6 +182,10 @@ impl Mock {
     pub fn retry_after(&self, s: u64) {
         *self.retry.lock().unwrap() = Some(s);
     }
+    /// Every 429 carries OpenRouter's X-RateLimit-Reset, this many milliseconds after it is sent.
+    pub fn reset_in(&self, ms: u64) {
+        *self.reset.lock().unwrap() = Some(ms);
+    }
     /// Header value of the last request to `path`.
     pub fn header(&self, path: &str, name: &str) -> Option<String> {
         let r = self.requests().into_iter().rev().find(|r| r.path == path)?;
@@ -194,6 +201,7 @@ fn serve(
     routes: Arc<Mutex<HashMap<String, Handler>>>,
     log: Arc<Mutex<Vec<Req>>>,
     retry: Arc<Mutex<Option<u64>>>,
+    reset: Arc<Mutex<Option<u64>>>,
 ) {
     let mut rd = BufReader::new(stream.try_clone().unwrap());
     let mut w = stream;
@@ -235,10 +243,22 @@ fn serve(
             Some(f) => f(&body),
             None => (404, "{}".into()),
         };
-        let extra = match (code, *retry.lock().unwrap()) {
+        // status 1: no answer for a minute (slept here: a handler that sleeps holds up every route)
+        if code == 1 {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        // status 0: the connection is dropped without an answer
+        if code <= 1 {
+            return;
+        }
+        let mut extra = match (code, *retry.lock().unwrap()) {
             (429, Some(s)) => format!("Retry-After: {s}\r\n"),
             _ => String::new(),
         };
+        if let (429, Some(ms)) = (code, *reset.lock().unwrap()) {
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+            extra.push_str(&format!("X-RateLimit-Reset: {}\r\n", now + ms));
+        }
         // A 3xx answer carries its body as the Location target.
         let resp = if (300..400).contains(&code) {
             format!("HTTP/1.1 {code} X\r\nLocation: {out}\r\nContent-Length: 0\r\n\r\n")

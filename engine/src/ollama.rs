@@ -48,6 +48,10 @@ pub struct Info {
     pub params_b: Option<f64>,
     pub tools: bool,
     pub embedding: bool,
+    /// Runs on another computer (Ollama's cloud), whatever its name says.
+    pub remote: bool,
+    /// The longest context the model was trained for, when Ollama says.
+    pub context: Option<u64>,
 }
 
 pub fn show(base: &str, name: &str, d: &Deadline) -> Result<Info, String> {
@@ -60,6 +64,10 @@ pub fn show(base: &str, name: &str, d: &Deadline) -> Result<Info, String> {
         params_b: parse_params(v["details"]["parameter_size"].as_str().unwrap_or("")),
         tools: caps.contains(&"tools"),
         embedding: caps.contains(&"embedding") && !caps.contains(&"completion"),
+        remote: v["remote_host"].as_str().is_some_and(|h| !h.is_empty()),
+        context: v["model_info"]["general.architecture"]
+            .as_str()
+            .and_then(|a| v["model_info"][format!("{a}.context_length")].as_u64()),
     })
 }
 
@@ -88,9 +96,16 @@ fn tps(count: &Value, ns: &Value, what: &str) -> Result<f64, String> {
 }
 
 pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
-    // A constant filler is enough.
-    let filler =
-        "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10);
+    // A new start each time: Ollama counts the cached part of a text it has seen but not the time it took, so a text left
+    // in its cache by an interrupted check would measure a slow model as fast.
+    let filler = format!(
+        "{} {}",
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos(),
+        "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10)
+    );
     let v = call(
         base,
         "/api/generate",
@@ -98,6 +113,10 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
                     "options": {"num_ctx": CONTEXT_TOKENS, "num_predict": 64}})),
         d.cap(1800)?,
     )?;
+    // one token has no time to divide by
+    if v["eval_count"].as_u64() == Some(1) {
+        return Err("answered too short to measure".into());
+    }
     Ok(Speed {
         prefill_tps: tps(
             &v["prompt_eval_count"],
@@ -108,35 +127,19 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
     })
 }
 
-/// Ask Ollama to drop the model from memory; errors are ignored.
-pub fn unload(base: &str, name: &str, d: &Deadline) {
+/// Ask Ollama to drop the model from memory; false when it did not answer well.
+pub fn unload(base: &str, name: &str, d: &Deadline) -> bool {
     // What is left of the budget, but at least 2 s so a slow unload still gets a fair try.
     let t = d
         .left()
         .clamp(Duration::from_secs(2), Duration::from_secs(10));
-    let _ = call(
+    call(
         base,
         "/api/generate",
         Some(json!({"model": name, "keep_alive": 0})),
         t,
-    );
-}
-
-/// True when this model sits fully in video memory.
-pub fn fully_in_gpu(base: &str, name: &str, d: &Deadline) -> bool {
-    let Ok(t) = d.cap(10) else { return false };
-    call(base, "/api/ps", None, t)
-        .ok()
-        .and_then(|v| {
-            v["models"]
-                .as_array()?
-                .iter()
-                .find(|m| m["name"] == name || m["model"] == name)
-                .cloned()
-        })
-        .is_some_and(|m| {
-            m["size"].as_u64().unwrap_or(0) > 0 && m["size_vram"].as_u64() >= m["size"].as_u64()
-        })
+    )
+    .is_ok()
 }
 
 #[cfg(test)]
