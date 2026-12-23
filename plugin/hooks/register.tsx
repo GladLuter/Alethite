@@ -24,7 +24,7 @@ import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, 
 import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, asCmd, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
@@ -2079,10 +2079,14 @@ export const register: Register = (on, options) => {
       return { deny: message(err) }
     }
     if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
-    const owners = await ownerRefusal($, command, settingsFile, homeDir) // the terminal's guard does not see this run
-    if (owners !== undefined) return { deny: owners }
-    const says = await commandSays($, command)
-    if (says.decision === 'deny') return deniedBy(says)
+    let says: Verdict = { decision: 'ask' }
+    for (const line of new Set([command, asCmd(command)])) {
+      const owners = await ownerRefusal($, line, settingsFile, homeDir) // the terminal's guard does not see this run
+      if (owners !== undefined) return { deny: owners }
+      says = await commandSays($, line)
+      if (says.decision === 'deny') return deniedBy(says)
+      if (says.decision === 'ask') break
+    }
     const isAllowed = says.decision === 'allow'
     const q = bgQuestion(name, command, cwd, statusFile, ifCold, isAllowed)
     if ('deny' in q) return q

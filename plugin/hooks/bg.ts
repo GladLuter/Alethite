@@ -144,6 +144,23 @@ export const bgArg = (args: string) => {
 export const queueText = (waiting: BgWaiting[]) =>
   waiting.length ? waiting.map((j, i) => `${i + 1}. ${T.bgQueueLine(j.name, j.report, j.expected_minutes)}`).join('\n') : T.bgQueueEmpty
 
+// cmd.exe runs the command, and the engine judges a command as Bash reads it: to Bash `echo 'a & del x'` is one command, to cmd.exe two. This is
+// the line as cmd.exe reads it, written for Bash: `'`, `$`, a backtick and a backslash are letters, `^` hides the next sign outside "...".
+// A line both read alike comes back as it is.
+export const asCmd = (command: string) => {
+  if (!/['`$^]|\\["&|<>()]/.test(command)) return command
+  let out = ''
+  let isQuoted = false
+  for (let i = 0; i < command.length; i++) {
+    let c = command[i]!
+    if (c === '"') isQuoted = !isQuoted
+    else if (c === '^' && !isQuoted) c = `\\${command[++i] ?? ''}`
+    else if (/['`$\\]/.test(c)) c = `\\${c}`
+    out += c
+  }
+  return out
+}
+
 // A path inside a folder, as text: either slash, any case (Windows), and no empty, `.` or `..` part below the folder, since nothing is resolved.
 const pathOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 export const isInside = (file: string, dir: string) => {

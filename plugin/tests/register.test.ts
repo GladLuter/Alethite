@@ -4627,6 +4627,16 @@ test('background_run and a coder refuse the owner’s cg.py commands though the 
   expect(ofCg(m, 'bg-start')).toHaveLength(1)
 })
 
+test('background_run: a line cmd.exe splits where Bash sees one quoted text is asked about, and the owner’s command in it is refused', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { "echo 'a & del x'": 'allow', '*': 'ask' })
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  expect(await bgCall($, { command: "echo 'a & del x'" })).toEqual({ deny: T.runDeclined })
+  expect(q.asked).toHaveLength(1)
+  expect(await bgCall($, { command: "echo 'a & python C:/c/cg.py encrypt off'" })).toEqual({ deny: T.ownerSlash('encrypt', '/al-encrypt') })
+  expect(ofCg(m, 'bg-start')).toHaveLength(0)
+})
+
 test('worker_later: an allow of the engine sets the wait with no question, a deny refuses it', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
   const of: Record<string, string> = { '*': 'allow' }
