@@ -1103,7 +1103,10 @@ class EncryptTest(unittest.TestCase):
         res = self.on(a)
         self.assertEqual((res['done'], res['notes']), (False, [note]))
         self.assertEqual(encrypt.status(a.db, old.values())['notes'], [note])
-        os.remove(os.path.join(old['plain'], 'index.db'))
+        path = os.path.join(old['plain'], 'index.db')
+        os.rename(path, os.path.join(old['plain'], 'index.before-stage2.db'))  # the backup alone holds the text too
+        self.assertEqual(self.on(a)['notes'], [note])
+        os.remove(os.path.join(old['plain'], 'index.before-stage2.db'))
         self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([], []))
 
     def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it

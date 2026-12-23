@@ -288,9 +288,11 @@ def merge_back(where, key):
         if encrypt._stamp(src) != before:
             return None
         _handoffs(src, db)
-        with contextlib.closing(_connect(db, key)) as conn:  # a move may have left src as the old copy of db: its note goes with it
+        # a move may have left src as the old copy of db: its note goes with it, unless the backup of stage 2 lies there too
+        backup = os.path.isfile(encrypt._files(src)[1])
+        with contextlib.closing(_connect(db, key)) as conn:
             old = _old_copies(memdb.meta(conn, 'old_copy'))
-            _set_old(conn, [d for d in old if not _same_folder(d, fields['home'])])
+            _set_old(conn, [d for d in old if backup or not _same_folder(d, fields['home'])])
             # for /al-health: a merge done by the background job is told nowhere else
             conn.execute("INSERT OR REPLACE INTO meta VALUES('merge_done', ?)", (json.dumps(dict(fields, n=done['records'])),))
         if encrypt._stamp(src) != before:  # a chat wrote to it since the look above: the next run takes that too

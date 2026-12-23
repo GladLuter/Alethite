@@ -677,6 +677,16 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
         self.assertIsNone(memdb.meta(self.index(self.db), 'old_copy'))
 
+    def test_the_note_of_an_old_copy_stays_while_its_backup_lies_there(self):  # the text is in it, and nothing else names it
+        self.two()
+        backup = os.path.join(self.home, 'index.before-stage2.db')
+        open(backup, 'w').close()
+        self.index(self.db).execute("INSERT INTO meta VALUES('old_copy', ?)", (self.home,))
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
+        d = self.index(self.db)
+        self.assertEqual((memdb.meta(d, 'old_copy'), os.path.exists(self.src), os.path.exists(backup)), (self.home, False, True))
+        self.assertIn(t('index_old_copy', dir=self.home), indexdir.status(d, Where(self.db, self.far, False, None))['notes'])
+
     def test_the_note_of_another_old_copy_stays(self):
         self.two()
         elsewhere = os.path.join(os.path.dirname(self.home), 'elsewhere')

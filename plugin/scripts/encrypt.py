@@ -79,12 +79,12 @@ def _state(path):
 
 
 def _old_copies(db, folders, state):
-    """Those of the `folders` with an old copy of the index `db` (/al-index-dir, then No) whose index.db is in that `_state`."""
+    """Those of the `folders` with an old copy of the index `db` (/al-index-dir, then No) where an index file is in that `_state`."""
     import indexdir
     out = []
     for d in folders:
         with contextlib.suppress(ValueError, OSError):  # one that cannot be looked at now is no reason for the command to fail
-            if not indexdir._same_folder(d, os.path.dirname(db)) and _state(os.path.join(d, 'index.db')) == state:
+            if not indexdir._same_folder(d, os.path.dirname(db)) and state in map(_state, _files(os.path.join(d, 'index.db'))):
                 out.append(d)
     return out
 
