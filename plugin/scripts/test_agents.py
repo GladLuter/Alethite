@@ -696,6 +696,29 @@ class SuiteTwoTest(Base):
         self.assertEqual(agents.last_check(self.home)['engine'], '9.8.7')
 
 
+class OldBuildTest(Base):
+    def test_an_old_local_build_is_not_used_and_shows_its_own_version(self):
+        plug = os.path.join(self.tmp, 'repo', 'plugin')
+        exe = agents.local_engine(plug)
+        toml = os.path.join(self.tmp, 'repo', 'engine', 'Cargo.toml')
+        os.makedirs(plug)
+        os.makedirs(os.path.dirname(exe))
+        for path, text in ((exe, ''), (toml, '[package]\nversion = "0.15.0"\n')):
+            with open(path, 'w') as f:
+                f.write(text)
+        os.utime(toml, (2000, 2000))
+        for said, mtime, old, shown in (('0.14.1', 3000, True, '0.14.1'), ('0.15.0', 1000, False, '0.15.0'), ('', 1000, True, ''), ('', 3000, False, '0.15.0')):
+            os.utime(exe, (mtime, mtime))
+            with mock.patch.object(agents, 'local_version', lambda p: said):
+                self.assertEqual((agents.old_build(plug, exe), agents.engine_version(plug, exe)), (old, shown), (said, mtime))
+        os.utime(exe, (1000, 1000))
+        self.settings(settings_with(openrouter={'on': True, 'scout': 'a:free'}, externalProjects=[project_key(self.tmp)]))
+        agents.save_key(self.home, KEY)
+        with mock.patch.object(agents, 'local_version', lambda p: '0.14.1'):
+            for r in (agents.run({'role': 'scout', 'task': 'x', 'backend': 'openrouter'}, self.tmp, self.cfg(), self.home, plug), agents.check(self.tmp, self.cfg(), self.home, plug)):
+                self.assertEqual((r['ok'], r['error']), (False, agents.build_again(plug)))
+
+
 class CommandsTest(Base):
     def setUp(self):
         super().setUp()

@@ -349,13 +349,48 @@ def unsafe(home):
 def engine_version(plugin_dir, path):
     """The engine's report does not say its version: a local build has Cargo.toml's, a downloaded one engine.json's."""
     if path == local_engine(plugin_dir):
-        try:
-            with open(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'), encoding='utf-8') as f:
-                m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
-            return m.group(1) if m else ''
-        except (OSError, ValueError):
-            return ''
+        return local_version(path) or ('' if old_build(plugin_dir, path) else _cargo_version(plugin_dir))
     return _str(_meta(plugin_dir).get('version'))
+
+
+def _manifest(plugin_dir):
+    return os.path.normpath(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'))
+
+
+def _cargo_version(plugin_dir):
+    try:
+        with open(_manifest(plugin_dir), encoding='utf-8') as f:
+            m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
+        return m.group(1) if m else ''
+    except (OSError, ValueError):
+        return ''
+
+
+def local_version(path):
+    """What a local build says its version is; '' for a build from before the `version` command."""
+    try:
+        r = subprocess.run([path, 'version'], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    said = r.stdout.decode('ascii', 'replace').strip()
+    return said if r.returncode == 0 and re.fullmatch(r'\d+\.\d+\.\d+', said) else ''
+
+
+def old_build(plugin_dir, path):
+    """A local build older than the source beside it: by the version it tells, else by the time of the two files."""
+    if path != local_engine(plugin_dir):
+        return False
+    have, want = local_version(path), _cargo_version(plugin_dir)
+    if have and want:
+        return tuple(map(int, have.split('.'))) < tuple(map(int, re.findall(r'\d+', want)[:3]))
+    try:
+        return os.path.getmtime(path) < os.path.getmtime(_manifest(plugin_dir))
+    except OSError:
+        return False
+
+
+def build_again(plugin_dir):
+    return t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % _manifest(plugin_dir))
 
 
 def _rank(entry):
@@ -638,6 +673,8 @@ def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
+    if old_build(plugin_dir, cmd[0]):
+        return {'ok': False, 'error': build_again(plugin_dir)}
     minutes = cfg['maxMinutes']
     seconds = int(minutes * 60)
     b['external'] = allowed(project_key(cwd), cfg)  # the engine refuses a cloud model under another name without it
@@ -765,6 +802,8 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
             cmd = [fetch_engine(plugin_dir, home, urlopen, start + CHECK_SECONDS - 60)]  # 60 s: room for one stalled read
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
+    if old_build(plugin_dir, cmd[0]):
+        return {'ok': False, 'error': build_again(plugin_dir)}
     job = {'usageFile': os.path.join(home, 'agents-usage.json')}
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
         # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
