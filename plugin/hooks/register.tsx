@@ -2511,6 +2511,8 @@ export const register: Register = (on, options) => {
           const r = await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)
           if (r.down) ollamaQuietUntil = (await $.clock.now()) + 5 * 60_000 // a dead Ollama costs seconds on every message
           found = r.lessons as Found[]
+          // Ollama off, or vectors of another model: cg.py says so beside an empty list, and /al-health keeps it once
+          if (r.vector && r.vector !== 'ok' && !isLessonsNoted) (await noteError($, 'lessons', r.vector), (isLessonsNoted = true))
         }
         const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {

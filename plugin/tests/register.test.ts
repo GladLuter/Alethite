@@ -1435,6 +1435,14 @@ const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score:
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
   return { m, contexts }
 }
+test('lessons that cannot be looked for by meaning are said in /al-health', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [], vector: 'Ollama does not answer' })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await typed($, 'the build answers 429 again, what now?')
+  expect(m.store.get('lastError')).toMatchObject({ where: 'lessons', msg: 'Ollama does not answer' })
+})
+
 const typed = ($: any, text: string, extra: object = {}) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...extra })
 // the gate's denial of the lesson above, between the marks the index cuts out (transcripts.py)
 const gateText = () => ['[al-lessons]', T.lessonGate('Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos', false), '[/al-lessons]'].join('\n')
