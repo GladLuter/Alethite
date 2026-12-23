@@ -24,7 +24,7 @@ import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, 
 import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, asCmd, bgQuestion } from './bg'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
@@ -973,6 +973,7 @@ let threwAt = 0
 const fireDue = async ($: EngineInterface, python: string, compression: string) => {
   const [id, now] = await Promise.all([$.session.id(), $.clock.now()])
   const { at, model, text, ids, by, draft } = await waitOf($, id)
+  const kept = draft ?? (by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : undefined) // a worker_later note has no other copy
   let shown: number | null = null
   await update($, delayedAt, v => ((shown = v), at))
   // over a day late (the app was closed): not started, and said here, in the chat that set it (the key waits for that chat to open)
@@ -980,7 +981,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
     await $.store.delete(`delayed:${id}`)
     await update($, delayedAt, () => null)
     toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
-    return await giveUpDraft($, draft)
+    return await giveUpDraft($, kept)
   }
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
@@ -989,7 +990,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids, draft)
   if (r) return
   if (r === null) {
-    if (threwAt === at) return await giveUpDraft($, draft) // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
+    if (threwAt === at) return await giveUpDraft($, kept) // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
   if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
@@ -1365,11 +1366,14 @@ const engineSays = async ($: EngineInterface, tool: string, input: Record<string
   const r = (await $.tool.check({ tool, input })) as Verdict | undefined
   return r?.decision === 'allow' || r?.decision === 'deny' ? r : { decision: 'ask' }
 }
-// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash.
+// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash. `allow` only where the session asks
+// about no command at all (the bypass mode, a rule for every command): a rule for this one says nothing of what the mod adds to it. cmd.exe
+// reads quotes, `%` and `#` in its own way, the run may start in another folder, the mod reads its status file.
 const commandSays = async ($: EngineInterface, command: string): Promise<Verdict> => {
   for (const tool of ['Bash', 'PowerShell']) {
     try {
-      return await engineSays($, tool, { command })
+      const says = await engineSays($, tool, { command })
+      return says.decision === 'allow' ? await engineSays($, tool, { command: 'alethite-no-such-command' }) : says
     } catch {} // no such tool in this session
   }
   return { decision: 'ask' }
@@ -2084,12 +2088,10 @@ export const register: Register = (on, options) => {
       const owners = await ownerRefusal($, line, settingsFile, homeDir)
       if (owners !== undefined) return { deny: owners }
     }
-    let says: Verdict = { decision: 'ask' }
-    for (const line of new Set([command, asCmd(command)])) {
-      says = await commandSays($, line)
-      if (says.decision === 'deny') return deniedBy(says)
-      if (says.decision === 'ask') break
-    }
+    const says = await commandSays($, command)
+    if (says.decision === 'deny') return deniedBy(says)
+    const reads = statusFile === undefined ? undefined : await engineSays($, 'Read', { file_path: statusFile }).catch(() => undefined) // the mod reads it itself
+    if (reads?.decision === 'deny') return deniedBy(reads)
     const isAllowed = says.decision === 'allow'
     const q = bgQuestion(name, command, cwd, statusFile, ifCold, isAllowed)
     if ('deny' in q) return q
@@ -2248,11 +2250,13 @@ export const register: Register = (on, options) => {
       const owners = await ownerRefusal($, c, settingsFile, homeDir)
       if (owners !== undefined) return { deny: owners }
     }
-    // a coder's commands are judged as the terminal's: all allowed, no question (a paid model is still asked about)
+    // a coder's commands are judged as the terminal's: all allowed, and its edits too, no question. A paid model is still asked about, and a
+    // project whose files may go to an external AI
     const says = role === 'coder' ? await Promise.all((commands as string[]).map(c => commandSays($, c))) : []
     const denied = says.find(v => v.decision === 'deny')
     if (denied) return deniedBy(denied)
-    const isAllowed = paid === undefined && says.length > 0 && says.every(v => v.decision === 'allow')
+    const edits = async () => (await engineSays($, 'Write', { file_path: `${await $.session.root()}/alethite-probe.txt`, content: '' }).catch(() => undefined))?.decision === 'allow'
+    const isAllowed = paid === undefined && (known ?? agentsInfo)?.external === false && says.length > 0 && says.every(v => v.decision === 'allow') && (await edits())
     const q = agentQuestion(role, backend, task, commands as string[], paid, isAllowed)
     if ('deny' in q) return q
     if (!isAllowed) {
@@ -2424,7 +2428,7 @@ export const register: Register = (on, options) => {
     const known = pos === null ? [] : await lessonsOr($, python, lessonList)
     const gone = known.find(l => l.pos === pos)
     // every text at that place is shown: a copy from an older version's folder can hold two
-    const about = gone ? T.forgetWhich(known.filter(l => l.conv === gone.conv && l.pos === pos).map(l => fenced(shownPreview(l.text))).join('\n')) : ''
+    const about = gone ? T.forgetWhich(known.filter(l => l.conv === gone.conv && l.pos === pos).map(l => fenced(shownPreview(l.text))).join('\n'), gone.global) : ''
     if ((nums?.length || pos !== null) && !(await ownerTyped($, e, about))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
     try {
       lessonList = await lessonsOf($, python)
@@ -2475,7 +2479,9 @@ export const register: Register = (on, options) => {
         // the owner sent the text a wait keeps: it must not go again at the set time
         if (isOwnerText && r.drop === undefined) {
           const id = await $.session.id()
-          if ((await waitOf($, id)).draft?.trim() === e.text.trim()) {
+          const kept = (await waitOf($, id)).draft?.trim()
+          const said = e.text.trim()
+          if (kept && said.startsWith(kept) && !/^[\p{L}\p{N}]/u.test(said.slice(kept.length))) { // with a word more too, as at the set time (worker.ts)
             await $.store.delete(`delayed:${id}`)
             await update($, delayedAt, () => null)
             toast($, T.waitSent)
@@ -2803,7 +2809,14 @@ export const register: Register = (on, options) => {
     const detailsLabel = isOpen ? T.compact : T.details
     const toggle = () => guarded($, 'band', async () => (await update($, isDetails, () => !isOpen), await $.store.set('details', !isOpen)))
     const waitText = wait === null ? '' : T.waitingAt(when(new Date(wait).toISOString(), s.now))
-    const cancelWait = () => guarded($, 'band', async () => (await Promise.all([$.store.delete(`delayed:${s.id}`), $.store.delete(`delayed:${await $.session.id()}`)]), await update($, delayedAt, () => null)))
+    const cancelWait = () =>
+      guarded($, 'band', async () => {
+        const id = await $.session.id()
+        const draft = (await waitOf($, s.id)).draft ?? (await waitOf($, id)).draft
+        await Promise.all([$.store.delete(`delayed:${s.id}`), $.store.delete(`delayed:${id}`)])
+        await update($, delayedAt, () => null)
+        await giveUpDraft($, draft)
+      })
     // a cheap agent at work: an orange row of its own, no button (leaving the call is the model's turn to stop)
     const agentLine = (() => {
       if (run === null) return null
