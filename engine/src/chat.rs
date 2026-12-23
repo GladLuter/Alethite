@@ -43,8 +43,9 @@ enum Fail {
 
 /// A request that failed without a status: a dropped connection, unless the time ran out.
 fn lost(e: String) -> Fail {
-    if e.contains("timed out") {
-        Fail::Other(e)
+    // Windows gives a timeout the system's own text, in the language of Windows: only its number can be told
+    if e.contains("timed out") || e.contains("os error 10060") {
+        Fail::Other("chat: the request timed out".into())
     } else {
         Fail::Dropped(e)
     }
@@ -199,13 +200,7 @@ fn send(
     let v = match req.send_string(&body.to_string()) {
         Err(ureq::Error::Status(429, r)) => {
             let wait = r.header("Retry-After").and_then(|s| s.trim().parse().ok());
-            let reset = r
-                .header("X-RateLimit-Reset")
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|at| {
-                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-                    at.saturating_sub(now.as_millis() as u64)
-                });
+            let reset = reset_ms(&r);
             return Err(Fail::Limited(body_text(r), wait, reset));
         }
         Ok(r) if r.status() < 300 => {
@@ -252,16 +247,52 @@ fn send(
         Api::Ollama { .. } => from_ollama(&v["message"]),
     };
     let mut m = m.ok_or_else(|| Fail::Other("chat: no message in answer".into()))?;
-    if choice["finish_reason"] == "length" || v["done_reason"] == "length" {
+    let why = choice["finish_reason"].as_str().unwrap_or("");
+    let long = why == "length" || v["done_reason"] == "length";
+    if long || why == "content_filter" || why == "error" {
+        let note = if long {
+            "by the model's length limit".to_string()
+        } else {
+            format!("short: finish_reason {why}")
+        };
         let cut = m["content"]
             .as_str()
-            .filter(|t| !t.trim().is_empty() && m.get("tool_calls").is_none())
-            .map(|t| format!("{t}\n[the answer was cut by the model's length limit]"));
+            .filter(|t| !t.trim().is_empty())
+            // some servers send `[]` or `null` where there is no call
+            .filter(|_| m["tool_calls"].as_array().is_none_or(|c| c.is_empty()))
+            .map(|t| format!("{t}\n[the answer was cut {note}]"));
         if let Some(t) = cut {
             m["content"] = json!(t);
         }
     }
     Ok(m)
+}
+
+/// Milliseconds until X-RateLimit-Reset, counted from the server's own `Date`: this computer's clock may be minutes off.
+fn reset_ms(r: &ureq::Response) -> Option<u64> {
+    let at: u64 = r.header("X-RateLimit-Reset")?.trim().parse().ok()?;
+    let now = r.header("Date").and_then(http_date_ms).unwrap_or_else(|| {
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis() as u64
+    });
+    Some(at.saturating_sub(now))
+}
+
+/// "Tue, 15 Nov 1994 08:12:31 GMT", the one form servers send today.
+fn http_date_ms(s: &str) -> Option<u64> {
+    let p: Vec<&str> = s.split([' ', ':']).collect();
+    let [_, day, month, year, h, m, sec, "GMT"] = p[..] else {
+        return None;
+    };
+    let n = |s: &str| s.parse::<u64>().ok().filter(|v| *v < 10_000);
+    let month = "JanFebMarAprMayJunJulAugSepOctNovDec".find(month)? as u64 / 3 + 1;
+    // days since 1970-01-01, the year taken to begin in March so that a leap day is its last one
+    let y = n(year)?.checked_sub(u64::from(month < 3))?;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + n(day)?.checked_sub(1)?;
+    let days = (y * 365 + y / 4 - y / 100 + y / 400 + doy).checked_sub(719_468)?;
+    Some((((days * 24 + n(h)?) * 60 + n(m)?) * 60 + n(sec)?) * 1000)
 }
 
 fn scrub(api: Api, e: String) -> String {
@@ -386,6 +417,23 @@ mod tests {
         let body = format!("daily{}ж", "x".repeat(4090)); // the two bytes of ж are the 4096th and 4097th
         let r = ureq::Response::new(429, "Too Many Requests", &body).unwrap();
         assert!(body_text(r).starts_with("daily"));
+    }
+    #[test]
+    fn a_reset_is_counted_from_the_date_of_the_server() {
+        assert_eq!(
+            http_date_ms("Thu, 01 Jan 1970 00:00:00 GMT"),
+            Some(0),
+            "epoch"
+        );
+        assert_eq!(
+            http_date_ms("Tue, 29 Feb 2028 23:59:59 GMT"),
+            Some(1_835_481_599_000)
+        );
+        // the server's clock is years from this one
+        let r: ureq::Response = "HTTP/1.1 429 X\r\nDate: Tue, 15 Nov 1994 08:12:31 GMT\r\nX-RateLimit-Reset: 784887181000\r\n\r\n"
+            .parse()
+            .unwrap();
+        assert_eq!(reset_ms(&r), Some(30_000));
     }
     #[test]
     fn ollama_form_round_trip() {

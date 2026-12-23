@@ -36,6 +36,7 @@ SHORT_COOL_MINUTES = 5  # the same for a 5-minute cache (an API key, a cloud pro
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
 SET_REQUESTS = 25  # the most one model's task set takes (suite.rs worst_requests)
+SUITE = 3  # suite.rs SUITE: a score on another set of tasks compares with none
 RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
 CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -348,13 +349,48 @@ def unsafe(home):
 def engine_version(plugin_dir, path):
     """The engine's report does not say its version: a local build has Cargo.toml's, a downloaded one engine.json's."""
     if path == local_engine(plugin_dir):
-        try:
-            with open(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'), encoding='utf-8') as f:
-                m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
-            return m.group(1) if m else ''
-        except (OSError, ValueError):
-            return ''
+        return local_version(path) or ('' if old_build(plugin_dir, path) else _cargo_version(plugin_dir))
     return _str(_meta(plugin_dir).get('version'))
+
+
+def _manifest(plugin_dir):
+    return os.path.normpath(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'))
+
+
+def _cargo_version(plugin_dir):
+    try:
+        with open(_manifest(plugin_dir), encoding='utf-8') as f:
+            m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
+        return m.group(1) if m else ''
+    except (OSError, ValueError):
+        return ''
+
+
+def local_version(path):
+    """What a local build says its version is; '' for a build from before the `version` command."""
+    try:
+        r = subprocess.run([path, 'version'], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    said = r.stdout.decode('ascii', 'replace').strip()
+    return said if r.returncode == 0 and re.fullmatch(r'\d+\.\d+\.\d+', said) else ''
+
+
+def old_build(plugin_dir, path):
+    """A local build older than the source beside it: by the version it tells, else by the time of the two files."""
+    if path != local_engine(plugin_dir):
+        return False
+    have, want = local_version(path), _cargo_version(plugin_dir)
+    if have and want:
+        return tuple(map(int, have.split('.'))) < tuple(map(int, re.findall(r'\d+', want)[:3]))
+    try:
+        return os.path.getmtime(path) < os.path.getmtime(_manifest(plugin_dir))
+    except OSError:
+        return False
+
+
+def build_again(plugin_dir):
+    return t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % _manifest(plugin_dir))
 
 
 def _rank(entry):
@@ -374,6 +410,8 @@ def _keep_better(home, orr, suite):
     scores = {m.get('model'): m for m in was.get('tested') or [] if isinstance(m, dict)}
     tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
     free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
+    # a model that was asked and refused (404: no provider) does not work: not the same as one not tested again
+    free -= {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('chat HTTP 4')}
     rec = dict(orr.get('recommend') or {})
     kept, same = {}, old.get('suite') == suite
     for role, model in picks.items():
@@ -384,6 +422,7 @@ def _keep_better(home, orr, suite):
                 if same:
                     kept[model] = scores[model]
     orr['recommend'] = rec
+    orr['kept'] = sorted(kept)  # for the report: it lists today's models only
     return list(kept.values())
 
 
@@ -425,10 +464,18 @@ def save_check(home, rep, today=None, engine=''):
 def prefer(home, budget=None):
     """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
     A `budget` of requests that does not cover two task sets (a 50-a-day limit) puts the untested before the picks, so such checks go through
-    the whole free list over the days; `_keep_better` keeps a pick that was not tested again."""
+    the whole free list over the days; `_keep_better` keeps a pick that was not tested again. A pick with no score on the current
+    task set goes first all the same: `_keep_better` would have nothing to keep it by."""
     picks, rest = _last_openrouter(home)
+    order = [*picks.values(), *rest]
+    if budget is not None and budget < 2 * SET_REQUESTS:
+        d = last_check(home) or {}
+        orr = d.get('openrouter')
+        tested = orr.get('tested') if isinstance(orr, dict) and d.get('suite') == SUITE else None
+        scored = [m.get('model') for m in (tested if isinstance(tested, list) else []) if isinstance(m, dict)]
+        order = [*(m for m in picks.values() if m not in scored), *rest, *picks.values()]
     out = []
-    for m in [*rest, *picks.values()] if budget is not None and budget < 2 * SET_REQUESTS else [*picks.values(), *rest]:
+    for m in order:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out
@@ -440,7 +487,7 @@ def is_free(model, home, days=RECHECK_DAYS):
     d = last_check(home) or {}
     orr = d.get('openrouter')
     tested = orr.get('tested') if isinstance(orr, dict) else None
-    fresh = bool(d) and (datetime.date.today() - datetime.date.fromisoformat(d['date'])).days <= (days or RECHECK_DAYS)
+    fresh = bool(d) and 0 <= (datetime.date.today() - datetime.date.fromisoformat(d['date'])).days <= (days or RECHECK_DAYS)
     return model.endswith(':free') or fresh and any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else []))
 
 
@@ -627,6 +674,8 @@ def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):
     cmd = _spawn_cmd(plugin_dir, home)
     if not cmd:
         return {'ok': False, 'error': t('agents_no_engine')}
+    if old_build(plugin_dir, cmd[0]):
+        return {'ok': False, 'error': build_again(plugin_dir)}
     minutes = cfg['maxMinutes']
     seconds = int(minutes * 60)
     b['external'] = allowed(project_key(cwd), cfg)  # the engine refuses a cloud model under another name without it
@@ -671,6 +720,7 @@ def _report_text(rep, off=False, or_off=False):
     if orr is not None:
         lines.append(t('agents_report_or', n=len(orr.get('free') or []), today=orr.get('today', 0)))
         lines.extend(_suite_text(orr))
+        lines.extend(t('agents_report_or_kept', model=m) for m in orr.get('kept') or [])
         if orr.get('error'):
             lines.append(t('agents_report_or_error', e=orr['error']))
     rec = recommendations(rep)
@@ -694,6 +744,7 @@ def _all_refused(orr):
 
 SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget', 'agents_report_or_no_budget'),
              ('not finished: the check time', 'agents_report_or_late'), ('not tested: the check time', 'agents_report_or_late'),
+             ('not finished: the minute limit', 'agents_report_or_minute'),
              ('not finished: the daily limit', 'agents_report_or_daily'), ('not tested: the daily limit', 'agents_report_or_daily'))
 
 
@@ -731,6 +782,8 @@ def _suite_text(orr):
         if not isinstance(s, dict):
             continue
         why = str(s.get('reason', ''))
+        if why == 'not tested: the account was refused':  # the error line says it once for them all
+            continue
         key = next((k for prefix, k in SKIP_KEYS if why.startswith(prefix)), None)
         if key:
             groups.setdefault(key, []).append(str(s.get('model')))
@@ -752,13 +805,16 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
             cmd = [fetch_engine(plugin_dir, home, urlopen, start + CHECK_SECONDS - 60)]  # 60 s: room for one stalled read
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
+    if old_build(plugin_dir, cmd[0]):
+        return {'ok': False, 'error': build_again(plugin_dir)}
     job = {'usageFile': os.path.join(home, 'agents-usage.json')}
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
         # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
         job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
-        job['ollama'] = {'url': cfg['ollama']['url']}
+        url = cfg['ollama']['url']
+        job['ollama'] = {'url': url if is_external('ollama', url, '') else pin(url)}  # the address a run will use
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))
     rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:

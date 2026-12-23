@@ -288,7 +288,7 @@ fn junk_usage_keys_are_dropped() {
 }
 
 fn probe_task(d: &Tmp, m: &Mock) -> Value {
-    json!({"ollama": null, "openrouter": {"probe": true}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
+    json!({"ollama": null, "openrouter": {"probe": true, "budget": 40}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
 }
 
 fn three_free(m: &Mock) {
@@ -724,15 +724,17 @@ fn the_request_budget_is_counted_before_each_model() {
 }
 
 #[test]
-fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
+fn a_check_with_no_budget_is_refused_and_a_zero_budget_spends_nothing() {
     let m = Mock::start();
     models(&m, &[("free/a", Skill::Right, 0)]);
     let d = tmp("nobudget");
-    let day = std::fs::read_to_string(d.join("usage.json")).ok();
-    assert!(day.is_none());
-    let (_, v) = spawn("check", probe_task(&d, &m));
-    assert_eq!(v["openrouter"]["budget"], 40, "{v}");
-    // a zero budget tests nothing and spends nothing
+    let mut task = probe_task(&d, &m);
+    task["openrouter"] = json!({"probe": true});
+    let (_, v) = spawn("check", task);
+    assert_eq!(
+        v["openrouter"]["error"], "no request budget was sent",
+        "{v}"
+    );
     let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 0})));
     let o = &v["openrouter"];
     assert_eq!(
@@ -740,7 +742,7 @@ fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
         "not tested: the request budget is spent",
         "{o}"
     );
-    assert_eq!(o["today"], 10, "only the first check spent: {o}");
+    assert_eq!((m.count(CHAT), &o["today"]), (0, &json!(0)), "{o}");
 }
 
 #[test]
@@ -889,6 +891,18 @@ fn an_empty_cut_or_error_answer_is_no_success() {
             .starts_with("a, b and\n[the answer was cut"),
         "{cut}"
     );
+    for reason in ["length", "content_filter", "error"] {
+        for calls in [json!([]), Value::Null] {
+            let cut = answer(
+                json!({"choices": [{"finish_reason": reason, "message": {"role": "assistant", "content": "half an ans", "tool_calls": calls}}]}),
+            );
+            let text = cut["text"].as_str().unwrap_or("");
+            assert!(
+                text.starts_with("half an ans\n[the answer was cut"),
+                "{reason}: {cut}"
+            );
+        }
+    }
     let top = answer(json!({"error": {"message": "Rate limit exceeded: free-models-per-day"}}));
     assert!(
         top["error"].as_str().unwrap().contains("daily limit"),
@@ -918,7 +932,7 @@ fn five_free(m: &Mock, mut bad: impl FnMut(&str) -> Option<(u16, String)> + Send
 
 #[test]
 fn a_refused_key_stops_the_check_and_grades_nobody() {
-    for code in [401, 403] {
+    for code in [401, 402] {
         let m = Mock::start();
         five_free(&m, move |_| {
             Some((code, r#"{"error":{"message":"No auth"}}"#.into()))
@@ -939,6 +953,35 @@ fn a_refused_key_stops_the_check_and_grades_nobody() {
             "{o}"
         );
         assert_eq!(m.count(CHAT), 1);
+    }
+}
+
+#[test]
+fn a_403_is_about_one_model() {
+    let m = Mock::start();
+    five_free(&m, |id| {
+        (id == "v/a:free").then(|| (403, r#"{"error":{"message":"moderation"}}"#.into()))
+    });
+    let d = tmp("forbidden");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["ok"], true, "{o}");
+    assert!(skipped(o, "v/a:free").starts_with("chat HTTP 403"), "{o}");
+    assert!(!tested_models(o).is_empty(), "{o}");
+}
+
+#[test]
+fn the_models_behind_a_refused_key_stay_in_the_queue() {
+    let m = Mock::start();
+    five_free(&m, |id| {
+        (id == "v/c:free").then(|| (401, r#"{"error":{"message":"No auth"}}"#.into()))
+    });
+    let d = tmp("laterrefused");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 2, "{o}");
+    for id in ["v/c:free", "v/d:free", "v/e:free"] {
+        assert_eq!(skipped(o, id), "not tested: the account was refused", "{o}");
     }
 }
 
@@ -981,6 +1024,29 @@ fn the_minute_limit_of_the_account_is_waited_out_in_a_check() {
             .unwrap()
             .iter()
             .all(|t| t["score"] == 6),
+        "{o}"
+    );
+}
+
+#[test]
+fn a_wait_for_the_minute_limit_that_does_not_fit_says_so() {
+    let m = Mock::start();
+    five_free(&m, |_| Some((429, PER_MIN.into())));
+    m.reset_in(60_000);
+    let d = tmp("nofit");
+    let task = suite_task(&d, &m, json!({"budget": 500}));
+    let env = [
+        ("ALETHITE_OPENROUTER_URL", task["_url"].as_str().unwrap()),
+        ("ALETHITE_OPENROUTER_KEY", KEY),
+        ("ALETHITE_CHECK_SECONDS", "30"),
+    ];
+    let out = engine("check", task.to_string(), &env, None);
+    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+    let v: Value = serde_json::from_str(s.lines().last().unwrap()).unwrap();
+    let o = &v["openrouter"];
+    assert_eq!(
+        skipped(o, "v/a:free"),
+        "not finished: the minute limit",
         "{o}"
     );
 }

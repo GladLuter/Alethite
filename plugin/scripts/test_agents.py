@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,7 @@ elif mode == 'garbage':
 elif mode == 'check':
     print(json.dumps({'_task': task, 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY'), 'budget': os.environ.get('ALETHITE_CHECK_SECONDS'), 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
         **({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]}} if 'ollama' in task else {}),
-        **({'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}, 'tasks': 4, 'worst': 13,
+        **({'suite': 3, 'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}, 'tasks': 4, 'worst': 13,
             'budget': task['openrouter'].get('budget'), 'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}],
             'skipped': [{'model': 'c/d:free', 'reason': 'busy (429)'}, {'model': 'e/f:free', 'reason': 'not tested: the request budget is spent'},
                         {'model': 'g/h:free', 'reason': 'not tested: the request budget is spent'}, {'model': 'i/j:free', 'reason': 'something new'}]}}
@@ -417,6 +418,14 @@ class RunTest(Base):
         self.settings(settings_with(openrouter={'on': True}))
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['budget'], 0)
 
+    def test_the_check_asks_ollama_where_a_run_will(self):
+        def asked(url):
+            self.settings(settings_with(ollama={'on': True, 'url': url}))
+            return agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['ollama']['url']
+
+        self.assertEqual(asked('http://localhost:11434'), 'http://127.0.0.1:11434')  # an Ollama on ::1 only fails here, not at every run
+        self.assertEqual(asked('http://8.8.8.8:11434'), 'http://8.8.8.8:11434')
+
     def test_check_keeps_its_date_and_picks_and_the_next_one_starts_with_them(self):
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], [])
         last = agents.last_check(self.home)
@@ -439,12 +448,24 @@ class RunTest(Base):
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/d:free', 't/c:free'], {'scout': 'p/q:free', 'coder': ''}))
         self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/d:free', 't/c:free'])
 
+    def test_a_model_stopped_by_the_minute_limit_waits_in_its_place_with_its_own_line(self):
+        orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'm/a:free', 'reason': 'not finished: the minute limit'}, {'model': 'm/b:free', 'reason': 'busy (429)'}]}
+        agents.save_check(self.home, {'openrouter': orr})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['m/a:free', 'm/b:free'])
+        self.assertIn(texts.t('agents_report_or_minute', n=1, names='m/a:free'), agents._report_text({'openrouter': orr}))
+
     def test_a_refused_key_keeps_the_queue_and_the_picks(self):
         agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
                                                      'skipped': [{'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
         agents.save_check(self.home, {'openrouter': {'ok': False, 'error': 'chat HTTP 401: No auth', 'free': [{'id': 'p/q:free'}], 'tested': [], 'skipped': [], 'recommend': {}}})
         last = agents.last_check(self.home)
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']['scout']), (['t/a:free'], 'p/q:free'))
+
+    def test_models_behind_a_refused_key_wait_and_are_not_listed_one_by_one(self):
+        orr = {'tasks': 6, 'tested': [{'model': 'a:free', 'score': 6, 'of': 6}], 'skipped': [{'model': 'b:free', 'reason': 'not tested: the account was refused'}]}
+        agents.save_check(self.home, {'openrouter': orr})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['b:free'])
+        self.assertNotIn('b:free', agents._report_text({'openrouter': orr}))
 
     def test_when_every_model_refuses_the_report_says_so_on_top(self):
         orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'a:free', 'reason': 'chat HTTP 404: No endpoints found'},
@@ -472,6 +493,18 @@ class RunTest(Base):
         agents.save_check(self.home, rep('a/a:free', 5))
         self.assertEqual(pick(), 'a/a:free')  # a better one does replace
 
+    def test_a_kept_pick_is_recommended_with_its_reason(self):
+        def rep(model, right):
+            return {'openrouter': {'free': [{'id': 'a/a:free'}, {'id': 'b/b:free'}], 'tested': [{'model': model, 'score': right, 'of': 6}], 'skipped': [], 'recommend': {'scout': model, 'coder': model}}}
+
+        first = rep('a/a:free', 6)
+        agents.save_check(self.home, first)
+        line = texts.t('agents_report_or_kept', model='a/a:free')
+        self.assertNotIn(line, agents._report_text(first))
+        worse = rep('b/b:free', 4)
+        agents.save_check(self.home, worse)
+        self.assertEqual(agents._report_text(worse).split('\n').count(line), 1)
+
     def test_a_score_on_another_set_of_tasks_compares_with_none(self):
         def rep(suite, model, right):
             tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5}] if model else []
@@ -485,6 +518,38 @@ class RunTest(Base):
         agents.save_check(self.home, rep(2, 'a/a:free', 6))
         agents.save_check(self.home, rep(3, 'b/b:free', 4))
         self.assertEqual(last()['recommend']['openrouter']['scout'], 'b/b:free')
+
+    def test_a_pick_with_no_score_on_the_current_tasks_is_tested_first(self):
+        def saved(suite, tested):
+            agents.save_check(self.home, {'suite': suite, 'openrouter': {'free': [{'id': 'p/best:free'}], 'tested': tested, 'skipped': [{'model': 'q/weak:free', 'reason': 'not tested: the request budget is spent'}],
+                                                                         'recommend': {'scout': 'p/best:free'}}})
+            return agents.prefer(self.home, 40)
+
+        scored = [{'model': 'p/best:free', 'score': 5, 'of': 6}]
+        self.assertEqual(saved(agents.SUITE, scored), ['q/weak:free', 'p/best:free'])
+        self.assertEqual(saved(agents.SUITE - 1, scored), ['p/best:free', 'q/weak:free'])
+        self.assertEqual(saved(agents.SUITE, []), ['p/best:free', 'q/weak:free'])
+
+    def test_the_numbers_of_the_task_set_are_those_of_the_engine(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'engine', 'src', 'suite.rs'), encoding='utf-8') as f:
+            rs = f.read()
+        self.assertEqual(agents.SUITE, int(re.search(r'pub const SUITE: u32 = (\d+)', rs).group(1)))
+        tasks = rs[rs.index('const TASKS'):rs.index('pub fn worst_requests')]
+        self.assertEqual(agents.SET_REQUESTS, sum(map(int, re.findall(r'\bsteps: (\d+)', tasks))))
+
+    def test_a_pick_that_answers_404_is_not_kept(self):
+        def rep(tested, skipped, rec):
+            return {'suite': 3, 'openrouter': {'free': [{'id': 'p/best:free'}, {'id': 'q/ok:free'}], 'tested': tested, 'skipped': skipped, 'recommend': rec}}
+
+        agents.save_check(self.home, rep([{'model': 'p/best:free', 'score': 6, 'of': 6}], [], {'scout': 'p/best:free'}))
+        again = rep([{'model': 'q/ok:free', 'score': 3, 'of': 6}], [{'model': 'p/best:free', 'reason': 'chat HTTP 404: No endpoints found'}], {'scout': 'q/ok:free'})
+        agents.save_check(self.home, again)
+        self.assertEqual(agents.last_check(self.home)['recommend']['openrouter']['scout'], 'q/ok:free')
+
+    def test_a_check_from_the_future_makes_no_model_free(self):
+        day = agents.datetime.date.today() + agents.datetime.timedelta(days=400)
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'z/paid-now', 'score': 6, 'of': 6}]}}, day)
+        self.assertFalse(agents.is_free('z/paid-now', self.home))
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
@@ -660,6 +725,29 @@ class SuiteTwoTest(Base):
         with mock.patch.object(agents, 'engine_path', lambda p, home: agents.local_engine(p)):
             agents.check(self.tmp, self.cfg(), self.home, plug)
         self.assertEqual(agents.last_check(self.home)['engine'], '9.8.7')
+
+
+class OldBuildTest(Base):
+    def test_an_old_local_build_is_not_used_and_shows_its_own_version(self):
+        plug = os.path.join(self.tmp, 'repo', 'plugin')
+        exe = agents.local_engine(plug)
+        toml = os.path.join(self.tmp, 'repo', 'engine', 'Cargo.toml')
+        os.makedirs(plug)
+        os.makedirs(os.path.dirname(exe))
+        for path, text in ((exe, ''), (toml, '[package]\nversion = "0.15.0"\n')):
+            with open(path, 'w') as f:
+                f.write(text)
+        os.utime(toml, (2000, 2000))
+        for said, mtime, old, shown in (('0.14.1', 3000, True, '0.14.1'), ('0.15.0', 1000, False, '0.15.0'), ('', 1000, True, ''), ('', 3000, False, '0.15.0')):
+            os.utime(exe, (mtime, mtime))
+            with mock.patch.object(agents, 'local_version', lambda p: said):
+                self.assertEqual((agents.old_build(plug, exe), agents.engine_version(plug, exe)), (old, shown), (said, mtime))
+        os.utime(exe, (1000, 1000))
+        self.settings(settings_with(openrouter={'on': True, 'scout': 'a:free'}, externalProjects=[project_key(self.tmp)]))
+        agents.save_key(self.home, KEY)
+        with mock.patch.object(agents, 'local_version', lambda p: '0.14.1'):
+            for r in (agents.run({'role': 'scout', 'task': 'x', 'backend': 'openrouter'}, self.tmp, self.cfg(), self.home, plug), agents.check(self.tmp, self.cfg(), self.home, plug)):
+                self.assertEqual((r['ok'], r['error']), (False, agents.build_again(plug)))
 
 
 class CommandsTest(Base):

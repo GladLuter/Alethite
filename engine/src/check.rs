@@ -142,7 +142,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     if let Err(e) = probe(base, &m.name, &d.part(task_secs())) {
         m.reason = if d.expired() {
             BUDGET_SPENT.into()
-        } else if e == BUDGET_SPENT {
+        } else if e == BUDGET_SPENT || e.contains("timed out") {
             "read-a-file probe: the model took too long".into()
         } else if e.is_empty() {
             "failed the read-a-file probe".into()
@@ -306,9 +306,15 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     } else {
         None
     };
-    let budget = cfg
-        .budget
-        .unwrap_or_else(|| FREE_DAILY.saturating_sub(today() + DAILY_RESERVE));
+    // cg.py alone knows what the day has left
+    let key = match cfg.budget {
+        None if key.is_some() => {
+            error = Some("no request budget was sent".into());
+            None
+        }
+        _ => key,
+    };
+    let budget = cfg.budget.unwrap_or(0);
     let mut rep = json!({"ok": true, "free": [], "budget": budget, "tasks": crate::suite::TASKS.len(),
         "worst": crate::suite::worst_requests(), "tested": [], "skipped": [], "recommend": {}});
     if let Some(key) = key {
@@ -418,7 +424,7 @@ fn test_models(
 ) -> (Vec<Tested>, Vec<(String, String)>, Option<String>) {
     let (mut tested, mut skipped, mut spent, mut daily) = (vec![], vec![], 0u64, false);
     let mut refused = None;
-    for model in models {
+    for (i, model) in models.iter().enumerate() {
         let why = if daily {
             Some("not tested: the daily limit is spent")
         } else if d.expired() {
@@ -442,6 +448,7 @@ fn test_models(
             Outcome::Busy => "busy (429)".into(),
             Outcome::NoProject => "not tested: the task project could not be written".into(),
             Outcome::Late => "not finished: the check time is spent".into(),
+            Outcome::Minute => "not finished: the minute limit".into(),
             Outcome::Daily => {
                 daily = true;
                 "not finished: the daily limit is spent".into()
@@ -450,6 +457,11 @@ fn test_models(
             // the key is refused for every model alike: the rest are not asked, and nobody is graded
             Outcome::Refused(e) => {
                 refused = Some(e);
+                // a check that already found something replaces the queue: the models not reached stay in it
+                if !tested.is_empty() || !skipped.is_empty() {
+                    let why = "not tested: the account was refused";
+                    skipped.extend(models[i..].iter().map(|m| (m.clone(), why.into())));
+                }
                 break;
             }
         };
@@ -471,10 +483,12 @@ enum Outcome {
     NoProject,
     Busy,
     Late,
+    /// The wait for the account's minute limit did not fit the task's time.
+    Minute,
     Daily,
     /// A request failed, so the model was not measured: why.
     Failed(String),
-    /// 401 or 403: the key.
+    /// 401 or 402: the account (key, credits).
     Refused(String),
 }
 
@@ -544,11 +558,11 @@ fn test_model(
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
             Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => {
-                outcome = Some(Outcome::Late)
+                outcome = Some(Outcome::Minute)
             }
             Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
                 outcome = Some(
-                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {
+                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 402") {
                         Outcome::Refused(e)
                     } else {
                         Outcome::Failed(e)

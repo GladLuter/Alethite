@@ -818,7 +818,7 @@ def _agents_status(a):
     cfg, project, key = _agents_cfg(a), project_key(a.cwd), agents.load_key(home)
     path = agents.engine_path(plug, home)
     role = lambda r: not isinstance(agents.pick(r, 'auto', cfg, project, bool(key)), agents.Refusal)
-    return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
+    return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents.engine_version(plug, path) if path else ''},
             'ollama': cfg['ollama'],
             'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home),
                            'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home, cfg['recheckDays']) for r in agents.ROLES}},
