@@ -100,6 +100,11 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = "no tool calling".into();
         return false;
     }
+    // Ollama cuts the context to the model's own and then drops the oldest messages without an error, the task first
+    if let Some(c) = info.context.filter(|c| *c < u64::from(CONTEXT_TOKENS)) {
+        m.reason = format!("context of {c} tokens is too small (needs {CONTEXT_TOKENS})");
+        return false;
+    }
     loaded.push(m.name.clone());
     let sp = match ollama::measure(base, &m.name, d) {
         Ok(s) => s,

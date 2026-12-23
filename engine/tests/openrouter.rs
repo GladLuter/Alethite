@@ -1066,3 +1066,20 @@ fn a_passing_failure_of_a_provider_does_not_end_a_run() {
     );
     assert_eq!(n, 4);
 }
+
+#[test]
+fn a_router_and_an_alias_are_no_models() {
+    let m = Mock::start();
+    let data: Vec<Value> = ["openrouter/free", "~z-ai/glm-latest:free", "v/a:free"]
+        .iter()
+        .map(|id| model(id, "0", 100, true))
+        .collect();
+    m.route("/api/v1/models", json!({ "data": data }));
+    let d = tmp("router");
+    let (_, v) = spawn_key("check", probe_task(&d, &m), false);
+    assert_eq!(
+        v["openrouter"]["free"],
+        json!([{"id": "v/a:free", "context": 100}]),
+        "{v}"
+    );
+}

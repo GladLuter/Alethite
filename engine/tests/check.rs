@@ -609,3 +609,28 @@ fn a_model_that_never_ends_its_probe_answer_leaves_the_others_their_time() {
     assert_eq!(model(&r, "loop:2b")["scout"], false, "{r}");
     assert_eq!(model(&r, "ok:8b")["scout"], true, "{r}");
 }
+
+#[test]
+fn a_model_with_a_small_context_is_not_fit() {
+    for (context, fit) in [(4096, false), (131_072, true)] {
+        let m = ollama(
+            &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+            true,
+        );
+        m.route(
+            "/api/show",
+            json!({"details": {"parameter_size": "8B"}, "capabilities": ["completion", "tools"],
+                "model_info": {"general.architecture": "llama", "llama.context_length": context}}),
+        );
+        let (_, r) = run_check(&m.url);
+        let x = model(&r, "big:8b");
+        assert_eq!(x["scout"], fit, "{x}");
+        if !fit {
+            assert_eq!(
+                x["reason"],
+                "context of 4096 tokens is too small (needs 32768)"
+            );
+            assert_eq!(measured(&m), 0);
+        }
+    }
+}
