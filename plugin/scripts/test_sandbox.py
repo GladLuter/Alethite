@@ -727,6 +727,21 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(t('find', 't(wo|hree)', 'sub'), 'sub/a.txt:2: two\nsub/a.txt:3: three\n')
             self.assertEqual(t('find', 'раз', 'sub/a.txt'), 'sub/a.txt:1: раз\n')
 
+    def test_t_says_where_it_did_not_look(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'u16.txt'), 'w', encoding='utf-16') as f:
+                f.write('secret')
+
+            def t(*args):
+                p = subprocess.run([sys.executable, T_PY, *args], cwd=d, capture_output=True, env=dict(os.environ, PYTHONUTF8='1'))
+                return p.returncode, p.stdout.decode('utf-8'), p.stderr.decode('utf-8').strip()
+            for args in (('find', 'x', 'repoo'), ('read', 'repoo'), ()):
+                self.assertEqual((t(*args)[0], t(*args)[1]), (1, ''), args)
+            self.assertIn('repoo', t('find', 'x', 'repoo')[2])
+            self.assertIn('scenarios', t()[2])
+            self.assertEqual(t('find', 'secret', '.'), (0, '', 'binary, skipped: ./u16.txt'))
+            self.assertEqual(t('read', 'u16.txt'), (0, '', 'binary, skipped: u16.txt'))
+
     def test_t_runs_the_scenarios_from_the_root(self):
         with tempfile.TemporaryDirectory() as d:
             shutil.copyfile(T_PY, os.path.join(d, 't.py'))
