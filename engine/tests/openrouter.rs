@@ -918,7 +918,7 @@ fn five_free(m: &Mock, mut bad: impl FnMut(&str) -> Option<(u16, String)> + Send
 
 #[test]
 fn a_refused_key_stops_the_check_and_grades_nobody() {
-    for code in [401, 403] {
+    for code in [401, 402] {
         let m = Mock::start();
         five_free(&m, move |_| {
             Some((code, r#"{"error":{"message":"No auth"}}"#.into()))
@@ -939,6 +939,35 @@ fn a_refused_key_stops_the_check_and_grades_nobody() {
             "{o}"
         );
         assert_eq!(m.count(CHAT), 1);
+    }
+}
+
+#[test]
+fn a_403_is_about_one_model() {
+    let m = Mock::start();
+    five_free(&m, |id| {
+        (id == "v/a:free").then(|| (403, r#"{"error":{"message":"moderation"}}"#.into()))
+    });
+    let d = tmp("forbidden");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(o["ok"], true, "{o}");
+    assert!(skipped(o, "v/a:free").starts_with("chat HTTP 403"), "{o}");
+    assert!(!tested_models(o).is_empty(), "{o}");
+}
+
+#[test]
+fn the_models_behind_a_refused_key_stay_in_the_queue() {
+    let m = Mock::start();
+    five_free(&m, |id| {
+        (id == "v/c:free").then(|| (401, r#"{"error":{"message":"No auth"}}"#.into()))
+    });
+    let d = tmp("laterrefused");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 2, "{o}");
+    for id in ["v/c:free", "v/d:free", "v/e:free"] {
+        assert_eq!(skipped(o, id), "not tested: the account was refused", "{o}");
     }
 }
 

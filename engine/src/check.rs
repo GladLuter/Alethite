@@ -418,7 +418,7 @@ fn test_models(
 ) -> (Vec<Tested>, Vec<(String, String)>, Option<String>) {
     let (mut tested, mut skipped, mut spent, mut daily) = (vec![], vec![], 0u64, false);
     let mut refused = None;
-    for model in models {
+    for (i, model) in models.iter().enumerate() {
         let why = if daily {
             Some("not tested: the daily limit is spent")
         } else if d.expired() {
@@ -450,6 +450,11 @@ fn test_models(
             // the key is refused for every model alike: the rest are not asked, and nobody is graded
             Outcome::Refused(e) => {
                 refused = Some(e);
+                // a check that already found something replaces the queue: the models not reached stay in it
+                if !tested.is_empty() || !skipped.is_empty() {
+                    let why = "not tested: the account was refused";
+                    skipped.extend(models[i..].iter().map(|m| (m.clone(), why.into())));
+                }
                 break;
             }
         };
@@ -474,7 +479,7 @@ enum Outcome {
     Daily,
     /// A request failed, so the model was not measured: why.
     Failed(String),
-    /// 401 or 403: the key.
+    /// 401 or 402: the account (key, credits).
     Refused(String),
 }
 
@@ -548,7 +553,7 @@ fn test_model(
             }
             Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
                 outcome = Some(
-                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {
+                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 402") {
                         Outcome::Refused(e)
                     } else {
                         Outcome::Failed(e)

@@ -742,6 +742,8 @@ def _suite_text(orr):
         if not isinstance(s, dict):
             continue
         why = str(s.get('reason', ''))
+        if why == 'not tested: the account was refused':  # the error line says it once for them all
+            continue
         key = next((k for prefix, k in SKIP_KEYS if why.startswith(prefix)), None)
         if key:
             groups.setdefault(key, []).append(str(s.get('model')))

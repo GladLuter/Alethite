@@ -447,6 +447,12 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']['scout']), (['t/a:free'], 'p/q:free'))
 
+    def test_models_behind_a_refused_key_wait_and_are_not_listed_one_by_one(self):
+        orr = {'tasks': 6, 'tested': [{'model': 'a:free', 'score': 6, 'of': 6}], 'skipped': [{'model': 'b:free', 'reason': 'not tested: the account was refused'}]}
+        agents.save_check(self.home, {'openrouter': orr})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['b:free'])
+        self.assertNotIn('b:free', agents._report_text({'openrouter': orr}))
+
     def test_when_every_model_refuses_the_report_says_so_on_top(self):
         orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'a:free', 'reason': 'chat HTTP 404: No endpoints found'},
                                                      {'model': 'b:free', 'reason': 'not tested: the request budget is spent'}]}
