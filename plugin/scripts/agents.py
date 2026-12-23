@@ -487,7 +487,7 @@ def is_free(model, home, days=RECHECK_DAYS):
     d = last_check(home) or {}
     orr = d.get('openrouter')
     tested = orr.get('tested') if isinstance(orr, dict) else None
-    fresh = bool(d) and (datetime.date.today() - datetime.date.fromisoformat(d['date'])).days <= (days or RECHECK_DAYS)
+    fresh = bool(d) and 0 <= (datetime.date.today() - datetime.date.fromisoformat(d['date'])).days <= (days or RECHECK_DAYS)
     return model.endswith(':free') or fresh and any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else []))
 
 

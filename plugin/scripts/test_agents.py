@@ -538,6 +538,11 @@ class RunTest(Base):
         agents.save_check(self.home, again)
         self.assertEqual(agents.last_check(self.home)['recommend']['openrouter']['scout'], 'q/ok:free')
 
+    def test_a_check_from_the_future_makes_no_model_free(self):
+        day = agents.datetime.date.today() + agents.datetime.timedelta(days=400)
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'z/paid-now', 'score': 6, 'of': 6}]}}, day)
+        self.assertFalse(agents.is_free('z/paid-now', self.home))
+
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
             f.write('{"date": "yesterday"}')
