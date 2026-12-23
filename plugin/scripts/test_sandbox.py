@@ -925,7 +925,8 @@ class PlaceTest(Base):
         record = sandbox._record(self.base, busy)
         sandbox._write(self.base, busy, dict(record, running=['aaaaaa']))
         with sandbox._holding(sandbox._lock_path(self.base, busy, 'aaaaaa')):
-            self.assertEqual(sandbox.clear(self.home, PLUGIN), {'ok': True, 'removed': 2, 'kept': [os.path.join(self.base, busy)]})
+            self.assertEqual(sandbox.clear(self.home, PLUGIN),
+                             {'ok': True, 'removed': 2, 'kept': [{'path': os.path.join(self.base, busy), 'why': texts.t('sandbox_running')}]})
         self.assertFalse(os.path.exists(os.path.join(self.base, first)))
         self.assertEqual(sorted(os.listdir(self.place)), ['mine.txt', 'queue.lock'])
         self.assertEqual(sandbox.clear(self.home, PLUGIN)['removed'], 1)
@@ -939,6 +940,23 @@ class PlaceTest(Base):
         self.assertEqual(read(theirs), 'mine')
         rights = subprocess.run(['icacls', self.place], capture_output=True, check=True).stdout.decode('oem', errors='replace')
         self.assertIn('(I)', rights)  # nor the rights of a folder that holds something already
+
+    def test_clear_goes_on_after_an_open_file_and_takes_the_empty_place(self):
+        repo(self.project + '2')
+        roots = sorted(self.root(self.made(p)) for p in (self.project, self.project + '2'))
+        write(sandbox._lock_path(self.base, os.path.basename(roots[1]), 'aaaaaa'), '')  # a killed command left it
+        with open(os.path.join(roots[0], 't.py')):
+            out = sandbox.clear(self.home, PLUGIN)
+        self.assertEqual((out['removed'], [k['path'] for k in out['kept']]), (1, [roots[0]]), out)
+        self.assertIn('WinError 32', out['kept'][0]['why'])
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: None):
+            self.assertEqual(sandbox.clear(self.home, PLUGIN)['kept'], [{'path': roots[0], 'why': texts.t('sandbox_no_engine')}])
+        self.assertEqual(sandbox.clear(self.home, PLUGIN), {'ok': True, 'removed': 1, 'kept': []})
+        self.assertFalse(os.path.exists(self.base))
+        self.setting(self.place)
+        self.made()
+        sandbox.clear(self.home, PLUGIN)
+        self.assertEqual(os.listdir(self.place), [])  # the owner's own folder stays
 
     def test_scenarios_move_to_a_new_place_and_health_names_both(self):
         first = self.made()

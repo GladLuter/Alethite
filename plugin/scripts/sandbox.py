@@ -855,20 +855,40 @@ def _state_of(project, home, copy):
 
 def clear(home, plugin_dir):
     """Before the mod is removed: every sandbox of every place goes with its Windows profile, its scenarios and its record.
-    {'removed': how many, 'kept': the folders that stay: a command runs in them, or the engine could not drop the profile}"""
+    {'removed': how many, 'kept': [{'path', 'why'}] of what stays}. A place left empty goes too, unless it is the owner's own folder."""
     removed, kept = 0, []
     for base in _places(home):
-        with contextlib.suppress(FileNotFoundError):
-            for pid in [n[:-5] for n in os.listdir(base) if re.fullmatch(ID + r'\.json', n)]:
-                root, record = os.path.join(base, pid), _record(base, pid)
-                if not _ours(record):
+        try:
+            names = os.listdir(base)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            kept.append({'path': base, 'why': str(e)})
+            continue
+        for pid in [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]:
+            root, record = os.path.join(base, pid), _record(base, pid)
+            if not _ours(record):
+                continue
+            try:
+                if _running(base, pid, record):
+                    why = t('sandbox_running')
+                else:
+                    answer = _engine(plugin_dir, home, 'sandbox-drop', {'work': root})
+                    why = None if answer.get('ok') else str(answer.get('error'))
+                if why is None:
+                    locks = [os.path.join(base, n) for n in names if n.startswith(pid + '.') and n.endswith('.lock')]
+                    for path in (*locks, root + '.python', root, root + '.json'):  # the record last: a later run finds the rest by it
+                        _delete(path)
+                    removed += 1
                     continue
-                if _running(base, pid, record) or not _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
-                    kept.append(root)
-                    continue
-                for path in (root + '.python', root, root + '.json'):
-                    _delete(path)
-                removed += 1
+            except OSError as e:
+                why = str(e)
+            kept.append({'path': root, 'why': why})
+        with contextlib.suppress(OSError):
+            if all(n == 'queue.lock' for n in os.listdir(base)):
+                _delete(os.path.join(base, 'queue.lock'))
+                if os.path.normcase(base) == os.path.normcase(_default_dir(home)):
+                    os.rmdir(base)
     return {'ok': True, 'removed': removed, 'kept': kept}
 
 
