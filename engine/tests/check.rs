@@ -694,3 +694,37 @@ fn unloading_stops_after_the_first_that_fails() {
         .count();
     assert_eq!(unloads, 1);
 }
+
+#[test]
+fn a_probe_error_is_the_reason() {
+    let m = ollama(
+        &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+        true,
+    );
+    m.route_fn("/api/chat", |_| {
+        (
+            500,
+            r#"{"error":"model requires more system memory"}"#.into(),
+        )
+    });
+    let (_, r) = run_check(&m.url);
+    let why = model(&r, "big:8b")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("more system memory"), "{why}");
+}
+
+#[test]
+fn an_answer_of_one_token_is_too_short_to_measure() {
+    let m = ollama(
+        &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+        true,
+    );
+    m.route(
+        "/api/generate",
+        json!({"prompt_eval_count": 2000, "prompt_eval_duration": 5_000_000_000u64, "eval_count": 1, "eval_duration": 0}),
+    );
+    let (_, r) = run_check(&m.url);
+    assert_eq!(
+        model(&r, "big:8b")["reason"],
+        "answered too short to measure"
+    );
+}

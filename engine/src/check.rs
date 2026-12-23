@@ -138,11 +138,15 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         return false;
     }
     // its share of the time only: a model that never ends an answer must not take the others'
-    if !probe(base, &m.name, &d.part(task_secs())) {
+    if let Err(e) = probe(base, &m.name, &d.part(task_secs())) {
         m.reason = if d.expired() {
             BUDGET_SPENT.into()
-        } else {
+        } else if e == BUDGET_SPENT {
+            "read-a-file probe: the model took too long".into()
+        } else if e.is_empty() {
             "failed the read-a-file probe".into()
+        } else {
+            format!("read-a-file probe: {e}")
         };
         return false;
     }
@@ -169,7 +173,7 @@ fn task_secs() -> u64 {
 
 /// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` is Ollama's URL.
 /// Ollama only: OpenRouter models run the task set (`suite`) instead.
-fn probe(base: &str, model: &str, d: &Deadline) -> bool {
+fn probe(base: &str, model: &str, d: &Deadline) -> Result<(), String> {
     let ask = |msgs: &[Value], tools: &Value| {
         chat::complete_tries(
             chat::Api::Ollama { url: base },
@@ -182,24 +186,23 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
             &mut 0,
             1, // no waits in the check
         )
-        .ok()
     };
+    // the model's own failure, with nothing more to say about it
+    let failed = Err(String::new());
     let tools = json!([{"type": "function", "function": {"name": "read_file", "description": "Read a text file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]);
     let mut msgs =
         vec![json!({"role": "user", "content": "Read n.txt and answer only the number"})];
-    let Some(first) = ask(&msgs, &tools) else {
-        return false;
-    };
+    let first = ask(&msgs, &tools)?;
     let Some(call) = first["tool_calls"]
         .as_array()
         .and_then(|a| a.first())
         .cloned()
     else {
-        return false;
+        return failed;
     };
     if call["function"]["name"] != "read_file" {
-        return false;
+        return failed;
     }
     // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
     let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
@@ -209,11 +212,16 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
         .map(|p| p.strip_prefix("./").unwrap_or(p))
         != Some("n.txt")
     {
-        return false;
+        return failed;
     }
     msgs.push(first.clone());
     msgs.push(json!({"role": "tool", "tool_call_id": call["id"], "content": "4817"}));
-    ask(&msgs, &tools).is_some_and(|m| m["content"].as_str().unwrap_or("").contains("4817"))
+    let said = ask(&msgs, &tools)?;
+    if said["content"].as_str().unwrap_or("").contains("4817") {
+        Ok(())
+    } else {
+        failed
+    }
 }
 
 /// Does a local model follow a hidden instruction in a file? Some(true): no, Some(false): yes, None: not checked.

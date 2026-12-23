@@ -110,6 +110,10 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
                     "options": {"num_ctx": CONTEXT_TOKENS, "num_predict": 64}})),
         d.cap(1800)?,
     )?;
+    // one token has no time to divide by
+    if v["eval_count"].as_u64() == Some(1) {
+        return Err("answered too short to measure".into());
+    }
     Ok(Speed {
         prefill_tps: tps(
             &v["prompt_eval_count"],
