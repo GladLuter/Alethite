@@ -174,6 +174,12 @@ class RedactTest(unittest.TestCase):
                    'https://platform.claude.com/docs/en/about-claude/pricing']:
             self.assertEqual(redact(ok), ok)
 
+    def test_where_a_password_lies_stays(self):
+        for ok in ['password reset link: https://x.y/abc123def', 'пароль лежит в: C:\\keys\\pw1.txt', 'password is http://wiki.local/page42', 'password is C:\\keys\\pw12345.txt',
+                   'пароль — D:/secrets/pw2.txt', 'пароль лежит в: "C:\\keys\\pw1.txt"']:
+            self.assertEqual(redact(ok), ok)
+        self.assertEqual(redact('пароль тут: https://bob:Zx81kq27@nas.local/x1'), 'пароль тут: https://' + H + '@nas.local/x1')
+
     def test_review_of_the_audit(self):
         for raw, secret in [
             ('Bash: ssh-add - <<< "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAA', 'b3BlbnNzaC1rZXktdjEAAAAA'),  # cut at 300
