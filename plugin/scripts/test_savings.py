@@ -75,6 +75,19 @@ class SavingsTest(unittest.TestCase):
         self.write(A, [call('oa', T, cr=OLD), call('again', '2026-11-10T10:00:00.000Z', cr=600000)])
         self.assertEqual(self.run_savings(B), before)
 
+    def test_a_fork_of_a_worker_does_not_count_its_savings_twice(self):
+        self.old(A)
+        x, y = call('x', HOUR2, cr=70000), call('y', HOUR2, cr=70000)
+        start = [user(block(A), HOUR2), call('f', HOUR2, cc=60586, inp=2), x]
+        self.write(B, start)
+        alone = self.run_savings(B, [B])['project']
+        self.write(C, start + [y])
+        for session in (B, C):
+            with self.subTest(session=session):
+                p = self.run_savings(session, [B, C])['project']
+                self.assertEqual(p['links'], 1)
+                self.assertAlmostEqual(p['usd'], alone['usd'] + (OLD - 60588) * 0.2e-6, 6)  # the longer one
+
     def test_tail_counts_each_call_once(self):
         self.old(A)
         t = call('x', HOUR2, cr=70000)

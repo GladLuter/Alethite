@@ -10,7 +10,7 @@ import crypto
 from cc_token_audit import minutes, price
 from transcripts import HANDOFF_BLOCK, INJECTED, _USAGE, _blocks, _load, find_session, last_usage, lp
 
-CACHE_VERSION = 3  # raise it when read_new, last_usage or agent_start return something else: old entries are then dropped
+CACHE_VERSION = 4  # raise it when read_new, last_usage or agent_start return something else: old entries are then dropped
 COLD_AFTER = 3600  # seconds: the cache of a chat that was silent this long is gone
 WINDOW, SPARE, RESUME = 14 * 86400, 20, (300, 3600)  # reference window (s), spare records, a pause (s, exclusive) after which a call resumes a cold cache
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -54,7 +54,7 @@ def old_of(path):
 
 
 def read_new(path):
-    """The handoff a transcript starts with: {old, ts, model, tokens, usage: [input, cw5m, cw1h, cache_read], tail: [[model, cold, n], ...]}, else None."""
+    """The handoff a transcript starts with: {old, ts, id (of its first call), model, tokens, usage: [input, cw5m, cw1h, cache_read], tail: [[model, cold, n], ...]}, else None."""
     old = ts = first = None
     seen, tail = set(), {}
     with open(lp(path), 'rb') as f:
@@ -80,7 +80,7 @@ def read_new(path):
             cc = _num(u, 'cache_creation_input_tokens')
             if first is None:
                 cc5 = min(cc, _num(u.get('cache_creation') if isinstance(u.get('cache_creation'), dict) else {}, 'ephemeral_5m_input_tokens'))
-                first = {'model': model, 'tokens': sum(_num(u, k) for k in _USAGE), 'usage': [_num(u, 'input_tokens'), cc5, cc - cc5, _num(u, 'cache_read_input_tokens')]}
+                first = {'id': c[0], 'model': model, 'tokens': sum(_num(u, k) for k in _USAGE), 'usage': [_num(u, 'input_tokens'), cc5, cc - cc5, _num(u, 'cache_read_input_tokens')]}
             else:
                 key = (model, cc > _num(u, 'cache_read_input_tokens'))
                 tail[key] = tail.get(key, 0) + 1
@@ -127,7 +127,7 @@ def link(paths, new, cache, gone=None):
     first = t_old * (p_cw1 if cold else p_cr) - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
     d = max(0, t_old - t_new)
     tail = sum(n * d * price(m, t_old)[0][2 if c else 3] for m, c, n in r['tail'])
-    return {'new': new, 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
+    return {'new': new, 'id': r['id'], 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
             'calls': sum(n for _, _, n in r['tail'])}
 
 
@@ -351,8 +351,13 @@ def savings(projects, session, convs, cache_path, gone=None):
         for c in convs:
             if c not in links and (ln := link(paths, c, cache, gone)):
                 links[c] = ln
+        longest = {}  # a fork of a worker holds the same handoff and calls: of the chats with one first call only the longest counts
+        for ln in links.values():
+            key = ln['id'] or ln['new']
+            if key not in longest or ln['calls'] > longest[key]['calls']:
+                longest[key] = ln
         every = lean(set(convs) | seen | {cur})
-        project = {'usd': sum(ln['usd'] for ln in links.values()) + every['usd'], 'links': len(links), 'lean': every}
+        project = {'usd': sum(ln['usd'] for ln in longest.values()) + every['usd'], 'links': len(longest), 'lean': every}
     _save_cache(cache_path, cache, set(paths.values()) | agent_files)
     return {'last': chain and {'usd': chain[0]['first'], 'old_tokens': chain[0]['old_tokens'], 'new_tokens': chain[0]['new_tokens']} or None,
             'worker': {'usd': sum(ln['usd'] for ln in chain) + mine['usd'], 'lean': mine, 'links': len(chain), 'calls': sum(ln['calls'] for ln in chain)},
