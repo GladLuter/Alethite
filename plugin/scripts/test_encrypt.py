@@ -1118,6 +1118,26 @@ class EncryptTest(unittest.TestCase):
         c.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join([*out.values(), os.path.join(self.root, 'gone')]),))
         return out
 
+    def test_the_state_names_an_open_backup_beside_an_encrypted_index(self):  # an `on` that was ended after the first file
+        a = self.a
+        backup = self.old_backup(a)
+        with mock.patch.object(encrypt, '_encrypt_file', self.one_file(encrypt._encrypt_file)), self.assertRaises(KeyboardInterrupt):
+                self.on(a)
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_backup_plain', path=backup)])
+        self.assertTrue(self.on(a, FakeUI())['done'])
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
+
+    def one_file(self, real):
+        calls = []
+
+        def fn(*args):
+            calls.append(args)
+            if len(calls) > 1:
+                raise KeyboardInterrupt
+            return real(*args)
+
+        return fn
+
     def test_on_names_the_old_copies_that_stay_open_and_the_state_does_too(self):
         a, cur = self.a, os.path.dirname(self.a.db)
         old = self.old_copies(a, sealed=secrets.token_bytes(32), plain=None)

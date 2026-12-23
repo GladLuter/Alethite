@@ -586,6 +586,8 @@ def status(db, old=()):
         notes.append(t('key_missing'))
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
+    if state == 'sqlcipher' and _state(_files(db)[1]) == 'plain':  # an `on` that was killed between the two files
+        notes.append(t('note_backup_plain', path=_files(db)[1]))
     on = key != 'missing' or state == 'sqlcipher'
     notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')] if on else _plain_left(db)
     if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear
