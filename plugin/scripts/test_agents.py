@@ -230,7 +230,7 @@ class RunTest(Base):
         self.assertNotIn(KEY, json.dumps(r['argv']) + r['stdin'])
         job = json.loads(r['stdin'])
         self.assertEqual(job['limits'], {'steps': 30, 'seconds': 2700, 'resultChars': 20000})
-        self.assertEqual(job['backend'], {'kind': 'openrouter', 'url': '', 'model': 'a:free'})
+        self.assertEqual(job['backend'], {'kind': 'openrouter', 'url': '', 'model': 'a:free', 'external': True})
         self.assertEqual(job['usageFile'], os.path.join(self.home, 'agents-usage.json'))
 
     def test_a_refusal_does_not_start_the_engine(self):

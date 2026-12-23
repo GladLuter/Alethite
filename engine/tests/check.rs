@@ -750,3 +750,18 @@ fn an_answer_of_one_token_is_too_short_to_measure() {
         "answered too short to measure"
     );
 }
+
+#[test]
+fn a_cloud_model_under_another_name_is_not_measured() {
+    let m = ollama(
+        &[("mine:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+        true,
+    );
+    m.route(
+        "/api/show",
+        json!({"capabilities": ["completion", "tools"], "remote_host": "https://ollama.com:443"}),
+    );
+    let (_, r) = run_check(&m.url);
+    assert_eq!(model(&r, "mine:8b")["reason"], "cloud model, not local");
+    assert_eq!((measured(&m), m.count("/api/chat")), (0, 0));
+}

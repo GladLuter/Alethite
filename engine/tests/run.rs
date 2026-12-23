@@ -514,3 +514,28 @@ fn closed_stdout_stops_the_engine_at_once() {
     assert!(!st.success(), "{st:?}");
     assert_eq!(m.count(CHAT), 0);
 }
+
+#[test]
+fn a_cloud_model_under_another_name_runs_only_where_external_ai_is_allowed() {
+    for external in [false, true] {
+        let m = Mock::start();
+        m.route(
+            "/api/show",
+            serde_json::json!({"capabilities": ["tools"], "remote_host": "https://ollama.com:443"}),
+        );
+        m.route(CHAT, say("done"));
+        let d = tmp(&format!("remote-{external}"));
+        let mut t = task("scout", "ollama", &m.url, &d, &[], 5, 30);
+        t["backend"]["external"] = external.into();
+        let out = engine("run", t.to_string(), &[], None);
+        let v: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().last().unwrap())
+                .unwrap();
+        assert_eq!(v["ok"], external, "{v}");
+        assert_eq!(
+            m.count(CHAT),
+            usize::from(external),
+            "nothing of the project is sent"
+        );
+    }
+}

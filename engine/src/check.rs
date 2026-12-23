@@ -76,10 +76,12 @@ fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
     rep
 }
 
+const CLOUD: &str = "cloud model, not local";
+
 /// Fills `m`; returns true when the whole check should stop early.
 fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<String>) -> bool {
     if m.name.ends_with(":cloud") || m.name.ends_with("-cloud") {
-        m.reason = "cloud model, not local".into();
+        m.reason = CLOUD.into();
         return false;
     }
     let info = match ollama::show(base, &m.name, d) {
@@ -91,6 +93,10 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     };
     m.params_b = info.params_b;
     m.tools = info.tools;
+    if info.remote {
+        m.reason = CLOUD.into(); // a copy of a cloud model under a name of the owner's own
+        return false;
+    }
     if info.embedding {
         m.reason = "embedding model".into();
         return false;

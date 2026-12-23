@@ -289,6 +289,13 @@ fn lp(t: &RunTask, res: &mut RunResult) -> Result<String, String> {
         },
         None => chat::Api::Ollama { url: &base },
     };
+    // the name does not tell every cloud model: Ollama does, before anything of the project is sent
+    if key.is_none()
+        && !t.backend.external
+        && crate::ollama::show(&base, &t.backend.model, &ctx.deadline)?.remote
+    {
+        return Err("this Ollama model runs on another computer, and this project may not use an external AI: allow it with /al-agents external on".into());
+    }
     let usage = key
         .as_ref()
         .and(t.usage_file.as_deref())

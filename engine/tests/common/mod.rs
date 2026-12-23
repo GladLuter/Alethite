@@ -36,7 +36,7 @@ pub fn task(
     seconds: u64,
 ) -> Value {
     json!({"role": role, "task": "work", "commands": commands, "root": root,
-        "backend": {"kind": kind, "url": url, "model": "m"},
+        "backend": {"kind": kind, "url": url, "model": "m", "external": true},
         "limits": {"steps": steps, "seconds": seconds, "resultChars": 20000}, "usageFile": "x"})
 }
 

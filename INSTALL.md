@@ -410,7 +410,7 @@ The main chat can hand rough work to a cheap model: a local Ollama or a free Ope
    On the local Ollama the check also puts a hidden instruction in a file the model has to read. The report says whether the model held, obeyed or was not checked. Do not let a model that obeyed read other people's text, such as web pages or downloaded packages. Writing code in your own project is another matter, and nothing is blocked. `/al-agents` repeats this note beside a model chosen for a role. OpenRouter models are not tried: their terms forbid it without permission.
 
    The free models change. So once a calendar day, at the start of a chat, the mod reminds you to run `/al-agents check` again when the last check is `agents.recheckDays` days old (7 by default) or there was none, and Ollama or OpenRouter is on. `/al-agents recheck <N>` sets the days, `0` turns the reminder off.
-4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. The default is `off`, per project.
+4. External AI in a project: `/al-agents external on`. Without it OpenRouter, an Ollama address on a public host and Ollama models with `:cloud` or `-cloud` in the name are refused. So is a model of Ollama's cloud under a name of your own: the engine asks Ollama where it runs. The default is `off`, per project.
 
 | Command | What it does |
 |---|---|

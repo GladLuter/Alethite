@@ -84,6 +84,9 @@ pub struct Backend {
     pub kind: String,
     pub url: String,
     pub model: String,
+    /// The project may use an external AI (cg.py); absent: it may not.
+    #[serde(default)]
+    pub external: bool,
 }
 
 #[derive(Deserialize)]

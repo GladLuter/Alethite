@@ -627,6 +627,7 @@ def run(task, cwd, cfg, home, plugin_dir, out=sys.stdout):
         return {'ok': False, 'error': t('agents_no_engine')}
     minutes = cfg['maxMinutes']
     seconds = int(minutes * 60)
+    b['external'] = allowed(project_key(cwd), cfg)  # the engine refuses a cloud model under another name without it
     job = {'role': task.get('role'), 'task': task.get('task', ''), 'commands': task.get('commands') or [], 'root': os.path.abspath(cwd), 'backend': b,
            'limits': {'steps': 30, 'seconds': seconds, 'resultChars': 20000}, 'usageFile': os.path.join(home, 'agents-usage.json')}
     return _exec(cmd + ['run'], job, key if b['kind'] == 'openrouter' else None, minutes * 60 + GRACE, out)

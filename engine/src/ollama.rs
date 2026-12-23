@@ -48,6 +48,8 @@ pub struct Info {
     pub params_b: Option<f64>,
     pub tools: bool,
     pub embedding: bool,
+    /// Runs on another computer (Ollama's cloud), whatever its name says.
+    pub remote: bool,
     /// The longest context the model was trained for, when Ollama says.
     pub context: Option<u64>,
 }
@@ -62,6 +64,7 @@ pub fn show(base: &str, name: &str, d: &Deadline) -> Result<Info, String> {
         params_b: parse_params(v["details"]["parameter_size"].as_str().unwrap_or("")),
         tools: caps.contains(&"tools"),
         embedding: caps.contains(&"embedding") && !caps.contains(&"completion"),
+        remote: v["remote_host"].as_str().is_some_and(|h| !h.is_empty()),
         context: v["model_info"]["general.architecture"]
             .as_str()
             .and_then(|a| v["model_info"][format!("{a}.context_length")].as_u64()),
