@@ -215,7 +215,8 @@ def _absorb(conn):
     # a forget of a text that index had put into the sync folder. Not 'old' as it may stand there: what of main went out before is marked as sent,
     # though the new generation may not have all of it yet, so all goes out once more before the older ones are deleted
     conn.execute("INSERT OR REPLACE INTO main.meta SELECT key, '1' FROM tmp.meta WHERE key = 'restart_share'")
-    for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%'").fetchall():  # facts that wait for their pointer
+    # facts that wait for their pointer, and the suggested lessons the owner turned down
+    for k, v in conn.execute("SELECT key, value FROM tmp.meta WHERE key LIKE 'unlisted:%' OR key = 'suggest_dismissed'").fetchall():
         had = conn.execute('SELECT value FROM main.meta WHERE key = ?', (k,)).fetchone()
         both = dict.fromkeys(json.loads(had[0] if had else '[]') + json.loads(v))
         conn.execute('INSERT OR REPLACE INTO main.meta VALUES(?, ?)', (k, json.dumps(list(both), ensure_ascii=False)))
@@ -244,13 +245,12 @@ def _absorb(conn):
 
 
 def _handoffs(src, db):
-    """The handoff files written beside the temporary index move to the folder of `db`, those it does not have yet."""
-    old, new = (os.path.join(os.path.dirname(p), 'handoffs') for p in (src, db))
-    if os.path.isdir(old):
-        os.makedirs(new, exist_ok=True)
-        for name in os.listdir(old):
-            if not os.path.exists(os.path.join(new, name)):
-                shutil.move(os.path.join(old, name), new)
+    """The handoff files written beside the index `src` move to the folder of `db`, those it does not have yet."""
+    new = os.path.join(os.path.dirname(db), 'handoffs')
+    for path in _handoffs_in(os.path.dirname(src)):
+        if not os.path.exists(os.path.join(new, os.path.basename(path))):
+            os.makedirs(new, exist_ok=True)
+            shutil.move(path, new)
 
 
 def merge_back(where, key):
@@ -282,6 +282,8 @@ def merge_back(where, key):
             _set_old(conn, [d for d in old if not _same_folder(d, fields['home'])])
             # for /al-health: a merge done by the background job is told nowhere else
             conn.execute("INSERT OR REPLACE INTO meta VALUES('merge_done', ?)", (json.dumps(dict(fields, n=done['records'])),))
+        if encrypt._stamp(src) != before:  # a chat wrote to it since the look above: the next run takes that too
+            return None
         encrypt._remove(src)
         for lock in held:  # Windows will not delete a lock file that is open
             lock.close()
@@ -413,10 +415,13 @@ def _efs_first(path):
         crypto.efs_do(crypto.efs_encrypt, path)
 
 
-def _copy_extras(cur, folder, efs):
-    """The handoff files and job.xml beside the index go over as they are; with `efs` each folder and file they are written to is under EFS first."""
+def _copy_extras(cur, folder, efs, added):
+    """The handoff files and job.xml beside the index go over as they are; with `efs` each folder and file they are written to is under EFS first.
+    The files the target did not have join the list `added`."""
     def put(path, dest):
-        if efs:
+        if not os.path.exists(dest):
+            added.append(dest)
+        elif efs:
             _efs_first(dest)
         shutil.copyfile(path, dest)
 
@@ -468,16 +473,26 @@ def _set_old(conn, folders):
         conn.execute("DELETE FROM meta WHERE key = 'old_copy'")
 
 
-def _drop_old(olds, db, ui, notes):
+def _drop_old(olds, db, ui, notes, same=None):
     """The question about each old copy in the folders `olds`, the index in use being `db`: Yes deletes it, No leaves a note (and its line in
     meta.old_copy of `db`, which /al-health shows). That line goes when the last file does. A name that is no full path, or is the folder of
-    `db` itself, is no old copy to delete: only its line goes."""
+    `db` itself, is no old copy to delete: only its line goes. `same()`, for the copy a move has just left: whether it is still what was
+    copied. A chat takes none of our locks, so what a run that began before the switch saved may lie in the old copy alone: it stays."""
     done = set()
     for old in olds:
         if os.path.isabs(old) and not _same_folder(old, os.path.dirname(db)):
-            if not ui.confirm(t('dlg_delete_old_index', dir=old), t('dlg_title_index_dir')):
+            yes = ui.confirm(t('dlg_delete_old_index', dir=old), t('dlg_title_index_dir'))
+            changed = False
+            with contextlib.suppress(FileNotFoundError):  # deleted by hand while the question stood
+                changed = same and not same()
+            if changed:
+                notes.append(t('index_old_changed', dir=old))
+                continue
+            if not yes:
                 notes.append(t('index_old_kept', dir=old))
                 continue
+            if same:  # a handoff written since they were copied
+                _handoffs(os.path.join(old, 'index.db'), db)
             if _delete_old(old):
                 notes.append(t('index_old_busy', dir=old))
                 continue
@@ -509,7 +524,7 @@ def refuse(where, target=None, drive_type=None):
 def _switch(out, where, target, key, ui, drive_type, free):
     """The move up to the switch, with `out` (see `move`) filled in. Every refusal is a ValueError raised before anything is changed; a
     failure later leaves at most a whole copy in the target, which the repeat takes for its own. Returns (the folders of old copies, the
-    index that notes it) when the owner is to be asked about deleting it, else None."""
+    index that notes it, for a copy just left the `same` of `_drop_old`) when the owner is to be asked about deleting it, else None."""
     import encrypt
     src, folder, notes = where.db, out['dir'], out['notes']
     cur, n, at_home = os.path.dirname(src), crypto.norm(folder), _same_folder(folder, crypto.HOME_DIR)
@@ -529,7 +544,7 @@ def _switch(out, where, target, key, ui, drive_type, free):
         out['done'] = True  # after the read: a locked index there is a "busy" that changed nothing, and it is true
         out['here'] = True  # the reply does not announce a move
         notes.append(t('index_dir_here', dir=folder))
-        return (old, src) if old else None
+        return (old, src, None) if old else None
     if glob.glob(os.path.join(glob.escape(cur), '*.plain')):
         raise ValueError(t('index_dir_plain_left', dir=cur))
     new_db = os.path.join(folder, 'index.db')
@@ -579,17 +594,26 @@ def _switch(out, where, target, key, ui, drive_type, free):
         crypto.set_fields(settings, {'indexDir': field})
         out['done'] = True
         return None
-    copies = [b + '.cg-move' for _, b in pairs]
+    copies, added = [b + '.cg-move' for _, b in pairs], []  # added: what the target has got from this move, taken back when it stops before the switch
     try:
         if efs:  # a copy of an earlier try, plain, is written over
             for c in copies:
                 _efs_first(c)
         stamps = [_copy(a, c, key) for (a, _), c in zip(pairs, copies)]
-        if [encrypt._stamp(a) for a, _ in pairs] != stamps:  # a chat wrote to an index meanwhile, and the copy lacks it
-            raise ValueError(t('index_dir_busy'))  # before the handoffs and job.xml go over: "nothing was changed" stays true
-        _copy_extras(cur, folder, efs)
+        same = lambda: [encrypt._stamp(a) for a, _ in pairs] == stamps
+        _copy_extras(cur, folder, efs, added)
         for c, (_, b) in zip(copies, pairs):
             os.replace(c, b)
+            added.append(b)
+        if not same():  # a chat wrote to an index meanwhile, and the copy lacks it; looked at last, as nothing holds a chat back until the switch
+            raise ValueError(t('index_dir_busy'))
+    except BaseException:
+        for p in added:  # "nothing was changed" stays true
+            with contextlib.suppress(OSError):
+                encrypt._remove(p)
+        with contextlib.suppress(OSError):  # one that holds something else stays
+            os.rmdir(os.path.join(folder, 'handoffs'))
+        raise
     finally:
         for c in copies:  # what the replace did not take
             encrypt._remove(c)
@@ -601,7 +625,7 @@ def _switch(out, where, target, key, ui, drive_type, free):
     _unmark()  # left behind, the source is a plain old copy, and a mark beside it (a stale one too) would have the next run merge it and delete it
     if field:  # its forgets are kept at home from now on: the folder may be away before the next run
         keep_forgets(new_db)
-    return [cur], new_db
+    return [cur], new_db, same
 
 
 @contextlib.contextmanager
@@ -635,5 +659,6 @@ def move(where, target, key, ui, drive_type=None, free=None, locks=()):
         out['notes'].append(t('index_dir_left_behind', dir=where.configured))  # a third folder: what the configured one holds is left
     if old:
         with _late(out):
-            _drop_old(*old, ui, out['notes'])
+            olds, db, same = old
+            _drop_old(olds, db, ui, out['notes'], same)
     return out

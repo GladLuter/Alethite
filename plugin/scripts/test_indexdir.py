@@ -15,6 +15,7 @@ import encrypt
 import indexdir
 import lessons
 import memdb
+import suggest
 import sync as cgsync
 import texts
 from indexdir import MARK, MIN_FREE, Where, absorb, merge_back, resolve
@@ -471,6 +472,31 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(texts_of(self.index(self.db)), ['alpha one', 'beta two', 'delta four', 'gamma three'])  # what was there is merged already
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=0))
         self.assertEqual([os.path.exists(p) for p in (self.src, self.mark)], [False, False])
+
+    def test_a_lesson_saved_on_the_temporary_index_at_the_end_of_the_merge_is_not_deleted_with_it(self):
+        self.two()
+        real = indexdir._set_old
+
+        def late(*a):
+            real(*a)
+            with contextlib.closing(memdb.connect(self.src)) as conn:
+                put(conn, 'S1', 'late lesson', kind='lesson', pos=9)
+
+        with mock.patch.object(indexdir, '_set_old', late):
+            self.assertIsNone(merge_back(self.where, None))
+        self.assertTrue(os.path.exists(self.src) and os.path.exists(self.mark))
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=1))  # the next run takes it
+        self.assertIn('late lesson', texts_of(self.index(self.db)))
+        self.assertFalse(os.path.exists(self.src))
+
+    def test_a_suggestion_turned_down_on_the_temporary_index_stays_turned_down(self):
+        self.two()
+        keys = ['%016x' % i for i in range(3)]
+        for path, had in ((self.db, keys[:2]), (self.src, keys[1:])):
+            for k in had:
+                suggest.dismiss(self.index(path), k)
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
+        self.assertEqual(suggest.dismissed(self.index(self.db)), keys)
 
     def test_the_read_marks_of_the_transcripts_come_over_so_the_next_update_adds_no_twin(self):
         self.two()
@@ -1247,6 +1273,53 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.target), [])  # no .cg-move, no index, and no handoffs or job.xml: "nothing was changed" is true
         self.assertEqual((self.fields(), self.ui.asked, crypto.INDEX_DIRS), ({'language': 'ru'}, [], set()))
         self.assertTrue(self.move()['done'])  # and a try that finds it quiet goes through
+
+    def late(self, text):
+        """A chat that began before the move saves `text` in the index in the home folder."""
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            put(conn, 'S', text, kind='lesson', pos=9)
+
+    def has(self, db, text):
+        with contextlib.closing(memdb.connect(db)) as conn:
+            return text in texts_of(conn)
+
+    def test_a_lesson_saved_while_the_handoffs_are_copied_stops_the_move_before_the_switch(self):
+        self.full_home()
+        real = indexdir._copy_extras
+        with mock.patch.object(indexdir, '_copy_extras', lambda *a: (real(*a), self.late('late lesson'))), self.assertRaises(ValueError) as e:
+            self.move()
+        self.assertEqual(str(e.exception), t('index_dir_busy'))
+        self.assertEqual((os.listdir(self.target), self.fields(), self.ui.asked), ([], {'language': 'ru'}, []))  # "nothing was changed" is true
+        self.assertTrue(self.move()['done'])
+        self.assertTrue(self.has(self.new_db(), 'late lesson'))
+
+    def test_a_lesson_saved_after_the_last_look_keeps_the_old_copy_whatever_the_answer_and_says_so(self):
+        for yes in (True, False):
+            with self.subTest(yes=yes):
+                self.make_home(os.path.join(self.root, 'home%d' % yes))
+                target = os.path.join(self.root, 'new%d' % yes)
+                self.full_home()
+                real = crypto.set_fields
+                with mock.patch.object(crypto, 'set_fields', lambda *a, **kw: (self.late('late lesson'), real(*a, **kw))):
+                    out = self.move(target, ui=FakeUI([yes]))
+                self.assertEqual((out['done'], out['notes']), (True, [t('index_old_changed', dir=self.home)]))
+                self.assertEqual((self.has(self.src, 'late lesson'), self.has(self.new_db(target), 'late lesson')), (True, False))
+                self.assertEqual(self.old_copy(self.new_db(target)), self.home)  # /al-health goes on naming it
+
+    def test_a_handoff_written_after_the_copy_is_not_deleted_with_the_old_copy(self):
+        self.full_home()
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: self.write(os.path.join(self.home, 'handoffs', 'S2.md'), 'late') or True
+        self.move(ui=ui)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.target, 'handoffs'))), ['S1.md', 'S2.md'])
+        self.assertFalse(os.path.exists(os.path.join(self.home, 'handoffs')))
+
+    def test_an_old_copy_deleted_by_hand_while_the_question_stands_is_no_failure(self):
+        self.full_home()
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: os.remove(self.src) or True
+        self.assertEqual(self.move(ui=ui)['notes'], [])
+        self.assertIsNone(self.old_copy(self.new_db()))
 
     def test_an_encrypted_index_moves_and_opens_in_the_target_with_the_key_of_the_home_settings(self):
         key = secrets.token_bytes(32)
