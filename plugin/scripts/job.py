@@ -110,7 +110,12 @@ def schtasks_exe():
     return os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'schtasks.exe')
 
 
+_RUN = subprocess.run  # the default `run` of the functions below
+
+
 def _schtasks(args, run):
+    if run is _RUN and args[0] != '/Query' and 'unittest' in sys.modules:  # a test that gave no `run` of its own: it twice changed the owner's real task
+        raise RuntimeError('a test reached the real Task Scheduler: give it run=')
     r = run([schtasks_exe(), *args], capture_output=True, timeout=3)  # a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
     out = (r.stdout or b'') + (r.stderr or b'')
     return r.returncode, out.decode('oem' if os.name == 'nt' else 'utf-8', errors='replace') if isinstance(out, bytes) else out  # schtasks speaks the OEM code page; the codec is Windows-only
@@ -180,10 +185,20 @@ def _query(run, supported, task):
     return out if code == 0 else ''
 
 
-def _arguments_in(xml):
+def _arguments_in(xml, tag='Arguments'):
     from xml.sax.saxutils import unescape  # here, not on top: see task_xml
-    m = re.search(r'<Arguments>([^<]+)</Arguments>', xml)
+    m = re.search(r'<%s>([^<]+)</%s>' % (tag, tag), xml)
     return unescape(m.group(1)) if m else None
+
+
+def _off(xml):
+    """The owner switched the task off in the Task Scheduler (a trigger has an Enabled of its own, so only <Settings> is read)."""
+    settings = re.search(r'<Settings>.*?</Settings>', xml, re.S)
+    return bool(settings) and '<Enabled>false</Enabled>' in settings.group()
+
+
+def switched_off(run=subprocess.run, supported=is_supported, task=TASK):
+    return _off(_query(run, supported, task))
 
 
 def follow(folder, python=sys.executable, run=subprocess.run, supported=is_supported, projects=None):
@@ -194,7 +209,9 @@ def follow(folder, python=sys.executable, run=subprocess.run, supported=is_suppo
             return []
         xml = _query(run, supported, TASK)
         there, wanted = _arguments_in(xml), _arguments(projects)
-        if there and os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml:
+        command = _arguments_in(xml, 'Command')  # a removed Python leaves a task that starts nothing; '?' is a letter the console cannot print
+        gone = command and '?' not in command and not os.path.exists(command)
+        if there and not _off(xml) and (gone or os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml):
             install(folder, installed(run, supported) or MINUTES, python, run, supported=supported, projects=projects)
     except Exception as e:
         return [t('home_job_failed', e=e)]

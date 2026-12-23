@@ -2,6 +2,7 @@
 fetching alethite-engine.exe, and running it. Only cg.py calls this; the engine is the one process that talks to a model."""
 import base64
 import collections
+import contextlib
 import datetime
 import functools
 import glob
@@ -11,6 +12,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -33,6 +35,7 @@ COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone 
 SHORT_COOL_MINUTES = 5  # the same for a 5-minute cache (an API key, a cloud provider, usage credits)
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
+SET_REQUESTS = 25  # the most one model's task set takes (suite.rs worst_requests)
 RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
 CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -52,7 +55,7 @@ def config(settings):
     m = a.get('maxMinutes')
     ext = a.get('externalProjects')
     return {
-        'ollama': {'on': ol.get('on') is True, 'url': _str(ol.get('url')) or 'http://localhost:11434', 'scout': _str(ol.get('scout')), 'coder': _str(ol.get('coder'))},
+        'ollama': {'on': ol.get('on') is True, 'url': _str(ol.get('url')) or 'http://127.0.0.1:11434', 'scout': _str(ol.get('scout')), 'coder': _str(ol.get('coder'))},
         'openrouter': {'on': orr.get('on') is True, 'scout': _str(orr.get('scout')), 'coder': _str(orr.get('coder')), 'daily': _int(orr.get('daily'), 1, 100000, FREE_DAILY)},
         'externalProjects': [p for p in ext if isinstance(p, str)] if isinstance(ext, list) else [],
         'maxMinutes': _int(m, 1, 1440, DEFAULT_MINUTES),
@@ -103,13 +106,15 @@ def _ips(host):
 def pin(url):
     """The URL with its host replaced by the address is_external checked, so the engine never resolves the name again
     (a second lookup could answer with an outside address). An IPv4 address goes first: Ollama listens on 127.0.0.1 unless told
-    otherwise. An address literal, `localhost` (the system answers it, never DNS) or a name that no longer resolves stays, and so does
+    otherwise. `localhost` becomes 127.0.0.1 (Windows asks ::1 first and waits 2 s for the refusal). An address literal or a name that no longer resolves stays, and so does
     an https URL: its certificate is checked against the name, never an address. Only a URL is_external passed comes here, so it has no
     login and a port that reads (odd_url). A link-local IPv6 address loses its zone (%eth0): the engine's URL parser takes none."""
     u = urllib.parse.urlparse(url)
     host, port = u.hostname, u.port
-    if not host or host == 'localhost' or u.scheme == 'https':
+    if not host or u.scheme == 'https':
         return url
+    if host == 'localhost':
+        return u._replace(netloc='127.0.0.1' + (f':{port}' if port is not None else '')).geturl()
     try:
         ipaddress.ip_address(host)
         return url
@@ -222,6 +227,22 @@ def _put(tmp, dest):
         pass
 
 
+def _sweep(bin_dir, keep):
+    """After a good download: the engines of other versions (folders named by a sum) and the cut downloads go; nothing else in bin does."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(bin_dir):
+            folder = os.path.join(bin_dir, name)
+            if not re.fullmatch('[0-9a-f]{64}', name) or not os.path.isdir(folder):
+                continue
+            if name != keep:
+                shutil.rmtree(folder, ignore_errors=True)  # a running exe stays, the next download tries again
+                continue
+            for part in os.listdir(folder):
+                if part.endswith('.part'):
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(folder, part))
+
+
 def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None):
     """Downloads engine.json's url into home/bin/<sha256>/, up to 50 MB (and before the monotonic `deadline`), checks the sum, renames atomically.
     Any failure: no partial file, ValueError."""
@@ -251,6 +272,7 @@ def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None
         if h.hexdigest() != sha:
             raise ValueError(t('agents_fetch_sum'))
         _put(tmp, dest)
+        _sweep(os.path.join(home, 'bin'), sha)
         return dest
     except Exception as e:
         if tmp:
@@ -335,6 +357,34 @@ def engine_version(plugin_dir, path):
     return _str(_meta(plugin_dir).get('version'))
 
 
+def _rank(entry):
+    """A tested model as the engine orders them: most right, then most right hard ones, then the shortest time."""
+    levels = entry.get('levels') if isinstance(entry.get('levels'), dict) else {}
+    hard = levels.get('hard') or [0]
+    return -(entry.get('score') or 0), -hard[0], entry.get('seconds') or 0
+
+
+def _keep_better(home, orr):
+    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one. `orr`'s
+    recommendation is changed in place; the kept scores are returned, for the check after this one."""
+    old = last_check(home) or {}
+    picks, _ = _last_openrouter(home)
+    was = old.get('openrouter') if isinstance(old.get('openrouter'), dict) else {}
+    scores = {m.get('model'): m for m in was.get('tested') or [] if isinstance(m, dict)}
+    tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
+    free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
+    rec = dict(orr.get('recommend') or {})
+    kept = {}
+    for role, model in picks.items():
+        if isinstance(model, str) and model in free and model not in tested and model in scores:
+            new = tested.get(rec.get(role))
+            if new is None or _rank(scores[model]) < _rank(new):
+                rec[role], kept[model] = model, scores[model]
+    if kept:
+        orr['recommend'] = rec
+    return list(kept.values())
+
+
 def save_check(home, rep, today=None, engine=''):
     """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
@@ -347,6 +397,7 @@ def save_check(home, rep, today=None, engine=''):
                 kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
             tested.append(kept)
     untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    tested += _keep_better(home, orr) if orr else []
     picks = recommendations(rep)
     if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
         # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
@@ -367,24 +418,26 @@ def save_check(home, rep, today=None, engine=''):
         pass
 
 
-def prefer(home):
-    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time,
-    so checks on a 50-a-day limit go through the whole free list over the days instead of testing the same first models again."""
+def prefer(home, budget=None):
+    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
+    A `budget` of requests that does not cover two task sets (a 50-a-day limit) puts the untested before the picks, so such checks go through
+    the whole free list over the days; `_keep_better` keeps a pick that was not tested again."""
     picks, rest = _last_openrouter(home)
     out = []
-    for m in [*picks.values(), *rest]:
+    for m in [*rest, *picks.values()] if budget is not None and budget < 2 * SET_REQUESTS else [*picks.values(), *rest]:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out
 
 
-def is_free(model, home):
-    """Known to cost nothing: the :free ending, or a model the check listed (it takes only those the catalogue prices at 0 for prompt and
-    completion). Any other is called only because the owner named it in the settings, and the consent question says it is paid."""
-    orr = (last_check(home) or {}).get('openrouter')
+def is_free(model, home, days=RECHECK_DAYS):
+    """Known to cost nothing: the :free ending, or a model the last check tested (it takes only those the catalogue prices at 0 for prompt and
+    completion) while that check is `days` old at most (0: RECHECK_DAYS). Of any other the consent question says the price is not known."""
+    d = last_check(home) or {}
+    orr = d.get('openrouter')
     tested = orr.get('tested') if isinstance(orr, dict) else None
-    return (model.endswith(':free') or model in prefer(home)
-            or any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else [])))
+    fresh = bool(d) and (datetime.date.today() - datetime.date.fromisoformat(d['date'])).days <= (days or RECHECK_DAYS)
+    return model.endswith(':free') or fresh and any(isinstance(x, dict) and x.get('model') == model for x in (tested if isinstance(tested, list) else []))
 
 
 def recheck(cfg, home, today=None):
@@ -393,7 +446,7 @@ def recheck(cfg, home, today=None):
     last = d['date'] if d else None
     on = cfg['ollama']['on'] or cfg['openrouter']['on']
     today = today or datetime.date.today()
-    due = bool(days and on and (last is None or (today - datetime.date.fromisoformat(last)).days >= days))
+    due = bool(days and on and (last is None or not 0 <= (today - datetime.date.fromisoformat(last)).days < days))
     return {'days': days, 'last': last, 'due': due}
 
 
@@ -686,16 +739,16 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
         # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
-        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home)}
+        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         job['ollama'] = {'url': cfg['ollama']['url']}
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))
     rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
-    rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])
-    rep['recommend'] = recommendations(rep)
     save_check(home, rep, engine=engine_version(plugin_dir, engine_path(plugin_dir, home)))  # the reminder counts from here, whatever the check found
+    rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])  # after the save: it may keep a better pick
+    rep['recommend'] = recommendations(rep)
     return rep
 
 

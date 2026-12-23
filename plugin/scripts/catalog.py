@@ -112,10 +112,12 @@ def find(entries, rid):
 # Both counts, the exact one and the one by meaning, read the same records: what went wrong (tool errors) and what the owner said about it.
 # Claude's own words would count its own guesses; a saved lesson would count itself; a tool call is no memory.
 COUNT_KINDS = ('error', 'owner')
+# a forked or resumed chat holds a copy of the old lines: the records of one time and text are one, the first one's chat
+_FIRST = "GROUP BY ts, text, CASE WHEN ts = '' THEN rowid END"
 _MATCH = ("SELECT DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv), p.project FROM "
-          "(SELECT DISTINCT conv FROM chunks WHERE chunks MATCH :q AND kind IN %s) m "
+          "(SELECT DISTINCT conv FROM (SELECT conv, MIN(rowid) FROM chunks WHERE chunks MATCH :q AND kind IN %s " + _FIRST + ")) m "
           "LEFT JOIN convs c ON c.conv = m.conv "
-          "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)" % (COUNT_KINDS,))
+          "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)") % (COUNT_KINDS,)
 
 
 def match_query(signals):
@@ -149,7 +151,8 @@ def match(conn, entries, sets=None):
 FUZZY_MIN = 0.55  # cosine of embeddinggemma at 256 numbers; a guess until it is measured on a real index
 FUZZY_BLOCK = 50000  # vectors read at a time: a large index must not sit in memory at once
 _FUZZY_ROWS = ("SELECT v.vec, COALESCE(NULLIF(c.parent, ''), v.conv) FROM vecs v JOIN chunks ch ON ch.rowid = v.chunk "
-               "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n" % (COUNT_KINDS,))
+               "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n "
+               "AND ch.rowid IN (SELECT MIN(rowid) FROM chunks WHERE kind IN %s " + _FIRST + ")") % (COUNT_KINDS, COUNT_KINDS)
 
 
 def queries_of(e):

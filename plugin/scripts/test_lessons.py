@@ -1,3 +1,4 @@
+import argparse
 import datetime
 import json
 import os
@@ -11,6 +12,7 @@ from unittest import mock
 import lessons
 import memdb
 import sync as cgsync
+import vectors
 from memdb import connect
 from test_memdb import search
 from test_sync import SHARE, sealing
@@ -210,6 +212,28 @@ class LessonsTest(unittest.TestCase):
         self.assertEqual(lessons.embed_one(self.conn, out['id'], MODEL, fake), 'ok')
         self.assertEqual(self.conn.execute('SELECT count(*) FROM vecs WHERE chunk = ?', (out['id'],)).fetchone()[0], 1)
         self.assertIn('other', lessons.embed_one(self.conn, out['id'], 'other', never))  # another model's index: the next embed run does it
+
+    def test_the_answer_says_that_ollama_is_down(self):  # the mod then leaves it alone for a while
+        import cg
+        args = argparse.Namespace(db=None, text='x', cwd=None, aliases=None, model=MODEL, min_score=0.4, limit=2, timeout=1)
+        for err, down in ((vectors.OllamaDown('off'), True), (RuntimeError('no model'), False)):
+            def match(*a, embed_fn=None, **kw):
+                try:
+                    with mock.patch('vectors.ollama_embed', side_effect=err):
+                        embed_fn(['x'], MODEL, timeout=1)
+                except RuntimeError as e:
+                    return [], str(e)
+            with mock.patch('lessons.match', match), mock.patch('memdb.connect'), mock.patch('cg.project_keys'), mock.patch('cg._aliases'):
+                self.assertEqual(bool(cg._lessons_match(args).get('down')), down)
+
+    def test_the_dry_run_of_forget_counts_the_other_projects_that_hold_the_lesson(self):
+        fields = dict(action='a', symptom='b', cause='c', fix='d', trigger=None)
+        one = lessons.save(self.conn, 'c:/one', fields)
+        lessons.save(self.conn, 'c:/two', fields)
+        import cg
+        args = argparse.Namespace(db=os.path.join(self.dir, 'index.db'), conv=one['conv'], pos=one['pos'], dry_run=True)
+        with mock.patch('memdb.connect', return_value=self.conn):
+            self.assertEqual(cg._forget(args)['projects'], 1)
 
     def test_a_lesson_goes_to_the_other_computer_and_forget_deletes_it_there(self):
         share = os.path.join(self.dir, 'share')

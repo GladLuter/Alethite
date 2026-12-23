@@ -134,7 +134,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_config_defaults_and_bad_values(self):
         c = agents.config({})
-        self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://localhost:11434', []))
+        self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://127.0.0.1:11434', []))
         self.assertEqual((c['recheckDays'], c['openrouter']['daily']), (7, 50))
         for bad in (-1, 366, '7', True, 2.5):
             self.assertEqual(agents.config({'agents': {'recheckDays': bad}})['recheckDays'], 7)
@@ -186,7 +186,7 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(agents.pin('http://box.lan:11434/api'), 'http://192.168.1.7:11434/api')
             self.assertEqual(agents.pin('http://six.lan:11434'), 'http://[::1]:11434')
             self.assertEqual(agents.pin('http://both.lan:11434'), 'http://127.0.0.1:11434')  # Ollama listens on IPv4 by default
-            self.assertEqual(agents.pin('http://localhost:11434'), 'http://localhost:11434')  # the system answers it, no DNS: the default URL stays
+            self.assertEqual(agents.pin('http://localhost:11434'), 'http://127.0.0.1:11434')  # Windows asks ::1 first and waits 2 s for its refusal
             self.assertEqual(agents.pin('http://127.0.0.1:11434'), 'http://127.0.0.1:11434')
             self.assertEqual(agents.pin('https://box.lan/ollama'), 'https://box.lan/ollama')  # its certificate names box.lan, not the address
             self.assertEqual(agents.pin('http://box.lan'), 'http://192.168.1.7')
@@ -423,8 +423,9 @@ class RunTest(Base):
         self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
         self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
         self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
-        # the last picks first (a recheck refreshes them), then what the budget or a 429 left untested, no repeats
-        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])
+        # 50 a day does not cover two sets: the untested queue first, the picks after, no repeats
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['c/d:free', 'e/f:free', 'g/h:free', 'a/b:free'])
+        self.assertEqual(agents.prefer(self.home), ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])  # with room for two, the picks first
 
     def test_models_left_for_time_or_the_daily_limit_wait_too_and_a_check_that_found_nothing_keeps_the_queue(self):
         skipped = [{'model': m, 'reason': r} for m, r in (('t/a:free', 'not tested: the check time is spent'), ('t/b:free', 'not tested: the daily limit is spent'),
@@ -437,6 +438,23 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
         self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
+
+    def test_a_worse_model_never_replaces_a_better_pick_that_was_not_tested(self):
+        def rep(model, right, free=('a/a:free', 'b/b:free')):
+            tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5, 'levels': {'hard': [right - 4, 2]}}]
+            return {'openrouter': {'free': [{'id': m} for m in free], 'tested': tested, 'skipped': [], 'recommend': {'scout': model, 'coder': model}}}
+
+        pick = lambda: agents.last_check(self.home)['recommend']['openrouter']['scout']
+        agents.save_check(self.home, rep('a/a:free', 6))
+        worse = rep('b/b:free', 4)
+        agents.save_check(self.home, worse)
+        self.assertEqual((pick(), worse['openrouter']['recommend']['scout']), ('a/a:free', 'a/a:free'))  # the report says the same
+        agents.save_check(self.home, rep('b/b:free', 4))  # its score is kept for the check after
+        self.assertEqual(pick(), 'a/a:free')
+        agents.save_check(self.home, rep('b/b:free', 4, ('b/b:free',)))  # gone from the free list: the new one
+        self.assertEqual(pick(), 'b/b:free')
+        agents.save_check(self.home, rep('a/a:free', 5))
+        self.assertEqual(pick(), 'a/a:free')  # a better one does replace
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
@@ -679,6 +697,22 @@ class CommandsTest(Base):
         code, out = self.cg('agents-status', '--cwd', self.cwd)
         self.assertEqual(out[-1]['recheck']['due'], False)
 
+    def test_a_check_dated_in_the_future_does_not_stop_the_reminder(self):  # the clock was ahead
+        today = agents.datetime.date.today()
+        agents.save_check(self.home, {}, today=today + agents.datetime.timedelta(days=40))
+        self.assertTrue(agents.recheck(agents.config(settings_with(ollama={'on': True})), self.home)['due'])
+
+    def test_a_model_free_once_is_not_free_for_ever(self):
+        rep = {'openrouter': {'tested': [{'model': 'vendor/zero', 'score': 4}], 'recommend': {'scout': 'vendor/zero', 'coder': ''}}}
+        today = agents.datetime.date.today()
+        agents.save_check(self.home, rep, today=today - agents.datetime.timedelta(days=7))
+        self.assertTrue(agents.is_free('vendor/zero', self.home, 7))
+        self.assertTrue(agents.is_free('vendor/zero', self.home, 0))  # no reminder: 7 days
+        self.assertFalse(agents.is_free('vendor/zero', self.home, 3))
+        self.assertTrue(agents.is_free('vendor/x:free', self.home, 3))
+        agents.save_check(self.home, {'openrouter': {'ok': False, 'error': 'no network'}})  # it kept the picks, saw no prices
+        self.assertFalse(agents.is_free('vendor/zero', self.home, 7))
+
     def test_status_says_which_openrouter_model_is_paid(self):  # the consent question of cheap_agent says it
         def paid(scout, coder):
             self.settings(settings_with(openrouter={'on': True, 'scout': scout, 'coder': coder}))
@@ -816,6 +850,18 @@ class FetchTest(Base):
         self.assertEqual(seen, [url])
         self.assertEqual(path, os.path.join(self.home, 'bin', hashlib.sha256(data).hexdigest(), agents.EXE))
         self.assertEqual(agents.engine_path(plug, self.home), path)
+
+    def test_old_engines_and_cut_downloads_go_after_a_good_download(self):
+        data = b'MZ' + b'o' * 1000
+        plug = self.plugin(data)
+        bin_dir = os.path.join(self.home, 'bin')
+        for name in ('a' * 64 + '/' + agents.EXE, hashlib.sha256(data).hexdigest() + '/x.part', 'mine/keep.txt'):
+            path = os.path.join(bin_dir, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w').close()
+        agents.fetch_engine(plug, self.home, self.opener(data))
+        self.assertEqual(sorted(os.listdir(bin_dir)), sorted(['mine', hashlib.sha256(data).hexdigest()]))
+        self.assertEqual(sorted(self.leftovers()), sorted([agents.EXE, 'keep.txt']))
 
     def test_a_downloaded_engine_changed_on_disk_is_not_run(self):
         data = b'MZ' + b'y' * 1000

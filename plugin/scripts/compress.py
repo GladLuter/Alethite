@@ -5,7 +5,8 @@ are never touched, nor a name, but for its capital where it opens a sentence (ul
 off    nothing
 lite   runs of spaces, blank lines, markdown emphasis
 full   lite + function words (articles, copulas, fillers) of English, Russian and Ukrainian; negations and joining words stay
-ultra  full + punctuation and the capital letter that opens a line or a sentence"""
+ultra  full + punctuation and the capital letter that opens a line or a sentence; the marks that end a sentence (. ! ;) and the comma
+       right after a negation stay, or "No, delete it" would read "no delete"""
 import re
 
 LEVELS = ('off', 'lite', 'full', 'ultra')
@@ -40,6 +41,8 @@ _KEEP = '…?'  # what stays of a function word that goes: a cut and a question 
 _DASHES = frozenset('-–—:;,.')  # a token of these alone is no word
 _SIGNS = frozenset('+-*/=<>!&|%^')  # of an operator
 _JOIN = frozenset('and or и или і або'.split())
+_NEG = frozenset('no not never нет не ні без'.split())  # ultra keeps the comma after one of these
+_ENDS = '.!;'  # of a sentence: kept at full and ultra, also when the word before it goes
 _MARKERS = frozenset('-.')  # but of these alone (-, --, ., ..) it is part of a command (cd .., git checkout -) unless it opens the line: a list's dash
 
 
@@ -56,9 +59,9 @@ def _tied(toks, i):
     return len(word) == 1 and (any(w in _JOIN for w in beside) or any(set(t) <= _SIGNS for t in left * (i > 1) + right))
 
 
-def _word(tok, level, first, start, tied):
+def _word(tok, level, first, start, tied, words):
     """One token of prose at `level` (full or ultra): the token, changed or not, or '' when it goes. `first`: it opens its line; `start`: or a
-    sentence; `tied`: the tokens beside it keep it (`_tied`)."""
+    sentence; `tied`: the tokens beside it keep it (`_tied`); `words`: what the line kept so far."""
     i = 0
     while i < len(tok) and tok[i] in _LEAD:
         i += 1
@@ -67,18 +70,24 @@ def _word(tok, level, first, start, tied):
         j -= 1
     lead, core, tail = tok[:i], tok[i:j], tok[j:]
     if set(tok) <= _DASHES:
-        return '' if level == 'ultra' and not tied and (first or not set(tok) <= _MARKERS) else tok
+        return '' if level == 'ultra' and not tied and (first or not set(tok) <= _MARKERS.union(_ENDS)) else tok
     if not _WORD.fullmatch(core):
         return tok  # code, a path, a link, a number, a name with digits or _: as it is
     marked = '«' in lead or '»' in tail  # the word the search matched stays whatever it is
     # an abbreviation is no function word: at 9 AM, Mode: ON; nor is a capital letter inside a line (plan A or plan B)
     if not marked and not tied and core.lower() in STOP and not (core.isupper() and (len(core) > 1 or not first)):
-        return ''.join(c for c in lead + tail if c in _KEEP)
+        marks = ''.join(c for c in tail if c in (_ENDS if level == 'ultra' else _ENDS + ',:'))
+        if marks and words and not words[-1].rstrip(_CLOSE).endswith(('.', '!', '?', ';', '…')):
+            words[-1] = words[-1].rstrip(',:') + marks  # "do not push it. Release" must not read "do not push Release"
+            marks = ''
+        kept = ''.join(c for c in lead + tail if c in _KEEP and c not in _ENDS)
+        return kept + ('' if words or first else marks)  # after code the mark has no word to join
     if level != 'ultra':
         return tok
     if start and not marked and len(core) > 1 and core == core.capitalize():
         core = core.lower()  # not an abbreviation (API, MEMORY) nor a mixed-case name (GitHub), nor a single letter (git's M)
-    return ''.join(c for c in lead if c not in _DROP) + core + ''.join(c for c in tail if c not in _DROP)
+    keep = _ENDS + (',' if core.lower() in _NEG else '')
+    return ''.join(c for c in lead if c not in _DROP) + core + ''.join(c for c in tail if c not in _DROP or c in keep)
 
 
 def _prose(text, level, opens):
@@ -95,7 +104,7 @@ def _prose(text, level, opens):
             begins = start = opens or '\n' in pre or n > 0
             for i, tok in enumerate(toks):
                 start = start and '…' not in tok  # a text cut in two begins in the middle of a sentence
-                word = _word(tok, level, begins and i == 0, start, _tied(toks, i))
+                word = _word(tok, level, begins and i == 0, start, _tied(toks, i), words)
                 words += [word] if word else []
                 # a word that went, a number or a list's mark leaves the start to the next one
                 start = tok.rstrip(_CLOSE).endswith(('.', '!', '?')) or start and not (word and any(c.isalpha() for c in word))

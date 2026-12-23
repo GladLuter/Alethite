@@ -24,6 +24,10 @@ INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'ag
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
+def _index_free(a):
+    return a.cmd in INDEX_FREE or a.cmd == 'job' and a.action == 'remove'  # taking the task off needs no index
+
+
 def _short(a):
     """A run of SHORT, or the index of one chat after a turn (roadmap 25): a merge of the temporary index takes seconds, it waits for the
     session start and a full index."""
@@ -132,7 +136,8 @@ EXACT = ('tool', 'error', 'lesson')  # a command, an error message and a lesson 
 def _squeeze(items, field, level):
     """`items` with `field` compressed at `level` (stage 3): what the model reads of the memory. A tool call is a command, an error is the
     trace it is found by, a lesson its own words: as they are. In every kind a tag or a mark of ours is broken (`defused`)."""
-    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], level))}) for i in items]
+    own = 'full' if level == 'ultra' else level  # the owner's words keep their punctuation
+    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], own if i.get('kind') == 'owner' else level))}) for i in items]
 
 
 def _expand(a):
@@ -321,6 +326,10 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:
             fault('cleanup', e)
+    if os.name == 'nt':  # the folders of background runs hold commands and output in clear: a start prunes them, and no start may come
+        import bg
+        with contextlib.suppress(OSError):
+            bg._prune(os.path.dirname(a.db))
     try:  # the words of what the index, the sync or a merge forgot or masked go out of the file
         memdb.optimize_fts(conn)
         memdb.vacuum_forgotten(conn)  # once, for what an older version forgot
@@ -339,7 +348,8 @@ def _job(a):
         return job.remove()
     with contextlib.closing(memdb.connect(a.db)) as conn:
         last = memdb.meta(conn, 'job_last')
-    return {'supported': job.is_supported(), 'minutes': job.installed(), 'last': json.loads(last or 'null')}
+    minutes = job.installed()
+    return {'supported': job.is_supported(), 'minutes': minutes, 'off': bool(minutes) and job.switched_off(), 'last': json.loads(last or 'null')}
 
 
 def _last_turn(a):
@@ -521,6 +531,8 @@ def _forget(a):
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
     if a.dry_run:
+        if a.conv.startswith('lessons-'):  # a catalog lesson has one text in every project that added it
+            found['projects'] = len(convs - {a.conv})
         return found
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
     if not out['forgotten']:
@@ -573,8 +585,17 @@ def _facts_decide(a):
 
 
 def _lessons_match(a):
-    found, state = lessons.match(memdb.connect(a.db), a.text, project_keys(a.cwd, _aliases(a)), a.model, a.min_score, a.limit, timeout=a.timeout)
-    return {'lessons': found, 'vector': state}
+    down = []  # Ollama did not answer: the mod leaves it alone for a while
+
+    def embed(*args, **kw):
+        try:
+            return vectors.ollama_embed(*args, **kw)
+        except vectors.OllamaDown:
+            down.append(True)
+            raise
+
+    found, state = lessons.match(memdb.connect(a.db), a.text, project_keys(a.cwd, _aliases(a)), a.model, a.min_score, a.limit, embed_fn=embed, timeout=a.timeout)
+    return {'lessons': found, 'vector': state, **({'down': True} if down else {})}
 
 
 def _lessons_suggest(a):
@@ -583,7 +604,8 @@ def _lessons_suggest(a):
     import suggest
     conn = memdb.connect(a.db)
     keys = None if a.all else project_keys(a.cwd, _aliases(a))
-    listed = lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
+    listed = [l for l in lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
+              if not (l['open'] or l['global'] and l['from']) or l['id'] in a.accepted]  # a rule held or declined here covers nothing
     return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all, aliases=_aliases(a)), 'all': a.all}
 
 
@@ -726,7 +748,7 @@ def _maintain_detached(a):
     import bg
     if not _cleanup_on(a):
         return {'started': False}
-    bg.spawn_detached([sys.executable, os.path.abspath(__file__), 'maintain'])  # maintain's own lock (wait 0) turns away a second run
+    bg.spawn_detached([sys.executable, os.path.abspath(__file__), '--projects', a.projects, 'maintain'])  # maintain's own lock (wait 0) turns away a second run
     return {'started': True}
 
 
@@ -781,7 +803,7 @@ def _agents_status(a):
     return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
             'ollama': cfg['ollama'],
             'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home),
-                           'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home) for r in agents.ROLES}},
+                           'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home, cfg['recheckDays']) for r in agents.ROLES}},
             'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes'],
             'recheck': agents.recheck(cfg, home), 'unsafe': agents.unsafe(home)}
 
@@ -996,6 +1018,7 @@ def _parser():
     scope.add_argument('--cwd', default=os.getcwd())
     scope.add_argument('--all', action='store_true')
     s.add_argument('--limit', type=int, default=10)
+    s.add_argument('--accepted', type=int, action='append', default=[])  # the ids held back that the owner said Yes to
     add('lessons-suggest-no', _lessons_suggest_no).add_argument('--key', required=True)
     s = add('lessons-share', _lessons_share)
     s.add_argument('--pos', type=int, required=True)
@@ -1127,7 +1150,7 @@ def main(argv):
                 a.where = indexdir.resolve()
             except (ValueError, OSError) as e:
                 problem = str(e)
-                if a.cmd not in INDEX_FREE:
+                if not _index_free(a):
                     raise
             else:
                 a.db = a.where.db
@@ -1147,7 +1170,7 @@ def main(argv):
         merged = pending and indexdir.merge_back(a.where, crypto.load_key(crypto.settings_path(a.db)) if enc else None)
         if pending and not os.path.exists(pending):  # merged and deleted just now: the command is not to see it as still to merge
             a.where = a.where._replace(merge_from=None)
-        if a.where and (a.where.fallback or a.where.settings_error) and a.cmd not in INDEX_FREE:  # before anything is read from a transcript
+        if a.where and (a.where.fallback or a.where.settings_error) and not _index_free(a):  # before anything is read from a transcript
             indexdir.apply_forgets(a.db)
         elif a.where and a.where.configured and not _short(a):
             # forgets made on C: while the settings were unreadable; never on the per-prompt path, and a busy index takes them on the next run

@@ -163,8 +163,9 @@ def _error(b):
     return [('error', text, None, was)] if text else []
 
 
-def _items(o, sub):
-    """(kind, text, edit) for each indexable piece of one transcript line; a tool call and an error also give their text as 0.14 cut it."""
+def _items(o, sub, ours):
+    """(kind, text, edit) for each indexable piece of one transcript line; a tool call and an error also give their text as 0.14 cut it.
+    `ours`: the ids of the mod's own tool calls seen so far: their refusals are no errors of the owner's (suggest tied them to another command)."""
     t, m = o.get('type'), o.get('message')
     m = m if isinstance(m, dict) else {}
     out = []
@@ -172,7 +173,7 @@ def _items(o, sub):
         for b in _blocks(m.get('content')):  # a successful tool_result and image blocks are not indexed
             if b.get('type') == 'text':
                 out += _typed(b.get('text'), 'task' if sub else 'owner')
-            elif b.get('type') == 'tool_result' and b.get('is_error') is True:
+            elif b.get('type') == 'tool_result' and b.get('is_error') is True and str(b.get('tool_use_id')) not in ours:
                 out += _error(b)
     elif t == 'attachment' and isinstance(o.get('attachment'), dict):
         a = o['attachment']  # a message typed while Claude was busy
@@ -185,8 +186,11 @@ def _items(o, sub):
         for b in _blocks(m.get('content')):
             if b.get('type') == 'text' and isinstance(b.get('text'), str) and b['text'].strip():
                 out.append(('sub' if sub else 'claude', b['text'].strip(), None))
-            elif b.get('type') == 'tool_use' and not str(b.get('name')).startswith(MOD_TOOL_PREFIXES):  # the summary of a recall would be the top hit of the very query that made it
-                out.append(_tool(b))
+            elif b.get('type') == 'tool_use':
+                if str(b.get('name')).startswith(MOD_TOOL_PREFIXES):  # the summary of a recall would be the top hit of the very query that made it
+                    ours.add(str(b.get('id')))
+                else:
+                    out.append(_tool(b))
     return out
 
 
@@ -200,10 +204,11 @@ def read_records(path, start=0, only=None):
     end = data.rfind(b'\n') + 1
     sub = 'subagents' in os.path.normpath(path).split(os.sep)
     recs, pos = [], start
+    ours = set()  # shortcut: a call read by an earlier run is not seen; its refusal then stays in the index
     for raw in data[:end].split(b'\n')[:-1]:
         at, pos = pos, pos + len(raw) + 1
         o = _load(raw) if only is None or only in raw else None
-        for kind, text, edit, *was in _items(o, sub) if o else ():
+        for kind, text, edit, *was in _items(o, sub, ours) if o else ():
             # a lone surrogate (\ud83d of a cut emoji) cannot be stored or written as UTF-8 and would fail the whole file every time
             text, cwd, *was = (s.encode('utf-8', 'replace').decode('utf-8') for s in (text, str(o.get('cwd') or ''), *was))
             r = {'pos': at, 'ts': o.get('timestamp') or '', 'cwd': cwd, 'kind': kind, 'text': text}

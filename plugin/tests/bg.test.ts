@@ -169,6 +169,12 @@ test('chainDone: over and every ended job told; a waiting or running job keeps i
   expect(chainDone(qof([a]), [1], true)).toBe(false) // alive, not closed yet
 })
 
+test('jobNote: a lost run may still be running; a run that could not start says why', () => {
+  expect(jobNote(qjob({ state: 'lost', code: null }), now)).toContain(T.bgMayRun)
+  expect(jobNote(qjob({ code: null, error: 'NotADirectoryError: gone' }), now)).toContain('NotADirectoryError: gone')
+  expect(jobNote(qjob({ code: null }), now)).not.toContain(T.bgMayRun)
+})
+
 test('jobNote: the end of one job as the owner-message note says it', () => {
   expect(jobNote(qjob({ code: 2 }), now)).toBe(T.bgNote('a', when(new Date(now - 60_000).toISOString(), now), '2', 'C:/l.log'))
   expect(jobNote(qjob({ state: 'lost', code: null }), now)).toContain(T.bgUnknown)

@@ -2,6 +2,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import signal
 import sys
 import tempfile
@@ -60,6 +61,23 @@ class BgTest(unittest.TestCase):
             with mock.patch('bg.os.kill') as kill, mock.patch('bg.time.monotonic', side_effect=itertools.count(0, 20)), self.assertRaises(RuntimeError):
                 self.start('echo ok')  # the clock jumps 20 s a look: the 15 s wait ends at once
         kill.assert_called_once_with(1, signal.SIGTERM)  # a wrapper that never held the lock ran nothing
+
+    def test_a_wrapper_reported_as_not_started_runs_nothing(self):  # PowerShell made it, then did not come back in time
+        procs = []
+
+        def spawn(argv, cwd=None):
+            procs.append(subprocess.Popen(argv))
+            end = time.monotonic() + 15
+            while not bg.alive(argv[-1]) and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.3)  # time enough to run the command, were the queue not held
+            raise subprocess.TimeoutExpired(argv, 20)
+
+        ran = os.path.join(self.tmp, 'ran.txt')
+        with mock.patch('bg.spawn_detached', spawn), self.assertRaises(RuntimeError):
+            self.start('echo x> "%s"' % ran)
+        procs[0].wait(30)
+        self.assertFalse(os.path.exists(ran))
 
     def test_start_returns_at_once(self):
         cmd, go = self.hold()
@@ -121,6 +139,18 @@ class BgTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=kw):
                 self.start('echo ok', **kw)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'bg')))
+
+    def test_the_command_is_trimmed_and_holds_no_line_break(self):  # cmd.exe stops at the first one, with code 0
+        r = self.start('\r\necho hi\n')
+        self.assertEqual(self.finished(r['chain'])['jobs'][0]['command'], 'echo hi')
+        with self.assertRaises(ValueError):
+            self.start('echo a\necho b')
+
+    def test_a_network_folder_is_refused(self):  # cmd.exe would run in C:\\Windows
+        for cwd in ('\\\\localhost\\C$', '//localhost/C$', '\\\\?\\' + self.tmp):
+            with mock.patch('bg.os.path.isdir', return_value=True), mock.patch('bg._launch') as launch, self.assertRaisesRegex(ValueError, 'drive letter'):
+                self.start('echo hi', cwd=cwd)
+            launch.assert_not_called()
 
     def test_job_fields(self):
         r = self.start('echo ok', report='now', expected_minutes=2.5, status_file=os.path.join(self.tmp, 'st.txt'))
@@ -288,8 +318,18 @@ class BgTest(unittest.TestCase):
             r = self.start('echo b', chain=d)
             launch.assert_not_called()
         self.assertEqual((r['queued'], r['job'], r['position'], r['pid']), (True, 2, 2, None))
+        self.assertIs(r['stopped'], True)
         self.assertEqual([j['state'] for j in self.q(d)['jobs']], ['waiting', 'waiting'])
         self.assertFalse(bg.alive(d))
+
+    def test_a_stopped_queue_keeps_its_number_at_each_check(self):  # or the list the owner just saw is refused
+        d = self.idle('echo a')
+        with mock.patch('bg._launch', return_value=1):
+            bg.resume(d, True)
+            bg.resume(d, True)
+        rev = self.q(d)['rev']
+        bg.resume(d, True)
+        self.assertEqual((self.q(d)['rev'], bg.resume(d, True)['stopped']), (rev, True))
 
     def test_unreadable_queue_is_a_closed_chain_and_the_run_starts_a_new_one(self):
         d = self.idle('echo a')

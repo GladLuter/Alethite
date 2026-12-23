@@ -10,7 +10,8 @@ from texts import t
 DIMS, CHUNK, OVERLAP = 256, 1500, 200
 KINDS = ('owner', 'claude', 'task', 'report', 'sub', 'error', 'lesson')  # tool summaries are not embedded; errors and lessons are (stage 4)
 DOC_PREFIX, QUERY_PREFIX = 'title: none | text: ', 'task: search result | query: '
-MODEL, OLLAMA = 'embeddinggemma', 'http://localhost:11434'
+# not localhost: Windows asks ::1 first, Ollama listens on 127.0.0.1 only unless told, and a refused port costs 2 s
+MODEL, OLLAMA = 'embeddinggemma', 'http://127.0.0.1:11434'
 _RECORDS = "FROM chunks WHERE kind IN %s" % (KINDS,)
 _PENDING = _RECORDS + " AND NOT EXISTS (SELECT 1 FROM vecs WHERE chunk = chunks.rowid)"
 # the row must still be the one that was read: a concurrent rewrite of the transcript may have replaced it

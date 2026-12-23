@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import shutil
@@ -5,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import catalog
+import cg
 import lessons
 import memdb
 import suggest
@@ -78,7 +82,7 @@ class GroupsTest(unittest.TestCase):
         self.conn.execute('INSERT OR IGNORE INTO convs VALUES(?, ?, ?, ?)', (conv, parent, day, day))
         if not parent:
             self.conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
-        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, self.pos, day + 'T10:00:00Z', kind))
+        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, self.pos, '%sT10:00:00.%06dZ' % (day, self.pos), kind))
         self.conn.commit()
 
     def error(self, conv, n, project='proj-a', parent='', command='Bash: python C:\\w\\report.py --out x.txt', day='2026-12-01'):
@@ -101,6 +105,16 @@ class GroupsTest(unittest.TestCase):
         self.assertIn("'charmap' codec can't encode character <s>", g['sample'])
         self.assertEqual(len(g['examples']), 2)
         self.assertTrue(g['examples'][0].startswith('Traceback'))
+
+    def test_one_error_copied_by_forks_is_one_chat(self):
+        self.error('c1', 1)
+        for fork in ('c2', 'c3'):
+            self.conn.execute('INSERT INTO convs VALUES(?, ?, ?, ?)', (fork, '', '2026-12-01', '2026-12-01'))
+            self.conn.execute('INSERT INTO conv_projects VALUES(?, ?)', (fork, 'proj-a'))
+            self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) SELECT text, ?, pos, ts, kind FROM chunks WHERE conv = 'c1'", (fork,))
+        self.assertEqual(self.groups(min_convs=2), [])
+        entry = {'id': 'x', 'signals': ["codec can't encode"]}
+        self.assertEqual(catalog.match(self.conn, [entry])['x']['convs'], 1)
 
     def test_a_subagent_is_its_main_chat(self):
         self.error('c1', 1)
@@ -133,6 +147,20 @@ class GroupsTest(unittest.TestCase):
             self.error(c, 1, command='mcp__alethite__recall: charmap')
         self.assertEqual(self.groups(), [])
 
+    def test_a_refusal_of_the_mods_own_tool_is_not_in_the_index(self):  # it was tied to the last ordinary command
+        projects = os.path.join(os.path.dirname(self.db), 'projects')
+        for c in ('c1', 'c2', 'c3'):
+            line = lambda t, content: {'type': t, 'timestamp': '2026-12-01T10:00:0%sZ' % c[1], 'cwd': 'C:\\w', 'message': {'role': t, 'content': content}}
+            use = lambda name, i: line('assistant', [{'type': 'tool_use', 'id': i, 'name': name, 'input': {'command': 'git status'}}])
+            fail = lambda i, text: line('user', [{'type': 'tool_result', 'tool_use_id': i, 'is_error': True, 'content': text}])
+            os.makedirs(os.path.join(projects, 'C--w'), exist_ok=True)
+            with open(os.path.join(projects, 'C--w', c + '.jsonl'), 'w', encoding='utf-8') as f:
+                for o in (use('Bash', 't1'), use('mcp__alethite__recall', 't2'), fail('t2', 'The engine (alethite-engine.exe) is not installed'), fail('t1', 'fatal: not a git repository here')):
+                    f.write(json.dumps(o) + '\n')
+        memdb.update(self.conn, projects)
+        rows = self.conn.execute("SELECT DISTINCT text FROM chunks WHERE kind = 'error'").fetchall()
+        self.assertEqual(rows, [('fatal: not a git repository here',)])
+
     def test_a_lesson_by_its_trigger_or_by_its_text_covers_the_group(self):
         for c in ('c1', 'c2', 'c3'):
             self.error(c, 1)
@@ -143,6 +171,19 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(len(self.groups()), 1)
         lessons.save(self.conn, lessons.GLOBAL, {'action': 'Print', 'symptom': "'Charmap' codec can't encode character", 'cause': 'cp1251', 'fix': 'Set PYTHONUTF8=1'})
         self.assertEqual(self.groups(), [])
+
+    def test_a_rule_held_or_declined_here_does_not_hide_its_error(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        saved = lessons.save(self.conn, lessons.GLOBAL, {'action': 'Print', 'symptom': "'Charmap' codec can't encode character", 'cause': 'cp1251', 'fix': 'Set PYTHONUTF8=1'})
+        self.conn.execute("UPDATE keys SET origin = 'OTHER' WHERE id = ?", (saved['id'],))  # a rule of the other computer
+        self.conn.commit()
+        def run(*accepted):
+            args = argparse.Namespace(db=self.db, all=True, cwd=None, aliases=None, limit=10, accepted=list(accepted))
+            with mock.patch('memdb.connect', return_value=self.conn):
+                return cg._lessons_suggest(args)['groups']
+        self.assertEqual(len(run()), 1)
+        self.assertEqual(run(saved['id']), [])  # accepted here: it covers
 
     def test_a_catalog_record_that_covers_it_is_offered_until_it_is_added(self):
         for c in ('c1', 'c2', 'c3'):
@@ -224,6 +265,10 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(self.leaks(cause='Annabel set the code page'), ['user'])
         self.assertEqual(self.leaks(cause='ask a@b.org'), ['email'])
         self.assertEqual(self.leaks(cause='key [скрыто] expired'), ['hidden'])
+
+    def test_the_name_of_the_other_computer_is_a_leak(self):
+        self.conn.execute("INSERT INTO peers(machine) VALUES('LAPTOP-QX41')")
+        self.assertEqual(suggest.leaks(self.conn, 'it happens only on LAPTOP-QX41', home='C:\\Users\\zed'), ['machine'])
 
     def test_cli_gives_no_block_when_it_leaks_and_says_when_there_is_no_such_lesson(self):
         clean, dirty = self.lesson(), self.lesson(cause='on DESK-7 only')

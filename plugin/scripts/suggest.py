@@ -163,8 +163,12 @@ def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMI
     projects = collections.defaultdict(set)
     for c, p in conn.execute('SELECT conv, project FROM conv_projects'):
         projects[c].add(p)
-    found = collections.defaultdict(list)
+    found, seen = collections.defaultdict(list), set()
     for conv, pos, ts, text in rows:
+        if (ts, text) in seen:  # a forked or resumed chat holds a copy of the old lines: it happened once
+            continue
+        if ts:
+            seen.add((ts, text))
         norm = normalize(text)
         found[key_of(norm)].append((parent.get(conv) or conv, conv, pos, ts or '', text, norm))
     turned_down = set(dismissed(conn))
@@ -227,7 +231,8 @@ def leaks(conn, text, home=None):
     if any(len(n) >= 4 and has_phrase(tw, n) for n in names):
         found.append('project')
     machine = memdb.meta(conn, 'machine') or os.environ.get('COMPUTERNAME')
-    if machine and has_phrase(tw, machine):
+    machines = [machine, *(m for (m,) in conn.execute('SELECT machine FROM peers'))]  # the owner's other computers too
+    if any(m and has_phrase(tw, m) for m in machines):
         found.append('machine')
     user = os.path.basename(os.path.normpath(home or os.path.expanduser('~')))
     if len(user) >= 3 and has_phrase(tw, user):

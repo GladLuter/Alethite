@@ -30,7 +30,7 @@ import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
-import { askBlock, fenced, HIDDEN, lengthOf, overLong } from './quote'
+import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
@@ -278,6 +278,7 @@ const bgLast = async ($: EngineInterface, file: string | null | undefined, key: 
 // A chain of 0.12: its queue.json is the truth. Whether its wrapper lives is asked of Python by bgCheck only (every 10 min), so the 30 s tick starts no process;
 // until then a dead chain may look alive (and a chain not yet asked is taken as alive).
 const chainAlive = new Map<string, boolean>()
+let ollamaQuietUntil = 0 // lessons by meaning are not asked for before this
 const isAliveOf = (chain: string) => chainAlive.get(chain) ?? true
 const readQueue = async ($: EngineInterface, chain: string) => JSON.parse(await $.fs.read(`${chain}/queue.json`)) as BgQueue
 
@@ -1191,6 +1192,7 @@ type LessonsCtx = {
   embedModel: string
   catalogShown: Map<string, CatalogEntry[]>
   suggestShown: Map<string, { groups: SuggestGroup[]; all: boolean }>
+  accepted?: number[] // the lessons held back until Yes that the owner said Yes to: they cover an error in suggest
 }
 
 // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
@@ -1264,7 +1266,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
 const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: string; args: string; origin?: unknown }, s: NonNullable<ReturnType<typeof suggestArg>>) => {
   const id = await $.session.id()
   if (s.verb === 'suggest') {
-    const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
+    const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()]), ...(c.accepted ?? []).map(id => `--accepted=${id}`)])
     const groups = r.groups as SuggestGroup[]
     c.suggestShown.set(id, { groups, all: s.all })
     return await ownerText($, shows => formatSuggest(groups, s.all, !shows))
@@ -1978,10 +1980,11 @@ export const register: Register = (on, options) => {
     const input = e as unknown as { agentId?: string; name?: unknown; command?: unknown; cwd?: unknown; status_file?: unknown; if_cold?: unknown; report?: unknown; expected_minutes?: unknown }
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const id = await $.session.id()
-    const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
-    if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
+    const { name, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
+    const command = typeof input.command === 'string' ? input.command.trim() : input.command // what the owner sees is what runs
+    if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
-    if (/[\r\n]/.test(command.trim())) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
+    if (/[\r\n]/.test(command)) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
     let cwd: string
     try {
@@ -1990,6 +1993,7 @@ export const register: Register = (on, options) => {
       await fail($, 'background_run', err)
       return { deny: message(err) }
     }
+    if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
     const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
     const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
@@ -2005,7 +2009,7 @@ export const register: Register = (on, options) => {
       const args = ['bg-start', `--session=${id}`, `--name=${name}`, `--cwd=${cwd}`, `--if-cold=${ifCold}`, `--command=${command}`, `--report=${report}`, ...(statusFile ? [`--status-file=${statusFile}`] : []), ...(minutes !== undefined ? [`--expected-minutes=${minutes}`] : []), ...join]
       const r = await runCg($, python, args, 60_000) // the wrapper may take 20 s to start and wait 15 s for its lock, besides Python's own start
       const now = await $.clock.now()
-      chainAlive.set(String(r.chain), true)
+      chainAlive.set(String(r.chain), !r.stopped)
       let notes = ''
       if (isChain(old) && r.chain !== old.chain) {
         // the old chain was over (it may have closed since we looked): what it never told goes in this answer, and a wait holding it must not tell it again
@@ -2017,7 +2021,7 @@ export const register: Register = (on, options) => {
       }
       if (!isChain(old) || r.chain !== old.chain) await $.store.set(`bg:${id}`, { chain: r.chain, delivered: [] })
       await guarded($, 'bg', () => watchBg($)) // the run has started: a failed first look is the next tick's to report
-      return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
+      return (r.stopped ? T.bgQueuedStopped(name, Number(r.position), String(r.log)) : r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
     }, msg => msg)
   })
 
@@ -2247,7 +2251,7 @@ export const register: Register = (on, options) => {
       const r = await runCg($, python, args, 60_000)
       if (args[1] === 'install') return { text: T.cgJobOn(r.minutes as number) }
       if (args[1] === 'remove') return { text: T.cgJobOff }
-      return { text: [T.cgJobState(r.minutes as number | null), ...jobHealth(r.last as JobRun | null)].join('\n') }
+      return { text: [r.off ? T.cgJobSwitchedOff : T.cgJobState(r.minutes as number | null), ...jobHealth(r.last as JobRun | null)].join('\n') }
     } catch (err) {
       return await failedCmd($, 'al-job', err)
     }
@@ -2270,7 +2274,8 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug)
+        const accepted = (await usable($, await lessonsOr($, python, lessonList))).filter(needsYes).map(l => l.id)
+        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown, accepted }, e, sug)
         return typeof said === 'string' ? { text: said } : said
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)
@@ -2298,7 +2303,11 @@ export const register: Register = (on, options) => {
     if (pos === undefined) return { text: T.cgLessonsUsage }
     // what goes for good is shown in the question, not only its number
     const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
-    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, gone ? T.forgetWhich(fenced(shownPreview(gone.text))) : ''))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    // a text other projects hold too goes from them with it, and cannot be added again: the question says so, even to a typed command
+    const elsewhere = gone ? await runCg($, python, ['forget', `--conv=${gone.conv}`, `--pos=${gone.pos}`, '--dry-run']).then(r => Number(r.projects ?? 0), () => 0) : 0
+    const about = gone ? T.forgetWhich(fenced(shownPreview(gone.text))) + (elsewhere ? T.forgetElsewhere(elsewhere) : '') : ''
+    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, about))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    if (elsewhere && typedByOwner(e.origin) && (await $.ui.ask(`${about.trim()}\n\n${T.forgetSure}`, [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)) !== T.cgForgetYes) return { text: T.cmdDeclined }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
@@ -2395,9 +2404,12 @@ export const register: Register = (on, options) => {
         const [root, id] = await Promise.all([$.session.root(), $.session.id()])
         const shown = await seenSet($, shownIn, 'lessonsShown', id)
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
-        const found = own.every(l => shown.has(lessonKey(l)))
-          ? []
-          : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)).lessons as Found[])
+        let found: Found[] = []
+        if (!own.every(l => shown.has(lessonKey(l))) && (await $.clock.now()) >= ollamaQuietUntil) {
+          const r = await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)
+          if (r.down) ollamaQuietUntil = (await $.clock.now()) + 5 * 60_000 // a dead Ollama costs seconds on every message
+          found = r.lessons as Found[]
+        }
         const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
           const block = lessonContext(fresh)

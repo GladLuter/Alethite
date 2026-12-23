@@ -59,16 +59,19 @@ def alive(dir):
 
 @contextlib.contextmanager
 def _qlock(chain):
-    """queue.lock around every read-modify-write of queue.json; blocks (LK_LOCK gives up after 10 s, so it is retried)."""
+    """queue.lock around every read-modify-write of queue.json; waits 60 s for it."""
     fd = os.open(os.path.join(chain, 'queue.lock'), os.O_RDWR | os.O_CREAT)
     try:
-        for i in range(6):
+        end = None
+        while True:  # not LK_LOCK: that one looks again only once a second, and a new wrapper waits here for its first job
             try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 break
             except OSError:
-                if i == 5:
+                end = end or time.monotonic() + 60
+                if time.monotonic() > end:
                     raise
+                time.sleep(0.02)
         try:
             yield
         finally:
@@ -140,9 +143,9 @@ def _resume(chain, q, auto):
     r = {'resumed': False, 'alive': alive(chain), 'stopped': False}
     if r['alive']:
         return r, None
-    for j in q['jobs']:
-        if j['state'] == 'running':
-            j['state'], j['ended'] = 'lost', _now()
+    lost = [j for j in q['jobs'] if j['state'] == 'running']
+    for j in lost:
+        j['state'], j['ended'] = 'lost', _now()
     if not _waiting(q):
         q['closed'] = True
     elif auto and q['auto_restarted']:
@@ -150,7 +153,8 @@ def _resume(chain, q, auto):
     else:
         q['auto_restarted'] = auto
         r['resumed'] = True
-    _write(chain, q)
+    if lost or not r['stopped']:  # a stopped queue does not change: its rev is what the owner's numbers are checked by
+        _write(chain, q)
     return r, _launch(chain) if r['resumed'] else None
 
 
@@ -161,8 +165,10 @@ def resume(chain, auto):
 
 def start(base, session, name, command, cwd, status_file, if_cold, report='end', expected_minutes=None, chain=None):
     bad_minutes = expected_minutes is not None and (isinstance(expected_minutes, bool) or not isinstance(expected_minutes, (int, float)) or not 0 < expected_minutes < float('inf'))
-    for bad, key in ((not os.path.isdir(cwd), 'bg_bad_cwd'), (if_cold not in ('show', 'new_worker'), 'bg_bad_if_cold'),
-                     (not name.strip() or not command.strip(), 'bg_empty'),
+    command = command.strip()
+    for bad, key in ((cwd[:2].replace('/', '\\') == '\\\\', 'bg_unc'), ('\n' in command or '\r' in command, 'bg_one_line'),
+                     (not os.path.isdir(cwd), 'bg_bad_cwd'), (if_cold not in ('show', 'new_worker'), 'bg_bad_if_cold'),
+                     (not name.strip() or not command, 'bg_empty'),
                      (status_file is not None and not os.path.isabs(status_file), 'bg_bad_status_file'),
                      (report not in ('now', 'end'), 'bg_bad_report'), (bad_minutes, 'bg_bad_expected')):
         if bad:
@@ -193,7 +199,8 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
                     _write(chain, q)
                     shutil.rmtree(j['dir'], ignore_errors=True)
                     raise
-                return {'queued': True, 'position': len(_waiting(q)), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
+                stopped = bool(q['auto_restarted']) and pid is None and not alive(chain)
+                return {'queued': True, 'stopped': stopped, 'position': len(_waiting(q)), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
     _prune(base)
     now = datetime.datetime.now(datetime.timezone.utc)
     os.makedirs(os.path.join(base, 'bg'), exist_ok=True)
@@ -202,10 +209,20 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
     j = add(q, d)
     _write(d, q)
     try:
-        pid = _launch(d)
-    except RuntimeError:  # nobody knows this folder: do not leave a waiting job behind
+        with _qlock(d):  # a wrapper that did start takes no job until we know it did
+            try:
+                pid = _launch(d)
+            except RuntimeError:  # nobody knows this folder: it may be running after all, so nothing is left for it to run
+                q['jobs'] = []
+                _write(d, q)
+                raise
+    except RuntimeError:
         shutil.rmtree(d, ignore_errors=True)
         raise
+    for _ in range(100):  # the wrapper takes its job now the queue is free: wait, so that a run added next is told its true place
+        if not alive(d) or _read(d)['jobs'][0]['state'] != 'waiting':
+            break
+        time.sleep(0.02)
     return {'queued': False, 'position': 0, 'chain': d, 'job': j['id'], 'log': j['log'], 'pid': pid}
 
 

@@ -1509,6 +1509,19 @@ test('lessons: a failed search costs the owner a line in /al-health once, and th
   expect(m.store.get('lastError')).toMatchObject({ where: 'sync' })
 })
 
+test('lessons: after Ollama did not answer, no lesson is asked for by meaning for 5 minutes', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed() : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [], vector: 'Ollama is off', down: true })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const say = () => typed($, 'опять 429 на сборке, что делать?')
+  await say()
+  await say()
+  expect(ofCg(m, 'lessons-match')).toHaveLength(1)
+  await m.clock.advance(300_000)
+  await say()
+  expect(ofCg(m, 'lessons-match')).toHaveLength(2)
+})
+
 test('lessons: a command with a trigger is stopped once with the lesson, then passes', async ($, on) => {
   const { m } = await lessonRig($, on)
   const stop = await ($ as any).tool.call({ tool: 'Bash', command: 'GH API /repos/owner/x --paginate' })
@@ -1554,9 +1567,26 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
     'pos=1792000000000 [2026-10-20] Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos',
   )
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 1792000000000' })).text).toBe(T.cgLessonsForgotten(1))
-  expect(ofCg(m, 'forget')[0]!.argv).toEqual(['forget', '--conv=lessons-abc', '--pos=1792000000000'])
+  expect(ofCg(m, 'forget').map(r => r.argv).find(a => !a.includes('--dry-run'))).toEqual(['forget', '--conv=lessons-abc', '--pos=1792000000000'])
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 5' })).text).toBe(T.cgLessonsForgotten(0))
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
+})
+
+test('/al-lessons forget: a lesson other projects hold too is asked about, even typed, and the answer names the count', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
+  const run = () => ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  expect((await run()).text).toBe(T.cmdDeclined)
+  expect(q.at(-1)).toContain(T.forgetElsewhere(1))
+  expect(ofCg(m, 'forget').map(r => r.argv.includes('--dry-run'))).toEqual([true])
+})
+
+test('/al-lessons forget: the answer names the count over 1', async ($, on) => {
+  answering(on, T.cgForgetYes)
+  await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(2))
 })
 
 test('/al-lessons forget: a rule for all projects says it stays in chats already open, a lesson of the project does not', async ($, on) => {
@@ -2681,6 +2711,11 @@ test('/al-job: on and off go to cg.py with the minutes; the state shows the last
   ])
   expect(await run('on soon')).toBe(T.cgJobUsage)
   expect(ofCg(m, 'job').map(r => r.argv)).toEqual([['job', 'install', '--minutes', '30'], ['job', 'install', '--minutes', '15'], ['job', 'remove'], ['job', 'status']])
+})
+
+test('/al-job: a task switched off by hand is not said to be on', async ($, on) => {
+  await started($, on, a => (a[0] === 'job' ? ran('{"supported":true,"minutes":30,"off":true,"last":null}') : ran('{}')))
+  expect((await ($ as any).command.run(typedCmd('al-job', ''))).text).toBe([T.cgJobSwitchedOff, T.jobNever].join('\n'))
 })
 
 test('/al-job: not on this system, said plainly; a failure is a toast', async ($, on) => {
@@ -4576,10 +4611,28 @@ test('background_run: a second call queues behind the running one, the chain goe
   expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
 })
 
+test('background_run: a run added to a stopped queue is said to wait for the owner', async ($, on) => {
+  const start = { queued: true, stopped: true, position: 2, chain: BG_DIR, job: 2, log: `${BG_DIR}/log.txt`, pid: null }
+  await runRig($, on, new Map(), {}, undefined, { start })
+  expect(await bgCall($)).toEqual({ result: T.bgQueuedStopped('train', 2, `${BG_DIR}/log.txt`) })
+})
+
 test('background_run: a command of several lines is refused: only its first line would run', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { command: 'echo first\nexit 3' })).toEqual({ deny: T.bgOneLine })
   expect(await bgCall($, { command: 'echo first\rexit 3' })).toEqual({ deny: T.bgOneLine })
+  expect(bgVerbs(m)).toEqual([])
+})
+
+test('background_run: a leading line break is trimmed before the question and the run', async ($, on) => {
+  const { m } = await runRig($, on)
+  await bgCall($, { command: '\r\npython train.py\n' })
+  expect(bgVerbs(m)[0]!.argv).toEqual(expect.arrayContaining(['--command=python train.py']))
+})
+
+test('background_run: a network folder is refused before the question', async ($, on) => {
+  const { m } = await runRig($, on)
+  for (const cwd of ['\\\\nas\\share', '//nas/share']) expect(await bgCall($, { cwd })).toEqual({ deny: T.bgUncCwd(cwd) })
   expect(bgVerbs(m)).toEqual([])
 })
 

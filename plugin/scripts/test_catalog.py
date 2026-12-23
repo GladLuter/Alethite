@@ -167,7 +167,7 @@ class IndexCase(unittest.TestCase):
         self.conn.execute('INSERT OR IGNORE INTO convs VALUES(?, ?, ?, ?)', (conv, parent, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'))
         if not parent:
             self.conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
-        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, 1, '2026-12-01T00:00:00Z', kind))
+        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, 1, '2026-12-01T00:00:00.%06dZ' % self.conn.total_changes, kind))
         self.conn.commit()
 
     def counts(self, entries=(LESSON, RULE)):

@@ -42,7 +42,7 @@ class Scheduler:
 
     @staticmethod
     def xml(minutes, script=job.CG):
-        return job.task_xml('pythonw.exe', '"%s" maintain' % script, minutes, datetime.datetime(2026, 11, 3, 9, 0))
+        return job.task_xml(sys.executable, '"%s" maintain' % script, minutes, datetime.datetime(2026, 11, 3, 9, 0))
 
     def __call__(self, args, **kw):
         verb, name = args[1], args[3]
@@ -107,7 +107,7 @@ class TaskTest(unittest.TestCase):
             calls.append(args)
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
-        out = job.install(self.dir, 20, python='C:\\Py\\python.exe', run=run, supported=lambda: True)
+        out = job.install(self.dir, 20, python=sys.executable, run=run, supported=lambda: True)
         self.assertEqual(calls, [[job.schtasks_exe(), '/Create', '/TN', 'Alethite', '/XML', os.path.join(self.dir, 'job.xml'), '/F']])
         with open(out['file'], encoding='utf-16') as f:
             self.assertIn('<Interval>PT20M</Interval>', f.read())
@@ -141,6 +141,12 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(seen[0][0], os.path.join(r'C:\Windows', 'System32', 'schtasks.exe'))
         self.assertTrue(seen[0][0].lower().endswith(os.path.join('system32', 'schtasks.exe')))
         self.assertEqual(seen[0][1:], ['/Query', '/TN', 'x'])
+
+    def test_no_test_can_change_the_real_scheduler(self):  # twice a test made, then deleted, the owner's own task: a default `run` is bound where the function is defined, so patching subprocess.run does nothing
+        with mock.patch.object(job.subprocess, 'run', side_effect=AssertionError('the patched one')):
+            for change in ('/Create', '/Delete', '/End'):
+                with self.assertRaisesRegex(RuntimeError, 'real Task Scheduler'):
+                    SCHTASKS([change, '/TN', 'Alethite no such task', '/F'], job.remove.__defaults__[0])
 
     def test_schtasks_does_not_wait_longer_than_the_prompt_hook_does(self):
         seen = {}
@@ -206,7 +212,7 @@ class TaskTest(unittest.TestCase):
         self.assertIsNone(job.target(s, lambda: False))  # no scheduler
 
     def follow(self, s):
-        return job.follow(self.dir, python='C:\\Py\\python.exe', run=s, supported=lambda: True)
+        return job.follow(self.dir, python=sys.executable, run=s, supported=lambda: True)
 
     def test_follow_reinstalls_when_target_differs(self):
         s = Scheduler({'Alethite': (45, 'C:\\clone\\plugin\\scripts\\cg.py')})
@@ -234,7 +240,7 @@ class TaskTest(unittest.TestCase):
 
         with mock.patch.object(job, 'CG', script):
             self.assertEqual(job.target(run, lambda: True), script)
-            self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True), [])
+            self.assertEqual(job.follow(self.dir, python=sys.executable, run=run, supported=lambda: True), [])
         self.assertNotIn('/Create', calls)
 
     def test_a_claude_folder_moved_by_claude_config_dir_is_indexed_by_commands_and_by_the_task(self):
@@ -242,7 +248,7 @@ class TaskTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': os.path.dirname(projects)}):
             self.assertEqual(cg._parser().parse_args(['maintain']).projects, projects)
         s = Scheduler({'Alethite': (45, job.CG)})
-        self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=s, supported=lambda: True, projects=projects), [])
+        self.assertEqual(job.follow(self.dir, python=sys.executable, run=s, supported=lambda: True, projects=projects), [])
         self.assertIn(escape('"%s" --projects "%s" maintain' % (job.CG, projects)), s.tasks['Alethite'])
         calls = len(s.calls)
         job.follow(self.dir, run=s, supported=lambda: True, projects=projects)
@@ -265,8 +271,29 @@ class TaskTest(unittest.TestCase):
         for folder, creates in (('\u6f22', 1), ('\u5b57', 2)):  # another folder of the same lossy form still remakes it
             projects = os.path.join(self.dir, folder, 'projects')
             for _ in range(3):
-                self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True, projects=projects), [])
+                self.assertEqual(job.follow(self.dir, python=sys.executable, run=run, supported=lambda: True, projects=projects), [])
             self.assertEqual([c[0] for c in s.calls].count('/Create'), creates)
+
+    def test_follow_makes_the_task_again_when_its_python_is_gone(self):
+        gone = os.path.join(self.dir, 'gone', 'pythonw.exe')
+        s = Scheduler({'Alethite': 45})
+        s.tasks['Alethite'] = s.tasks['Alethite'].replace('<Command>%s</Command>' % escape(sys.executable), '<Command>%s</Command>' % escape(gone))
+        self.assertEqual(self.follow(s), [])
+        self.assertIn('<Command>%s</Command>' % escape(job.pythonw(sys.executable)), s.tasks['Alethite'])
+        self.assertIn('<Interval>PT45M</Interval>', s.tasks['Alethite'])
+        s.calls.clear()
+        self.assertEqual(self.follow(s), [])  # and only once
+        self.assertEqual([c[0] for c in s.calls], ['/Query'])
+
+    def test_a_task_switched_off_by_hand_is_told_apart_and_left_off(self):
+        s = Scheduler({'Alethite': (45, 'C:\\clone\\cg.py')})
+        self.assertFalse(job.switched_off(s, lambda: True))
+        head, sep, tail = s.tasks['Alethite'].partition('<Settings>')
+        s.tasks['Alethite'] = head + sep + tail.replace('<Enabled>true</Enabled>', '<Enabled>false</Enabled>')
+        self.assertTrue(job.switched_off(s, lambda: True))
+        before = dict(s.tasks)
+        self.assertEqual(self.follow(s), [])
+        self.assertEqual(s.tasks, before)
 
     def test_follow_leaves_task_with_same_target(self):
         for script in (job.CG, job.CG.upper()):  # Windows paths differ in case only
@@ -333,6 +360,19 @@ class MaintainTest(unittest.TestCase):
         conn = memdb.connect(self.db)
         self.addCleanup(conn.close)
         self.assertEqual(json.loads(memdb.meta(conn, 'job_last'))['sync']['pushed'], 2)  # kept for /al-health
+
+    def test_the_clean_up_after_a_new_worker_reads_the_same_transcript_folder(self):  # WMI passes no CLAUDE_CONFIG_DIR on
+        args = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'maintain-detached'])
+        with mock.patch.object(cg, '_cleanup_on', lambda a: True), mock.patch('bg.spawn_detached') as spawn:
+            args.fn(args)
+        self.assertEqual(spawn.call_args[0][0][-3:], ['--projects', self.projects, 'maintain'])
+
+    def test_old_background_run_folders_go_with_the_job(self):  # they hold commands and output in clear
+        old = os.path.join(os.path.dirname(self.db), 'bg', 's-old')
+        os.makedirs(old)
+        os.utime(old, (0, 0))
+        self.run_job()
+        self.assertFalse(os.path.exists(old))
 
     def test_on_battery_the_vectors_wait_the_rest_runs(self):
         out = self.run_job(battery=True)
@@ -423,6 +463,14 @@ class MaintainTest(unittest.TestCase):
         with mock.patch.object(crypto, 'load_key', mock.Mock(side_effect=ValueError(t('key_unreadable')))):
             st = cg._status(args)
         self.assertEqual((st['sync']['notes'], st['encryption']['key'], st['encryption']['notes']), ([], 'unreadable', [t('key_unreadable')]))
+
+    def test_the_task_can_be_taken_off_while_the_index_cannot_be_used(self):
+        home = os.path.join(self.dir, 'home')
+        with mock.patch.object(crypto, 'HOME_DIR', home), mock.patch.object(crypto, 'OLD_HOME_DIR', home + '-old'), mock.patch.object(crypto, 'move_home', lambda **kw: []), \
+                mock.patch.object(cg.indexdir, 'resolve', side_effect=ValueError('broken settings')), mock.patch.object(job, 'remove', return_value={'installed': False}) as remove, \
+                mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None):
+            cg.main(['job', 'remove'])
+        remove.assert_called_once()
 
     def test_main_runs_without_streams_as_pythonw_starts_it(self):
         with mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None), Scheduler().patched():

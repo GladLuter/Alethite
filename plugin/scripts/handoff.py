@@ -112,6 +112,8 @@ def _repos(dirs):
                 blocks.append('\n'.join(['### ' + root, *_status(root)[:30], t('handoff_commits'), *_show(root, 'log', '--oneline', '-5')]))
         elif 'not a git repository' not in out[0] and '(git: %s)' % out[0] not in blocks:
             blocks.append('(git: %s)' % out[0])
+        if blocks and t('handoff_git_timeout', s=_GIT_SECONDS) in blocks[-1] + ''.join(out):
+            break  # every further folder would wait as long
     return blocks
 
 
@@ -143,14 +145,22 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
         # by pos: the order of the conversation; the parts of one message share its pos and keep their own order (a stable sort)
         return t('handoff_stopped') + '\n' + t('handoff_old_yes') + '\n' + '\n\n'.join(s for _, s in sorted(items, key=lambda i: i[0]))
 
-    fixed = [(r['pos'], t('handoff_owner') + _clip(compress(redact(r['text']), level), 1500)) for r in owner[-4:]]
+    own = 'full' if level == 'ultra' else level  # the owner's words keep their punctuation: "Yes, but don't push" needs its commas
+
+    def said(r):  # head and tail, as for the reply: the request often stands under a pasted log
+        s = compress(redact(r['text']), own)
+        return r['pos'], t('handoff_owner') + (s if len(s) <= 1500 else s[:700] + '\n…\n' + s[-700:])
+
+    fixed = [said(r) for r in owner[-4:]]
     if turns and (not owner or turns[-1][0] > owner[-1]['pos']):
         pos, parts = turns.pop()
         s = compress(redact('\n\n'.join(parts)), level)  # the tail is kept: the probe lost the decisive last paragraph by clipping the head only
         fixed.append((pos, t('handoff_claude') + (s if len(s) <= 2400 else s[:1200] + '\n…\n' + s[-1000:])))
+    # the older messages of both, newest first: a task must not drop out behind four short answers
+    older = sorted([(r['pos'], r, None) for r in owner[:-4]] + [(pos, None, parts) for pos, parts in turns], key=lambda i: i[0], reverse=True)
     early = []  # newest first
-    for pos, parts in reversed(turns):
-        item = (pos, t('handoff_claude') + _clip(compress(redact('\n\n'.join(parts)), level), 800))
+    for pos, r, parts in older:
+        item = said(r) if r else (pos, t('handoff_claude') + _clip(compress(redact('\n\n'.join(parts)), level), 800))
         if len(stopped(fixed + early + [item])) > _STOPPED_CAP:
             break
         early.append(item)
@@ -172,9 +182,9 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
     # message of the next chat: it goes in as quoted data, each line cut short, under a line that says so
     state = t('handoff_git_data') + '\n' + '\n>\n'.join('\n'.join('> ' + _clip(line, _LINE) for line in redact(b).splitlines()) for b in git)
 
-    def left_out():  # one line where the replies dropped for size would stand
-        n = len(turns) - len(early)
-        return [(turns[n - 1][0], t('handoff_left_out', n=n))] if n else []
+    def left_out():  # one line where the messages dropped for size would stand
+        n = len(older) - len(early)
+        return [(older[len(early)][0], t('handoff_left_out', n=n))] if n else []
 
     def render():
         parts = ['\n'.join(head)] + ([t('handoff_note') + '\n' + note] if note else []) + [stopped(fixed + early + left_out())] + ([t('handoff_state') + '\n' + state] if git else [])
@@ -184,7 +194,7 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
 
     out = render()
     while len(out) > _CAP and early:
-        early.pop()  # the oldest early reply first
+        early.pop()  # the oldest early message first
         out = render()
     # shortcut: if the owner's messages, the last reply and git alone exceed the cap, the end of the text is cut; the state is last, so it goes first (the note sits right after the head and survives)
     return out if len(out) <= _CAP else out[:_CAP - len(HANDOFF_END) - 2] + '…\n' + HANDOFF_END
