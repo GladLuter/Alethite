@@ -541,7 +541,7 @@ def _forget(a):
     # forget does not reach into the backup of stage 2, a copy `encrypt` left beside either of them, nor one left by /al-index-dir
     db, backup = encrypt._files(a.db)
     copies = [p for p in (backup, *(f + end for f in (db, backup) for end in ('.plain', '.cg-new'))) if os.path.exists(p)]
-    copies += [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')) if not indexdir._same_folder(d, folder) and os.path.isfile(os.path.join(d, 'index.db'))]
+    copies += [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')) if not indexdir._same_folder(d, folder) and indexdir._left(d)]
     notes = [texts.t('forget_backup', path=p) for p in copies] + ([texts.t('forget_chats', paths=', '.join(chats))] if chats else [])
     if notes:
         out['note'] = ' '.join(notes)

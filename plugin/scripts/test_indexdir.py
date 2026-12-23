@@ -220,6 +220,22 @@ class StatusTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def old(self, name='old'):
+        """A folder with an old copy of the index in it."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, name)
+        os.makedirs(path)
+        open(os.path.join(path, 'index.db'), 'w').close()
+        return path
+
+    def test_an_old_copy_that_was_deleted_by_hand_is_not_named(self):
+        gone, backup = self.old(), self.old()
+        os.remove(os.path.join(gone, 'index.db'))
+        os.rename(os.path.join(backup, 'index.db'), os.path.join(backup, 'index.before-stage2.db'))  # its backup holds the text too
+        self.meta(old_copy='\n'.join((gone, backup, 'X:\\away')))
+        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=backup)])
+
     def meta(self, **kv):
         self.conn.executemany('INSERT INTO meta VALUES(?, ?)', kv.items())
 
@@ -230,15 +246,17 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None)), dict(quiet, configured='D:\\x'))
 
     def test_work_on_the_standard_folder_and_an_old_copy_are_notes_in_this_order_and_a_failed_merge_with_no_index_to_merge_is_none(self):
-        self.meta(old_copy='C:\\old', merge_error='диск занят')
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')
         out = indexdir.status(self.conn, Where('H\\index.db', 'D:\\x', True, None))
-        self.assertEqual(out, {'configured': 'D:\\x', 'fallback': True, 'notes': [t('index_fallback', dir='D:\\x', home='H'), t('index_old_copy', dir='C:\\old')]})
-        self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None))['notes'], [t('index_old_copy', dir='C:\\old')])  # the temporary index is gone
+        self.assertEqual(out, {'configured': 'D:\\x', 'fallback': True, 'notes': [t('index_fallback', dir='D:\\x', home='H'), t('index_old_copy', dir=old)]})
+        self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None))['notes'], [t('index_old_copy', dir=old)])  # the temporary index is gone
 
     def test_a_failed_merge_follows_the_old_copy_while_the_temporary_index_waits(self):
-        self.meta(old_copy='C:\\old', merge_error='диск занят')
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')
         out = indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, 'H\\index.db'))
-        self.assertEqual(out['notes'], [t('index_old_copy', dir='C:\\old'), t('index_merge_failed', dir='D:\\x', home='H', e='диск занят')])
+        self.assertEqual(out['notes'], [t('index_old_copy', dir=old), t('index_merge_failed', dir='D:\\x', home='H', e='диск занят')])
         self.assertIn('H', out['notes'][1])
         self.assertIn('диск занят', out['notes'][1])
 
@@ -254,14 +272,18 @@ class StatusTest(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         old, new = (os.path.join(d.name, n) for n in ('old', 'new'))
-        self.meta(old_copy=os.path.join(old, 'idx') + '\nC:\\other', merge_done=json.dumps({'dir': 'D:\\x', 'home': old, 'n': 3}))
+        other = self.old('other')
+        os.makedirs(os.path.join(new, 'idx'))
+        open(os.path.join(new, 'idx', 'index.db'), 'w').close()
+        self.meta(old_copy=os.path.join(old, 'idx') + '\n' + other, merge_done=json.dumps({'dir': 'D:\\x', 'home': old, 'n': 3}))
         with mock.patch.object(crypto, 'OLD_HOME_DIR', old), mock.patch.object(crypto, 'HOME_DIR', new):
             notes = indexdir.status(self.conn, None)['notes']
-        self.assertEqual(notes, [t('index_old_copy', dir=os.path.join(new, 'idx')), t('index_old_copy', dir='C:\\other'), t('index_merged', dir='D:\\x', home=new, n=3)])
+        self.assertEqual(notes, [t('index_old_copy', dir=os.path.join(new, 'idx')), t('index_old_copy', dir=other), t('index_merged', dir='D:\\x', home=new, n=3)])
 
     def test_the_notes_of_the_index_itself_show_without_a_where(self):  # a run with --db has none
-        self.meta(old_copy='C:\\old', merge_error='диск занят')  # a failed merge needs both folders to be told, and a run with --db knows neither
-        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir='C:\\old')])
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')  # a failed merge needs both folders to be told, and a run with --db knows neither
+        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=old)])
 
 
 HOME = 'C:\\Users\\x'  # the home the project keys are made against
@@ -1104,6 +1126,18 @@ class MoveTest(unittest.TestCase):
             self.assertEqual(self.ui.asked, [], value)
             self.assertEqual(counts(self.new_db())['chunks'], 2)
             self.assertIsNone(self.old_copy(self.new_db()))
+
+    def test_a_move_back_neither_calls_the_live_index_an_old_copy_nor_keeps_the_word_of_an_old_merge(self):
+        self.full_home()
+        self.move(ui=FakeUI([False]))
+        with contextlib.closing(memdb.connect(self.new_db())) as conn:
+            conn.execute("INSERT INTO meta VALUES('merge_done', ?)", (json.dumps({'dir': self.target, 'home': self.home, 'n': 3}),))
+        for name in ('index.db', 'index.before-stage2.db'):  # the old copy is deleted by hand
+            os.remove(os.path.join(self.home, name))
+        self.move(self.home, where=resolve(self.home, self.free), ui=FakeUI([False]))
+        self.assertEqual(self.old_copy(self.src), self.target)
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            self.assertEqual(indexdir.status(conn, resolve(self.home, self.free))['notes'], [t('index_old_copy', dir=self.target)])
 
     def test_a_move_cut_after_the_rename_and_before_the_setting_is_finished_by_the_repeat(self):
         self.full_home()

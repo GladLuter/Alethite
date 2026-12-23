@@ -118,7 +118,7 @@ def status(conn, where):
     merge = failed and where and where.merge_from and t('index_merge_failed', dir=where.configured, home=os.path.dirname(where.merge_from), e=failed)
     done = done and json.loads(done)
     merged = done and t('index_merged', **dict(done, home=crypto.moved(done['home'])))  # the last merge, in the language of this run: merge_back stored its figures
-    olds = [t('index_old_copy', dir=d) for d in _old_copies(old) if not (where and _same_folder(d, os.path.dirname(where.db)))]
+    olds = [t('index_old_copy', dir=d) for d in _old_copies(old) if _left(d) and not (where and _same_folder(d, os.path.dirname(where.db)))]
     cut = [t('index_move_cut', path=p) for p in _cut_copies()] if where else []
     notes = [n for n in (notice(where), *olds, *cut, merge, merged) if n]
     return {'configured': where and where.configured, 'fallback': bool(where and where.fallback), 'notes': notes}
@@ -489,6 +489,12 @@ def _old_copies(value):
     return [crypto.moved(d) for d in (value or '').split('\n') if d]
 
 
+def _left(folder):
+    """Whether an index file, the index or its backup, still lies in the folder of an old copy."""
+    import encrypt
+    return any(os.path.isfile(p) for p in encrypt._files(os.path.join(folder, 'index.db')))
+
+
 def _set_old(conn, folders):
     if folders:
         conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join(dict.fromkeys(folders)),))
@@ -661,7 +667,8 @@ def _switch(out, where, target, key, ui, drive_type, free):
     crypto.INDEX_DIRS.add(n)
     out['done'] = True  # the switch is made: a locked index from here on is told as moved, not as "busy, nothing was changed"
     with contextlib.closing(memdb.connect(new_db)) as conn:  # the copy came with the old copies of the source: the source joins them
-        _set_old(conn, [*_old_copies(memdb.meta(conn, 'old_copy')), cur])
+        _set_old(conn, [d for d in (*_old_copies(memdb.meta(conn, 'old_copy')), cur) if not _same_folder(d, folder)])  # nor is the target one now
+        conn.execute("DELETE FROM meta WHERE key = 'merge_done'")  # it tells of a folder the index has left
     _unmark()  # left behind, the source is a plain old copy, and a mark beside it (a stale one too) would have the next run merge it and delete it
     if field:  # its forgets are kept at home from now on: the folder may be away before the next run
         keep_forgets(new_db)
