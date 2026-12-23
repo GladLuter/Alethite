@@ -1,4 +1,5 @@
 import contextlib
+import datetime
 import json
 import os
 import secrets
@@ -13,6 +14,7 @@ import crypto
 import dialogs
 import encrypt
 import indexdir
+import job as jobs
 import lessons
 import memdb
 import suggest
@@ -1522,7 +1524,7 @@ class MoveTest(unittest.TestCase):
         self.assertEqual((crypto.efs_on(self.target), crypto.efs_on(report), crypto.INDEX_DIRS), (False, False, set()))
         os.remove(report)  # a folder of its own, with the names of the mod only, is no refusal
         self.write(os.path.join(self.target, 'handoffs', 'other.md'))
-        self.write(os.path.join(self.target, 'job.xml'))
+        self.write(os.path.join(self.target, 'job.xml'), '<Task/>')  # byte for byte what the move writes
         self.assertTrue(self.move(ui=FakeUI([False]))['done'])
 
     def test_move_efs_needs_no_volume_check_without_efs(self):  # a plain index moves to a volume that has no EFS, as it always did
@@ -1550,8 +1552,8 @@ class MoveTest(unittest.TestCase):
     def test_move_efs_into_a_target_with_plain_paths_encrypts_them_before_they_are_written(self):  # an old try, or the owner's own folder
         key = self.efs_home()
         old = [('handoffs', 'S1.md'), ('job.xml',), ('index.db.cg-move',)]  # what the move writes to, plain and there already
-        for p in old:
-            self.write(os.path.join(self.target, *p), 'plain')
+        for p, text in zip(old, ('handoff', '<Task/>', 'plain')):  # byte for byte ours, else the move is refused
+            self.write(os.path.join(self.target, *p), text)
         self.write(os.path.join(self.target, 'handoffs', 'other.md'), 'not ours')
         self.assertFalse(any(crypto.efs_on(os.path.join(self.target, *p)) for p in [(), ('handoffs',), *old]))
         writes = []  # (file, whether it was there, whether EFS held it) at the moment the write begins
@@ -1600,6 +1602,39 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(outer)), ['handoffs', 'home', 'index.before-stage2.db', 'index.db', 'job.xml', 'mine.txt'])
         self.assertEqual(sorted(os.listdir(self.home)), ['settings.json', 'settings.json.settings.lock'])
         self.assertEqual(counts(self.new_db(outer))['chunks'], 2)
+
+    def test_a_move_is_refused_where_it_would_write_over_a_file_of_the_owner(self):
+        self.full_home()
+        for name in (('job.xml',), ('handoffs', 'S1.md')):
+            path = os.path.join(self.target, *name)
+            self.write(path, 'OWNER')
+            before = self.tree(self.home, self.target)
+            with self.assertRaises(ValueError) as e:
+                self.move()
+            self.assertEqual(str(e.exception), t('index_dir_foreign', dir=self.target))
+            self.assertEqual(self.tree(self.home, self.target), before)
+            os.remove(path)
+
+    def test_the_old_copy_is_deleted_without_the_owners_files_in_its_folder(self):
+        self.full_home()
+        os.remove(os.path.join(self.home, 'job.xml'))
+        note, job = os.path.join(self.target, 'handoffs', 'to-anna.md'), os.path.join(self.target, 'job.xml')
+        self.write(note, 'OWNER NOTE')
+        self.write(job, 'OWNER JOB')
+        self.move()
+        sent = os.path.join(self.target, 'handoffs', '0f8fad5b-d9cb-469f-a165-70867728950e.sent')
+        self.write(sent)
+        other = os.path.join(self.root, 'third')
+        self.move(other, where=resolve(self.home, self.free))  # Yes to "delete the old copy"
+        self.assertEqual([os.path.exists(p) for p in (note, job, sent, os.path.join(self.target, 'index.db'))], [True, True, False, False])
+
+    def test_the_old_copy_goes_with_the_job_file_of_the_mod(self):
+        self.full_home()
+        with open(os.path.join(self.home, 'job.xml'), 'w', encoding='utf-16') as f:
+            f.write(jobs.task_xml('pythonw.exe', '"C:\\x\\cg.py" maintain', 30, datetime.datetime(2026, 1, 1)))
+        self.move(ui=FakeUI([False]))
+        self.move(os.path.join(self.root, 'third'), where=resolve(self.home, self.free))
+        self.assertFalse(os.path.exists(os.path.join(self.target, 'job.xml')))
 
     def test_a_file_of_the_old_copy_in_use_stays_with_a_note_and_the_repeat_deletes_the_rest(self):
         self.full_home()

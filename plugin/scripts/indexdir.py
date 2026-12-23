@@ -4,10 +4,12 @@ folder has no index the mod works with the home folder and says so. It makes no 
 When the folder has its index back, what the home folder gathered meanwhile is merged into it and deleted (`merge_back`)."""
 import collections
 import contextlib
+import filecmp
 import ctypes
 import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
 import crypto
@@ -425,6 +427,16 @@ def _handoffs_in(folder):
     return [p for end in ('*.md', '*.sent') for p in glob.glob(os.path.join(glob.escape(folder), 'handoffs', end)) if os.path.isfile(p)]
 
 
+def _our_job(path):
+    """The task file job.py writes, by what the task runs: the owner may have a job.xml of his own in that folder."""
+    import job
+    try:
+        with open(path, encoding='utf-16') as f:
+            return 'cg.py' in (job._arguments_in(f.read()) or '')
+    except (OSError, ValueError):
+        return False
+
+
 def _efs_first(path):
     """A path of the target that is there already and plain goes under EFS before anything is written into it: a file would take the new
     bytes in clear, a folder would hold its new files so. What is made in an encrypted folder is born encrypted and needs this no more."""
@@ -474,11 +486,17 @@ def _unmark():
 
 def _left_files(old):
     """The files an index leaves in the folder `old`, those that are there: the index and the backup of stage 2 with their journals and
-    copies, the lock files, job.xml, the handoff files and the mark. Never the settings file, never a folder tree."""
+    copies, the lock files, job.xml, the handoff files and the mark. Never the settings file, never a folder tree. In a folder that is not the
+    mod's own one (the home folder) job.xml and the handoff files only when they are the mod's by content and by name (a chat's id)."""
     import encrypt
     db = os.path.join(old, 'index.db')
     # with the copies of a run that was killed: of `encrypt`, or of a move to this folder
-    names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, 'job.xml'), os.path.join(old, MARK), *_handoffs_in(old)]
+    names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, MARK)]
+    job, handoffs = os.path.join(old, 'job.xml'), _handoffs_in(old)
+    if not _same_folder(old, crypto.HOME_DIR):
+        handoffs = [p for p in handoffs if re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(md|sent)', os.path.basename(p), re.I)]
+        job = job if _our_job(job) else None
+    names += [*([job] if job else []), *handoffs]
     return [p for p in names if os.path.exists(p) or os.path.exists(p + '-journal')]
 
 
@@ -617,6 +635,11 @@ def _switch(out, where, target, key, ui, drive_type, free):
                 if n in map(crypto.norm, _old_copies(memdb.meta(conn, 'old_copy'))):  # the old copy of this index, left by an earlier move
                     raise ValueError(t('index_dir_old_copy_there', dir=folder, cur=cur))
         raise ValueError(t('index_dir_foreign', dir=folder))
+    if not at_home:  # nor is a file of the owner that has a name the move writes to
+        for a in (*_handoffs_in(cur), os.path.join(cur, 'job.xml')):
+            b = os.path.join(folder, os.path.relpath(a, cur))
+            if os.path.isfile(a) and os.path.exists(b) and not (os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)):
+                raise ValueError(t('index_dir_foreign', dir=folder))
     pairs = [(a, b) for a, b in pairs if os.path.isfile(a)]
     if key is None and any(crypto.is_encrypted(a) for a, _ in pairs):
         raise ValueError(t('key_missing'))
