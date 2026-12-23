@@ -334,8 +334,9 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
         notes += [e['error'] for e in report['errors'] if e['where'] in stop or e.get('machine') == machine]
         return
     unread = [p for p in old if os.path.basename(p) in sync.unread_below(conn)]
-    if unread:
-        notes.append(t('note_old_share_unread', paths=', '.join(unread)))
+    if unread:  # generation 0 may have hundreds of batches: one name for all of them
+        paths = [p if not os.path.basename(p).startswith('batch-') else os.path.join(own, 'batch-*') for p in unread]
+        notes.append(t('note_old_share_unread', paths=', '.join(dict.fromkeys(paths))))
         old = [p for p in old if p not in unread]
     if old:
         _flag(conn, 'old')

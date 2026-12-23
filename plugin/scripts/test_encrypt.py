@@ -654,8 +654,10 @@ class EncryptTest(unittest.TestCase):
             f.write(b'garbage')
         ui = FakeUI()
         res = self.on(a, ui)
-        self.assertEqual((res['done'], res['notes'], len(ui.asked)), (True, [], 3))  # the code, the open copy, the old data of the folder
-        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
+        # the code and the open copy; the old data of the folder is not asked about, as the index here did not write that batch
+        self.assertEqual((res['notes'], len(ui.asked)), ([t('note_old_share_unread', paths=os.path.join(self.own(a), 'batch-*'))], 2))
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['batch-00000001.jsonl.gz', 'batch-00000002.jsonl.gz', 'gen-0001'])
+        self.assertFalse(cgsync.pending(a.conn))
         self.assertEqual(sum(l['type'] == 'chunk' for l in a.batch_lines(1, self.key(a))), 2)
 
     def test_on_share_blocked_by_an_own_batch_that_is_broken(self):  # a sealed one is read to its end before a new generation starts
@@ -859,6 +861,27 @@ class EncryptTest(unittest.TestCase):
         memdb.forget(a.conn, 'conv-new', a.q("SELECT pos FROM chunks WHERE text = 'новый секрет'"))
         self.assertEqual(a.sync(key=self.key(a))['errors'], [])
         self.assertEqual(os.listdir(os.path.join(a.share, 'HOMEPC')), ['gen-0001', 'gen-0003'])  # a forget takes what was read, not this
+
+    def test_the_own_open_history_a_new_index_never_read_is_named_and_not_deleted(self):  # reinstalled before encryption: it may be the only copy
+        a = self.a
+        self.open_history(a)
+        os.makedirs(os.path.join(self.own(a), 'memory'), exist_ok=True)
+        was = sorted(os.listdir(self.own(a)))
+        self.assertIn('batch-00000001.jsonl.gz', was)
+        self.reinstall(a)
+        ui = FakeUI()
+        note = t('note_old_share_unread', paths=', '.join(os.path.join(self.own(a), n) for n in ('batch-*', 'memory')))
+        self.assertEqual((self.on(a, ui)['notes'], ui.asked), ([note], [t('dlg_code_saved')]))
+        code = ui.shown[0]
+        a.say('conv-new', 'новый секрет', 'ответ')
+        a.index()
+        a.sync(key=self.key(a))
+        memdb.forget(a.conn, 'conv-new', a.q("SELECT pos FROM chunks WHERE text = 'новый секрет'"))
+        self.assertEqual(a.sync(key=self.key(a))['errors'], [])
+        self.assertEqual(sorted(os.listdir(self.own(a))), sorted([*was, 'gen-0002']))  # a forget takes our older sealed one, not this
+        self.reinstall(a)  # and another new index, which finds it below the sealed generation
+        ui = FakeUI()
+        self.assertEqual((self.join(a, code, ui)['notes'], ui.asked), ([note], []))
 
     def test_the_old_data_is_not_offered_for_deletion_while_facts_lie_only_there(self):
         a = self.a
