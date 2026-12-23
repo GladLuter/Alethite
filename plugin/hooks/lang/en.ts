@@ -57,6 +57,10 @@ export const en = {
   // new worker launch: every failure says what was kept and where
   draftEmpty: 'New worker: the draft is empty, the chat is untouched. Type a message and press again.',
   waitSent: 'you sent that message yourself: the delayed New worker is cancelled.',
+  waitBoxKept: 'the text agreed for the reset was sent. What was in the input box is in the box again.',
+  keptInBox: 'the text kept for After reset was not sent. It is in the input box.',
+  keptInFile: (path: string) => `the text kept for After reset was not sent. It is at the end of the saved file: ${path}`,
+  keptLost: (why: string, text: string) => `a text could not be put back into the input box (${why}): ${text}`,
   waitExpired: (at: string) => `the New worker set for ${at} was not started: more than a day has passed. It is cancelled.`,
   handoffFailed: (why: string) => `New worker: the handoff was not built (${why}). The chat is untouched.`,
   clearFailed: (why: string, path: string) => `New worker: the chat was not cleared (${why}). The handoff is saved: ${path}`,

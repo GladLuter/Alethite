@@ -3306,6 +3306,50 @@ test('a wait is dropped when the owner sends its draft himself, and stays for an
   expect(log.filter(l => l === '/clear')).toEqual([])
 })
 
+test('at the set time the agreed text is sent, and another one in the box goes back into the box', SLOW, async ($, on) => {
+  const { m, log, state } = await delayed($, on, 'btw do not del', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await m.clock.advance(SOON - NOW)
+  await until(() => m.toasts.length > 0)
+  expect(log).toEqual(['/clear', 'submit h\n\nthe agreed draft'])
+  expect(state.text).toBe('btw do not del')
+  expect(m.toasts).toContain(T.toast(T.waitBoxKept))
+})
+
+test('at the set time a box that begins with the agreed text is sent as it is', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, 'the agreed draft, and more', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await m.clock.advance(SOON - NOW)
+  expect(log).toEqual(['/clear', 'submit h\n\nthe agreed draft, and more'])
+})
+
+for (const [way, spoil] of [['a refused send', (s: any) => void (s.drop = 'no')], ['a failed /clear', (s: any) => void (s.clearFail = true)]] as const) {
+  test(`the kept draft goes into the empty box after ${way}`, SLOW, async ($, on) => {
+    const { m, state } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+    spoil(state)
+    await m.clock.advance(SOON - NOW)
+    await until(() => state.text === 'the agreed draft')
+    expect(m.toasts).toContain(T.toast(T.keptInBox))
+  })
+}
+
+test('the kept draft goes into the box when the handoff fails a second time and the wait is given up', SLOW, async ($, on) => {
+  const state = box(on, '', [])
+  const m = await started($, on, a => (a[0] === 'handoff' ? failed('database is locked') : ran('{}')), [], nearLimit(), {}, noTurn, new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await $.ui.mount(UI)
+  await m.clock.advance(SOON - NOW)
+  expect(state.text).toBe('') // one put-back of the wait first
+  await m.clock.advance(60_000)
+  await until(() => state.text === 'the agreed draft')
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test('the kept draft is put back when the wait is given up over a day late', SLOW, async ($, on) => {
+  const at = NOW - 25 * 3_600_000
+  const { m, state } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at, draft: 'the agreed draft' }]]))
+  await m.clock.advance(60_000)
+  await until(() => state.text === 'the agreed draft')
+  expect(m.toasts).toContain(T.toast(T.keptInBox))
+})
+
 test('a wait over a day past its time stays for its chat, which says so and drops it', SLOW, async ($, on) => {
   const at = NOW - 25 * 3_600_000
   const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at, draft: 'продолжаем' }], ['delayed:other', { at }]]))

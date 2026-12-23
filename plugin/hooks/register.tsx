@@ -29,7 +29,7 @@ import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
-import { launch } from './worker'
+import { keptBack, launch } from './worker'
 import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
@@ -946,6 +946,23 @@ const waitOf = async ($: EngineInterface, id: string) => {
   return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined, draft: typeof wait?.draft === 'string' ? wait.draft : undefined }
 }
 
+// The text a wait was set with, when the wait is given up with no launch: back into the box (worker.ts).
+const giveUpDraft = async ($: EngineInterface, draft: string | undefined) => {
+  if (!draft?.trim()) return
+  await keptBack(
+    {
+      draft: async () => (await $.prompt.read()).text,
+      fill: async text => {
+        const r = await $.prompt.fill({ text })
+        if (!r.isFilled) throw new Error(T.fillRefused[r.refusal ?? 'other'])
+      },
+      toast: text => toast($, text),
+      save: (path, text) => $.fs.write(path, text),
+    },
+    draft,
+  )
+}
+
 // The delayed New worker: the wait is a store key of its chat; the 30 s tick starts it once due. The key goes first, so it never fires twice.
 // A turn or a launch in progress leaves the wait where it is for the next tick. The band shows the wait of the chat that is open (a /clear or /resume
 // changes the id without a session.start), so a wait goes only after the band has shown it for a tick.
@@ -959,7 +976,8 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   if (at !== null && at < now - 86_400_000) {
     await $.store.delete(`delayed:${id}`)
     await update($, delayedAt, () => null)
-    return toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+    toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+    return await giveUpDraft($, draft)
   }
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
@@ -968,7 +986,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids, draft)
   if (r) return
   if (r === null) {
-    if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
+    if (threwAt === at) return await giveUpDraft($, draft) // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
   if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
@@ -1034,6 +1052,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
         toast($, text)
         told = text
       },
+      save: (path, text) => $.fs.write(path, text),
       currentModel: () => $.session.model(),
       // a worker_later note (a message with no result ids) has no other copy: into the empty box, else into the file the toast names
       ...(finish !== undefined && finishIds === undefined && {
