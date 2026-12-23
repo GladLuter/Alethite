@@ -5938,14 +5938,21 @@ test('sandbox: without copy and project a copy of the chat folder, with the note
   expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
 })
 
-test('sandbox: a project that is not the chat\'s is copied only after the owner\'s Yes', async ($, on) => {
+test('sandbox: a place cg.py asks about is used only after the owner\'s Yes', async ($, on) => {
   const q = answering(on, T.ruleAskNo)
-  const m = await sandboxRig($, on)
-  expect(await sbx($, { project: 'D:/other' })).toEqual({ deny: T.runDeclined })
-  expect(tasks(m, 'sandbox-new')).toEqual([])
-  expect(q[0]).toContain('D:/other')
-  await sbx($, { project: 'c:\\w\\' }) // the chat's own, written another way
-  expect(q).toHaveLength(1)
+  const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, ask: 'C:/place', project: 'C:/w' } })
+  expect(await sbx($)).toEqual({ deny: T.runDeclined })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }])
+  expect(q[0]).toContain('C:/place')
+  expect(q[0]).toContain('sandboxDir')
+})
+
+test('sandbox: the owner\'s Yes to the place makes the copy', async ($, on) => {
+  answering(on, T.sandboxAskYes)
+  let asked = 0
+  const m = await sandboxRig($, on, { 'sandbox-new': { toJSON: () => (asked++ ? { ok: true, copy: COPY, state: 'abc', files: 3 } : { ok: true, ask: 'C:/place', project: 'C:/w' }) } })
+  expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc` })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/w', allow: true }])
 })
 
 test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer holds the exit code and both outputs', async ($, on) => {

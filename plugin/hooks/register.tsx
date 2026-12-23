@@ -2188,7 +2188,8 @@ export const register: Register = (on, options) => {
     return refusal !== undefined ? { deny: refusal } : out
   })
 
-  // The sandbox of alethite:tester: cg.py sandbox-*, nothing asked: nothing leaves the computer and nothing is written outside the copy.
+  // The sandbox of alethite:tester: cg.py sandbox-*. Nothing leaves the computer and nothing is written outside the copy; the owner is
+  // asked once per project where to put it, unless `sandboxDir` of the settings names a folder (cg.py knows both).
   // By the project asked for, the last copy made for it and who got it (the main chat has no id); after a reload nothing is known.
   const sandboxes = new Map<string, { copy: string; state: string; agent?: string }>()
   on('tool.call', { tool: 'mcp__alethite__sandbox' }, async ($, e, next) => {
@@ -2199,17 +2200,20 @@ export const register: Register = (on, options) => {
       if (copy === undefined) {
         if (command !== undefined || input.state === true) return { deny: T.sandboxBadInput }
         const project = typeof input.project === 'string' && input.project ? input.project : await $.session.root()
-        // a copy lets a command print the files, and no permission is asked for reading them: another folder than the chat's needs the owner
-        const folder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-        if (folder(project) !== folder(await $.session.root())) {
-          if (lengthOf(project) > 1000) return { deny: T.sandboxBadInput } // no question the owner cannot read whole
-          const said = await ownerAllows($, null, T.sandboxAsk(askBlock(project)))
-          if (said !== 'yes') return refusalOf(said)
-        }
         const held = sandboxes.get(project)
         // `take` frees the sandbox of a run that is over without the 15 minutes: its agent has ended, or it asks again itself
         const isOver = held && (held.agent === agentId || (held.agent !== undefined && ended.has(held.agent) && !running.has(held.agent)))
-        const r = await ask('sandbox-new', { project, packages, take: isOver ? held.copy : undefined }, 600_000)
+        const task = { project, packages, take: isOver ? held.copy : undefined }
+        let r = await ask('sandbox-new', task, 600_000)
+        if (typeof r.ask === 'string') {
+          // a copy lets a command print the files, and no permission is asked for reading them: the owner says yes to the folder
+          const top = r.project as string
+          if (lengthOf(top) > 1000) return { deny: T.sandboxBadInput } // no question the owner cannot read whole
+          const said = saidOf(await $.ui.ask(T.sandboxAsk(askBlock(top), r.ask), [T.sandboxAskYes, T.ruleAskNo]).catch(() => undefined), [T.sandboxAskYes])
+          if (said !== 'yes') return refusalOf(said)
+          if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted }
+          r = await ask('sandbox-new', { ...task, allow: true }, 600_000)
+        }
         sandboxes.set(project, { copy: r.copy as string, state: r.state as string, agent: agentId })
         return { result: [`copy: ${r.copy}`, `files: ${r.files}`, `state: ${r.state}`, r.note].filter(Boolean).join('\n') }
       }

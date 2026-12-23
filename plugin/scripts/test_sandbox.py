@@ -110,7 +110,7 @@ class Base(unittest.TestCase):
         return sandbox.run(copy, command, None, 5, self.home, PLUGIN)
 
     def root(self, out):
-        return os.path.join(self.base, out['copy'].split('-')[0])
+        return os.path.join(self.base, out['copy'].rsplit('-', 1)[0])
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -133,7 +133,7 @@ class CopyTest(Base):
         for name in ('.env', '.git', 'gone.txt'):
             self.assertFalse(os.path.exists(os.path.join(copy, name)), name)
         self.assertEqual(out['files'], 4)
-        self.assertRegex(out['copy'], r'\A[0-9a-f]{12}-[0-9a-f]{6}\Z')
+        self.assertRegex(out['copy'], r'\Aproject-[0-9a-f]{12}-[0-9a-f]{6}\Z')
         self.assertRegex(out['state'], r'\A[0-9a-f]{12}\+[0-9a-f]{8}\Z')
         self.assertEqual(read(os.path.join(self.root(out), 't.py')), read(T_PY))
         self.assertEqual(self.calls(), [['sandbox-grant', {}], ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
@@ -557,7 +557,7 @@ class BusyAndStateTest(Base):
     def test_take_takes_an_idle_sandbox_over_at_once(self):
         first = self.made()
         self.assertTrue(self.run_in(first['copy'])['ok'])
-        for wrong in (first['copy'][:13] + 'ffffff', 'x', 5):
+        for wrong in (first['copy'][:-6] + 'ffffff', 'x', 5):
             self.assertEqual(self.take(wrong), {'ok': False, 'error': texts.t('sandbox_busy')}, wrong)
         second = self.take(first['copy'])
         self.assertTrue(second['ok'], second)
@@ -642,7 +642,8 @@ class BusyAndStateTest(Base):
         left = os.path.join(root, 'repo', 'a.txt')
         self.log = os.path.join(self.tmp, 'old.log')
         self.clock += sandbox.IDLE
-        with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]):
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]), \
+                mock.patch.object(agents, 'engine_path', lambda *a: None):
             self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_no_engine')})
         self.assertTrue(os.path.isfile(left))
         with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]), \
@@ -703,7 +704,8 @@ class BusyAndStateTest(Base):
             self.assertEqual(code, 0)
             out.flush()
             return json.loads(out.buffer.getvalue().decode('utf-8'))
-        made = cg_('sandbox-new', {'project': self.project})
+        self.assertEqual(cg_('sandbox-new', {'project': self.project})['ask'], self.base)
+        made = cg_('sandbox-new', {'project': self.project, 'allow': True})
         self.assertTrue(made['ok'], made)
         made = cg_('sandbox-new', {'project': self.project, 'take': made['copy']})
         self.assertTrue(made['ok'], made)
@@ -764,10 +766,85 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(out.getvalue(), 'BROKEN c_slow: over 1 s\n0 ok, 1 broken\n')
 
 
+class PlaceTest(Base):
+    def setUp(self):
+        super().setUp()
+        repo(self.project)
+        self.place = os.path.join(self.tmp, 'boxes')
+
+    def setting(self, value):
+        write(os.path.join(self.home, 'settings.json'), json.dumps({'sandboxDir': value}))
+
+    def gated(self, project=None, allow=False):
+        self.clock += sandbox.IDLE
+        return sandbox.new(project or self.project, [], self.home, PLUGIN, allow=allow)
+
+    def test_the_owner_is_asked_once_per_project(self):
+        self.assertEqual(self.gated(), {'ok': True, 'ask': self.base, 'project': self.project})
+        self.assertFalse(os.path.exists(self.base))
+        out = self.gated(allow=True)
+        self.assertRegex(out['copy'], r'\Aproject-[0-9a-f]{12}-[0-9a-f]{6}\Z')
+        self.assertIn('copy', self.gated())
+        self.clock += 31 * 86400
+        repo(self.project + '2')
+        self.made(self.project + '2')  # removes the first one; the answer stays
+        self.assertFalse(os.path.exists(os.path.join(self.base, out['copy'][:-7])))
+        self.assertIn('copy', self.gated())
+
+    def test_a_folder_of_the_settings_is_used_without_a_question(self):
+        self.setting('"%s"' % self.place)
+        out = self.gated()
+        root = os.path.join(self.place, out['copy'][:-7])
+        self.assertTrue(os.path.isfile(os.path.join(root, 'repo', 'a.txt')), out)
+        self.assertEqual(self.run_in(out['copy'])['stdout'], 'ran')
+        rights = subprocess.run(['icacls', root], capture_output=True, check=True).stdout.decode('oem', errors='replace')
+        self.assertNotIn('(I)', rights)
+        self.assertEqual(rights.count('(OI)(CI)(F)'), 3, rights)
+        self.setting('')
+        self.assertIn('ask', self.gated())  # no yes was given for this project
+
+    def test_a_folder_that_is_no_place_for_copies_is_refused(self):
+        away = next(d + ':\\boxes' for d in 'QRSTUVWXY' if not os.path.exists(d + ':\\'))
+        claude = os.path.join(self.tmp, 'user', '.claude', 'boxes')
+        for value, why in (('boxes', 'local'), ('\\\\nas\\share\\boxes', 'local'), (away, 'away'), (os.path.join(self.project, 'x'), 'git'),
+                           (claude, 'claude'), (os.path.join(self.home, 'x'), 'claude'), (os.path.join(self.tmp, 'OneDrive - x', 'b'), 'onedrive')):
+            self.setting(value)
+            with mock.patch.dict(os.environ, {'USERPROFILE': os.path.join(self.tmp, 'user')}):
+                self.assertEqual(self.gated(), {'ok': False, 'error': texts.t('sandbox_dir_bad', path=value, why=texts.t('sandbox_dir_' + why))}, value)
+        self.setting(self.base)  # today's place is fine
+        self.assertIn('copy', self.gated())
+
+    def test_a_folder_of_the_same_name_without_our_record_is_left_alone(self):
+        self.setting(self.place)
+        theirs = os.path.join(self.place, sandbox._pid(self.project), 'repo', 'mine.txt')
+        write(theirs, 'mine')
+        self.assertEqual(self.gated()['ok'], False)
+        self.assertEqual(read(theirs), 'mine')
+
+    def test_scenarios_move_to_a_new_place_and_health_names_both(self):
+        first = self.made()
+        pid = first['copy'][:-7]
+        write(os.path.join(self.base, pid, 'scenarios', 'sub', 's.py'), 'keep')
+        repo(self.project + '2')
+        self.made(self.project + '2')
+        self.assertNotIn('places', sandbox.stats(self.home))
+        self.setting(self.place)
+        self.made()
+        self.assertEqual(read(os.path.join(self.place, pid, 'scenarios', 'sub', 's.py')), 'keep')
+        self.assertFalse(os.path.exists(os.path.join(self.base, pid, 'scenarios', 'sub', 's.py')))
+        out = sandbox.stats(self.home)
+        self.assertEqual((out['count'], out['places']), (3, [self.place, self.base]))
+        other = os.path.join(self.tmp, 'third')
+        self.setting(other)
+        self.made()
+        self.assertEqual(read(os.path.join(other, pid, 'scenarios', 'sub', 's.py')), 'keep')
+        self.assertEqual(sandbox.stats(self.home)['places'], [other, self.base, self.place])
+
+
 def remove_all(home):
     base = sandbox.base_dir(home)
     for name in os.listdir(base) if os.path.isdir(base) else []:
-        if len(name) == 12:
+        if re.fullmatch(sandbox.ID, name):
             sandbox._remove(base, name, home, PLUGIN)
 
 
@@ -806,7 +883,7 @@ class RealTest(unittest.TestCase):
         r = self.inside('python -c "import json;print(json.__cached__ is not None)"')
         self.assertEqual(r['stdout'].strip(), 'True', r)
         self.assertNotEqual(self.inside('python t.py write tools/python/x', stdin='x')['exit'], 0)
-        self.assertFalse(os.path.exists(sandbox.base_dir(self.home) + os.sep + self.out['copy'][:12] + '.python'))
+        self.assertFalse(os.path.exists(sandbox.base_dir(self.home) + os.sep + self.out['copy'][:-7] + '.python'))
 
     def test_tools_and_t_py_cannot_be_written(self):
         for target in ('tools/x', 'tools/python/python.exe', 't.py'):

@@ -118,7 +118,7 @@ export const uk: Partial<Texts> = {
   projectEmpty: 'Пошук «у цьому проєкті» нічого не знайде: попросіть scope=all',
   healthMemory: (dir: string, facts: number) => `Пам'ять: ${facts} файлів у ${dir}`,
   memoryIndexTokens: (n: number) => `MEMORY.md у кожному запиті: ~${n} токенів`,
-  healthSandboxes: (n: number, mb: number) => `Пісочниці: ${n}, ${mb} МБ на диску`,
+  healthSandboxes: (n: number, mb: number, places?: string[]) => `Пісочниці: ${n}, ${mb} МБ на диску${places ? `, у ${places.join(' і ')}` : ''}`,
   compressionLine: (level: string) => `Стиснення пам'яті: ${level} (налаштування «compression»: off, lite, full, ultra)`,
   memoryNotLoaded: "Пам'ять: папку auto-memory в цей чат не завантажено",
   healthLastError: (when: string, where: string, msg: string) => `Остання помилка: ${when}, ${where} — ${msg}`,
@@ -438,7 +438,8 @@ export const uk: Partial<Texts> = {
   sandboxDescription:
     'Для агента alethite:tester. Копія проєкту в пісочниці Windows без мережі. Без copy: робить копію (project: папка git, типово папка чату). copy + command: запускає одну програму, без оболонки, до 600 секунд. copy + state: true: чи змінився проєкт відтоді?',
   sandboxBadInput: 'sandbox: без copy, щоб зробити копію, або copy разом із command чи зі state: true.',
-  sandboxAsk: (project: string) => `Модель хоче копію теки, яка не є проєктом цього чату, щоб виконувати в ній команди:\n\n${project}\n\nЗробити копію?`,
+  sandboxAsk: (project: string, place: string) => `Де розмістити пісочницю цього проєкту? У ній копія файлів, і модель виконує в ній команди:\n\n${project}\n\nМісце: ${place}. Власна тека для всіх пісочниць задається налаштуванням "sandboxDir" у файлі налаштувань (його називає /al-health).`,
+  sandboxAskYes: 'Поруч із текою мода',
   sandboxUnknownCopy: 'Мод не знає, з чого зроблена ця копія: його перезавантажили або її місце зайняла нова.',
   sandboxKilled: 'зупинено за лімітом часу',
   sandboxSame: (state: string) => `Файли, які git відстежує або перелічує, не змінилися відтоді, як зроблена копія: ${state}.`,

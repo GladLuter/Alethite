@@ -73,16 +73,20 @@ pub fn drop_profile(t: DropTask) -> Value {
         .map_or_else(refused, |()| json!({"ok": true}))
 }
 
-/// One AppContainer profile per sandbox, named after its folder: with a shared SID every project's sandbox could read
-/// every other's.
+/// One AppContainer profile per sandbox, named after the 12 hex digits its folder ends in (`<project>-<hex>` or the hex alone):
+/// with a shared SID every project's sandbox could read every other's.
 fn profile_name(work: &Path) -> Result<String, String> {
     work.file_name()
         .and_then(OsStr::to_str)
-        .filter(|id| id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .map(|id| format!("alethite.sandbox.{id}"))
+        .and_then(|name| {
+            let (head, id) = name.split_at_checked(name.len().checked_sub(12)?)?;
+            ((head.is_empty() || head.ends_with('-'))
+                && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| format!("alethite.sandbox.{id}"))
+        })
         .ok_or_else(|| {
             format!(
-                "the folder of work must be named by 12 lowercase hex digits: {}",
+                "the folder of work must be named by 12 lowercase hex digits, after a name and '-' or alone: {}",
                 work.display()
             )
         })
@@ -959,6 +963,25 @@ mod tests {
             (&json!(7), &json!(false)),
             "{v}"
         );
+    }
+
+    #[test]
+    fn a_folder_is_named_by_hex_alone_or_after_a_name() {
+        for name in ["0123456789ab", "мой_проект-0123456789ab"] {
+            let got = profile_name(&Path::new(r"C:\x").join(name));
+            assert_eq!(got.as_deref(), Ok("alethite.sandbox.0123456789ab"));
+        }
+        for name in [
+            "a0123456789ab",
+            "x-0123456789AB",
+            "x-0123456789a",
+            "ююююююю",
+        ] {
+            assert!(
+                profile_name(&Path::new(r"C:\x").join(name)).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

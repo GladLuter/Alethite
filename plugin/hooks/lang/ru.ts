@@ -116,7 +116,7 @@ export const ru: Partial<Texts> = {
   projectEmpty: 'Поиск «в этом проекте» ничего не найдёт: попросите scope=all',
   healthMemory: (dir: string, facts: number) => `Память: ${facts} файлов в ${dir}`,
   memoryIndexTokens: (n: number) => `MEMORY.md в каждом запросе: ~${n} токенов`,
-  healthSandboxes: (n: number, mb: number) => `Песочницы: ${n}, ${mb} МБ на диске`,
+  healthSandboxes: (n: number, mb: number, places?: string[]) => `Песочницы: ${n}, ${mb} МБ на диске${places ? `, в ${places.join(' и ')}` : ''}`,
   compressionLine: (level: string) => `Сжатие памяти: ${level} (настройка «compression»: off, lite, full, ultra)`,
   memoryNotLoaded: 'Память: папка auto-memory в этот чат не загружена',
   healthLastError: (when: string, where: string, msg: string) => `Последняя ошибка: ${when}, ${where} — ${msg}`,
@@ -435,7 +435,8 @@ export const ru: Partial<Texts> = {
   sandboxDescription:
     'Для агента alethite:tester. Копия проекта в песочнице Windows без сети. Без copy: делает копию (project: папка git, по умолчанию папка чата). copy + command: запускает одну программу, без оболочки, до 600 секунд. copy + state: true: изменился ли проект с тех пор?',
   sandboxBadInput: 'sandbox: без copy, чтобы сделать копию, или copy вместе с command или со state: true.',
-  sandboxAsk: (project: string) => `Модель хочет копию папки, которая не проект этого чата, чтобы выполнять в ней команды:\n\n${project}\n\nСделать копию?`,
+  sandboxAsk: (project: string, place: string) => `Где разместить песочницу этого проекта? В ней копия файлов, и модель выполняет в ней команды:\n\n${project}\n\nМесто: ${place}. Своя папка для всех песочниц задаётся настройкой "sandboxDir" в файле настроек (его называет /al-health).`,
+  sandboxAskYes: 'Рядом с папкой мода',
   sandboxUnknownCopy: 'Мод не знает, из чего сделана эта копия: его перезагрузили или её место заняла новая.',
   sandboxKilled: 'остановлено по пределу времени',
   sandboxSame: (state: string) => `Файлы, которые git отслеживает или перечисляет, не изменились с тех пор, как сделана копия: ${state}.`,

@@ -1,7 +1,7 @@
 """A sandbox for each project: a copy of its files and of this Python, in which the engine runs programs inside a Windows AppContainer
-(engine/src/sandbox.rs). It lies in <mod folder>-sandbox/<12 hex of the project's path>: `scenarios` and `tools/python` stay, `repo`,
-`tmp` and `home` are made anew by each `new`, from the project as it is then. Its record (<12 hex>.json) lies beside it, out of the
-container's reach."""
+(engine/src/sandbox.rs). It lies in <sandboxDir of the settings, else <mod folder>-sandbox>/<folder name>-<12 hex of the project's path>:
+`scenarios` and `tools/python` stay, `repo`, `tmp` and `home` are made anew by each `new`, from the project as it is then. Its record
+(the same name .json) lies beside it, out of the container's reach."""
 import concurrent.futures
 import contextlib
 import ctypes
@@ -12,6 +12,7 @@ import re
 import shutil
 import site
 import stat
+import subprocess
 import sys
 import sysconfig
 import time
@@ -28,9 +29,10 @@ DAY = 86400
 MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
 MAX_PROJECT = 500 * 1024 * 1024
+PLACES = 'sandbox-places.json'  # in the mod's folder: the earlier `sandboxDir`s
 KEY = 'alethite-key.json'  # in tools/python: which Python and packages it was built for, swapped together with it
 WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
-ID = r'[0-9a-f]{12}'
+ID = r'(?:[\w-]{1,40}-)?[0-9a-f]{12}'  # the folder name of the project, for the owner to read, and the hash of its path
 COPY = '(%s)-([0-9a-f]{6})' % ID
 # mkdir(0o700), as tempfile calls it, gives the folder an ACL of the user alone on Windows (Python 3.12.4 and later): not the container
 SITECUSTOMIZE = '''import os
@@ -51,8 +53,94 @@ class _No(Exception):
     """A refusal in words for the owner and the model."""
 
 
-def base_dir(home):
+def _default_dir(home):
     return os.path.normpath(home) + '-sandbox'
+
+
+def _configured(home):
+    """The `sandboxDir` of the mod's settings file, '' when it is empty, absent or the file cannot be read."""
+    with contextlib.suppress(Exception):
+        d = crypto._read(os.path.join(home, 'settings.json')).get('sandboxDir')
+        if isinstance(d, str):
+            return d.strip().strip('"')  # "Copy as path" puts quotes around it
+    return ''
+
+
+def base_dir(home):
+    d = _configured(home)
+    return os.path.normpath(d) if d else _default_dir(home)
+
+
+def _check_dir(path, home):
+    """Refuses a `sandboxDir` that is no place for copies of projects."""
+    def no(why):
+        raise _No(t('sandbox_dir_bad', path=path, why=t(why)))
+    if not re.match(r'[A-Za-z]:[\\/]', path):
+        no('sandbox_dir_local')
+    kind = ctypes.windll.kernel32.GetDriveTypeW(path[:2] + '\\')
+    if kind == 4:  # DRIVE_REMOTE
+        no('sandbox_dir_local')
+    if kind < 2 or not os.path.isdir(path[:2] + '\\'):
+        no('sandbox_dir_away')
+    real = os.path.realpath(path)
+    folder = real
+    while True:
+        if os.path.exists(os.path.join(folder, '.git')):
+            no('sandbox_dir_git')
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    claude = os.path.join(os.path.expanduser('~'), '.claude')
+    if any(_within(real, f) for f in [claude, *_private(home)]) and not _within(real, _default_dir(home)):
+        no('sandbox_dir_claude')
+    drives = filter(None, (os.environ.get(n) for n in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')))
+    if any(_within(real, f) for f in drives) or any(p.lower().startswith('onedrive') for p in real.split(os.sep)):
+        no('sandbox_dir_onedrive')
+
+
+def _lock_down(folder):
+    """The folder for the owner, SYSTEM and Administrators alone, nothing inherited: a folder on C: lets every user change what is in it."""
+    system = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+    hidden = {'capture_output': True, 'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0), 'timeout': 60}
+    who = subprocess.run([os.path.join(system, 'whoami.exe'), '/user', '/fo', 'csv', '/nh'], **hidden)
+    sid = re.search(rb'S-1-[0-9-]+', who.stdout)
+    if not sid:
+        raise _No(t('sandbox_failed', e='whoami: no SID'))
+    grants = ['*%s:(OI)(CI)F' % s for s in (sid.group().decode(), 'S-1-5-18', 'S-1-5-32-544')]
+    done = subprocess.run([os.path.join(system, 'icacls.exe'), folder, '/inheritance:r', '/grant:r', *grants], **hidden)
+    if done.returncode:
+        raise _No(t('sandbox_failed', e='icacls: exit %d' % done.returncode))
+
+
+def _places(home):
+    """Every folder sandboxes were made in: today's first, then the one beside the mod's folder and the earlier `sandboxDir`s."""
+    seen = []
+    with contextlib.suppress(Exception), open(os.path.join(home, PLACES), encoding='utf-8') as f:
+        seen = [p for p in json.load(f) if isinstance(p, str)]
+    return list({os.path.normcase(p): p for p in [base_dir(home), _default_dir(home), *seen]}.values())
+
+
+def _take_scenarios(old, pid, root):
+    """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
+    source = os.path.join(old, pid, 'scenarios')
+    if not _kept(os.path.join(old, pid)) or any(v > _now() for v in _record(old, pid).get('running', {}).values()):
+        return
+    folders = ['']
+    while folders:
+        sub_ = folders.pop()
+        for name in os.listdir(_long(os.path.join(source, sub_))):
+            rel = os.path.join(sub_, name)
+            path, target = _long(os.path.join(source, rel)), _long(os.path.join(root, 'scenarios', rel))
+            st = os.lstat(path)
+            if _is_link(st):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                folders.append(rel)
+            elif not os.path.lexists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copyfile(path, target)
+                _delete(path)
 
 
 # ---- files
@@ -350,7 +438,9 @@ def _python(root, packages):
 # ---- the records and the engine
 
 def _pid(top):
-    return hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+    name = re.sub(r'[^\w-]+', '_', os.path.basename(top)).strip('_-')[:40]
+    digest = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+    return '%s-%s' % (name, digest) if name else digest
 
 
 def _main_clone(top):
@@ -406,13 +496,18 @@ def _remove(base, pid, home, plugin_dir):
     root = os.path.join(base, pid)
     if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root + '.python')
-        if _kept(root):
+        record = _record(base, pid)
+        kept = _kept(root)
+        if kept:
             for name in os.listdir(root):
                 if name != 'scenarios':
                     _delete(os.path.join(root, name))
-            _write(base, pid, dict(_record(base, pid), run=None, bare=True, bytes=_size(_long(root))))
         else:
             _delete(root)
+        # the record stays with scenarios, and with the owner's answer while the project is there
+        if kept or record.get('allowed') and os.path.isdir(record.get('project') or ''):
+            _write(base, pid, dict(record, run=None, bare=True, bytes=_size(_long(root)) if kept else 0))
+        else:
             _delete(root + '.json')
 
 
@@ -481,12 +576,13 @@ def _refusals(fn):
         return {'ok': False, 'error': t('sandbox_failed', e=e)}
 
 
-def new(project, packages, home, plugin_dir, take=None):
-    """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both."""
-    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take))
+def new(project, packages, home, plugin_dir, take=None, allow=None):
+    """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both.
+    With `allow` False and no `sandboxDir`, a project the owner has not allowed yet gives {'ask': the place, 'project'} and nothing is made."""
+    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take, allow))
 
 
-def _new(project, packages, home, plugin_dir, take):
+def _new(project, packages, home, plugin_dir, take, allow):
     if not isinstance(packages, list) or not all(isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9][\w.-]*', p) for p in packages):
         raise _No(t('sandbox_bad_packages'))
     if not agents._spawn_cmd(plugin_dir, home):
@@ -495,6 +591,9 @@ def _new(project, packages, home, plugin_dir, take):
     if 'windowsapps' in os.path.normcase(sys.base_prefix).split(os.sep):  # the Store's Python: its files cannot be copied to run
         raise _No(t('sandbox_store_python'))
     base = base_dir(home)
+    configured = _configured(home)
+    if configured:
+        _check_dir(configured, home)
     private = _private(home)
     if any(_within(top, f) for f in private):
         raise _No(t('sandbox_own_folder'))
@@ -507,13 +606,22 @@ def _new(project, packages, home, plugin_dir, take):
             raise _No(t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % manifest))
         raise _No(t('sandbox_no_engine'))
     pid = _pid(top)
+    if allow is False and not configured and not _record(base, pid).get('allowed'):
+        return {'ok': True, 'ask': base, 'project': top}
+    root = os.path.join(base, pid)
+    if os.path.lexists(root) and not os.path.lexists(root + '.json'):  # not made by us: never touched
+        raise _No(t('sandbox_not_ours', path=root))
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
+    if configured:
+        places = os.path.join(home, PLACES)
+        crypto.atomic_write(places, json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'))
     with bg._qlock(base):
         record = _record(base, pid)
         if _busy(base, pid, record, take):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}, bare=False))
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}, bare=False,
+                                allowed=bool(record.get('allowed') or allow and not configured)))
         victims = []
         with contextlib.suppress(Exception):
             victims = _victims(base, pid)
@@ -566,7 +674,14 @@ def _copy_project(top, repo, files):
 
 
 def _build(root, top, packages, run, home, plugin_dir):
-    os.makedirs(root, exist_ok=True)
+    if not os.path.isdir(root):
+        os.makedirs(root)
+        if _configured(home):
+            try:
+                _lock_down(root)
+            except BaseException:
+                os.rmdir(root)
+                raise
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
     for name in ('scenarios', 'tools'):
@@ -580,9 +695,12 @@ def _build(root, top, packages, run, home, plugin_dir):
         granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
     if not granted.get('ok'):
         raise _No(granted.get('error'))
+    base, pid = os.path.split(root)
+    for old in _places(home)[1:]:
+        with contextlib.suppress(OSError):  # what could not be moved stays there for the next `new`
+            _take_scenarios(old, pid, root)
     note = _python(root, packages)
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
-    base = os.path.dirname(root)
     repo = os.path.join(root, 'repo')
     private = _private(home)
     away = [base, *private]
@@ -609,7 +727,6 @@ def _build(root, top, packages, run, home, plugin_dir):
         notes.append(t('sandbox_main_scenarios', path=os.path.join(theirs, 'scenarios')))
     if note:
         notes.insert(0, note)
-    base, pid = os.path.split(root)
     _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo))
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
@@ -622,7 +739,7 @@ def run(copy, command, stdin, seconds, home, plugin_dir, cwd=None):
 def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     base = base_dir(home)
-    if not m or not os.path.isdir(os.path.join(base, m.group(1))):
+    if not m or not os.path.isdir(os.path.join(base, m.group(1))) or not os.path.isfile(os.path.join(base, m.group(1) + '.json')):
         raise _No(t('sandbox_no_copy'))
     pid, this = m.groups()
     try:
@@ -657,11 +774,20 @@ def _state_of(project, home, copy):
 
 
 def stats(home):
-    """How many sandboxes there are and their size at the last `new` of each, for /al-health."""
-    base = base_dir(home)
-    try:
-        names = os.listdir(base)
-    except OSError:
-        names = []
-    records = [_record(base, n[:-5]) for n in names if re.fullmatch(ID + r'\.json', n)]
-    return {'count': len(records), 'mb': round(sum(r.get('bytes', 0) for r in records) / (1 << 20))}
+    """How many sandboxes there are and their size at the last `new` of each, for /al-health; `places`, today's folder and the earlier
+    ones, while an earlier one still holds a sandbox."""
+    found = []
+    for base in _places(home):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        pids = [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]
+        records = [_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))]
+        if records:
+            found.append((base, records))
+    today = base_dir(home)
+    old = [b for b, _ in found if os.path.normcase(b) != os.path.normcase(today)]
+    records = [r for _, rs in found for r in rs]
+    out = {'count': len(records), 'mb': round(sum(r.get('bytes', 0) for r in records) / (1 << 20))}
+    return dict(out, places=[today, *old]) if old else out
