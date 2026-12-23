@@ -398,6 +398,7 @@ export const en = {
   bgNote: (name: string, end: string, code: string, log: string) => `Alethite: the background process "${name}" ended ${end} with exit code ${code}. Log: ${log}. Check the result.`,
   bgHandoffNote: (name: string, started: string, status: string, log: string) => `The background process "${name}" is still running in the old chat (started ${started}).${status ? ` Status file: ${status}.` : ''} Log: ${log}. When it ends, Alethite reports here. Check the log if needed.`,
   bgUnknown: 'unknown',
+  bgMayRun: 'its command may still be running: check before starting it again',
   bgMore: (n: number) => `${n} more in the queue`,
   bgStopped: (n: number) => `queue stopped, ${n} waiting`,
   lessonsValue: (t: number) => `≈${t}`,

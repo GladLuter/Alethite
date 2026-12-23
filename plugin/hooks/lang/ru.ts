@@ -396,6 +396,7 @@ export const ru: Partial<Texts> = {
   bgNote: (name: string, end: string, code: string, log: string) => `Alethite: фоновый процесс «${name}» закончился ${end}, код ${code}. Лог: ${log}. Проверь результат.`,
   bgHandoffNote: (name: string, started: string, status: string, log: string) => `Фоновый процесс «${name}» ещё идёт в старом чате (запущен ${started}).${status ? ` Файл статуса: ${status}.` : ''} Лог: ${log}. Когда он закончится, Alethite сообщит здесь. При нужде загляни в лог.`,
   bgUnknown: 'неизвестно',
+  bgMayRun: 'команда может всё ещё работать: проверь это перед новым запуском',
   bgMore: (n: number) => `ещё ${n} в очереди`,
   bgStopped: (n: number) => `очередь стала, ждут ${n}`,
   lessonsValue: (t: number) => `≈${t}`,
