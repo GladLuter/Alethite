@@ -36,7 +36,8 @@ test('lastLine', () => {
   expect(lastLine('start\n1%\r50%\r9')).toBe('50%')
   expect(lastLine('')).toBe('—')
   expect(lastLine('\n\n')).toBe('—')
-  expect(lastLine('x'.repeat(200) + '\n').length).toBe(80)
+  expect(Array.from(lastLine('x'.repeat(200) + '\n'))).toHaveLength(80)
+  expect(lastLine('x'.repeat(78) + '😀yz\n')).toBe('x'.repeat(78) + '😀…') // never half of a pair
 })
 
 const iso = (ms: number) => new Date(ms).toISOString()

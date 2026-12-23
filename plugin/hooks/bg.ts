@@ -23,7 +23,7 @@ export const lastLine = (text: string) => {
   const isOpen = !/[\r\n]$/.test(text)
   const full = (isOpen ? lines.slice(0, -1) : lines).map(l => l.trim()).filter(Boolean)
   const line = full.at(-1) ?? (isOpen ? lines.at(-1)?.trim() : '')
-  return line ? line.slice(0, 80) : '—'
+  return line ? cut(line, 80) : '—'
 }
 
 export const minutes = (from: number, to: number) => Math.max(0, Math.floor((to - from) / 60_000)) || 0 // NaN (bad date) is 0

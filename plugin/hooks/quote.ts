@@ -30,6 +30,9 @@ export const cut = (s: string, max: number) => {
   return all.length <= max ? s : `${all.slice(0, max - 1).join('')}…`
 }
 
+// The last `max` code points, never half of a surrogate pair.
+export const lastChars = (s: string, max: number) => Array.from(s).slice(-max).join('')
+
 export const lengthOf = (s: string) => Array.from(s).length
 
 // A code block whose fence is longer than any run of backticks inside: nothing in the text closes it or reads as markdown (a comment, a link).

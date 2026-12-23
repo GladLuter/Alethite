@@ -1,6 +1,6 @@
 // Pure side of the cheap agents: the words of /al-agents, the band row, the result text. `$` lives in register.tsx.
 import { progressBar, minutes } from './bg'
-import { askBlock, askLine, lengthOf, overLong } from './quote'
+import { askBlock, askLine, cut, lengthOf, overLong } from './quote'
 import { T } from './text'
 import type { AgentRun } from '../types'
 
@@ -110,7 +110,7 @@ const tailOf = (r: Record<string, unknown>) => {
 // What the model reads of a finished run: the text (at most 20 000 characters) and then what it changed or ran, never cut.
 export const agentResultText = (r: Record<string, unknown>) => {
   const text = String(r.text ?? '')
-  return [text.slice(0, 20_000), ...(text.length > 20_000 ? [T.agentsCut] : []), ...tailOf(r)].join('\n')
+  return [cut(text, 20_000), ...(lengthOf(text) > 20_000 ? [T.agentsCut] : []), ...tailOf(r)].join('\n')
 }
 
 // A run that did not finish: the engine's reason, and the tail when it changed files or ran commands before it stopped.

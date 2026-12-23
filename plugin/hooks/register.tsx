@@ -30,7 +30,7 @@ import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { keptBack, launch } from './worker'
-import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong } from './quote'
+import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong, lastChars } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
@@ -2276,7 +2276,7 @@ export const register: Register = (on, options) => {
         let rest = ''
         await drain(child, signal, async ({ stream, text }) => {
           if (stream === 'stderr') {
-            stderr = (stderr + text).slice(-300)
+            stderr = lastChars(stderr + text, 300)
             return
           }
           const f = feed(rest, text)
@@ -2336,7 +2336,7 @@ export const register: Register = (on, options) => {
       let out = ''
       let stderr = ''
       await drain(child, next.signal as AbortSignal | undefined, async ({ stream, text }) => {
-        if (stream === 'stderr') stderr = (stderr + text).slice(-300)
+        if (stream === 'stderr') stderr = lastChars(stderr + text, 300)
         else out += text
       })
       const json = parseJson(out)
