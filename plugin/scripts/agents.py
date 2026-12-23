@@ -53,7 +53,7 @@ def config(settings):
     m = a.get('maxMinutes')
     ext = a.get('externalProjects')
     return {
-        'ollama': {'on': ol.get('on') is True, 'url': _str(ol.get('url')) or 'http://localhost:11434', 'scout': _str(ol.get('scout')), 'coder': _str(ol.get('coder'))},
+        'ollama': {'on': ol.get('on') is True, 'url': _str(ol.get('url')) or 'http://127.0.0.1:11434', 'scout': _str(ol.get('scout')), 'coder': _str(ol.get('coder'))},
         'openrouter': {'on': orr.get('on') is True, 'scout': _str(orr.get('scout')), 'coder': _str(orr.get('coder')), 'daily': _int(orr.get('daily'), 1, 100000, FREE_DAILY)},
         'externalProjects': [p for p in ext if isinstance(p, str)] if isinstance(ext, list) else [],
         'maxMinutes': _int(m, 1, 1440, DEFAULT_MINUTES),
@@ -104,13 +104,15 @@ def _ips(host):
 def pin(url):
     """The URL with its host replaced by the address is_external checked, so the engine never resolves the name again
     (a second lookup could answer with an outside address). An IPv4 address goes first: Ollama listens on 127.0.0.1 unless told
-    otherwise. An address literal, `localhost` (the system answers it, never DNS) or a name that no longer resolves stays, and so does
+    otherwise. `localhost` becomes 127.0.0.1 (Windows asks ::1 first and waits 2 s for the refusal). An address literal or a name that no longer resolves stays, and so does
     an https URL: its certificate is checked against the name, never an address. Only a URL is_external passed comes here, so it has no
     login and a port that reads (odd_url). A link-local IPv6 address loses its zone (%eth0): the engine's URL parser takes none."""
     u = urllib.parse.urlparse(url)
     host, port = u.hostname, u.port
-    if not host or host == 'localhost' or u.scheme == 'https':
+    if not host or u.scheme == 'https':
         return url
+    if host == 'localhost':
+        return u._replace(netloc='127.0.0.1' + (f':{port}' if port is not None else '')).geturl()
     try:
         ipaddress.ip_address(host)
         return url

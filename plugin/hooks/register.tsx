@@ -278,6 +278,7 @@ const bgLast = async ($: EngineInterface, file: string | null | undefined, key: 
 // A chain of 0.12: its queue.json is the truth. Whether its wrapper lives is asked of Python by bgCheck only (every 10 min), so the 30 s tick starts no process;
 // until then a dead chain may look alive (and a chain not yet asked is taken as alive).
 const chainAlive = new Map<string, boolean>()
+let ollamaQuietUntil = 0 // lessons by meaning are not asked for before this
 const isAliveOf = (chain: string) => chainAlive.get(chain) ?? true
 const readQueue = async ($: EngineInterface, chain: string) => JSON.parse(await $.fs.read(`${chain}/queue.json`)) as BgQueue
 
@@ -2401,9 +2402,12 @@ export const register: Register = (on, options) => {
         const [root, id] = await Promise.all([$.session.root(), $.session.id()])
         const shown = await seenSet($, shownIn, 'lessonsShown', id)
         // every lesson shown already: no Python; else ask for the shown ones too, so they do not take the places of the fresh ones
-        const found = own.every(l => shown.has(lessonKey(l)))
-          ? []
-          : ((await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)).lessons as Found[])
+        let found: Found[] = []
+        if (!own.every(l => shown.has(lessonKey(l))) && (await $.clock.now()) >= ollamaQuietUntil) {
+          const r = await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)
+          if (r.down) ollamaQuietUntil = (await $.clock.now()) + 5 * 60_000 // a dead Ollama costs seconds on every message
+          found = r.lessons as Found[]
+        }
         const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
           const block = lessonContext(fresh)

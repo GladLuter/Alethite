@@ -576,8 +576,17 @@ def _facts_decide(a):
 
 
 def _lessons_match(a):
-    found, state = lessons.match(memdb.connect(a.db), a.text, project_keys(a.cwd, _aliases(a)), a.model, a.min_score, a.limit, timeout=a.timeout)
-    return {'lessons': found, 'vector': state}
+    down = []  # Ollama did not answer: the mod leaves it alone for a while
+
+    def embed(*args, **kw):
+        try:
+            return vectors.ollama_embed(*args, **kw)
+        except vectors.OllamaDown:
+            down.append(True)
+            raise
+
+    found, state = lessons.match(memdb.connect(a.db), a.text, project_keys(a.cwd, _aliases(a)), a.model, a.min_score, a.limit, embed_fn=embed, timeout=a.timeout)
+    return {'lessons': found, 'vector': state, **({'down': True} if down else {})}
 
 
 def _lessons_suggest(a):

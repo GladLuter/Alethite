@@ -134,7 +134,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_config_defaults_and_bad_values(self):
         c = agents.config({})
-        self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://localhost:11434', []))
+        self.assertEqual((c['maxMinutes'], c['ollama']['on'], c['ollama']['url'], c['externalProjects']), (45, False, 'http://127.0.0.1:11434', []))
         self.assertEqual((c['recheckDays'], c['openrouter']['daily']), (7, 50))
         for bad in (-1, 366, '7', True, 2.5):
             self.assertEqual(agents.config({'agents': {'recheckDays': bad}})['recheckDays'], 7)
@@ -186,7 +186,7 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(agents.pin('http://box.lan:11434/api'), 'http://192.168.1.7:11434/api')
             self.assertEqual(agents.pin('http://six.lan:11434'), 'http://[::1]:11434')
             self.assertEqual(agents.pin('http://both.lan:11434'), 'http://127.0.0.1:11434')  # Ollama listens on IPv4 by default
-            self.assertEqual(agents.pin('http://localhost:11434'), 'http://localhost:11434')  # the system answers it, no DNS: the default URL stays
+            self.assertEqual(agents.pin('http://localhost:11434'), 'http://127.0.0.1:11434')  # Windows asks ::1 first and waits 2 s for its refusal
             self.assertEqual(agents.pin('http://127.0.0.1:11434'), 'http://127.0.0.1:11434')
             self.assertEqual(agents.pin('https://box.lan/ollama'), 'https://box.lan/ollama')  # its certificate names box.lan, not the address
             self.assertEqual(agents.pin('http://box.lan'), 'http://192.168.1.7')

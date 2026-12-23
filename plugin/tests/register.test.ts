@@ -1509,6 +1509,19 @@ test('lessons: a failed search costs the owner a line in /al-health once, and th
   expect(m.store.get('lastError')).toMatchObject({ where: 'sync' })
 })
 
+test('lessons: after Ollama did not answer, no lesson is asked for by meaning for 5 minutes', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed() : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [], vector: 'Ollama is off', down: true })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  const say = () => typed($, 'опять 429 на сборке, что делать?')
+  await say()
+  await say()
+  expect(ofCg(m, 'lessons-match')).toHaveLength(1)
+  await m.clock.advance(300_000)
+  await say()
+  expect(ofCg(m, 'lessons-match')).toHaveLength(2)
+})
+
 test('lessons: a command with a trigger is stopped once with the lesson, then passes', async ($, on) => {
   const { m } = await lessonRig($, on)
   const stop = await ($ as any).tool.call({ tool: 'Bash', command: 'GH API /repos/owner/x --paginate' })
