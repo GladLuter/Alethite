@@ -29,7 +29,7 @@ body:
   - type: input
     id: usd
     attributes:
-      label: "$ per owner message (the \"now\" column)"
+      label: "$ per owner message, subagents included (the \"now\" column)"
       placeholder: "$1.47"
   - type: input
     id: rewrite

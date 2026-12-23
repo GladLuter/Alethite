@@ -32,6 +32,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     if meta['unpriced_model_calls']:
         errors.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
     cost = R['by_kind'].get('main', {}).get('cost_usd', 0)
+    cost_all = R['totals']['cost_usd']  # the subagents too: the mod moves work to them, the main chats alone would look cheaper for that
     # the chats the audit read: on the disk now, or saved by cleanup before their removal (a conv is its transcript's name)
     convs = {f[:-len('.jsonl')] for _, _, fs in os.walk(lp(projects)) for f in fs if f.endswith('.jsonl')}
     convs |= {s['rel'].rsplit('/', 1)[-1][:-len('.jsonl')] for s in kept}
@@ -43,6 +44,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     lean = savings.lean_stats(projects, since, until, gone, time.time() if now is None else now, cache_path)
     return {'since': since, 'until': until, 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
             'lean_ref_tokens': lean['ref_tokens'], 'lean_ref_since': lean['ref_since'], 'cost_main': cost, 'owner_msgs': n, 'usd_per_owner_msg': cost / n if n else None,
+            'usd_per_owner_msg_all': cost_all / n if n else None,
             'rewrite_share': rw['total']['share_of_all_cost'], 'idle60_share': rw['by_cause']['idle >= 60 min']['share_of_all_cost'],
             'median_main_context': main.get('prompt_total_median', 0), 'main_calls': main.get('calls', 0),
             'usd_per_main_call': cost / main['calls'] if main.get('calls') else None,
@@ -123,7 +125,8 @@ def note_markdown(m, host, today, limits, rule_chars, memory_tokens=0, compressi
     front = {'host': host, 'date': today, **m, 'memory_index_tokens': memory_tokens, 'compression': compression}
     week = next((l['percentUsed'] for l in limits if l.get('kind') == 'seven_day'), None)
     b = BASELINE
-    rows = [(t('stats_usd'), _usd(b['usd_per_owner_msg']), _usd(m['usd_per_owner_msg'])),
+    rows = [(t('stats_usd_all'), '—', _usd(m['usd_per_owner_msg_all'])),
+            (t('stats_usd'), _usd(b['usd_per_owner_msg']), _usd(m['usd_per_owner_msg'])),
             (t('stats_usd_call'), '—', _usd3(m['usd_per_main_call'])),
             (t('stats_rewrite'), _pct(b['rewrite_share']), _pct(m['rewrite_share'])),
             (t('stats_idle'), _pct(b['idle60_share']), _pct(m['idle60_share'])),

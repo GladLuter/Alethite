@@ -66,6 +66,8 @@ class StatsTest(unittest.TestCase):
         m = metrics(self.projects, self.conn, '2026-10-01')
         self.assertEqual(m['owner_msgs'], 2)
         self.assertAlmostEqual(m['usd_per_owner_msg'], m['cost_main'] / 2)
+        self.assertAlmostEqual(m['usd_per_owner_msg_all'], 6.5 / 2)  # the subagent's $2.00 too
+        self.assertIn('| $ на сообщение владельца, с субагентами | — | $3.25 |', note_markdown(m, 'PC', '2026-11-09', [], 0))
         self.assertAlmostEqual(m['cost_main'], 4.5)
         self.assertEqual((m['main_calls'], m['median_main_context'], m['since'], m['until']), (2, 1_000_000, '2026-10-01', None))
         self.assertAlmostEqual(m['rewrite_share'], 2.5 / 6.5)  # of all cost, the subagent's $2.00 included

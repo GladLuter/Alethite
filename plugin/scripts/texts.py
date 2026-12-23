@@ -39,7 +39,8 @@ EN = {
 
     # stats.py: the measurement note written into the vault
     'stats_weekly_base': '70% in 4.5 days (2026-10-13)',
-    'stats_usd': '$ per owner message',
+    'stats_usd': '$ per owner message, main chats only',
+    'stats_usd_all': '$ per owner message, subagents included',
     'stats_usd_call': '$ per API call (main chats)',
     'stats_rewrite': 'share of cache rewrites in all costs',
     'stats_idle': 'of them after a pause of 60 min or more',
@@ -329,7 +330,8 @@ RU = {
     'session_not_found': 'сессия {id} не найдена в {dir}',
 
     'stats_weekly_base': '70% за 4,5 дня (2026-10-13)',
-    'stats_usd': '$ на сообщение владельца',
+    'stats_usd': '$ на сообщение владельца, только главные чаты',
+    'stats_usd_all': '$ на сообщение владельца, с субагентами',
     'stats_usd_call': '$ на запрос к API (главные чаты)',
     'stats_rewrite': 'доля перезаписей кэша во всех расходах',
     'stats_idle': 'из них после паузы ≥ 60 мин',
@@ -614,7 +616,8 @@ UK = {
     'session_not_found': 'сесію {id} не знайдено в {dir}',
 
     'stats_weekly_base': '70% за 4,5 дня (2026-10-13)',
-    'stats_usd': '$ на повідомлення власника',
+    'stats_usd': '$ на повідомлення власника, лише головні чати',
+    'stats_usd_all': '$ на повідомлення власника, із субагентами',
     'stats_usd_call': '$ на запит до API (головні чати)',
     'stats_rewrite': 'частка перезаписів кешу в усіх витратах',
     'stats_idle': 'з них після паузи ≥ 60 хв',

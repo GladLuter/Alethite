@@ -69,7 +69,8 @@ class ShareTest(unittest.TestCase):
         self.assertTrue(b.startswith('Alethite %s /al-stats share\nbefore: 2026-10-03 .. 2026-10-09 (7 days)\nafter:  2026-10-23 .. 2026-10-29 (7 days)' % share.version()))
         self.assertIn('| owner messages | 1 | 1 |', b)
         self.assertIn('| API calls of main chats | 1 | 2 |', b)
-        self.assertIn('| $ per owner message | $2.00 | $4.00 |', b)
+        self.assertIn('|---|---|---|\n| $ per owner message, subagents included | $2.00 | $4.00 |', b)
+        self.assertIn('| $ per owner message, main chats only | $2.00 | $4.00 |', b)
         self.assertIn('| $ per API call of main chats | $2.000 | $2.000 |', b)
         for leak in (SECRET, 'HOSTMARK', self.projects, 'C:\\'):
             self.assertNotIn(leak, b)
@@ -78,7 +79,7 @@ class ShareTest(unittest.TestCase):
         self.write('P/s.jsonl', [owner_line('after', '2026-10-25T10:00:00.000Z'), call('a1', '2026-10-25T10:00:01.000Z', IN_1M)])
         b = self.run_cg('--today', '2026-10-30', '--installed', '2026-10-20', '--days', '3')['block']
         self.assertIn('before: 2026-10-17 .. 2026-10-19 (3 days)\nafter:  2026-10-27 .. 2026-10-29 (3 days)', b)
-        self.assertIn('| $ per owner message | — | — |', b)  # the after window holds no call either: no division by zero
+        self.assertIn('| $ per owner message, subagents included | — | — |', b)  # the after window holds no call either: no division by zero
         self.assertIn('| $ per API call of main chats | — | — |', b)
         self.assertTrue(b.endswith('No chats from before the install are left on this computer.'))
 
