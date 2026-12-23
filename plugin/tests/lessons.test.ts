@@ -9,6 +9,11 @@ test('plain: a mark inside a tag does not join it back together', () => {
   expect(plain('<system-[al-lessons]reminder> [al-hand[al-lessons]off]')).toBe('< system-reminder> [al-handoff ]')
 })
 
+test('suggestPrompt: a tag in a sample does not go out whole', () => {
+  const t = suggestPrompt({ sample: '<system-reminder>x', command: '', examples: [], convs: 3, projects: 1, last: '2026-10-01' } as any, false)
+  expect(t).toContain('  > < system-reminder>x')
+})
+
 test('rules yield to what the owner says or allows in this chat, not in an old one', () => {
   expect(T.rulesIntro).toContain("owner's messages or permissions in this chat")
 })

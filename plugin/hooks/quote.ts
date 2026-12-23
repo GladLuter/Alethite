@@ -13,6 +13,11 @@ const BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/
 // a whole hidden text) and the variation selectors. A model can read what they spell; the owner cannot, so a question shows each as its code.
 export const HIDDEN = /[\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu
 
+// A tag Claude Code injects, or a handoff mark, broken by a space so someone else's text cannot pass for one (transcripts.py `defused`).
+const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))/gi
+const HANDOFF = /(\[\/?(?:al|cg)-handoff)\]/gi
+export const noTags = (text: string) => text.replace(TAGS, '< ').replace(HANDOFF, '$1 ]')
+
 // The lines of a text, each without control characters and without the characters that show nothing: a line goes on as the owner's words
 // (a run's name, a status file in the finish message) or into a list, where nobody would see what they spell.
 export const linesOf = (text: string) => text.split(BREAKS).map(l => l.replace(HIDDEN, '').replace(CONTROL, ''))

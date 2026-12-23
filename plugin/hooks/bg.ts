@@ -3,7 +3,7 @@ import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
-import { askBlock, askLine, cut, lengthOf, linesOf, oneLine, overLong } from './quote'
+import { askBlock, askLine, cut, lengthOf, linesOf, noTags, oneLine, overLong } from './quote'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
@@ -88,7 +88,7 @@ export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
   jobs
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now
-      const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${cut(l, TAIL_CHARS)}`)
+      const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${noTags(cut(l, TAIL_CHARS))}`)
       return T.bgFinish(nameOf(j), codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), tail.join('\n'), j.log)
     })
     .join('\n\n')
