@@ -289,7 +289,7 @@ The index (with its backup `index.before-stage2.db`, if there is one) and everyt
 3. **The first computer:** `/reload-plugins`, then `/al-encrypt on`. The "Alethite" windows may appear behind other windows.
    - With `efs` the command first checks that the drive can do EFS. If it cannot (Windows Home, or a drive that is not NTFS), it refuses before any key is made and changes nothing.
    - With `efs` the index also needs a folder of its own. EFS would encrypt everything in the folder, so when the index folder is not the plugin's own folder and holds files that are not the plugin's, the command refuses before any key is made. Move the index into a folder of its own with `/al-index-dir`, then repeat.
-   - The first window shows the **recovery code**, once. Ctrl+C copies the text of the window: paste the code into a password manager. Without it the encrypted history cannot be read if the computers or their Windows accounts are lost.
+   - The first window shows the **recovery code**, once. Press "Copy" and paste the code into a password manager before you close the window: closing it clears the clipboard. Without it the encrypted history cannot be read if the computers or their Windows accounts are lost.
    - The question "Is the recovery code saved?" defaults to No. Encryption starts only after Yes.
    - The index and its backup are encrypted. With `sqlcipher` the unencrypted copies (`index.db.plain`) are deleted only after Yes. After No they stay, and `/al-encrypt on` asks again.
    - With `efs` the plugin folder and the index folder go under the encryption of Windows, and a SQLCipher index becomes an ordinary database under EFS with 16 KB pages. There is never an unencrypted copy outside EFS, so there is no question about `index.db.plain`.

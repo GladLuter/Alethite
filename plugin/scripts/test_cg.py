@@ -1832,6 +1832,29 @@ class DialogsTest(unittest.TestCase):
         self.assertEqual(fake.formats[13], 'CG1-AAAA\0'.encode('utf-16-le'))
         self.assertEqual(fake.formats[fake.ids['CanIncludeInClipboardHistory']], b'\0\0\0\0')
 
+    def ctrl(self, entry, keycode, keysym):
+        """Ctrl with that key in the field: what the window makes of it."""
+        entry.event_generate.reset_mock()
+        next(c[0][1] for c in entry.bind.call_args_list if c[0][0] == '<Control-KeyPress>')(SimpleNamespace(keycode=keycode, keysym=keysym))
+        return [c[0][0] for c in entry.event_generate.call_args_list]
+
+    def test_ctrl_c_and_ctrl_v_work_under_a_cyrillic_layout_too(self):  # Tk knows them by the Latin letter only
+        tk, _ = self.code_window(FakeClipboard(), lambda copy, ok, root, status: None)
+        entry = tk.Entry.return_value
+        self.assertEqual([self.ctrl(entry, *k) for k in ((67, 'Cyrillic_es'), (67, 'c'), (67, 'C'), (86, 'Cyrillic_em'))], [['<<Copy>>'], [], [], []])
+        tk = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+            self.assertIsNone(dialogs.WindowsUI().ask_code())
+        entry = tk.Entry.return_value
+        self.assertEqual([self.ctrl(entry, *k) for k in ((86, 'Cyrillic_em'), (86, 'v'), (86, 'V'), (67, 'Cyrillic_es'))], [['<<Paste>>'], [], [], []])
+
+    def test_the_window_that_asks_for_the_code_has_a_paste_button(self):
+        tk = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+            dialogs.WindowsUI().ask_code()
+        next(c[1]['command'] for c in tk.Button.call_args_list if c[1]['text'] == t('dlg_paste'))()
+        tk.Entry.return_value.event_generate.assert_called_once_with('<<Paste>>')
+
     def test_closing_clears_the_clipboard_only_while_it_still_holds_our_code(self):
         for change, cleared in ((False, True), (True, False)):
             fake = FakeClipboard()
