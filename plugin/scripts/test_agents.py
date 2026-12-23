@@ -697,6 +697,11 @@ class CommandsTest(Base):
         code, out = self.cg('agents-status', '--cwd', self.cwd)
         self.assertEqual(out[-1]['recheck']['due'], False)
 
+    def test_a_check_dated_in_the_future_does_not_stop_the_reminder(self):  # the clock was ahead
+        today = agents.datetime.date.today()
+        agents.save_check(self.home, {}, today=today + agents.datetime.timedelta(days=40))
+        self.assertTrue(agents.recheck(agents.config(settings_with(ollama={'on': True})), self.home)['due'])
+
     def test_a_model_free_once_is_not_free_for_ever(self):
         rep = {'openrouter': {'tested': [{'model': 'vendor/zero', 'score': 4}], 'recommend': {'scout': 'vendor/zero', 'coder': ''}}}
         today = agents.datetime.date.today()

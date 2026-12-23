@@ -427,7 +427,7 @@ def recheck(cfg, home, today=None):
     last = d['date'] if d else None
     on = cfg['ollama']['on'] or cfg['openrouter']['on']
     today = today or datetime.date.today()
-    due = bool(days and on and (last is None or (today - datetime.date.fromisoformat(last)).days >= days))
+    due = bool(days and on and (last is None or not 0 <= (today - datetime.date.fromisoformat(last)).days < days))
     return {'days': days, 'last': last, 'due': due}
 
 
