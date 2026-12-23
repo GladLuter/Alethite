@@ -159,13 +159,23 @@ class BgTest(unittest.TestCase):
         self.assertEqual((j['dir'], j['log']), (os.path.join(r['chain'], '1'), os.path.join(r['chain'], '1', 'log.txt')))
 
     def test_prune_old(self):
-        old, new = (os.path.join(self.tmp, 'bg', n) for n in ('old', 'new'))
-        for d, days in ((old, 8), (new, 6)):
+        old, new, first = (os.path.join(self.tmp, 'bg', n) for n in ('s-20261101-101010-ab_1cd2e', 's-20261102-101010-zz', 's-20261101-101010'))
+        for d, days in ((old, 8), (new, 6), (first, 8)):  # `first`: the name of the first version, an empty folder
             os.makedirs(d)
             t = time.time() - days * 86400
             os.utime(d, (t, t))
         self.finished(self.start('echo ok')['chain'])
-        self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
+        self.assertEqual((os.path.exists(old), os.path.exists(new), os.path.exists(first)), (False, True, False))
+
+    def test_prune_keeps_the_owners_folders(self):  # the index may lie in a folder that has a `bg` of the owner
+        theirs = [os.path.join(self.tmp, 'bg', n) for n in ('photos 2019', 'backup-20190101-120000')]
+        for d in theirs:
+            os.makedirs(d)
+            with open(os.path.join(d, 'a.jpg'), 'w') as f:
+                f.write('x')
+            os.utime(d, (time.time() - 30 * 86400,) * 2)
+        bg._prune(self.tmp)
+        self.assertEqual([os.listdir(d) for d in theirs], [['a.jpg']] * 2)
 
     def test_second_start_queues_while_running(self):
         cmd, go = self.hold()

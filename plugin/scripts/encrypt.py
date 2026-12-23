@@ -248,7 +248,15 @@ def _own_only(folder):
     except OSError as e:
         _unlistable(e)  # a folder that is not there yet holds nothing
         return
-    if any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names):
+    foreign = any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names)
+    if 'bg' in names and not foreign:
+        import bg  # Windows only, as EFS is
+        runs = os.path.join(folder, 'bg')
+        try:
+            foreign = not all(bg.ours(os.path.join(runs, n)) for n in os.listdir(runs))
+        except OSError as e:
+            _unlistable(e)
+    if foreign:
         raise ValueError(t('efs_foreign_files', dir=folder))
 
 

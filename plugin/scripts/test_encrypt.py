@@ -1399,12 +1399,22 @@ class EncryptTest(unittest.TestCase):
             with open(report, encoding='utf-8') as f:
                 self.assertEqual(f.read(), 'the owner\'s file')
 
+    def test_efs_refuses_a_bg_folder_of_the_owner(self):
+        a = self.a
+        home, folder = self.apart(a)
+        os.makedirs(os.path.join(folder, 'bg', 'photos 2019'))
+        with open(os.path.join(folder, 'bg', 'photos 2019', 'a.jpg'), 'w') as f:
+            f.write('x')
+        with self.assertRaises(ValueError) as cm:
+            self.cmd(encrypt.on, a, FakeUI(), 'cryptography', index_cipher='efs')
+        self.assertEqual(str(cm.exception), t('efs_foreign_files', dir=folder))
+
     def test_efs_in_an_index_folder_of_its_own_beside_a_home_folder(self):  # the names the mod makes there are no foreign files
         a = self.a
         home, folder = self.apart(a)
         folder, backup, handoff, lock = self.efs_files(a)
         job = os.path.join(folder, 'job.xml')
-        log = os.path.join(folder, 'bg', 'S1-1', '1', 'log.txt')  # of a background run
+        log = os.path.join(folder, 'bg', 'S1-20261201-120000-ab12', '1', 'log.txt')  # of a background run
         os.makedirs(os.path.dirname(log))
         for path in (job, log):
             with open(path, 'w', encoding='utf-8') as f:

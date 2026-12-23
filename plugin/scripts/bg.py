@@ -4,6 +4,7 @@ import datetime
 import json
 import msvcrt
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -108,6 +109,15 @@ def _busy(d):
         return False
 
 
+def ours(d):
+    """A run folder that start() of any version made: its name, and in it queue.json, a job's log or nothing. The index may lie in a folder of
+    the owner that has a `bg` of his own."""
+    if not (re.search(r'-\d{8}-\d{6}(-\w+)?$', os.path.basename(d)) and os.path.isdir(d)):
+        return False
+    names = os.listdir(d)
+    return not names or 'queue.json' in names or any(n.isdigit() and os.path.isfile(os.path.join(d, n, 'log.txt')) for n in names)
+
+
 def _prune(base):
     root = os.path.join(base, 'bg')
     if not os.path.isdir(root):
@@ -116,7 +126,7 @@ def _prune(base):
     for n in os.listdir(root):
         d = os.path.join(root, n)
         try:
-            if os.path.getmtime(d) < old and not alive(d) and not _busy(d):
+            if ours(d) and os.path.getmtime(d) < old and not alive(d) and not _busy(d):
                 shutil.rmtree(d, ignore_errors=True)
         except OSError:  # another start pruned it just now
             continue
