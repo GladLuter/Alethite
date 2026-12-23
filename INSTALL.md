@@ -395,7 +395,8 @@ Alethite ships seven agent types. Each starts with only the tools it needs, so a
 
 #### The sandbox of the tester
 
-- **What it is.** An AppContainer, the Windows fence that browsers use for their pages. Programs inside have no network and cannot read your files outside the copy. They can write only in the folders of the copy. It is not a virtual machine: a hole in Windows itself would let a program out, so do not run malware in it. Windows only.
+- **What it is.** An AppContainer, the Windows fence that browsers use for their pages. Programs inside have no network and cannot read your files outside the copy. They can write only in the folders of the copy and in the folder Windows gives the sandbox, `%LOCALAPPDATA%\Packages\alethite.sandbox.<12 characters>`. That one is made anew with each copy. It is not a virtual machine: a hole in Windows itself would let a program out, so do not run malware in it. Windows only.
+- **What it needs.** `alethite-engine.exe`. `/al-agents check` downloads it.
 - **What goes in.** The files git tracks or lists, up to 500 MB, and a copy of your Python with the packages the agent asks for. Ignored files, `.git`, submodules and what lies behind links stay out.
 - **What does not work inside:** npm, cargo, Git Bash and git repositories. A program gets up to 10 minutes, 4 GB of memory and 64 processes.
 - **Where it lies.** In `%USERPROFILE%\.claude\alethite-sandbox`, one folder per project. For a folder of your own set `sandboxDir` in `settings.json`, for example `"sandboxDir": "C:\\ai_sandbox"`. The mod then puts every sandbox there and does not ask. A new or empty folder is closed to the other users of the computer. The folder must be on a disk of this computer, outside git projects, `.claude` and OneDrive.
