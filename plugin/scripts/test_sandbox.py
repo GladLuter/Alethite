@@ -460,6 +460,13 @@ class PythonTest(Base):
             self.made()
         self.assertTrue(os.path.exists(mark))
 
+    def test_an_upgraded_package_is_taken(self):
+        tree = self.python_of(self.made(packages=['numpy']))
+        packed = os.path.join(self.python, 'Lib', 'site-packages')
+        os.rename(os.path.join(packed, 'numpy-1.dist-info'), os.path.join(packed, 'numpy-2.dist-info'))
+        self.made(packages=['numpy'])
+        self.assertTrue(os.path.isdir(os.path.join(tree, 'Lib', 'site-packages', 'numpy-2.dist-info')))
+
     def test_a_failed_build_keeps_the_old_one_and_says_so(self):
         tree = self.python_of(self.made())
         out = self.made(packages=['absent'])

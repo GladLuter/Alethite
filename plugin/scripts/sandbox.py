@@ -253,6 +253,22 @@ def _copy_compiled(source, target):
     os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
+def _found(package):
+    """The folders and files of site-packages that are `package`, from one place only: two installed versions must not mix."""
+    prefix = package.lower().replace('-', '_')
+    for folder in filter(os.path.isdir, _site_dirs()):
+        with os.scandir(folder) as it:
+            found = []
+            for e in it:
+                name = e.name.lower().replace('-', '_')
+                if (name.startswith(prefix) if e.is_dir() else  # a package of one file: six.py, or a compiled one
+                        name.split('.')[0] == prefix and name.endswith(('.py', '.pyd'))):
+                    found.append(e)
+        if found:
+            return found
+    return []
+
+
 def _copy_python(dest, packages):
     """The interpreter and the standard library of this Python, and of site-packages only the folders whose names start with a package."""
     with concurrent.futures.ThreadPoolExecutor(8) as pool:  # a virus scanner reads every new file: one at a time takes twice as long
@@ -282,22 +298,12 @@ def _copy_trees(dest, packages, copy):
     packed = os.path.join(dest, 'Lib', 'site-packages')
     os.makedirs(packed)
     for package in packages:
-        prefix = package.lower().replace('-', '_')
-        for folder in filter(os.path.isdir, _site_dirs()):
-            with os.scandir(folder) as it:
-                found = []
-                for e in it:
-                    name = e.name.lower().replace('-', '_')
-                    if (name.startswith(prefix) if e.is_dir() else  # a package of one file: six.py, or a compiled one
-                            name.split('.')[0] == prefix and name.endswith(('.py', '.pyd'))):
-                        found.append(e)
-            for e in found:
-                if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
-                    (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))
-            if found:  # from one place only: two installed versions must not mix
-                break
-        else:
+        found = _found(package)
+        if not found:
             raise _No(t('sandbox_no_package', name=package))
+        for e in found:
+            if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
+                (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))
     with open(os.path.join(packed, 'sitecustomize.py'), 'w', encoding='ascii') as f:
         f.write(SITECUSTOMIZE)
 
@@ -314,7 +320,8 @@ def _python(root, packages):
     """tools/python for these packages; a note or None. A new one is built beside and takes the place of the old whole."""
     target = os.path.join(root, 'tools', 'python')
     new, old = target + '.new', target + '.old'
-    key = [sys.version, sorted({p.lower() for p in packages})]
+    key = [sys.version, sorted({p.lower() for p in packages}),  # the dist-info names hold the versions
+           sorted({e.name for p in packages for e in _found(p) if e.name.endswith('.dist-info')})]
     if os.path.isdir(old) and not os.path.exists(target):  # a run killed between the two renames: the only good one
         os.rename(old, target)
     if _built_for(target) == key and os.path.isfile(os.path.join(target, 'python.exe')):
