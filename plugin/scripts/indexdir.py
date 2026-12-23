@@ -573,7 +573,7 @@ def refuse(where, target=None, drive_type=None):
 
 def _switch(out, where, target, key, ui, drive_type, free):
     """The move up to the switch, with `out` (see `move`) filled in. Every refusal is a ValueError raised before anything is changed; a
-    failure later leaves at most a whole copy in the target, which the repeat takes for its own. Returns (the folders of old copies, the
+    failure later takes back what it put there, and a kill leaves at most a whole copy in the target, which the repeat takes for its own. Returns (the folders of old copies, the
     index that notes it, for a copy just left the `same` of `_drop_old`) when the owner is to be asked about deleting it, else None."""
     import encrypt
     src, folder, notes = where.db, out['dir'], out['notes']
@@ -668,6 +668,7 @@ def _switch(out, where, target, key, ui, drive_type, free):
             added.append(b)
         if not same():  # a chat wrote to an index meanwhile, and the copy lacks it; looked at last, as nothing holds a chat back until the switch
             raise ValueError(t('index_dir_busy'))
+        crypto.set_fields(settings, {'indexDir': field})  # from here every new run of cg.py works in the target
     except BaseException:
         for p in added:  # "nothing was changed" stays true
             with contextlib.suppress(OSError):
@@ -680,7 +681,6 @@ def _switch(out, where, target, key, ui, drive_type, free):
             encrypt._remove(c)
         with contextlib.suppress(OSError):  # one that names a folder with no such copy says nothing
             os.remove(moving)
-    crypto.set_fields(settings, {'indexDir': field})  # from here every new run of cg.py works in the target
     crypto.INDEX_DIRS.add(n)
     out['done'] = True  # the switch is made: a locked index from here on is told as moved, not as "busy, nothing was changed"
     with contextlib.closing(memdb.connect(new_db)) as conn:  # the copy came with the old copies of the source: the source joins them

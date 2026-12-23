@@ -1142,8 +1142,8 @@ class MoveTest(unittest.TestCase):
     def test_a_move_cut_after_the_rename_and_before_the_setting_is_finished_by_the_repeat(self):
         self.full_home()
         was = self.fields()
-        with mock.patch.object(crypto, 'set_fields', side_effect=OSError('cut')), self.assertRaises(OSError):
-            self.move()
+        with mock.patch.object(crypto, 'set_fields', side_effect=OSError('cut')), mock.patch.object(encrypt, '_remove'), self.assertRaises(OSError):
+            self.move()  # a kill cleans nothing up
         self.assertEqual(self.fields(), was)
         self.assertTrue(os.path.exists(self.new_db()))  # renamed already
         out = self.move(ui=FakeUI([False]))  # the same index in the target is the half-done copy of this move
@@ -1151,6 +1151,16 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(self.fields(), dict(was, indexDir=self.target))
         self.assertEqual(counts(self.new_db()), counts(self.src))
         self.assertEqual(sorted(os.listdir(self.target)), ['handoffs', 'index.before-stage2.db', 'index.db', 'job.xml'])
+
+    def test_a_move_that_cannot_write_the_settings_leaves_nothing_the_repeat_would_call_foreign(self):
+        self.full_home()
+        self.write(os.path.join(self.target, 'handoffs', 'S0.md'), 'of the target')
+        with open(self.settings, encoding='utf-8'), mock.patch('time.sleep'), self.assertRaises(PermissionError):  # an editor holds the file
+            self.move()
+        self.assertEqual(self.tree(self.target), {os.path.join(self.target, 'handoffs', 'S0.md'): b'of the target'})
+        self.late('late lesson')  # a chat goes on in the index meanwhile
+        self.assertEqual(self.move()['notes'], [])
+        self.assertTrue(self.has(self.new_db(), 'late lesson'))
 
     def test_the_copy_of_a_move_that_was_killed_is_named_and_the_next_move_deletes_it(self):
         self.full_home()
