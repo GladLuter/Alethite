@@ -577,12 +577,18 @@ class BusyAndStateTest(Base):
             if command == 'sandbox' and task['command'] == 'long':
                 self.run_in(first['copy'], 'short')  # one that ends while the long one runs
                 during.append(self.take(first['copy']))
-                self.clock += 5 + agents.GRACE  # as after a killed one: its limit is over
-                during.append(self.take(first['copy']))
+                self.clock += sandbox.IDLE * 2  # the computer slept: it still runs
+                during.append(self.new())
             return {'ok': True}
         with mock.patch.object(sandbox, '_engine', engine):
             self.run_in(first['copy'], 'long')
-        self.assertEqual([d['ok'] for d in during], [False, True], during)
+        self.assertEqual([d['ok'] for d in during], [False, False], during)
+
+    def test_a_killed_command_holds_nothing(self):
+        first = self.made()
+        pid = first['copy'][:-7]
+        sandbox._touch(self.base, pid, first['copy'][-6:], ('abcdef', True))  # its process is gone: nobody holds the lock file
+        self.assertTrue(self.take(first['copy'])['ok'])
 
     def test_a_command_that_ended_in_an_error_does_not_count_as_running(self):
         first = self.made()

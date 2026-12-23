@@ -7,6 +7,7 @@ import contextlib
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ import handoff
 from texts import t
 
 IDLE = 15 * 60  # seconds a run keeps its sandbox after its last command; longer than the longest command (600 s), so a running one counts
-# `running` of a record: {token: the time its command is over at the latest}, so `take` leaves a running one alone and a killed one ends
+# `running` of a record: the tokens of its commands; each holds <pid>.<token>.lock, which Windows frees however its process ends
 DAY = 86400
 MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
@@ -124,7 +125,7 @@ def _places(home):
 def _take_scenarios(old, pid, root):
     """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
     source = os.path.join(old, pid, 'scenarios')
-    if not _kept(os.path.join(old, pid)) or any(v > _now() for v in _record(old, pid).get('running', {}).values()):
+    if not _kept(os.path.join(old, pid)) or _running(old, pid, _record(old, pid)):
         return
     folders = ['']
     while folders:
@@ -467,16 +468,54 @@ def _write(base, pid, record):
     crypto.atomic_write(os.path.join(base, pid + '.json'), json.dumps(record).encode('utf-8'))
 
 
+def _lock_path(base, pid, token):
+    return os.path.join(base, '%s.%s.lock' % (pid, token))
+
+
+@contextlib.contextmanager
+def _holding(path):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        yield
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _held(path):
+    """True while the command that made the lock file runs: we cannot take it ourselves."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _running(base, pid, record):
+    return [k for k in record.get('running', ()) if _held(_lock_path(base, pid, k))]
+
+
 def _touch(base, pid, run, command=None, **changes):
-    """Changes the record while it is still this run's: under the lock, False when it is not. `command` is (token, over by), 0: it ended."""
+    """Changes the record while it is still this run's: under the lock, False when it is not. `command` is (token, whether it starts)."""
     with bg._qlock(base):
         record = _record(base, pid)
         if record.get('run') != run:
             return False
         if command:
-            token, until = command
-            running = {k: v for k, v in record.get('running', {}).items() if k != token and v > _now()}
-            changes['running'] = dict(running, **{token: until}) if until else running
+            token, starts = command
+            changes['running'] = [k for k in _running(base, pid, record) if k != token] + ([token] if starts else [])
         _write(base, pid, dict(record, **changes))
     return True
 
@@ -496,6 +535,10 @@ def _remove(base, pid, home, plugin_dir):
     root = os.path.join(base, pid)
     if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root + '.python')
+        for name in os.listdir(base):
+            if name.startswith(pid + '.') and name.endswith('.lock'):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(base, name))
         record = _record(base, pid)
         kept = _kept(root)
         if kept:
@@ -518,7 +561,7 @@ def _removing(record):
 
 def _busy(base, pid, record, take):
     """Whether another run holds the sandbox, or it is being removed just now. `take` is the copy of a run that has ended: it holds no
-    longer, unless a command of it is still running."""
+    longer. A command that still runs holds it whatever the time says (a computer may sleep in the middle of one)."""
     if not record:
         try:  # a record that is there and cannot be read may be a running one's
             return _now() - os.path.getmtime(os.path.join(base, pid + '.json')) < IDLE
@@ -526,11 +569,11 @@ def _busy(base, pid, record, take):
             return False
         except OSError:
             return True
-    if _removing(record):
+    if _removing(record) or _running(base, pid, record):
         return True
     if record.get('free') or not 0 <= _now() - record.get('used', 0) < IDLE:  # a time ahead: the clock was set back
         return False
-    return take != '%s-%s' % (pid, record.get('run')) or any(v > _now() for v in record.get('running', {}).values())
+    return take != '%s-%s' % (pid, record.get('run'))
 
 
 def _victims(base, own):
@@ -620,7 +663,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
         record = _record(base, pid)
         if _busy(base, pid, record, take):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}, bare=False,
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running=[], bare=False,
                                 allowed=bool(record.get('allowed') or allow and not configured)))
         victims = []
         with contextlib.suppress(Exception):
@@ -747,13 +790,14 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     except (TypeError, ValueError, OverflowError):
         limit = 120
     token = os.urandom(3).hex()
-    if not _touch(base, pid, this, (token, _now() + limit + agents.GRACE), used=_now(), free=False):
-        raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
-    try:
-        return _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                     'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
-    finally:
-        _touch(base, pid, this, (token, 0), used=_now())
+    with _holding(_lock_path(base, pid, token)):
+        if not _touch(base, pid, this, (token, True), used=_now(), free=False):
+            raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
+        try:
+            return _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
+                                                         'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
+        finally:
+            _touch(base, pid, this, (token, False), used=_now())
 
 
 def state(project, home, copy=None):
