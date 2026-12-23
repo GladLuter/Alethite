@@ -2079,10 +2079,13 @@ export const register: Register = (on, options) => {
       return { deny: message(err) }
     }
     if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
+    // the terminal's guard does not see this run; it skips what stands in '...' or backticks, and to cmd.exe these are letters
+    for (const line of new Set([command, command.replace(/['`]/g, ' ')])) {
+      const owners = await ownerRefusal($, line, settingsFile, homeDir)
+      if (owners !== undefined) return { deny: owners }
+    }
     let says: Verdict = { decision: 'ask' }
     for (const line of new Set([command, asCmd(command)])) {
-      const owners = await ownerRefusal($, line, settingsFile, homeDir) // the terminal's guard does not see this run
-      if (owners !== undefined) return { deny: owners }
       says = await commandSays($, line)
       if (says.decision === 'deny') return deniedBy(says)
       if (says.decision === 'ask') break
