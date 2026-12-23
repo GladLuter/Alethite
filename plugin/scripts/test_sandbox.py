@@ -543,6 +543,11 @@ class BusyAndStateTest(Base):
         thread.join(60)
         self.assertTrue(answers[0]['ok'], answers)
 
+    def test_a_clock_set_back_does_not_keep_the_sandbox_busy(self):
+        self.made()
+        self.clock -= 3 * 3600
+        self.assertTrue(self.new()['ok'])
+
     def test_a_sandbox_being_removed_is_busy_unless_the_mark_is_in_the_future(self):
         root = self.root(self.made())
         pid = os.path.basename(root)

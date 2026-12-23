@@ -528,7 +528,7 @@ def _busy(base, pid, record, take):
             return True
     if _removing(record):
         return True
-    if record.get('free') or _now() - record.get('used', 0) >= IDLE:
+    if record.get('free') or not 0 <= _now() - record.get('used', 0) < IDLE:  # a time ahead: the clock was set back
         return False
     return take != '%s-%s' % (pid, record.get('run')) or any(v > _now() for v in record.get('running', {}).values())
 
