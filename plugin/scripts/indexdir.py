@@ -17,6 +17,7 @@ from vectors import DIMS
 
 MIN_FREE = 2 * 2 ** 30  # a new index in the home folder (C:) only while that much is free there
 MARK = 'index.db.fallback'  # in the home folder: the index beside it stands in for indexDir, and the file holds that folder
+MOVING = 'index.db.moving'  # in the home folder while a move copies: the target, for one that was killed and left its copies (`.cg-move`) there
 FORGETS = 'forgotten.json'  # in the home folder: the keys (no text) of every forget an index in another folder holds, for a stand-in index to apply
 HEARD = 'history'  # the mark in that file of a forget read in our own open history (`keep_forgets`)
 # db: the index to open; configured: indexDir, None when it is not set or is the home folder; fallback: the home index stands in for it;
@@ -117,7 +118,9 @@ def status(conn, where):
     merge = failed and where and where.merge_from and t('index_merge_failed', dir=where.configured, home=os.path.dirname(where.merge_from), e=failed)
     done = done and json.loads(done)
     merged = done and t('index_merged', **dict(done, home=crypto.moved(done['home'])))  # the last merge, in the language of this run: merge_back stored its figures
-    notes = [n for n in (notice(where), *(t('index_old_copy', dir=d) for d in _old_copies(old) if not (where and _same_folder(d, os.path.dirname(where.db)))), merge, merged) if n]
+    olds = [t('index_old_copy', dir=d) for d in _old_copies(old) if not (where and _same_folder(d, os.path.dirname(where.db)))]
+    cut = [t('index_move_cut', path=p) for p in _cut_copies()] if where else []
+    notes = [n for n in (notice(where), *olds, *cut, merge, merged) if n]
     return {'configured': where and where.configured, 'fallback': bool(where and where.fallback), 'notes': notes}
 
 
@@ -446,6 +449,17 @@ def _copy_extras(cur, folder, efs, added):
         put(job, os.path.join(folder, 'job.xml'))
 
 
+def _cut_copies():
+    """The copies a move that was killed left in its target (MOVING)."""
+    import encrypt
+    try:
+        with open(os.path.join(crypto.HOME_DIR, MOVING), encoding='utf-8') as f:
+            db = os.path.join(f.read(), 'index.db')
+    except (OSError, ValueError):
+        return []
+    return [p + '.cg-move' for p in encrypt._files(db) if os.path.isfile(p + '.cg-move')]
+
+
 def _unmark():
     """The mark of a temporary index in the home folder goes: what lies there is a plain old copy now, or the permanent index."""
     with contextlib.suppress(FileNotFoundError):
@@ -453,11 +467,12 @@ def _unmark():
 
 
 def _delete_old(old):
-    """The files an index leaves in the folder `old` go: the index and the backup of stage 2 with their journals, the lock files, job.xml,
+    """The files an index leaves in the folder `old` go: the index and the backup of stage 2 with their journals and copies, the lock files, job.xml,
     the handoff files and the mark. Never the settings file, never a folder tree. Whether a file stayed because something holds it."""
     import encrypt
     db = os.path.join(old, 'index.db')
-    names = [*encrypt._files(db), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, 'job.xml'), os.path.join(old, MARK), *_handoffs_in(old)]
+    # with the copies of a run that was killed: of `encrypt`, or of a move to this folder
+    names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, 'job.xml'), os.path.join(old, MARK), *_handoffs_in(old)]
     stayed = False
     for path in names:
         try:
@@ -611,6 +626,12 @@ def _switch(out, where, target, key, ui, drive_type, free):
         crypto.set_fields(settings, {'indexDir': field})
         out['done'] = True
         return None
+    for p in _cut_copies():
+        with contextlib.suppress(OSError):
+            encrypt._remove(p)
+    moving = os.path.join(crypto.HOME_DIR, MOVING)
+    with open(moving, 'w', encoding='utf-8') as f:
+        f.write(folder)
     copies, added = [b + '.cg-move' for _, b in pairs], []  # added: what the target has got from this move, taken back when it stops before the switch
     try:
         if efs:  # a copy of an earlier try, plain, is written over
@@ -634,6 +655,8 @@ def _switch(out, where, target, key, ui, drive_type, free):
     finally:
         for c in copies:  # what the replace did not take
             encrypt._remove(c)
+        with contextlib.suppress(OSError):  # one that names a folder with no such copy says nothing
+            os.remove(moving)
     crypto.set_fields(settings, {'indexDir': field})  # from here every new run of cg.py works in the target
     crypto.INDEX_DIRS.add(n)
     out['done'] = True  # the switch is made: a locked index from here on is told as moved, not as "busy, nothing was changed"

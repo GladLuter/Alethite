@@ -560,6 +560,8 @@ def status(db, old=()):
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
     notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
+    if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear
+        notes += [t('note_cut_copy', path=p + '.cg-new') for p in _files(db) if _state(p + '.cg-new') == 'plain']
     on = key != 'missing' or state == 'sqlcipher'
     if on and state in ('sqlcipher', 'efs'):
         home = os.path.dirname(crypto.settings_path(db))

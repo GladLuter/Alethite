@@ -796,6 +796,20 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.off(a)['done'])
         self.assertEqual([os.path.exists(p) for p in left], [False, False])
 
+    def test_the_state_names_the_open_copy_of_an_off_that_was_killed(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        new = a.db + '.cg-new'
+        with mock.patch.object(encrypt, '_replace', side_effect=KeyboardInterrupt), mock.patch.object(encrypt, '_remove'), self.assertRaises(KeyboardInterrupt):
+            self.off(a)  # a kill cleans nothing up
+        self.assertEqual((crypto.is_encrypted(a.db), crypto.is_encrypted(new), os.path.exists(new)), (True, False, True))
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_cut_copy', path=new)])
+        self.assertTrue(self.on(a)['done'])
+        self.assertEqual((os.path.exists(new), encrypt.status(a.db)['notes']), (False, []))
+        self.off(a)
+        crypto.open_db(new, secrets.token_bytes(32)).close()  # of a killed `on`: encrypted, and the state says "off" anyway
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
+
     def test_old_share_dialog_counts_generations(self):
         a = self.a
         self.open_history(a)

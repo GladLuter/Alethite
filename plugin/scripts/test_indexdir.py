@@ -216,6 +216,9 @@ class StatusTest(unittest.TestCase):
         self.conn = sqlite3.connect(':memory:')
         self.addCleanup(self.conn.close)
         self.conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)')
+        p = mock.patch.object(crypto, 'HOME_DIR', 'H')  # no such folder: the real one is not looked at
+        p.start()
+        self.addCleanup(p.stop)
 
     def meta(self, **kv):
         self.conn.executemany('INSERT INTO meta VALUES(?, ?)', kv.items())
@@ -1114,6 +1117,29 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(self.fields(), dict(was, indexDir=self.target))
         self.assertEqual(counts(self.new_db()), counts(self.src))
         self.assertEqual(sorted(os.listdir(self.target)), ['handoffs', 'index.before-stage2.db', 'index.db', 'job.xml'])
+
+    def test_the_copy_of_a_move_that_was_killed_is_named_and_the_next_move_deletes_it(self):
+        self.full_home()
+        left = self.new_db() + '.cg-move'
+        with mock.patch.object(indexdir, '_copy', side_effect=lambda path, copy, key: shutil.copyfile(path, copy) and 1 / 0), \
+                mock.patch.object(encrypt, '_remove'), mock.patch('os.remove'), self.assertRaises(ZeroDivisionError):
+            self.move()  # a kill cleans nothing up
+        self.assertTrue(os.path.exists(left))
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            self.assertEqual(indexdir.status(conn, self.where)['notes'], [t('index_move_cut', path=left)])
+        other = os.path.join(self.root, 'other')
+        self.assertTrue(self.move(other, ui=FakeUI([False]))['done'])  # to another folder this time
+        self.assertEqual(os.listdir(self.target), [])
+        with contextlib.closing(memdb.connect(self.new_db(other))) as conn:
+            self.assertEqual(indexdir.status(conn, Where(self.new_db(other), other, False, None))['notes'], [t('index_old_copy', dir=self.home)])
+        self.assertNotIn(indexdir.MOVING, os.listdir(self.home))
+
+    def test_the_copies_of_runs_that_were_killed_go_with_the_old_copy(self):
+        self.full_home()
+        for name in ('index.db.cg-new', 'index.before-stage2.db.cg-new', 'index.db.cg-move'):
+            self.write(os.path.join(self.home, name))
+        self.move()
+        self.assertEqual(sorted(os.listdir(self.home)), ['settings.json', 'settings.json.settings.lock'])
 
     def test_another_index_in_the_target_is_refused_and_nothing_changes(self):
         self.full_home()

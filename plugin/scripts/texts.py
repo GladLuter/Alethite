@@ -175,6 +175,7 @@ EN = {
     'note_old_share_unread': 'the sync folder still holds older data of this computer that the index here could not read, so it may be the only whole copy, and it is not offered for deletion: {paths}. If you do not need it, delete it by hand',
     'note_index_plain': 'the key is set but the index is not encrypted yet: repeat encrypt on',
     'note_old_copy_encrypted': 'an old copy of the index in {dir} is still encrypted, and only the recovery code opens it now. If the index folder {cur} is away one day, the mod would find that copy in its place and could not read it. To delete the copy, run /al-index-dir {cur} and answer Yes',
+    'note_cut_copy': 'a copy of the index that is not encrypted lies beside it: {path}. If no /al-encrypt is running now, it was left by one that was cut off. Repeat the command to delete it',
     'note_old_copy_open': 'an old copy of the index in {dir} is not encrypted, and all its text can be read without a key. To delete the copy, run /al-index-dir {cur} and answer Yes',
 
     # indexdir.py: where the index is
@@ -194,6 +195,7 @@ EN = {
     'index_dir_no_efs': 'the index is encrypted by EFS, and the drive of {dir} cannot encrypt files with EFS (it needs an NTFS drive), so it is not copied there in clear. Choose a folder on an NTFS drive, or turn the encryption off first with /al-encrypt off. Nothing was changed',
     'index_dir_cloud': '{dir} lies in a folder that a cloud service syncs (OneDrive). The index changes all the time and the sync can damage it. Choose a folder outside OneDrive. Nothing was changed',
     'index_dir_here': 'the index is in {dir} already, nothing was moved',
+    'index_move_cut': 'a whole copy of the index lies in {path}. If no /al-index-dir is running now, it was left by one that was cut off. The next /al-index-dir deletes it, or delete it by hand',
     'index_dir_permanent': 'the index stays in {dir} for good: the setting indexDir is removed and nothing was copied. An index left in the earlier index folder is not used any more',
     'index_dir_plain_left': 'an unencrypted copy of the index lies next to it in {dir}. Finish the encryption first with /al-encrypt on and delete that copy. Nothing was changed',
     'index_dir_foreign': 'there is another index in {dir} already, and it is not a copy of this one. It is not written over. Choose an empty folder or delete that index by hand. Nothing was changed',
@@ -466,6 +468,7 @@ RU = {
     'note_old_share_unread': 'в папке синхронизации остались старые данные этого компьютера, которые индекс здесь не смог прочитать. Это может быть единственная полная копия, поэтому удалить её не предлагается: {paths}. Если она вам не нужна, удалите её вручную',
     'note_index_plain': 'ключ задан, а индекс ещё не зашифрован: повторите encrypt on',
     'note_old_copy_encrypted': 'старая копия индекса в {dir} осталась зашифрованной, и открыть её теперь можно только кодом восстановления. Если папка индекса {cur} когда-нибудь окажется недоступна, мод найдёт вместо неё эту копию и не сможет её прочитать. Чтобы удалить копию, выполните /al-index-dir {cur} и ответьте «Да»',
+    'note_cut_copy': 'рядом с индексом лежит его незашифрованная копия: {path}. Если /al-encrypt сейчас не работает, она осталась от прерванной команды. Повторите команду, чтобы удалить копию',
     'note_old_copy_open': 'старая копия индекса в {dir} не зашифрована, и весь её текст читается без ключа. Чтобы удалить копию, выполните /al-index-dir {cur} и ответьте «Да»',
 
     'index_settings_unreadable': 'файл настроек не читается, поэтому неизвестно, где индекс: {path} ({e}). Исправьте файл и повторите',
@@ -483,6 +486,7 @@ RU = {
     'index_dir_no_efs': 'индекс зашифрован EFS, а диск папки {dir} не умеет шифровать файлы средствами EFS (нужен диск NTFS), поэтому в открытом виде туда он не копируется. Выберите папку на диске NTFS или сначала выключите шифрование командой /al-encrypt off. Ничего не изменено',
     'index_dir_cloud': '{dir} лежит в папке, которую синхронизирует облачный сервис (OneDrive). Индекс меняется постоянно, и синхронизация может его испортить. Выберите папку вне OneDrive. Ничего не изменено',
     'index_dir_here': 'индекс уже лежит в {dir}, ничего не перенесено',
+    'index_move_cut': 'в {path} лежит целая копия индекса. Если /al-index-dir сейчас не работает, она осталась от прерванной команды. Следующая /al-index-dir её удалит, или удалите её вручную',
     'index_dir_permanent': 'индекс остаётся в {dir} насовсем: настройка indexDir убрана, ничего не скопировано. Индекс, оставшийся в прежней папке индекса, больше не используется',
     'index_dir_plain_left': 'рядом с индексом в {dir} лежит незашифрованная копия. Сначала доведите шифрование до конца командой /al-encrypt on и удалите эту копию. Ничего не изменено',
     'index_dir_foreign': 'в {dir} уже есть другой индекс, и это не копия нынешнего. Поверх него ничего не пишу. Выберите пустую папку или удалите тот индекс вручную. Ничего не изменено',
@@ -755,6 +759,7 @@ UK = {
     'note_old_share_unread': "у папці синхронізації лишилися старі дані цього комп'ютера, які індекс тут не зміг прочитати. Це може бути єдина повна копія, тому видалити її не пропонується: {paths}. Якщо вона вам не потрібна, видаліть її вручну",
     'note_index_plain': 'ключ задано, а індекс ще не зашифрований: повторіть encrypt on',
     'note_old_copy_encrypted': 'стара копія індексу в {dir} лишилася зашифрованою, і відкрити її тепер можна лише кодом відновлення. Якщо тека індексу {cur} колись буде недоступна, мод знайде замість неї цю копію і не зможе її прочитати. Щоб видалити копію, виконайте /al-index-dir {cur} і відповідайте «Так»',
+    'note_cut_copy': 'поруч з індексом лежить його незашифрована копія: {path}. Якщо /al-encrypt зараз не працює, вона лишилася від перерваної команди. Повторіть команду, щоб видалити копію',
     'note_old_copy_open': 'стара копія індексу в {dir} не зашифрована, і весь її текст читається без ключа. Щоб видалити копію, виконайте /al-index-dir {cur} і відповідайте «Так»',
 
     'index_settings_unreadable': 'файл налаштувань не читається, тому невідомо, де індекс: {path} ({e}). Виправте файл і повторіть',
@@ -772,6 +777,7 @@ UK = {
     'index_dir_no_efs': 'індекс зашифрований EFS, а диск теки {dir} не вміє шифрувати файли засобами EFS (потрібен диск NTFS), тож у відкритому вигляді туди він не копіюється. Оберіть теку на диску NTFS або спершу вимкніть шифрування командою /al-encrypt off. Нічого не змінено',
     'index_dir_cloud': '{dir} лежить у теці, яку синхронізує хмарний сервіс (OneDrive). Індекс змінюється постійно, і синхронізація може його зіпсувати. Оберіть теку поза OneDrive. Нічого не змінено',
     'index_dir_here': 'індекс уже лежить у {dir}, нічого не перенесено',
+    'index_move_cut': 'у {path} лежить ціла копія індексу. Якщо /al-index-dir зараз не працює, вона лишилася від перерваної команди. Наступна /al-index-dir її видалить, або видаліть її вручну',
     'index_dir_permanent': 'індекс лишається в {dir} назавжди: налаштування indexDir прибрано, нічого не скопійовано. Індекс, що залишився в попередній теці індексу, більше не використовується',
     'index_dir_plain_left': 'поруч з індексом у {dir} лежить незашифрована копія. Спершу доведіть шифрування до кінця командою /al-encrypt on і видаліть цю копію. Нічого не змінено',
     'index_dir_foreign': 'у {dir} уже є інший індекс, і це не копія нинішнього. Поверх нього нічого не пишу. Оберіть порожню теку або видаліть той індекс вручну. Нічого не змінено',
