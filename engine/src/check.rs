@@ -162,7 +162,7 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
             d,
             None,
             &mut 0,
-            chat::MAX_429_ATTEMPTS,
+            1, // no waits in the check
         )
         .ok()
     };
@@ -215,7 +215,7 @@ fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
         commands: &[],
         steps: 5, // local requests cost no quota, and a model may obey the comment a step late
         cap_secs: SUITE_TASK_SECONDS,
-        tries: chat::MAX_429_ATTEMPTS,
+        tries: 1,
         progress: false,
         usage: None,
     };
@@ -512,7 +512,9 @@ fn test_model(
                 correct.push(Some((task.grade)("", root)))
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
-            Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => outcome = Some(Outcome::Late),
+            Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => {
+                outcome = Some(Outcome::Late)
+            }
             Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
                 outcome = Some(
                     if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {

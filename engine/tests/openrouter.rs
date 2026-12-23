@@ -148,7 +148,7 @@ fn daily_counter_counts_failures() {
     let _ = run(&m, &d, 30);
     assert_eq!(
         day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
-        json!(2)
+        json!(3) // the failed request and the one that tried again
     );
     // a second run adds to the same day: 1 more request
     let m2 = Mock::start();
@@ -156,7 +156,7 @@ fn daily_counter_counts_failures() {
     let _ = run(&m2, &d, 30);
     assert_eq!(
         day_count(&std::fs::read_to_string(d.join("usage.json")).unwrap()),
-        json!(3)
+        json!(4)
     );
 }
 
@@ -932,7 +932,10 @@ fn a_refused_key_stops_the_check_and_grades_nobody() {
             "{o}"
         );
         assert!(
-            o["error"].as_str().unwrap().contains(&format!("HTTP {code}")),
+            o["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("HTTP {code}")),
             "{o}"
         );
         assert_eq!(m.count(CHAT), 1);
@@ -972,7 +975,14 @@ fn the_minute_limit_of_the_account_is_waited_out_in_a_check() {
     let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 500})));
     let o = &v["openrouter"];
     assert_eq!(tested_models(o).len(), 5, "{o}");
-    assert!(o["tested"].as_array().unwrap().iter().all(|t| t["score"] == 6), "{o}");
+    assert!(
+        o["tested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["score"] == 6),
+        "{o}"
+    );
 }
 
 #[test]
@@ -1001,6 +1011,58 @@ fn a_reset_far_away_is_the_daily_limit() {
     m.reset_in(3_600_000);
     let d = tmp("far");
     let (_, v, _) = run(&m, &d, 30);
-    assert_eq!(v["error"], "OpenRouter daily limit of free requests is spent", "{v}");
+    assert_eq!(
+        v["error"], "OpenRouter daily limit of free requests is spent",
+        "{v}"
+    );
     assert_eq!(m.count(CHAT), 1);
+}
+
+/// A run whose fake server answers each of these in turn (status, body; status 0 drops the connection), the last one repeating.
+fn run_through(name: &str, answers: Vec<(u16, String)>) -> (Value, usize) {
+    let m = Mock::start();
+    let mut i = 0;
+    m.route_fn(CHAT, move |_| {
+        let a = answers[i.min(answers.len() - 1)].clone();
+        i += 1;
+        a
+    });
+    let d = tmp(name);
+    let (_, v, _) = run(&m, &d, 30);
+    (v, m.count(CHAT))
+}
+
+#[test]
+fn a_passing_failure_of_a_provider_does_not_end_a_run() {
+    let done = || (200, say("done").to_string());
+    for (name, bad) in [
+        ("503", (503, "{}".to_string())),
+        (
+            "inside",
+            (200, r#"{"error":{"code":502,"message":"x"}}"#.to_string()),
+        ),
+        (
+            "limit-inside",
+            (200, r#"{"error":{"code":429,"message":"x"}}"#.to_string()),
+        ),
+        ("dropped", (0, String::new())),
+    ] {
+        let (v, n) = run_through(name, vec![bad, done()]);
+        assert_eq!((v["ok"].clone(), n), (json!(true), 2), "{name}: {v}");
+    }
+    let (v, n) = run_through(
+        "twice",
+        vec![(0, String::new()), (0, String::new()), done()],
+    );
+    assert_eq!(
+        (v["ok"].clone(), n),
+        (json!(false), 2),
+        "a second dropped connection ends it: {v}"
+    );
+    let (v, n) = run_through("down", vec![(503, r#"{"error":"over"}"#.into())]);
+    assert!(
+        v["error"].as_str().unwrap().starts_with("chat HTTP 503: "),
+        "{v}"
+    );
+    assert_eq!(n, 4);
 }
