@@ -376,24 +376,26 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
     ctx, seen_ids = Counter(), set()
     for p in files:
         # entries are never newer than the file mtime, so an older file cannot hold calls on/after --since
-        if since and time.strftime('%Y-%m-%d', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p))) < since:
-            ctx['files_skipped_before_since'] += 1
-            continue
         parts = re.split(r'[\\/]', p[len(root):].strip('\\/'))
         kind = 'subagent' if 'subagents' in parts[:-1] else 'main'
         try:
+            if since and time.strftime('%Y-%m-%d', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p))) < since:
+                ctx['files_skipped_before_since'] += 1
+                continue
             ev, ch = (kept[p]['ev'], Counter(kept[p]['ch'])) if p in kept else read_chain(p, ctx, visit)
+            for e in ev:
+                if e[0] == 'c':
+                    e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history; counted in both chains
+                    A['odd']['message_ids_also_seen_in_another_chain (counted in both)'] += e[1]['dup']
+                    seen_ids.add(e[1]['id'])
+            run_chain(ev, ch, kind, A, since, until)
+        except FileNotFoundError:  # removed while the measure ran: the clean-up, or Claude Code itself
+            continue
         except Exception as e:  # a line of an unexpected shape too: one file must not stop the whole measure
             ctx['files_unreadable'] += 1
             print('  unreadable file (%s)' % type(e).__name__, file=sys.stderr)
             continue
         ctx['files_parsed'] += 1
-        for e in ev:
-            if e[0] == 'c':
-                e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history; counted in both chains
-                A['odd']['message_ids_also_seen_in_another_chain (counted in both)'] += e[1]['dup']
-                seen_ids.add(e[1]['id'])
-        run_chain(ev, ch, kind, A, since, until)
     rows, total = A['rows'], A['cost']
     cats = sorted(({'category': k, 'tokens_added': v[0], 'cost_usd': v[1], 'share': v[1] / total if total else 0}
                    for k, v in A['cat'].items()), key=lambda d: -d['cost_usd'])

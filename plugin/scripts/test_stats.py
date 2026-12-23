@@ -261,6 +261,21 @@ class StatsTest(unittest.TestCase):
         m = metrics(self.projects, self.conn, '2026-10-01')
         self.assertEqual((m['recall_calls'], m['recall_cost'], m['recall_share']), (0, 0, 0))
 
+    def test_a_removed_file_or_an_odd_line_does_not_stop_the_measure(self):
+        self.write('P/Z.jsonl', [call('z1', '2026-10-05T10:00:01.000Z', IN_1M)])
+        self.write('P/Y.jsonl', [dict(call('y1', '2026-10-05T10:00:01.000Z', IN_1M), timestamp=5)])
+        real = os.path.getmtime
+
+        def gone(p):
+            if p.endswith('Z.jsonl'):
+                raise FileNotFoundError(p)
+            return real(p)
+
+        with mock.patch('cc_token_audit.os.path.getmtime', gone), contextlib.redirect_stderr(io.StringIO()):
+            R = cc_token_audit.analyze(self.projects, since='2026-10-01')
+        self.assertEqual((R['meta']['files_unreadable'], R['meta']['files_parsed']), (1, 2))  # the odd one is counted, the gone one is not
+        self.assertEqual(R['by_kind']['main']['calls'], 2)
+
     def test_mod_tools_of_both_names_are_counted(self):
         tool = lambda i, name: {'type': 'tool_use', 'id': i, 'name': name, 'input': {'query': 'кэш'}}
         result = lambda i: dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
