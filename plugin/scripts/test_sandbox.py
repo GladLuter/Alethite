@@ -584,6 +584,16 @@ class BusyAndStateTest(Base):
             self.run_in(first['copy'], 'long')
         self.assertEqual([d['ok'] for d in during], [False, False], during)
 
+    def test_a_result_of_a_sandbox_made_anew_meanwhile_does_not_come_back_as_good(self):
+        first = self.made()
+        pid = first['copy'][:-7]
+
+        def engine(*a):
+            sandbox._write(self.base, pid, dict(sandbox._record(self.base, pid), run='ffffff'))
+            return {'ok': True}
+        with mock.patch.object(sandbox, '_engine', engine):
+            self.assertEqual(self.run_in(first['copy']), {'ok': False, 'error': texts.t('sandbox_stale')})
+
     def test_a_killed_command_holds_nothing(self):
         first = self.made()
         pid = first['copy'][:-7]

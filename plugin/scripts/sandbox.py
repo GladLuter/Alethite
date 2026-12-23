@@ -794,10 +794,13 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
         if not _touch(base, pid, this, (token, True), used=_now(), free=False):
             raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
         try:
-            return _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                         'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
+            out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
+                                                             'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
         finally:
-            _touch(base, pid, this, (token, False), used=_now())
+            ours = _touch(base, pid, this, (token, False), used=_now())
+    if not ours:  # made anew meanwhile: the command ran on who knows what
+        raise _No(t('sandbox_stale'))
+    return out
 
 
 def state(project, home, copy=None):
