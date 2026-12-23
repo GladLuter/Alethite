@@ -3329,6 +3329,22 @@ test('a wait is dropped when the owner sends its draft himself, and stays for an
   expect(log.filter(l => l === '/clear')).toEqual([])
 })
 
+test('a wait is dropped when the owner sends its draft with a word more, not when his words only begin alike', SLOW, async ($, on) => {
+  const { m } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'fix the test' }]]))
+  await typed($, 'fix the tests')
+  expect(m.store.has('delayed:id')).toBe(true)
+  await typed($, 'fix the test, please')
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test('Cancel of a wait puts the text it kept back into the box, under what is there', SLOW, async ($, on) => {
+  const { m, ui, state } = await delayed($, on, 'something else', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await m.clock.advance(1_000)
+  await ui.press({ key: 'cancel-delay' })
+  expect(m.store.has('delayed:id')).toBe(false)
+  expect(state.text).toBe('something else\n\nthe agreed draft')
+})
+
 test('at the set time the agreed text is sent, and another one in the box goes back into the box', SLOW, async ($, on) => {
   const { m, log, state } = await delayed($, on, 'btw do not del', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
   await m.clock.advance(SOON - NOW)
@@ -4573,9 +4589,9 @@ test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', a
 const verdicts = (on: any, of: Record<string, string | undefined>) => {
   const asked: { tool: string; input: any }[] = []
   on('tool.check', (_: unknown, e: any, next: any) => {
-    if (!['Bash', 'PowerShell', 'mcp__alethite__worker_later'].includes(e.tool)) return next(e) // the question's own check
+    if (!['Bash', 'PowerShell', 'Read', 'Write', 'mcp__alethite__worker_later'].includes(e.tool)) return next(e) // the question's own check
     asked.push({ tool: e.tool, input: e.input })
-    const decision = of[e.input.command ?? e.tool] ?? of['*']
+    const decision = of[e.input.command ?? e.input.file_path ?? e.tool] ?? of['*']
     if (decision === 'error') throw new Error('boom')
     return { decision, reason: 'Bash(rm:*)' }
   })
@@ -4627,13 +4643,21 @@ test('background_run and a coder refuse the owner’s cg.py commands though the 
   expect(ofCg(m, 'bg-start')).toHaveLength(1)
 })
 
-test('background_run: a line cmd.exe splits where Bash sees one quoted text is asked about, and the owner’s command in it is refused', async ($, on) => {
+test('background_run: a rule for this one command does not take the question away, and the owner’s command in single quotes is refused', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
   verdicts(on, { "echo 'a & del x'": 'allow', '*': 'ask' })
   const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
   expect(await bgCall($, { command: "echo 'a & del x'" })).toEqual({ deny: T.runDeclined })
   expect(q.asked).toHaveLength(1)
   expect(await bgCall($, { command: "echo 'a & python C:/c/cg.py encrypt off'" })).toEqual({ deny: T.ownerSlash('encrypt', '/al-encrypt') })
+  expect(ofCg(m, 'bg-start')).toHaveLength(0)
+})
+
+test('background_run: a status file the owner’s rules forbid to read refuses the run, though every command is allowed', async ($, on) => {
+  answeringAs(on, T.runAskYes)
+  verdicts(on, { 'C:/w/.env': 'deny', '*': 'allow' })
+  const { m } = await runRig($, on)
+  expect(await bgCall($, { cwd: 'C:/w', status_file: 'C:/w/.env' })).toEqual({ deny: T.runDenied('Bash(rm:*)') })
   expect(ofCg(m, 'bg-start')).toHaveLength(0)
 })
 
@@ -5579,7 +5603,7 @@ test('cheap_agent: a task too long for the question to show whole is refused, no
 
 test('cheap_agent: a coder whose commands the engine allows is not asked about; one refused command refuses, one to ask about asks', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
-  const of: Record<string, string> = { 'npm test': 'allow', 'npm run long': 'allow', 'rm -rf x': 'deny', 'git push': 'ask' }
+  const of: Record<string, string> = { 'rm -rf x': 'deny', 'git push': 'ask', '*': 'allow' }
   verdicts(on, of)
   const seen = spawning(on, [OKRUN])
   await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
@@ -5589,6 +5613,19 @@ test('cheap_agent: a coder whose commands the engine allows is not asked about; 
   expect(q.asked).toHaveLength(0)
   expect(await agentCall($, { role: 'coder', commands: ['npm test', 'git push'] })).toEqual({ deny: T.runDeclined })
   expect(await agentCall($, { role: 'coder' })).toEqual({ deny: T.runDeclined }) // no command to judge: asked as before
+  expect(q.asked).toHaveLength(2)
+})
+
+test('cheap_agent: a coder is asked about where its edits are not allowed, or the project may use an external AI', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { 'C:/w/alethite-probe.txt': 'ask', '*': 'allow' }
+  verdicts(on, of)
+  const status = { ...AGENTS }
+  await agentRig($, on, { status, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  expect(await agentCall($, { role: 'coder', commands: ['git status'] })).toEqual({ deny: T.runDeclined })
+  of['C:/w/alethite-probe.txt'] = 'allow'
+  status.external = true
+  expect(await agentCall($, { role: 'coder', commands: ['git status'] })).toEqual({ deny: T.runDeclined })
   expect(q.asked).toHaveLength(2)
 })
 
