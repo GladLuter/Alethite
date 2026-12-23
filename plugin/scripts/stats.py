@@ -24,7 +24,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     found = memdb.update(conn, projects)['errors']  # the owner count comes from the index
     load, visit, add = memory_load(since, until)
     kept = cc_token_audit.missing(projects, saved)  # once: the audit and the memory figures must agree on which chats are gone
-    R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept, once=True)
+    R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept)
     for s in kept:  # a removed chat: its lines were counted when the snapshot was taken
         add([*e, i] for e, i in zip_longest(s['mem'], s.get('ids') or ()))  # a snapshot of 0.14.0 has no ids
     meta = R['meta']
