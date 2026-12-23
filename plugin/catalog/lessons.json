@@ -23,7 +23,7 @@
         "ru": "Планы и отчёты попадают в коммиты и уходят на GitHub вместе с кодом.",
         "uk": "Плани й звіти потрапляють у коміти і йдуть на GitHub разом із кодом."
       },
-      "signals": ["docs/plans/", "remove the plan from the repo"]
+      "signals": ["remove the plan from the repo"]
     },
     {
       "id": "lean-subagent-briefs",
@@ -35,7 +35,7 @@
         "ru": "Субагент стартует с длинным заданием и всеми инструментами, и старт стоит дороже самой задачи.",
         "uk": "Субагент стартує з довгим завданням і всіма інструментами, і старт коштує дорожче за саму задачу."
       },
-      "signals": ["subagent_type", "general-purpose agent"]
+      "signals": ["general-purpose agent"]
     },
     {
       "id": "cheap-model-first",
@@ -59,7 +59,7 @@
         "ru": "Долгий прогон не показывает ход, и непонятно, не завис ли он. Нужен Alethite 0.12 или новее.",
         "uk": "Довгий прогін не показує хід, і незрозуміло, чи не завис він. Потрібен Alethite 0.12 або новіший."
       },
-      "signals": ["run_in_background", "is it still running"]
+      "signals": ["is it still running"]
     },
     {
       "id": "heredoc-backslashes",
@@ -167,7 +167,7 @@
         "ru": "Несохранённая работа другого чата пропадает из общей папки.",
         "uk": "Незбережена робота іншого чату зникає зі спільної теки."
       },
-      "signals": ["git stash pop", "git stash list"]
+      "signals": ["git stash pop"]
     },
     {
       "id": "float-sum-order",
@@ -212,7 +212,7 @@
         "ru": "Пробный прогон выглядел безопасно, а настоящий сделал другое.",
         "uk": "Пробний прогін виглядав безпечно, а справжній зробив інше."
       },
-      "signals": ["--dry-run"]
+      "signals": ["the dry run showed", "dry run did not show"]
     },
     {
       "id": "rust-target-cleanup",
