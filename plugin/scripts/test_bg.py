@@ -2,6 +2,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import signal
 import sys
 import tempfile
@@ -60,6 +61,23 @@ class BgTest(unittest.TestCase):
             with mock.patch('bg.os.kill') as kill, mock.patch('bg.time.monotonic', side_effect=itertools.count(0, 20)), self.assertRaises(RuntimeError):
                 self.start('echo ok')  # the clock jumps 20 s a look: the 15 s wait ends at once
         kill.assert_called_once_with(1, signal.SIGTERM)  # a wrapper that never held the lock ran nothing
+
+    def test_a_wrapper_reported_as_not_started_runs_nothing(self):  # PowerShell made it, then did not come back in time
+        procs = []
+
+        def spawn(argv, cwd=None):
+            procs.append(subprocess.Popen(argv))
+            end = time.monotonic() + 15
+            while not bg.alive(argv[-1]) and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.3)  # time enough to run the command, were the queue not held
+            raise subprocess.TimeoutExpired(argv, 20)
+
+        ran = os.path.join(self.tmp, 'ran.txt')
+        with mock.patch('bg.spawn_detached', spawn), self.assertRaises(RuntimeError):
+            self.start('echo x> "%s"' % ran)
+        procs[0].wait(30)
+        self.assertFalse(os.path.exists(ran))
 
     def test_start_returns_at_once(self):
         cmd, go = self.hold()
