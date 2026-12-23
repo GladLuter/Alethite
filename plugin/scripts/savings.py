@@ -11,6 +11,7 @@ from cc_token_audit import minutes, price
 from transcripts import HANDOFF_BLOCK, INJECTED, _USAGE, _blocks, _load, find_session, last_usage, lp
 
 CACHE_VERSION = 4  # raise it when read_new, last_usage or agent_start return something else: old entries are then dropped
+SAVE_EVERY = 20  # seconds: the first count of a big history is cut by the caller's time limit, what it has read must stay
 COLD_AFTER = 3600  # seconds: the cache of a chat that was silent this long is gone
 WINDOW, SPARE, RESUME = 14 * 86400, 20, (300, 3600)  # reference window (s), spare records, a pause (s, exclusive) after which a call resumes a cold cache
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -98,6 +99,9 @@ def _cached(cache, path, fn, *args):
             cache.pop(key, None)
             return None
         e = cache[key] = {'size': st.st_size, 'mtime': st.st_mtime_ns, 'value': v}
+        if isinstance(cache, _Cache) and time.monotonic() - cache.saved >= SAVE_EVERY:
+            cache.saved = time.monotonic()
+            _save_cache(cache.path, cache, {k.split('|', 1)[1] for k in cache if k != 'ref'})  # all of it: the walk is not over
     return e['value']
 
 
@@ -302,15 +306,23 @@ def _lean(projects, paths, cache, gone):
     return of, set(recs)
 
 
+class _Cache(dict):
+    """The entries of the cache file, with the file and the time of the last save: `_cached` saves them now and then."""
+
+    def __init__(self, path, entries):
+        super().__init__(entries)
+        self.path, self.saved = path, time.monotonic()
+
+
 def _load_cache(cache_path):
     try:
         with open(cache_path, encoding='utf-8') as f:
             data = json.load(f)
         files = data['files'] if data['v'] == CACHE_VERSION else {}  # another version: the numbers may mean something else
         out = {k: e for k, e in files.items() if isinstance(k, str) and '|' in k and isinstance(e, dict) and {'size', 'mtime', 'value'} <= e.keys()}
-        return {**out, 'ref': data['ref']} if isinstance(data.get('ref'), dict) else out
+        return _Cache(cache_path, {**out, 'ref': data['ref']} if isinstance(data.get('ref'), dict) else out)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):  # an unreadable or foreign file reads as empty
-        return {}
+        return _Cache(cache_path, {}) if cache_path else {}
 
 
 def _save_cache(cache_path, cache, keep):

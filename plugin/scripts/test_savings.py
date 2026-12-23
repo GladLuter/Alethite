@@ -97,6 +97,14 @@ class SavingsTest(unittest.TestCase):
         first = OLD * 5e-6 - (60586 * 8e-6 + 2 * 4e-6)
         self.assertAlmostEqual(w['usd'], first + (OLD - 60588) * 5e-6, 6)
 
+    def test_a_count_that_is_cut_off_keeps_what_it_has_read(self):
+        self.old(A)
+        self.new(B, A, HOUR2)
+        saved, clock = [], iter(range(0, 10**6, 30))
+        with mock.patch('savings.time.monotonic', lambda: next(clock)), mock.patch('savings._save_cache', lambda *a: saved.append(set(a[1]))):
+            self.run_savings(B, [B, A])
+        self.assertGreater(len(saved), 1)  # not only at the end
+
     def test_tail_counts_each_call_once(self):
         self.old(A)
         t = call('x', HOUR2, cr=70000)
