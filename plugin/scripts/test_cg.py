@@ -1404,6 +1404,25 @@ class CgTest(unittest.TestCase):
         os.rename(far, far + '-away')
         return far, home
 
+    def test_a_line_that_a_rebuild_masked_is_taken_from_a_new_chat_while_the_folder_is_away(self):
+        far = os.path.join(self.tmp, 'far')
+        home = self.home_dir(indexDir=far)
+        line = 'deploy: curl -uadmin:Hunter22x https://srv/api and restart'
+        self.write('P/S1.jsonl', [owner_line(line), claude_line('noted')])
+        conn = memdb.connect(os.path.join(far, 'index.db'))
+        with mock.patch.object(memdb, 'redact', lambda text: text):  # the older filter
+            memdb.update(conn, self.projects)
+        conn.close()
+        self.assertEqual(self.main_home('index', '--rebuild')[0], 0)
+        gc.collect()
+        os.rename(far, far + '-away')
+        self.write('P/S2.jsonl', [owner_line('the second chat begins'), owner_line(line), claude_line('done')])
+        with mock.patch('shutil.disk_usage', return_value=SimpleNamespace(free=10 * 2 ** 30)):
+            self.assertEqual(self.main_home('index')[0], 0)
+        with contextlib.closing(sqlite3.connect(os.path.join(home, 'index.db'))) as conn:
+            texts = [r for (r,) in conn.execute('SELECT text FROM chunks')]
+        self.assertEqual((sum('deploy:' in x for x in texts), any('Hunter22x' in x for x in texts)), (2, False))
+
     def test_a_forgotten_record_does_not_come_back_in_the_new_index_made_while_the_folder_is_away(self):
         far, home = self.forgotten_in_the_folder(old_copy=False)
         with mock.patch('shutil.disk_usage', return_value=SimpleNamespace(free=10 * 2 ** 30)):
