@@ -366,6 +366,9 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
 def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw):
     """What `on` and `join` do once the key is in the settings: the index files, then the sync folder."""
     notes = []
+    if sync_dir and _size(db):  # before the first step: a run cut in the index files has not touched the sync folder either
+        with _busy(), contextlib.closing(memdb.connect(db)) as conn:
+            _flag(conn, 'pending')
     if index_cipher == 'efs':
         _efs_all(db, crypto.efs_encrypt, True)  # all of it first: what _to_efs writes beside a file is born encrypted
         for path in _files(db):
@@ -571,9 +574,15 @@ def status(db, old=()):
     notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
     if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear
         notes += [t('note_cut_copy', path=p + '.cg-new') for p in _files(db) if _state(p + '.cg-new') == 'plain']
+    home = os.path.dirname(crypto.settings_path(db))
+    if key == 'missing' and crypto.efs_on(home):
+        notes.append(t('note_efs_no_key', dir=home))
+    if key != 'missing' and state == 'efs':  # the walk of `_efs_all` goes from the top: a run cut in it leaves the folders below
+        folder = os.path.join(os.path.dirname(db), 'handoffs')
+        if os.path.isdir(folder) and not all(map(crypto.efs_on, [folder, *indexdir._handoffs_in(os.path.dirname(db))])):
+            notes.append(t('note_efs_unfinished', dir=folder))
     on = key != 'missing' or state == 'sqlcipher'
     if on and state in ('sqlcipher', 'efs'):
-        home = os.path.dirname(crypto.settings_path(db))
         if not os.path.exists(os.path.join(home, indexdir.MARK)):  # the index there is an old copy, not one that waits to be merged
             old = dict.fromkeys([home, *old])
         notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, old, 'plain')]

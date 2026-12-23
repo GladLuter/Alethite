@@ -1303,6 +1303,46 @@ class EncryptTest(unittest.TestCase):
         r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs', memory_dir=b.memory, project_cwd=b.cwd)
         self.assertEqual((r['done'], len(ui.asked), crypto.efs_on(os.path.dirname(b.db))), (False, 1, False))
 
+    def fake_efs(self):
+        """EFS as a set of paths: what is made in a folder of the set is in it too."""
+        held = set()
+        for name, fn in (('efs_encrypt', lambda p: held.add(crypto.norm(p))), ('efs_decrypt', lambda p: held.discard(crypto.norm(p))),
+                         ('efs_on', lambda p: os.path.exists(p) and crypto.norm(p) in held), ('efs_supported', lambda p: True)):
+            p = mock.patch.object(crypto, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        return held
+
+    def test_a_run_with_efs_cut_in_the_walk_is_seen_in_the_state(self):
+        a = self.a
+        folder, backup, handoff, lock = self.efs_files(a)
+        self.fake_efs()
+        real = crypto.efs_encrypt
+
+        def cut(path):
+            if os.path.basename(path) == 'handoffs':
+                raise KeyboardInterrupt
+            real(path)
+
+        with mock.patch.object(crypto, 'efs_encrypt', cut), self.assertRaises(KeyboardInterrupt):
+            self.efs(a)
+        self.assertEqual(self.flag(a), 'pending')  # the sync folder was not touched yet: /al-health says so
+        state = encrypt.status(a.db)
+        self.assertEqual((state['db'], state['notes']), ('efs', [t('note_efs_unfinished', dir=os.path.dirname(handoff))]))
+        self.assertTrue(self.efs(a)['done'])
+        self.assertEqual((self.flag(a), encrypt.status(a.db)['notes']), (None, []))
+        crypto.efs_decrypt(handoff)  # cut between the folder and the files in it
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_efs_unfinished', dir=os.path.dirname(handoff))])
+
+    def test_a_folder_left_under_efs_with_no_key_is_named(self):  # killed while the code was on the screen
+        a = self.a
+        folder = os.path.dirname(a.db)
+        self.fake_efs()
+        crypto.efs_encrypt(folder)
+        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': [t('note_efs_no_key', dir=folder)]})
+        self.assertTrue(self.off(a)['done'])
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
+
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a
         folder = os.path.dirname(a.db)
@@ -1624,7 +1664,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a)['done'])
         self.assertEqual(encrypt.status(a.db), {'on': True, 'db': 'efs', 'key': 'ok', 'notes': []})
         crypto.save_key(settings, None)
-        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'efs', 'key': 'missing', 'notes': []})  # EFS alone, with no key: the batches go out open
+        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'efs', 'key': 'missing', 'notes': [t('note_efs_no_key', dir=os.path.dirname(a.db))]})  # EFS alone
         self.assertTrue(self.on(b, share=self.alone(b))['done'])
         self.assertEqual(encrypt.status(b.db), {'on': True, 'db': 'sqlcipher', 'key': 'ok', 'notes': []})
 
