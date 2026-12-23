@@ -944,9 +944,10 @@ class PlaceTest(Base):
         for place in (self.place, self.base):
             _winapi.CreateJunction(real, place)
             self.setting(self.place if place == self.place else '')
-            refusal = {'ok': False, 'error': texts.t('sandbox_dir_bad', path=place, why=texts.t('sandbox_dir_link'))}
+            refusal = {'ok': False, 'error': texts.t('sandbox_dir_bad', path=place, why=texts.t('sandbox_dir_link')), 'warn': True}
             self.assertEqual(self.new(), refusal)
             self.assertEqual(sandbox.check(self.home, PLUGIN), refusal)
+            self.assertEqual(self.run_in('project-0123456789ab-abcdef'), refusal)  # turned into one in the middle of a job
             os.rmdir(place)
         self.assertEqual((os.listdir(real), self.rights(real), [c for c in self.calls() if c[1]]), ([], before, []))  # the probe alone
 

@@ -56,7 +56,7 @@ class _No(Exception):
 
 
 class _Others(_No):
-    """Others have access to a sandbox folder: the mod tells the owner too."""
+    """Others have access to a sandbox folder, or can turn it elsewhere: the mod tells the owner too."""
 
 
 def _default_dir(home):
@@ -138,7 +138,7 @@ def _lock_down(folder):
 def _no_link(base):
     """The place of the sandboxes is a folder itself: a link or junction could be turned elsewhere."""
     if os.path.lexists(base) and _is_link(os.lstat(base)):
-        raise _No(t('sandbox_dir_bad', path=base, why=t('sandbox_dir_link')))
+        raise _Others(t('sandbox_dir_bad', path=base, why=t('sandbox_dir_link')))
 
 
 def _repair(path, root, owner):
@@ -766,20 +766,22 @@ def _new(project, packages, home, plugin_dir, take, allow):
     run = os.urandom(3).hex()
     _no_link(base)
     os.makedirs(base, exist_ok=True)
-    if not os.listdir(base):  # the records and locks lie in it as they are; one that holds something else keeps its rights or is refused
-        _lock_down(base)
-    # before anything in it is removed or copied, and before this run holds the sandbox
-    answer = _checked(_engine(plugin_dir, home, 'sandbox-rights', {'work': root}), root)
-    if not answer.get('ok'):
-        raise _No(answer.get('error'))
-    if configured:
-        places = os.path.join(home, PLACES)
-        with contextlib.closing(memdb.lock(places, 'write', 60)):  # several `new` at once: one temp name, one writer
+    places = os.path.join(home, PLACES)
+    os.makedirs(home, exist_ok=True)
+    with contextlib.closing(memdb.lock(places, 'write', 60)):  # several `new` at once: one closes the place, one writes the list
+        if not os.listdir(base):  # the records and locks lie in it as they are; one that holds something else keeps its rights or is refused
+            _lock_down(base)
+            open(os.path.join(base, 'queue.lock'), 'a').close()  # not empty any more: the next one's /reset would open it for a moment
+        if configured:
             data, old = json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'), None
             with contextlib.suppress(OSError), open(places, 'rb') as f:
                 old = f.read()
             if old != data:
                 crypto.atomic_write(places, data)
+    # before anything in it is removed or copied, and before this run holds the sandbox
+    answer = _checked(_engine(plugin_dir, home, 'sandbox-rights', {'work': root}), root)
+    if not answer.get('ok'):
+        raise _No(answer.get('error'))
     with bg._qlock(base):
         record = _record(base, pid)
         if _busy(base, pid, record, take):
@@ -909,6 +911,7 @@ def run(copy, command, stdin, seconds, home, plugin_dir, cwd=None):
 def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     base = base_dir(home)
+    _no_link(base)
     if not m or not os.path.isdir(os.path.join(base, m.group(1))) or not os.path.isfile(os.path.join(base, m.group(1) + '.json')):
         raise _No(t('sandbox_no_copy'))
     pid, this = m.groups()

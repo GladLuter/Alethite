@@ -317,7 +317,7 @@ EN = {
     'sandbox_dir_claude': 'it is inside ~/.claude or the mod\'s own folder',
     'sandbox_dir_onedrive': 'it is inside OneDrive',
     'sandbox_dir_link': 'it is a link or junction, name the folder itself',
-    'sandbox_rights': 'Others have access to the sandbox folder {path}: {who}. The tester was not started. If you did not give this access, find out who did.\n'
+    'sandbox_rights': 'Others have access to the sandbox folder {path}: {who}. The tester does not work in such a folder. If you did not give this access, find out who did.\n'
                       'To close the folder again run in PowerShell:\n{lines}\n'
                       'If the folder holds other things of yours, better name an empty folder in sandboxDir.\n'
                       'For the agent: do not change the rights yourself. Report this and stop.',
@@ -644,7 +644,7 @@ RU = {
     'sandbox_dir_claude': 'она внутри ~/.claude или собственной папки мода',
     'sandbox_dir_onedrive': 'она внутри OneDrive',
     'sandbox_dir_link': 'это ссылка или junction, назови саму папку',
-    'sandbox_rights': 'К папке песочницы {path} есть доступ у других: {who}. Тестировщик не запущен. Если вы не давали этот доступ, выясните, кто его дал.\n'
+    'sandbox_rights': 'К папке песочницы {path} есть доступ у других: {who}. Тестировщик в такой папке не работает. Если вы не давали этот доступ, выясните, кто его дал.\n'
                       'Чтобы снова закрыть папку, выполните в PowerShell:\n{lines}\n'
                       'Если в папке лежит и другое ваше, лучше укажите в sandboxDir пустую папку.\n'
                       'Агенту: сам права не меняй. Сообщи об этом и остановись.',
@@ -971,7 +971,7 @@ UK = {
     'sandbox_dir_claude': 'вона всередині ~/.claude або власної теки мода',
     'sandbox_dir_onedrive': 'вона всередині OneDrive',
     'sandbox_dir_link': 'це посилання або junction, назви саму теку',
-    'sandbox_rights': 'До теки пісочниці {path} мають доступ інші: {who}. Тестувальника не запущено. Якщо ви не давали цей доступ, з\'ясуйте, хто його дав.\n'
+    'sandbox_rights': 'До теки пісочниці {path} мають доступ інші: {who}. У такій теці тестувальник не працює. Якщо ви не давали цей доступ, з\'ясуйте, хто його дав.\n'
                       'Щоб знову закрити теку, виконайте в PowerShell:\n{lines}\n'
                       'Якщо в теці лежить і інше ваше, краще вкажіть у sandboxDir порожню теку.\n'
                       'Агенту: сам права не змінюй. Повідом про це і зупинись.',
