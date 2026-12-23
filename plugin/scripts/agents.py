@@ -813,7 +813,8 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
         job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
-        job['ollama'] = {'url': cfg['ollama']['url']}
+        url = cfg['ollama']['url']
+        job['ollama'] = {'url': url if is_external('ollama', url, '') else pin(url)}  # the address a run will use
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))
     rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:

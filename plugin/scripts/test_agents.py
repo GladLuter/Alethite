@@ -418,6 +418,14 @@ class RunTest(Base):
         self.settings(settings_with(openrouter={'on': True}))
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['budget'], 0)
 
+    def test_the_check_asks_ollama_where_a_run_will(self):
+        def asked(url):
+            self.settings(settings_with(ollama={'on': True, 'url': url}))
+            return agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['ollama']['url']
+
+        self.assertEqual(asked('http://localhost:11434'), 'http://127.0.0.1:11434')  # an Ollama on ::1 only fails here, not at every run
+        self.assertEqual(asked('http://8.8.8.8:11434'), 'http://8.8.8.8:11434')
+
     def test_check_keeps_its_date_and_picks_and_the_next_one_starts_with_them(self):
         self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], [])
         last = agents.last_check(self.home)
