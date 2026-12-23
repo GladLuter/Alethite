@@ -251,6 +251,16 @@ class StatsTest(unittest.TestCase):
         self.assertIn('memory_index_tokens: 950', n)
         self.assertIn('recall_share: ', n)  # the summary note reads it
 
+    def test_the_other_tools_of_the_mod_are_not_charged_to_recall(self):
+        agent = {'type': 'tool_use', 'id': 'c1', 'name': 'mcp__alethite__cheap_agent', 'input': {}}
+        result = dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'c1', 'content': 'x' * 7000}]})
+        self.write('P/T.jsonl', [dict(call('t1', '2026-10-06T10:00:01.000Z', IN_1M), message={'id': 't1', 'model': 'claude-sonnet-5', 'role': 'assistant',
+                                                                                              'usage': IN_1M, 'content': [agent]}),
+                                 result, call('t2', '2026-10-06T10:00:03.000Z', dict(IN_1M, input_tokens=2_000_000))])
+        m = metrics(self.projects, self.conn, '2026-10-01')
+        self.assertEqual((m['recall_calls'], m['recall_cost'], m['recall_share']), (0, 0, 0))
+
     def test_mod_tools_of_both_names_are_counted(self):
         tool = lambda i, name: {'type': 'tool_use', 'id': i, 'name': name, 'input': {'query': 'кэш'}}
         result = lambda i: dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
@@ -261,10 +271,11 @@ class StatsTest(unittest.TestCase):
             result('r1'), result('r2')])
         real = cc_token_audit.analyze
 
-        def two_servers(*a, **k):  # the audit names a category after the server: both of the mod's add up, others do not
+        def two_servers(*a, **k):  # recall has a category of its own, under both names of the server; the rest of a server does not add up
             R = real(*a, **k)
-            R['categories'] = [{'category': 'tool:mcp:cacheguard', 'cost_usd': 0.5, 'share': 0.1}, {'category': 'tool:mcp:alethite', 'cost_usd': 0.25, 'share': 0.05},
-                               {'category': 'tool:mcp:other', 'cost_usd': 9, 'share': 0.9}]
+            R['categories'] = [{'category': 'tool:mcp__cacheguard__recall', 'cost_usd': 0.5, 'share': 0.1},
+                               {'category': 'tool:mcp__alethite__recall_more', 'cost_usd': 0.25, 'share': 0.05},
+                               {'category': 'tool:mcp:alethite', 'cost_usd': 9, 'share': 0.9}]
             return R
 
         with mock.patch('stats.cc_token_audit.analyze', two_servers):

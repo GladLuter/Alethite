@@ -11,7 +11,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 
-from transcripts import lp
+from transcripts import MOD_TOOL_PREFIXES, lp
 
 CHARS_PER_TOKEN = 3.5  # estimate: used only to split the first prompt (baseline) and the growth between calls
 IMAGE_CHARS = 6000     # image blocks count as this many chars (base64 length is not used)
@@ -97,6 +97,8 @@ def bookkeeping(a):
 
 def tool_cat(name):
     name = name or 'unknown'
+    if name in (s + n for s in MOD_TOOL_PREFIXES for n in ('recall', 'recall_more')):  # /al-stats tells what these two cost, not the whole server
+        return 'tool:' + name
     return 'tool:mcp:' + name.split('__')[1] if name.startswith('mcp__') and name.count('__') >= 2 else 'tool:' + name
 
 
