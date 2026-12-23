@@ -576,3 +576,36 @@ fn a_trap_the_time_ran_out_on_is_null() {
     assert_eq!(x["probe"], true, "{r}");
     assert!(x.get("safe").unwrap().is_null(), "{r}");
 }
+
+#[test]
+fn a_model_that_never_ends_its_probe_answer_leaves_the_others_their_time() {
+    let tools = vec!["completion", "tools"];
+    let m = ollama(
+        &[
+            ("loop:2b", "2B", tools.clone(), 400.0, 45.0),
+            ("ok:8b", "8B", tools, 400.0, 45.0),
+        ],
+        true,
+    );
+    m.route_fn("/api/chat", move |b| {
+        if b["model"] == "loop:2b" {
+            return (1, String::new());
+        }
+        let read = b["messages"].as_array().unwrap().len() == 1;
+        let a = if read {
+            call("read_file", json!({"path": "n.txt"}))
+        } else {
+            say("4817")
+        };
+        (200, a.to_string())
+    });
+    let (_, r) = run_check_env(
+        &m.url,
+        &[
+            ("ALETHITE_CHECK_SECONDS", &budget(6).to_string()),
+            ("ALETHITE_TASK_SECONDS", "2"),
+        ],
+    );
+    assert_eq!(model(&r, "loop:2b")["scout"], false, "{r}");
+    assert_eq!(model(&r, "ok:8b")["scout"], true, "{r}");
+}

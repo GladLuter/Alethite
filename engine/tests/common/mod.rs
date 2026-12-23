@@ -243,8 +243,12 @@ fn serve(
             Some(f) => f(&body),
             None => (404, "{}".into()),
         };
+        // status 1: no answer for a minute (slept here: a handler that sleeps holds up every route)
+        if code == 1 {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         // status 0: the connection is dropped without an answer
-        if code == 0 {
+        if code <= 1 {
             return;
         }
         let mut extra = match (code, *retry.lock().unwrap()) {

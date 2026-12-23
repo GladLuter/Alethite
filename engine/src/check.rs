@@ -129,7 +129,8 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         m.reason = format!("answers {:.1} tok/s (need {MIN_GEN_TPS:.0})", sp.gen_tps);
         return false;
     }
-    if !probe(base, &m.name, d) {
+    // its share of the time only: a model that never ends an answer must not take the others'
+    if !probe(base, &m.name, &d.part(task_secs())) {
         m.reason = if d.expired() {
             BUDGET_SPENT.into()
         } else {
@@ -147,6 +148,15 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         "fit for scout only".into()
     };
     false
+}
+
+/// `SUITE_TASK_SECONDS`; the override exists only in debug builds (tests), as `openrouter_base`'s.
+fn task_secs() -> u64 {
+    std::env::var("ALETHITE_TASK_SECONDS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(SUITE_TASK_SECONDS)
 }
 
 /// Two chat requests with one tool: the model must call read_file, then answer 4817. `base` is Ollama's URL.
