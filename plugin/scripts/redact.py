@@ -17,6 +17,8 @@ _ANY = r'(?:(?<=["\'])[^"\'\n]+|[^\s"\',;]+)'
 _SOLID = (r'(?:(?<=["\'])(?=[^"\'\n]*\d)(?=[^"\'\n]*[^\W\d_])[^"\'\n]{8,}'
           r'|(?=[^\s"\',;]*\d)(?=[^\s"\',;]*[^\W\d_])[^\s"\',;]{8,})')
 _PASSWORD = r'(?<![^\W\d_])(?:парол\w{1,3}|password)'
+# in prose, an address or a path says where the password lies; a login in a URL has a rule of its own
+_NOT_A_PLACE = (r'(?!https?://|[A-Za-z]:[\\/])(?!(?<=http:)//)(?!(?<=https:)//)(?!(?<=[ \t"\'][A-Za-z]:)[\\/])')  # the last three: the colon of the address taken for the sign
 # to the closing quote when group 2 is the opening one, else to a space
 _QUOTED = r'(?(2)(?!' + re.escape(H) + r')(?:(?!\2)[^\n])+|\S+)'
 # what follows a flag's name in prose ("the --token flag", "--token or --password"): no value, nothing to hide. Only a whole word
@@ -53,8 +55,8 @@ _RULES = [(re.compile(p), r, words) for p, r, *words in [
     (r'(?i)(' + _NAME + r'\\*["\']?[ \t]*[:=][ \t]*\\*["\']?)'
      r'(?:(?<=["\'])(?(d)|(?!\d+(?![^"\'\n])))(?:[^"\'\n\\]|\\(?!["\']))+|(?(d)|(?!\d+(?![^\s"\',;])))(?:[^\s"\',;\\]|\\(?!["\']))+)', r'\1' + H, *_NAMES),
     # in prose: words between the name and the sign ("пароль от базы: x"), or no sign at all ("пароль x", "password is x")
-    (r'(?i)(' + _PASSWORD + r'(?:[ \t]+[^\s:=,;.!?]+(?:[.!?]+[^\s:=,;.!?]+)*){1,3}[ \t]*[:=][ \t]*["\']?)' + _SOLID, r'\1' + H, 'парол', 'password'),
-    (r'(?i)((?:' + _PASSWORD + r'[ \t]+[-–—]|(?<![^\W\d_])(?:парол\w{1,3}|password[ \t]+is))[ \t]+["\']?)' + _SOLID, r'\1' + H, 'парол', 'password'),
+    (r'(?i)(' + _PASSWORD + r'(?:[ \t]+[^\s:=,;.!?]+(?:[.!?]+[^\s:=,;.!?]+)*){1,3}[ \t]*[:=][ \t]*["\']?)' + _NOT_A_PLACE + _SOLID, r'\1' + H, 'парол', 'password'),
+    (r'(?i)((?:' + _PASSWORD + r'[ \t]+[-–—]|(?<![^\W\d_])(?:парол\w{1,3}|password[ \t]+is))[ \t]+["\']?)' + _NOT_A_PLACE + _SOLID, r'\1' + H, 'парол', 'password'),
     # the plural and a short value are LLM tokens ("токенов: 12k")
     (r'(?i)((?<![^\W\d_])токен(?:а|у|ом|е|і)?["\']?[ \t]*[:=][ \t]*["\']?)' + _SOLID, r'\1' + H, 'токен'),
     # Docker's config: user:password in base64, which has a capital letter ("auth": "required" has none)

@@ -116,10 +116,11 @@ def _stamp(path):
 
 def _replace(new, path, stamp):
     """Windows will not replace a file another process has open: wait up to 10 s for it, then say it is busy. A chat takes none of our locks,
-    so a commit may land in `path` after the copy was made (`stamp` is its start then): the copy lacks it, and the repeat copies again."""
+    so a commit may land in `path` after the copy was made (`stamp` is its start then): the copy lacks it, and the repeat copies again.
+    A journal beside `path` is a write that has not ended, or whose process was killed: SQLite would play it back into the new file."""
     for _ in range(100):
         try:
-            if _stamp(path) != stamp:
+            if _stamp(path) != stamp or os.path.exists(path + '-journal'):
                 raise ValueError(t('encrypt_busy'))
             # shortcut: a commit between this compare and the replace (microseconds) still goes; only a lock held across the replace would stop it
             return os.replace(new, path)
@@ -248,7 +249,15 @@ def _own_only(folder):
     except OSError as e:
         _unlistable(e)  # a folder that is not there yet holds nothing
         return
-    if any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names):
+    foreign = any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names)
+    if 'bg' in names and not foreign:
+        import bg  # Windows only, as EFS is
+        runs = os.path.join(folder, 'bg')
+        try:
+            foreign = not all(bg.ours(os.path.join(runs, n)) for n in os.listdir(runs))
+        except OSError as e:
+            _unlistable(e)
+    if foreign:
         raise ValueError(t('efs_foreign_files', dir=folder))
 
 
@@ -384,7 +393,9 @@ def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw)
             _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw)
     if _size(db):
         with contextlib.closing(memdb.connect(db)) as conn:
-            notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'plain')]
+            noted = _noted(conn)
+        notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, noted, 'plain')]
+        notes += [t('note_old_copy_away', dir=d, cur=os.path.dirname(db)) for d in noted if os.path.isabs(d) and not os.path.isdir(d)]
     return _result(action, notes)
 
 
@@ -575,6 +586,8 @@ def status(db, old=()):
         notes.append(t('key_missing'))
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
+    if state == 'sqlcipher' and _state(_files(db)[1]) == 'plain':  # an `on` that was killed between the two files
+        notes.append(t('note_backup_plain', path=_files(db)[1]))
     on = key != 'missing' or state == 'sqlcipher'
     notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')] if on else _plain_left(db)
     if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear

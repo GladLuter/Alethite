@@ -735,6 +735,28 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])  # the repeat exports again, with the forget
         self.assertEqual((crypto.is_encrypted(a.db), forgotten()), (True, 1))
 
+    def test_a_writer_killed_in_a_long_write_stops_the_swap(self):  # its pages are in the file, page 1 is not: the journal tells it
+        a = self.a
+        before, real_link = self.counts(a.conn), os.link
+        writer = ("import os, sqlite3, sys\n"
+                  "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                  "c.execute('PRAGMA cache_size = 1')\n"
+                  "c.execute('BEGIN')\n"
+                  "c.execute('CREATE TABLE half(x)')\n"
+                  "c.executemany('INSERT INTO half VALUES(?)', [('y' * 4000,)] * 100)\n"
+                  "os._exit(0)\n")
+
+        def link(src, dst):  # right after the export a chat starts a long write and is killed
+            real_link(src, dst)
+            subprocess.run([sys.executable, '-c', writer, src], check=True)
+
+        with mock.patch('os.link', link), self.assertRaises(ValueError) as cm:
+            self.on(a)
+        self.assertEqual(str(cm.exception), t('encrypt_busy'))
+        self.assertEqual((crypto.is_encrypted(a.db), self.counts(a.conn)), (False, before))  # the read rolls the write back
+        self.assertEqual(a.conn.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+        self.assertTrue(self.on(a)['done'])
+
     def test_on_works_on_a_disk_without_hard_links(self):  # exFAT
         a, plain = self.a, self.a.db + '.plain'
         no_links = mock.patch('os.link', side_effect=OSError(0, 'Incorrect function', None, 1))
@@ -1096,18 +1118,39 @@ class EncryptTest(unittest.TestCase):
         c.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join([*out.values(), os.path.join(self.root, 'gone')]),))
         return out
 
+    def test_the_state_names_an_open_backup_beside_an_encrypted_index(self):  # an `on` that was ended after the first file
+        a = self.a
+        backup = self.old_backup(a)
+        with mock.patch.object(encrypt, '_encrypt_file', self.one_file(encrypt._encrypt_file)), self.assertRaises(KeyboardInterrupt):
+                self.on(a)
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_backup_plain', path=backup)])
+        self.assertTrue(self.on(a, FakeUI())['done'])
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
+
+    def one_file(self, real):
+        calls = []
+
+        def fn(*args):
+            calls.append(args)
+            if len(calls) > 1:
+                raise KeyboardInterrupt
+            return real(*args)
+
+        return fn
+
     def test_on_names_the_old_copies_that_stay_open_and_the_state_does_too(self):
         a, cur = self.a, os.path.dirname(self.a.db)
         old = self.old_copies(a, sealed=secrets.token_bytes(32), plain=None)
         note = t('note_old_copy_open', dir=old['plain'], cur=cur)
+        away = t('note_old_copy_away', dir=os.path.join(self.root, 'gone'), cur=cur)  # its disk may be unplugged, with the text in clear on it
         res = self.on(a)
-        self.assertEqual((res['done'], res['notes']), (False, [note]))
+        self.assertEqual((res['done'], res['notes']), (False, [note, away]))
         self.assertEqual(encrypt.status(a.db, old.values())['notes'], [note])
         path = os.path.join(old['plain'], 'index.db')
         os.rename(path, os.path.join(old['plain'], 'index.before-stage2.db'))  # the backup alone holds the text too
-        self.assertEqual(self.on(a)['notes'], [note])
+        self.assertEqual(self.on(a)['notes'], [note, away])
         os.remove(os.path.join(old['plain'], 'index.before-stage2.db'))
-        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([], []))
+        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([away], []))
 
     def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it
         a = self.a
@@ -1399,12 +1442,22 @@ class EncryptTest(unittest.TestCase):
             with open(report, encoding='utf-8') as f:
                 self.assertEqual(f.read(), 'the owner\'s file')
 
+    def test_efs_refuses_a_bg_folder_of_the_owner(self):
+        a = self.a
+        home, folder = self.apart(a)
+        os.makedirs(os.path.join(folder, 'bg', 'photos 2019'))
+        with open(os.path.join(folder, 'bg', 'photos 2019', 'a.jpg'), 'w') as f:
+            f.write('x')
+        with self.assertRaises(ValueError) as cm:
+            self.cmd(encrypt.on, a, FakeUI(), 'cryptography', index_cipher='efs')
+        self.assertEqual(str(cm.exception), t('efs_foreign_files', dir=folder))
+
     def test_efs_in_an_index_folder_of_its_own_beside_a_home_folder(self):  # the names the mod makes there are no foreign files
         a = self.a
         home, folder = self.apart(a)
         folder, backup, handoff, lock = self.efs_files(a)
         job = os.path.join(folder, 'job.xml')
-        log = os.path.join(folder, 'bg', 'S1-1', '1', 'log.txt')  # of a background run
+        log = os.path.join(folder, 'bg', 'S1-20261201-120000-ab12', '1', 'log.txt')  # of a background run
         os.makedirs(os.path.dirname(log))
         for path in (job, log):
             with open(path, 'w', encoding='utf-8') as f:

@@ -4,10 +4,12 @@ folder has no index the mod works with the home folder and says so. It makes no 
 When the folder has its index back, what the home folder gathered meanwhile is merged into it and deleted (`merge_back`)."""
 import collections
 import contextlib
+import filecmp
 import ctypes
 import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
 import crypto
@@ -19,6 +21,7 @@ MIN_FREE = 2 * 2 ** 30  # a new index in the home folder (C:) only while that mu
 MARK = 'index.db.fallback'  # in the home folder: the index beside it stands in for indexDir, and the file holds that folder
 MOVING = 'index.db.moving'  # in the home folder while a move copies: the target, for one that was killed and left its copies (`.cg-move`) there
 FORGETS = 'forgotten.json'  # in the home folder: the keys (no text) of every forget an index in another folder holds, for a stand-in index to apply
+MASKED = 'masked.json'  # beside it, hashes only; 0.14 does not read it
 HEARD = 'history'  # the mark in that file of a forget read in our own open history (`keep_forgets`)
 # db: the index to open; configured: indexDir, None when it is not set or is the home folder; fallback: the home index stands in for it;
 # merge_from: the home index to merge into db, None when there is none; settings_error: why the settings could not be read, the home index
@@ -287,6 +290,8 @@ def merge_back(where, key):
             if 'locked' in str(e):
                 return None
             raise
+        if not os.path.isfile(src):  # another chat that started with this one has merged it meanwhile
+            return None
         before = encrypt._stamp(src)
         done = absorb(db, src, key)
         if encrypt._stamp(src) != before:
@@ -334,6 +339,15 @@ def _kept():
         return set()
 
 
+def _marks():
+    """The (cls, hash) of memdb's `masked`, texts a fix of the filter or the parser forgot, as the index in the folder keeps them."""
+    try:
+        with open(os.path.join(crypto.HOME_DIR, MASKED), encoding='utf-8') as f:
+            return {tuple(k) for k in json.load(f) if isinstance(k, list) and len(k) == 2}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
 def keep_forgets(db):
     """Adds the forget keys of the index `db` (in a folder other than the home one) to the home folder's file, after the run that made them.
     Keys only, never a text. A key of a text the index only read forgotten in our own open history (sync's meta.history_forgets) is marked
@@ -342,9 +356,12 @@ def keep_forgets(db):
         with contextlib.closing(memdb.connect(db)) as conn:
             heard = memdb.history_texts(conn)
             have = {(*k, HEARD) if (k[1], k[2]) in heard else k for k in conn.execute('SELECT conv, cls, hash, n FROM forgotten')}
+            marks = set(conn.execute('SELECT cls, hash FROM masked'))
+        if marks != _marks():  # replaced, not added to: a mark goes when the owner forgets that text himself
+            crypto.atomic_write(os.path.join(crypto.HOME_DIR, MASKED), json.dumps(list(marks)).encode('utf-8'))
         kept = _kept()
-        # shortcut: a key does not tell that a fix of the filter forgot its text (memdb's `masked`), as 0.14 drops a longer key: from the stand-in
-        # index it goes out as an ordinary forget, keep the mark in the file once no 0.14 reads it
+        # shortcut: a key does not tell that a fix of the filter forgot its text (0.14 drops a longer key; MASKED keeps that for the index here
+        # only): from the stand-in index it goes out as an ordinary forget
         if have - kept:  # shortcut: the whole file is rewritten, fine for the few forgets an owner makes, append lines past thousands
             crypto.atomic_write(os.path.join(crypto.HOME_DIR, FORGETS), json.dumps(list(kept | have)).encode('utf-8'))
 
@@ -370,6 +387,8 @@ def apply_forgets(db, push=False):
                         memdb.forget_key(conn, *k[:4], push=push)
                         memdb.forget_text(conn, k[1], k[2], push=False)
                     memdb.add_history_texts(conn, [k[1:3] for k in todo if len(k) == 5 and k[1:3] not in trusted])
+                    marks = _marks()  # after the forgets, which take marks off
+                    conn.executemany('INSERT OR IGNORE INTO masked VALUES(?, ?)', [k[1:3] for k in todo if k[1:3] in marks])
 
 
 # ---- the move (/al-index-dir)
@@ -425,6 +444,16 @@ def _handoffs_in(folder):
     return [p for end in ('*.md', '*.sent') for p in glob.glob(os.path.join(glob.escape(folder), 'handoffs', end)) if os.path.isfile(p)]
 
 
+def _our_job(path):
+    """The task file job.py writes, by what the task runs: the owner may have a job.xml of his own in that folder."""
+    import job
+    try:
+        with open(path, encoding='utf-16') as f:
+            return 'cg.py' in (job._arguments_in(f.read()) or '')
+    except (OSError, ValueError):
+        return False
+
+
 def _efs_first(path):
     """A path of the target that is there already and plain goes under EFS before anything is written into it: a file would take the new
     bytes in clear, a folder would hold its new files so. What is made in an encrypted folder is born encrypted and needs this no more."""
@@ -474,11 +503,17 @@ def _unmark():
 
 def _left_files(old):
     """The files an index leaves in the folder `old`, those that are there: the index and the backup of stage 2 with their journals and
-    copies, the lock files, job.xml, the handoff files and the mark. Never the settings file, never a folder tree."""
+    copies, the lock files, job.xml, the handoff files and the mark. Never the settings file, never a folder tree. In a folder that is not the
+    mod's own one (the home folder) job.xml and the handoff files only when they are the mod's by content and by name (a chat's id)."""
     import encrypt
     db = os.path.join(old, 'index.db')
     # with the copies of a run that was killed: of `encrypt`, or of a move to this folder
-    names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, 'job.xml'), os.path.join(old, MARK), *_handoffs_in(old)]
+    names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, MARK)]
+    job, handoffs = os.path.join(old, 'job.xml'), _handoffs_in(old)
+    if not _same_folder(old, crypto.HOME_DIR):
+        handoffs = [p for p in handoffs if re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(md|sent)', os.path.basename(p), re.I)]
+        job = job if _our_job(job) else None
+    names += [*([job] if job else []), *handoffs]
     return [p for p in names if os.path.exists(p) or os.path.exists(p + '-journal')]
 
 
@@ -502,9 +537,10 @@ def _old_copies(value):
 
 
 def _left(folder):
-    """Whether an index file, the index or its backup, still lies in the folder of an old copy."""
+    """Whether an index file, the index or its backup, still lies, or may lie, in the folder of an old copy: a folder that is not there now
+    (a disk that is not connected) counts."""
     import encrypt
-    return any(os.path.isfile(p) for p in encrypt._files(os.path.join(folder, 'index.db')))
+    return not os.path.isdir(folder) or any(os.path.isfile(p) for p in encrypt._files(os.path.join(folder, 'index.db')))
 
 
 def _set_old(conn, folders):
@@ -617,6 +653,11 @@ def _switch(out, where, target, key, ui, drive_type, free):
                 if n in map(crypto.norm, _old_copies(memdb.meta(conn, 'old_copy'))):  # the old copy of this index, left by an earlier move
                     raise ValueError(t('index_dir_old_copy_there', dir=folder, cur=cur))
         raise ValueError(t('index_dir_foreign', dir=folder))
+    if not at_home:  # nor is a file of the owner that has a name the move writes to
+        for a in (*_handoffs_in(cur), os.path.join(cur, 'job.xml')):
+            b = os.path.join(folder, os.path.relpath(a, cur))
+            if os.path.isfile(a) and os.path.exists(b) and not (os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)):
+                raise ValueError(t('index_dir_foreign', dir=folder))
     pairs = [(a, b) for a, b in pairs if os.path.isfile(a)]
     if key is None and any(crypto.is_encrypted(a) for a, _ in pairs):
         raise ValueError(t('key_missing'))

@@ -284,10 +284,10 @@ def forget_key(conn, conv, cls, h, n, push=True):
 
 def _forgotten(conn, cls, h, *older):
     """Whether a text is forgotten: by its own hash, or by one of `older`, the hashes of what an older filter or parser made of its line. These
-    do not count once the text itself is in the index: then a rebuild forgot the old form of the line, not the owner the line."""
+    do not count once the text itself is in the index, or when the old form is in `masked`: then a rebuild forgot it, not the owner."""
     def there(table, x):
         return conn.execute('SELECT 1 FROM %s WHERE cls IN (?, ?) AND hash = ?' % table, (*_kin(cls), x)).fetchone() is not None
-    return there('forgotten', h) or any(there('forgotten', x) for x in older) and not there('keys', h)
+    return there('forgotten', h) or any(there('forgotten', x) and not there('masked', x) for x in older) and not there('keys', h)
 
 
 def _mark_masked(conn, cls, h):

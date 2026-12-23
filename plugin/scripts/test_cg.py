@@ -334,7 +334,7 @@ class CgTest(unittest.TestCase):
         os.makedirs(old)
         open(os.path.join(old, 'index.db'), 'w').close()
         with contextlib.closing(memdb.connect(self.db)) as conn:
-            indexdir._set_old(conn, [old, os.path.join(self.tmp, 'gone'), folder])  # the second was deleted by hand, the third is the index itself
+            indexdir._set_old(conn, [old, os.path.join(self.tmp, 'gone'), folder])  # the second cannot be reached (its disk may be unplugged), the third is the index itself
         os.remove(os.path.join(self.projects, 'P', 'S2.jsonl'))
         plain = [self.db + end for end in ('.plain', '.cg-new')]  # kept with No in `encrypt on`, and left by one that was killed
         for path in plain:
@@ -342,7 +342,7 @@ class CgTest(unittest.TestCase):
         code, out = self.run_cg('forget', '--conv', 'S1', '--pos', '0')
         self.assertEqual((code, out['forgotten'], sorted(os.listdir(md('')))), (0, 2, ['S1.sent', 'S3.md']))
         use_lang(self, 'en')
-        self.assertEqual(out['note'], ' '.join([*(t('forget_backup', path=p) for p in (*plain, old)), t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl'))]))
+        self.assertEqual(out['note'], ' '.join([*(t('forget_backup', path=p) for p in (*plain, old, os.path.join(self.tmp, 'gone'))), t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl'))]))
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
@@ -1403,6 +1403,25 @@ class CgTest(unittest.TestCase):
         gc.collect()
         os.rename(far, far + '-away')
         return far, home
+
+    def test_a_line_that_a_rebuild_masked_is_taken_from_a_new_chat_while_the_folder_is_away(self):
+        far = os.path.join(self.tmp, 'far')
+        home = self.home_dir(indexDir=far)
+        line = 'deploy: curl -uadmin:Hunter22x https://srv/api and restart'
+        self.write('P/S1.jsonl', [owner_line(line), claude_line('noted')])
+        conn = memdb.connect(os.path.join(far, 'index.db'))
+        with mock.patch.object(memdb, 'redact', lambda text: text):  # the older filter
+            memdb.update(conn, self.projects)
+        conn.close()
+        self.assertEqual(self.main_home('index', '--rebuild')[0], 0)
+        gc.collect()
+        os.rename(far, far + '-away')
+        self.write('P/S2.jsonl', [owner_line('the second chat begins'), owner_line(line), claude_line('done')])
+        with mock.patch('shutil.disk_usage', return_value=SimpleNamespace(free=10 * 2 ** 30)):
+            self.assertEqual(self.main_home('index')[0], 0)
+        with contextlib.closing(sqlite3.connect(os.path.join(home, 'index.db'))) as conn:
+            texts = [r for (r,) in conn.execute('SELECT text FROM chunks')]
+        self.assertEqual((sum('deploy:' in x for x in texts), any('Hunter22x' in x for x in texts)), (2, False))
 
     def test_a_forgotten_record_does_not_come_back_in_the_new_index_made_while_the_folder_is_away(self):
         far, home = self.forgotten_in_the_folder(old_copy=False)
