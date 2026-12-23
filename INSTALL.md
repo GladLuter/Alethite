@@ -321,7 +321,7 @@ What else to know:
   - The auto-memory files of each project on the local disk (`.md`): Claude Code reads them.
   - The folders of background runs, the `bg` folder beside the index: each command and its output. Folders older than 7 days are removed by the next run or by the background job.
   - The handoffs, the `handoffs` folder beside the index: the same text goes into the chat unencrypted. With EFS the files themselves are encrypted on the disk.
-  - `forgotten.json` in `%USERPROFILE%\.claude\alethite`, made only when the index lives in another folder: the keys of the records deleted with `forget`. They are hashes, with no text.
+  - `forgotten.json` in `%USERPROFILE%\.claude\alethite`, made only when the index lives in another folder: the keys of the records deleted with `forget`. They are hashes, with no text. `masked.json` beside it holds the hashes of texts that a better secret filter replaced.
   - The unencrypted index that `/al-encrypt on` deletes (`index.db.plain`) goes as an ordinary deleted file: on a hard disk its old contents may stay readable with recovery tools until Windows writes over them. On an SSD this is much less likely. If that matters to you, run `cipher /w:C:\` once afterwards (it wipes the free space of the drive).
 
 ### The index in another folder

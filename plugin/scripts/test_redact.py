@@ -292,7 +292,7 @@ class RedactTest(unittest.TestCase):
 WRITERS = {'lessons.save': ('lessons.save',),
            'memdb._records': ('memdb._records',),
            'memdb._ours': ('memdb._records',),
-           'memdb._remask': ('memdb._remask',),
+           'memdb._mask_own': ('memdb.forget_text', 'memdb._remask'),
            'memdb._mask': ('memdb.sweep_imports', 'memdb._remask'),
            'sync._import': ('sync._import',)}  # not the text of our own folder: a masked one would not match its hash when it goes out again
 _WRITE = re.compile(r'\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+chunks\b(?!\s*\(\s*chunks\b)|\bUPDATE\s+chunks\s+SET\b[^?]*?\btext\s*=', re.I)
