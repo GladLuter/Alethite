@@ -537,20 +537,20 @@ def _forget(a):
     if a.here:  # a lesson of a project, deleted in that project only (/al-lessons forget)
         return {'forgotten': memdb.drop_lesson(conn, a.conv, a.pos)}
     found = memdb.forget_preview(conn, a.conv, a.pos)
-    convs = found.pop('convs')
+    convs, folder = found.pop('convs'), os.path.dirname(a.db)
+    # by the files that are there: a conv read from a share is no name to delete by. They quote the chats; the .sent mark stays, the cleanup goes by it
+    handoffs = [p for p in indexdir._handoffs_in(folder) if p.endswith('.md') and os.path.basename(p)[:-len('.md')] in convs]
     if a.dry_run:
-        return found
+        return dict(found, handoffs=len(handoffs))
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
     if not out['forgotten']:
         return out
-    folder = os.path.dirname(a.db)
     chats = [p[4:] if p.startswith('\\\\?\\') else p for (p,) in conn.execute('SELECT path FROM files ORDER BY path') if os.path.basename(p)[:-len('.jsonl')] in convs and os.path.exists(p)]
-    for p in indexdir._handoffs_in(folder):  # by the files that are there: a conv read from a share is no name to delete by
-        if p.endswith('.md') and os.path.basename(p)[:-len('.md')] in convs:  # it quotes the chat; the .sent mark stays, the cleanup goes by it
-            try:
-                os.remove(p)
-            except OSError:
-                chats.append(p)
+    for p in handoffs:
+        try:
+            os.remove(p)
+        except OSError:
+            chats.append(p)
     # forget does not reach into the backup of stage 2, a copy `encrypt` left beside either of them, nor one left by /al-index-dir
     db, backup = encrypt._files(a.db)
     copies = [p for p in (backup, *(f + end for f in (db, backup) for end in ('.plain', '.cg-new'))) if os.path.exists(p)]

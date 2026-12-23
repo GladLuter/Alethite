@@ -311,7 +311,7 @@ class CgTest(unittest.TestCase):
             finally:
                 conn.close()
         before = state()
-        self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77'], 'copies': 1}))
+        self.assertEqual(self.run_cg(*args, '--dry-run'), (0, {'texts': ['мой пароль ёжик77'], 'copies': 1, 'handoffs': 0}))
         self.assertEqual(state(), before)  # nothing written for the other computers
         backup = os.path.join(os.path.dirname(self.db), 'index.before-stage2.db')
         open(backup, 'w').close()

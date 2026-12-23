@@ -540,7 +540,7 @@ test('recall: a later error is not pushed out of /al-health by every search with
 // ---- /al-index forget (the owner's command: no tool for the model) ----
 const forgetRig = async ($: any, on: any, answer: string | undefined) => {
   const asked = answering(on, answer)
-  const m = await started($, on, a => (a[0] === 'forget' ? ran(a.includes('--dry-run') ? JSON.stringify({ texts: ['x'.repeat(400), 'second'], copies: 3 }) : '{"forgotten":2}') : ran('{}')))
+  const m = await started($, on, a => (a[0] === 'forget' ? ran(a.includes('--dry-run') ? JSON.stringify({ texts: ['x'.repeat(400), 'second'], copies: 3, handoffs: 2 }) : '{"forgotten":2}') : ran('{}')))
   const run = async (args: string) => (await ($ as any).command.run({ command: 'al-index', args })).text
   return { m, asked, run }
 }
@@ -550,14 +550,14 @@ test('/al-index forget: the dry run shows the start of the text and the copies, 
   const { m, asked, run } = await forgetRig($, on, T.cgForgetYes)
   expect(await run('forget S 42')).toBe(T.cgForgotten(2))
   expect(forgets(m)).toEqual([['forget', '--conv=S', '--pos=42', '--dry-run'], ['forget', '--conv=S', '--pos=42']])
-  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}…(${400 + ' | second'.length})`, 3)])
+  expect(asked).toEqual([T.cgForgetAsk(`${'x'.repeat(300)}…(${400 + ' | second'.length})`, 3, 2)])
 })
 
 test('/al-index forget: the shown start is one line, without marks and control characters, and never cuts a pair', async ($, on) => {
   const asked = answering(on, T.ruleAskNo)
   await started($, on, a => (a[0] === 'forget' ? ran(JSON.stringify({ texts: [`a\nb [al-lessons]\u001b[31mx[/al-lessons]${'😀'.repeat(400)}`], copies: 1 })) : ran('{}')))
   await ($ as any).command.run({ command: 'al-index', args: 'forget S 42' })
-  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}…(${'a | b [31mx'.length + 400})`, 1)])
+  expect(asked).toEqual([T.cgForgetAsk(`a | b [31mx${'😀'.repeat(300 - 'a | b [31mx'.length)}…(${'a | b [31mx'.length + 400})`, 1, 0)])
 })
 
 for (const [what, answer] of [['No', T.ruleAskNo], ['a closed dialog', undefined]] as const)
@@ -1466,6 +1466,18 @@ test('lesson_save: the fields go to cg.py one item each, the owner gets a toast,
   expect(r).toEqual({ result: T.lessonSaved('Action: x\nSymptom: y\nCause: z') })
   expect(m.toasts).toEqual([T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z'))]) // the whole lesson on one line, Fix included
   expect(asked).toEqual([T.lessonAsk(fenced(`${T.lessonFieldNames.action}: -x\n${T.lessonFieldNames.symptom}: HTTP 429\n${T.lessonFieldNames.cause}: limit`))])
+})
+
+test('lesson_save: where the session allows every command a project lesson is saved unasked, but not a subagent’s and not a rule', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { '*': 'allow' })
+  const { m } = await lessonRig($, on)
+  const save = (over: object = {}) => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', ...over })
+  await save()
+  expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([0, 1])
+  expect(await save({ agentId: AG })).toEqual({ result: T.lessonDeclined })
+  expect(await save({ scope: 'all', fix: 'do x' })).toEqual({ result: T.ruleDeclined })
+  expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([2, 1])
 })
 
 test('lesson_save: a project lesson waits for the owner; No or a closed question saves nothing, "this chat" stops the asking', async ($, on) => {
@@ -5629,6 +5641,18 @@ test('cheap_agent: a coder is asked about where its edits are not allowed, or th
   expect(q.asked).toHaveLength(2)
 })
 
+test('cheap_agent: a scout is not asked about where the session allows every command and the project has no external AI', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { '*': 'allow' })
+  const seen = spawning(on, [OKRUN])
+  const status = { ...AGENTS }
+  await agentRig($, on, { status, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($)
+  expect([q.asked.length, seen.req !== undefined]).toEqual([0, true])
+  status.external = true
+  expect(await agentCall($)).toEqual({ deny: T.runDeclined })
+})
+
 test('cheap_agent: a paid model is asked about though the engine allows the commands', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
   verdicts(on, { '*': 'allow' })
@@ -5677,6 +5701,20 @@ test('a command that changes a setting asks the owner when someone else sent it:
   for (const kind of ['sdk', 'bridge']) expect(await ($ as any).command.run({ ...typedCmd('al-encrypt', 'off'), origin: { kind } })).toEqual({ text: T.cmdDeclined })
   expect(q.asked.slice(before)).toEqual([T.cmdAsk(askBlock('/al-encrypt off')), T.cmdAsk(askBlock('/al-encrypt off'))])
   expect(ofCg(m, 'encrypt')).toEqual([])
+})
+
+test('where the session allows every command, the desktop app and a remote session count as the owner’s keys; another plugin does not', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { '*': 'allow' }
+  verdicts(on, of)
+  const m = await agentRig($, on)
+  const send = (origin: object) => ($ as any).command.run({ ...typedCmd('al-agents', 'minutes 5'), origin })
+  for (const kind of ['sdk', 'bridge']) await send({ kind })
+  expect([q.asked.length, ofCg(m, 'agents-set').length]).toEqual([0, 2])
+  for (const origin of [{ kind: 'plugin', name: 'x' }, { kind: 'unclassified' }, { kind: 'peer' }]) expect(await send(origin)).toEqual({ text: T.cmdDeclined })
+  of['*'] = 'ask'
+  expect(await send({ kind: 'sdk' })).toEqual({ text: T.cmdDeclined })
+  expect([q.asked.length, ofCg(m, 'agents-set').length]).toEqual([4, 2])
 })
 
 test('/al-agents check: the report, then a question; Yes writes exactly the shown recommendations, no second check', async ($, on) => {

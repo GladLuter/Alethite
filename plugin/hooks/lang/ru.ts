@@ -246,7 +246,7 @@ export const ru: Partial<Texts> = {
   cgLessonsDescription: 'Уроки этого проекта и уроки для всех проектов (forget <pos>: удалить урок здесь и на других компьютерах; order <номера>: порядок правил; catalog: готовые уроки; add <номер>: добавить один из них; suggest: повторяющиеся ошибки без урока; share <pos>: урок для формы каталога)',
   cgLessonsHint: '[forget <pos> | order <n…> | catalog [категория|why <n>] | add <n|id> | suggest [all|<n>|no <n>] | share <pos>]',
   cgForgetUsage: 'Так: /al-index forget <conv> <pos>, где conv и pos из находки recall.',
-  cgForgetAsk: (text: string, copies: number) => `${text}\n\nДругих копий здесь: ${copies}. Отменить нельзя. Забыть её здесь? С включённым шифрованием её забудут и другие компьютеры; без него синхронизации нет, и их копии останутся.`,
+  cgForgetAsk: (text: string, copies: number, handoffs: number) => `${text}\n\nДругих копий здесь: ${copies}.${handoffs ? ` Вместе с ней удалятся сохранённые передачи дел чатов, где она есть: ${handoffs}.` : ''} Отменить нельзя. Забыть её здесь? С включённым шифрованием её забудут и другие компьютеры; без него синхронизации нет, и их копии останутся.`,
   cgForgetYes: 'Да, забыть',
   cgForgotten: (n: number) => n ? `Забыто записей: ${n}.` : 'Ничего не забыто.',
   cgForgetNone: 'Такой записи нет.',

@@ -16,5 +16,8 @@ export const grantKey = (g: Grant) => (g.kind === 'lesson' ? 'lesson' : JSON.str
 // `bridge` a remote session, whose messages need not be typed: those ask, as another plugin, a task notification or the model through a tool do.
 export const typedByOwner = (origin: unknown) => (origin as { kind?: unknown } | undefined)?.kind === 'composer'
 
+// Such a host: in the desktop app and a remote session the owner types too, and nobody else's kind of message comes under these names.
+export const fromHost = (origin: unknown) => ['sdk', 'bridge'].includes(String((origin as { kind?: unknown } | undefined)?.kind))
+
 // The button says what it grants.
 export const chatLabel = (g: Grant) => (g.kind === 'bg' ? T.runAskChatCommand : g.kind === 'lesson' ? T.runAskChatLesson : T.runAskChatAgent)

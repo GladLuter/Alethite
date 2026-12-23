@@ -31,7 +31,7 @@ import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { keptBack, launch } from './worker'
 import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong, lastChars } from './quote'
-import { chatLabel, grantKey, typedByOwner } from './grant'
+import { chatLabel, fromHost, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
 
@@ -680,7 +680,7 @@ const forgetFrom = async ($: EngineInterface, python: string, args: string[]) =>
   const at = [`--conv=${conv}`, `--pos=${pos}`]
   const r = await runCg($, python, ['forget', ...at, '--dry-run'])
   if (!(r.texts as string[]).length) return T.cgForgetNone
-  const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number), [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)
+  const yes = await $.ui.ask(T.cgForgetAsk(forgetPreview(r.texts as string[]), r.copies as number, Number(r.handoffs ?? 0)), [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)
   if (yes !== T.cgForgetYes) return T.cgForgotten(0)
   const done = await runCg($, python, ['forget', ...at])
   return T.cgForgotten(done.forgotten as number) + (done.note ? ` ${done.note}` : '')
@@ -1132,12 +1132,37 @@ const bgQueueDo = async ($: EngineInterface, python: string, a: NonNullable<Retu
   return stale(await ask('remove', `--rev=${last.rev}`, `--id=${job.id}`), T.bgRemoved(job.name))
 }
 
+// What the engine would say to a call now (`$.tool.check`: the session's mode and the owner's rules; nothing runs, no dialog opens). `allow`
+// spares the owner the mod's question, `deny` refuses; anything else, an error or no answer is `ask`: the question as before.
+type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
+const engineSays = async ($: EngineInterface, tool: string, input: Record<string, unknown>): Promise<Verdict> => {
+  const r = (await $.tool.check({ tool, input })) as Verdict | undefined
+  return r?.decision === 'allow' || r?.decision === 'deny' ? r : { decision: 'ask' }
+}
+// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash. `allow` only where the session asks
+// about no command at all (the bypass mode, a rule for every command): a rule for this one says nothing of what the mod adds to it. cmd.exe
+// reads quotes, `%` and `#` in its own way, the run may start in another folder, the mod reads its status file.
+const ANY_COMMAND = 'alethite-no-such-command' // no rule is for it alone
+const commandSays = async ($: EngineInterface, command: string): Promise<Verdict> => {
+  for (const tool of ['Bash', 'PowerShell']) {
+    try {
+      const says = await engineSays($, tool, { command })
+      return says.decision === 'allow' && command !== ANY_COMMAND ? await engineSays($, tool, { command: ANY_COMMAND }) : says
+    } catch {} // no such tool in this session
+  }
+  return { decision: 'ask' }
+}
+
 // ownerTyped, ownerAllows and grantNow take $, so the mod validator wants them at the top level; they read none of the register's state.
 // A command that changes a setting, deletes data or sends data out runs at once only when the owner typed it in the terminal. From anywhere
 // else (an SDK host, a remote session, another plugin, a task notification, the model through a tool) the owner reads the whole command first
 // and says yes, as for a rule from the catalog.
+// Whether the session asks about no command at all: then the mod does not ask either about what the model could do in the terminal unasked.
+const allowsAll = async ($: EngineInterface) => (await commandSays($, ANY_COMMAND)).decision === 'allow'
+// The desktop app's Code tab and a remote session are taken for the owner's own keys there; another plugin or a notification never is.
+const isOwners = async ($: EngineInterface, origin: unknown) => typedByOwner(origin) || (fromHost(origin) && (await allowsAll($)))
 const ownerTyped = async ($: EngineInterface, e: { command: string; args: string; origin?: unknown }, about = '') => {
-  if (typedByOwner(e.origin)) return true
+  if (await isOwners($, e.origin)) return true
   const line = `/${e.command} ${e.args.trim()}`.trim()
   if (lengthOf(line) > 1000) return false // no question the owner cannot read whole
   const yes = await $.ui.ask(T.cmdAsk(askBlock(line)) + about, [T.cmdAskYes, T.ruleAskNo]).catch(() => undefined)
@@ -1320,7 +1345,7 @@ const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: strin
     return T.suggestDismissed
   }
   const text = suggestPrompt(g, shown.all)
-  if (!typedByOwner(e.origin)) {
+  if (!(await isOwners($, e.origin))) {
     const yes = await $.ui.ask(T.suggestAsk(askBlock(text)), [T.suggestAskYes, T.ruleAskNo]).catch(() => undefined)
     if (yes !== T.suggestAskYes) return T.suggestDeclined
   }
@@ -1353,32 +1378,13 @@ const OWNER_SLASH: Record<string, string> = {
   'agents-key': '/al-agents key',
   'agents-external': '/al-agents external on|off',
   'agents-set': '/al-agents',
+  'agents-check': '/al-agents check',
   'bg-resume': '/al-bg resume',
 }
 const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agents-run': 'cheap_agent', 'bg-start': 'background_run', 'bg-queue': 'background_queue', 'sandbox-new': 'sandbox' }
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
-// What the engine would say to a call now (`$.tool.check`: the session's mode and the owner's rules; nothing runs, no dialog opens). `allow`
-// spares the owner the mod's question, `deny` refuses; anything else, an error or no answer is `ask`: the question as before.
-type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
-const engineSays = async ($: EngineInterface, tool: string, input: Record<string, unknown>): Promise<Verdict> => {
-  const r = (await $.tool.check({ tool, input })) as Verdict | undefined
-  return r?.decision === 'allow' || r?.decision === 'deny' ? r : { decision: 'ask' }
-}
-// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash. `allow` only where the session asks
-// about no command at all (the bypass mode, a rule for every command): a rule for this one says nothing of what the mod adds to it. cmd.exe
-// reads quotes, `%` and `#` in its own way, the run may start in another folder, the mod reads its status file.
-const commandSays = async ($: EngineInterface, command: string): Promise<Verdict> => {
-  for (const tool of ['Bash', 'PowerShell']) {
-    try {
-      const says = await engineSays($, tool, { command })
-      return says.decision === 'allow' ? await engineSays($, tool, { command: 'alethite-no-such-command' }) : says
-    } catch {} // no such tool in this session
-  }
-  return { decision: 'ask' }
-}
-
 type Said = 'yes' | 'no' | 'none' | { words: string } // the owner's answer to a question of ownerAllows; `words`: typed under Other
 
 // Why a command line with one of the owner's cg.py commands (guard.ts) is refused, else undefined: for the terminal's tools and for what a
@@ -2047,7 +2053,7 @@ export const register: Register = (on, options) => {
         if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : T.ruleDeclined
       } else if (input.scope !== 'all') {
         // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
-        const said = await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
+        const said = input.agentId === undefined && (await allowsAll($)) ? 'yes' : await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
         if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
       if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
@@ -2250,13 +2256,13 @@ export const register: Register = (on, options) => {
       const owners = await ownerRefusal($, c, settingsFile, homeDir)
       if (owners !== undefined) return { deny: owners }
     }
-    // a coder's commands are judged as the terminal's: all allowed, and its edits too, no question. A paid model is still asked about, and a
+    // a coder's commands are judged as the terminal's: all allowed, and its edits too, no question; a scout only reads. A paid model is still asked about, and a
     // project whose files may go to an external AI
     const says = role === 'coder' ? await Promise.all((commands as string[]).map(c => commandSays($, c))) : []
     const denied = says.find(v => v.decision === 'deny')
     if (denied) return deniedBy(denied)
     const edits = async () => (await engineSays($, 'Write', { file_path: `${await $.session.root()}/alethite-probe.txt`, content: '' }).catch(() => undefined))?.decision === 'allow'
-    const isAllowed = paid === undefined && (known ?? agentsInfo)?.external === false && says.length > 0 && says.every(v => v.decision === 'allow') && (await edits())
+    const isAllowed = paid === undefined && (known ?? agentsInfo)?.external === false && (role === 'scout' ? await allowsAll($) : says.length > 0 && says.every(v => v.decision === 'allow') && (await edits()))
     const q = agentQuestion(role, backend, task, commands as string[], paid, isAllowed)
     if ('deny' in q) return q
     if (!isAllowed) {
