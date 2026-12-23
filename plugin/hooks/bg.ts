@@ -19,8 +19,8 @@ export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; n
 
 // The last full line; a final line without its newline may be half written, so it counts only when it is the only one.
 export const lastLine = (text: string) => {
-  const lines = text.split('\n')
-  const isOpen = !text.endsWith('\n')
+  const lines = text.split(/\r\n|\r|\n/) // tqdm, curl, pip redraw their line with a bare \r
+  const isOpen = !/[\r\n]$/.test(text)
   const full = (isOpen ? lines.slice(0, -1) : lines).map(l => l.trim()).filter(Boolean)
   const line = full.at(-1) ?? (isOpen ? lines.at(-1)?.trim() : '')
   return line ? line.slice(0, 80) : '—'

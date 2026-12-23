@@ -32,6 +32,8 @@ test('lastLine', () => {
   expect(lastLine('a\nb\n')).toBe('b')
   expect(lastLine('a\nb')).toBe('a')
   expect(lastLine('b')).toBe('b')
+  expect(lastLine('1%\r50%\r99%\r')).toBe('99%')
+  expect(lastLine('start\n1%\r50%\r9')).toBe('50%')
   expect(lastLine('')).toBe('—')
   expect(lastLine('\n\n')).toBe('—')
   expect(lastLine('x'.repeat(200) + '\n').length).toBe(80)
