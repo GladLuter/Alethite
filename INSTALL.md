@@ -85,7 +85,7 @@ Use this path to change the code or to run `cg.py` by hand. The plugin is then r
    python C:\_git\Alethite\plugin\scripts\cg.py index
    ```
    When it finishes it prints one JSON line with the result.
-   - If you use two computers and sync is already set up on this one (see "Two computers: shared memory") and the index is new, run `cg.py sync` there first. This computer's records and vectors come back from its folder and need not be computed again. Otherwise ignore this.
+   - If you use two computers and sync is already set up on this one (see "Two computers: shared memory") and the index is new, run `python C:\_git\Alethite\plugin\scripts\cg.py sync --sync-dir \\NAS\share\alethite --max-seconds 3600` there first. This computer's records and vectors come back from its folder and need not be computed again. Otherwise ignore this.
 
 ## Updating
 
