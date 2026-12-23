@@ -76,7 +76,7 @@ const PYTHON = /(?:^|[\/\\])(?:python[\d.]*|pythonw|py)(?:\.exe)?$|^\$(?:env:)?\
 const RUNNER = /(?:^|[\/\\])(?:uv|poetry|pipenv)(?:\.exe)?$/i
 // `(`, `$(`, `name=$(` before a word and `)` after it are the shell's; a bracket inside a path stays
 const unbracket = (w: string) => w.replace(/^(?:(?:\$?[\w:]+\+?=)?[$@]?\()+/, '').replace(/\)+$/, '')
-const ALWAYS = ['forget', 'index-dir', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'bg-start', 'bg-resume', 'handoff-sent']
+const ALWAYS = ['forget', 'index-dir', 'facts-decide', 'lesson-save', 'lessons-suggest-no', 'lessons-share', 'catalog-add', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'settings-fill', 'bg-start', 'bg-resume', 'handoff-sent', 'sandbox-new', 'sandbox-clear']
 // these only when they change something
 const CHANGES: Record<string, (rest: string[]) => boolean> = {
   encrypt: r => r[0] !== 'status',
