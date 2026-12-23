@@ -4589,6 +4589,18 @@ test('background_run: a command of several lines is refused: only its first line
   expect(bgVerbs(m)).toEqual([])
 })
 
+test('background_run: a leading line break is trimmed before the question and the run', async ($, on) => {
+  const { m } = await runRig($, on)
+  await bgCall($, { command: '\r\npython train.py\n' })
+  expect(bgVerbs(m)[0]!.argv).toEqual(expect.arrayContaining(['--command=python train.py']))
+})
+
+test('background_run: a network folder is refused before the question', async ($, on) => {
+  const { m } = await runRig($, on)
+  for (const cwd of ['\\\\nas\\share', '//nas/share']) expect(await bgCall($, { cwd })).toEqual({ deny: T.bgUncCwd(cwd) })
+  expect(bgVerbs(m)).toEqual([])
+})
+
 test('background_run: a bad report or expected_minutes starts nothing', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { report: 'later' })).toEqual({ deny: T.bgBadInput })

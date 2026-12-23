@@ -122,6 +122,18 @@ class BgTest(unittest.TestCase):
                 self.start('echo ok', **kw)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'bg')))
 
+    def test_the_command_is_trimmed_and_holds_no_line_break(self):  # cmd.exe stops at the first one, with code 0
+        r = self.start('\r\necho hi\n')
+        self.assertEqual(self.finished(r['chain'])['jobs'][0]['command'], 'echo hi')
+        with self.assertRaises(ValueError):
+            self.start('echo a\necho b')
+
+    def test_a_network_folder_is_refused(self):  # cmd.exe would run in C:\\Windows
+        for cwd in ('\\\\localhost\\C$', '//localhost/C$', '\\\\?\\' + self.tmp):
+            with mock.patch('bg.os.path.isdir', return_value=True), mock.patch('bg._launch') as launch, self.assertRaisesRegex(ValueError, 'drive letter'):
+                self.start('echo hi', cwd=cwd)
+            launch.assert_not_called()
+
     def test_job_fields(self):
         r = self.start('echo ok', report='now', expected_minutes=2.5, status_file=os.path.join(self.tmp, 'st.txt'))
         j = self.finished(r['chain'])['jobs'][0]

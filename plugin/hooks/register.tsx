@@ -30,7 +30,7 @@ import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
 import { launch } from './worker'
-import { askBlock, fenced, HIDDEN, lengthOf, overLong } from './quote'
+import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
@@ -1978,10 +1978,11 @@ export const register: Register = (on, options) => {
     const input = e as unknown as { agentId?: string; name?: unknown; command?: unknown; cwd?: unknown; status_file?: unknown; if_cold?: unknown; report?: unknown; expected_minutes?: unknown }
     if (input.agentId !== undefined) return { deny: T.bgSubagent }
     const id = await $.session.id()
-    const { name, command, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
-    if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command.trim() || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
+    const { name, if_cold: ifCold, report = 'end', expected_minutes: minutes } = input
+    const command = typeof input.command === 'string' ? input.command.trim() : input.command // what the owner sees is what runs
+    if (typeof name !== 'string' || !name.trim() || typeof command !== 'string' || !command || (ifCold !== 'show' && ifCold !== 'new_worker')) return { deny: T.bgBadInput }
     if ((report !== 'now' && report !== 'end') || (minutes !== undefined && (typeof minutes !== 'number' || !(minutes > 0 && minutes < Infinity)))) return { deny: T.bgBadInput }
-    if (/[\r\n]/.test(command.trim())) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
+    if (/[\r\n]/.test(command)) return { deny: T.bgOneLine } // cmd.exe stops at the first line break, with code 0
     const statusFile = typeof input.status_file === 'string' && input.status_file ? input.status_file : undefined
     let cwd: string
     try {
@@ -1990,6 +1991,7 @@ export const register: Register = (on, options) => {
       await fail($, 'background_run', err)
       return { deny: message(err) }
     }
+    if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
     const q = bgQuestion(name, command, cwd, statusFile, ifCold)
     if ('deny' in q) return q
     const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)

@@ -161,8 +161,10 @@ def resume(chain, auto):
 
 def start(base, session, name, command, cwd, status_file, if_cold, report='end', expected_minutes=None, chain=None):
     bad_minutes = expected_minutes is not None and (isinstance(expected_minutes, bool) or not isinstance(expected_minutes, (int, float)) or not 0 < expected_minutes < float('inf'))
-    for bad, key in ((not os.path.isdir(cwd), 'bg_bad_cwd'), (if_cold not in ('show', 'new_worker'), 'bg_bad_if_cold'),
-                     (not name.strip() or not command.strip(), 'bg_empty'),
+    command = command.strip()
+    for bad, key in ((cwd[:2].replace('/', '\\') == '\\\\', 'bg_unc'), ('\n' in command or '\r' in command, 'bg_one_line'),
+                     (not os.path.isdir(cwd), 'bg_bad_cwd'), (if_cold not in ('show', 'new_worker'), 'bg_bad_if_cold'),
+                     (not name.strip() or not command, 'bg_empty'),
                      (status_file is not None and not os.path.isabs(status_file), 'bg_bad_status_file'),
                      (report not in ('now', 'end'), 'bg_bad_report'), (bad_minutes, 'bg_bad_expected')):
         if bad:
