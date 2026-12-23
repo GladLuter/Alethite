@@ -42,7 +42,7 @@ class Scheduler:
 
     @staticmethod
     def xml(minutes, script=job.CG):
-        return job.task_xml('pythonw.exe', '"%s" maintain' % script, minutes, datetime.datetime(2026, 11, 3, 9, 0))
+        return job.task_xml(sys.executable, '"%s" maintain' % script, minutes, datetime.datetime(2026, 11, 3, 9, 0))
 
     def __call__(self, args, **kw):
         verb, name = args[1], args[3]
@@ -107,7 +107,7 @@ class TaskTest(unittest.TestCase):
             calls.append(args)
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
-        out = job.install(self.dir, 20, python='C:\\Py\\python.exe', run=run, supported=lambda: True)
+        out = job.install(self.dir, 20, python=sys.executable, run=run, supported=lambda: True)
         self.assertEqual(calls, [[job.schtasks_exe(), '/Create', '/TN', 'Alethite', '/XML', os.path.join(self.dir, 'job.xml'), '/F']])
         with open(out['file'], encoding='utf-16') as f:
             self.assertIn('<Interval>PT20M</Interval>', f.read())
@@ -206,7 +206,7 @@ class TaskTest(unittest.TestCase):
         self.assertIsNone(job.target(s, lambda: False))  # no scheduler
 
     def follow(self, s):
-        return job.follow(self.dir, python='C:\\Py\\python.exe', run=s, supported=lambda: True)
+        return job.follow(self.dir, python=sys.executable, run=s, supported=lambda: True)
 
     def test_follow_reinstalls_when_target_differs(self):
         s = Scheduler({'Alethite': (45, 'C:\\clone\\plugin\\scripts\\cg.py')})
@@ -234,7 +234,7 @@ class TaskTest(unittest.TestCase):
 
         with mock.patch.object(job, 'CG', script):
             self.assertEqual(job.target(run, lambda: True), script)
-            self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True), [])
+            self.assertEqual(job.follow(self.dir, python=sys.executable, run=run, supported=lambda: True), [])
         self.assertNotIn('/Create', calls)
 
     def test_a_claude_folder_moved_by_claude_config_dir_is_indexed_by_commands_and_by_the_task(self):
@@ -242,7 +242,7 @@ class TaskTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': os.path.dirname(projects)}):
             self.assertEqual(cg._parser().parse_args(['maintain']).projects, projects)
         s = Scheduler({'Alethite': (45, job.CG)})
-        self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=s, supported=lambda: True, projects=projects), [])
+        self.assertEqual(job.follow(self.dir, python=sys.executable, run=s, supported=lambda: True, projects=projects), [])
         self.assertIn(escape('"%s" --projects "%s" maintain' % (job.CG, projects)), s.tasks['Alethite'])
         calls = len(s.calls)
         job.follow(self.dir, run=s, supported=lambda: True, projects=projects)
@@ -265,8 +265,19 @@ class TaskTest(unittest.TestCase):
         for folder, creates in (('\u6f22', 1), ('\u5b57', 2)):  # another folder of the same lossy form still remakes it
             projects = os.path.join(self.dir, folder, 'projects')
             for _ in range(3):
-                self.assertEqual(job.follow(self.dir, python='C:\\Py\\python.exe', run=run, supported=lambda: True, projects=projects), [])
+                self.assertEqual(job.follow(self.dir, python=sys.executable, run=run, supported=lambda: True, projects=projects), [])
             self.assertEqual([c[0] for c in s.calls].count('/Create'), creates)
+
+    def test_follow_makes_the_task_again_when_its_python_is_gone(self):
+        gone = os.path.join(self.dir, 'gone', 'pythonw.exe')
+        s = Scheduler({'Alethite': 45})
+        s.tasks['Alethite'] = s.tasks['Alethite'].replace('<Command>%s</Command>' % escape(sys.executable), '<Command>%s</Command>' % escape(gone))
+        self.assertEqual(self.follow(s), [])
+        self.assertIn('<Command>%s</Command>' % escape(job.pythonw(sys.executable)), s.tasks['Alethite'])
+        self.assertIn('<Interval>PT45M</Interval>', s.tasks['Alethite'])
+        s.calls.clear()
+        self.assertEqual(self.follow(s), [])  # and only once
+        self.assertEqual([c[0] for c in s.calls], ['/Query'])
 
     def test_follow_leaves_task_with_same_target(self):
         for script in (job.CG, job.CG.upper()):  # Windows paths differ in case only

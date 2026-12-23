@@ -180,9 +180,9 @@ def _query(run, supported, task):
     return out if code == 0 else ''
 
 
-def _arguments_in(xml):
+def _arguments_in(xml, tag='Arguments'):
     from xml.sax.saxutils import unescape  # here, not on top: see task_xml
-    m = re.search(r'<Arguments>([^<]+)</Arguments>', xml)
+    m = re.search(r'<%s>([^<]+)</%s>' % (tag, tag), xml)
     return unescape(m.group(1)) if m else None
 
 
@@ -194,7 +194,9 @@ def follow(folder, python=sys.executable, run=subprocess.run, supported=is_suppo
             return []
         xml = _query(run, supported, TASK)
         there, wanted = _arguments_in(xml), _arguments(projects)
-        if there and os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml:
+        command = _arguments_in(xml, 'Command')  # a removed Python leaves a task that starts nothing; '?' is a letter the console cannot print
+        gone = command and '?' not in command and not os.path.exists(command)
+        if there and (gone or os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml):
             install(folder, installed(run, supported) or MINUTES, python, run, supported=supported, projects=projects)
     except Exception as e:
         return [t('home_job_failed', e=e)]
