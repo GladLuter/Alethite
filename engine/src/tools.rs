@@ -29,8 +29,16 @@ pub struct Ctx {
     pub seen: std::cell::Cell<bool>,
     print: RefCell<Option<Print>>,
     imports: fence::Imports,
-    /// A hash of each file (by its real path) as the model last read or wrote it in this run.
-    known: RefCell<HashMap<PathBuf, u64>>,
+    /// Each file (by its real path) as the model last read or wrote it in this run.
+    known: RefCell<HashMap<PathBuf, Known>>,
+}
+
+struct Known {
+    hash: u64,
+    /// How many lines from the first one the reads have shown, with no gap.
+    upto: usize,
+    /// Shown to the last line: only then may write_file replace the file.
+    all: bool,
 }
 
 impl Ctx {
@@ -117,7 +125,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value, max: usize) -> String {
     };
     let out = match name {
         "read_file" => number(args, "offset")
-            .and_then(|offset| read_file(ctx, path, offset, number(args, "limit")?)),
+            .and_then(|offset| read_file(ctx, path, offset, number(args, "limit")?, max)),
         "list_files" => list_files(ctx, s("pattern")),
         "grep" => grep(ctx, s("pattern"), args["glob"].as_str()),
         "write_file" | "edit_file" | "run_command" if !ctx.coder => {
@@ -175,12 +183,24 @@ fn read_file(
     path: &str,
     offset: Option<u64>,
     limit: Option<u64>,
+    max: usize, // `call` cuts the result here
 ) -> Result<String, String> {
     let mut f = fence::open(&ctx.root, path)?;
     let bad = |e: std::io::Error| format!("cannot read: {e}");
     // the whole file, before any of it is shown: a change made between the two refuses the next write
+    let mut real = None;
     if let Some(hash) = text_hash(&mut f).map_err(bad)? {
-        remember(ctx, fence::resolve(&ctx.root, path)?, hash);
+        let at = fence::resolve(&ctx.root, path)?;
+        let mut known = ctx.known.borrow_mut();
+        let k = known.entry(at.clone()).or_insert(Known {
+            hash,
+            upto: 0,
+            all: false,
+        });
+        if k.hash != hash {
+            (k.hash, k.upto, k.all) = (hash, 0, false);
+        }
+        real = Some(at);
     }
     f.rewind().map_err(bad)?;
     let whole = limit.is_none();
@@ -194,11 +214,12 @@ fn read_file(
     let mut r = BufReader::new(f);
     let (mut out, mut buf) = (String::new(), Vec::new());
     let (mut n, mut late) = (0usize, false);
-    let (mut replaced, mut split, mut more) = (false, false, false);
+    let (mut replaced, mut split, mut more, mut end) = (false, false, false, false);
     loop {
         if n >= skip.saturating_add(take) {
+            end = r.fill_buf().is_ok_and(|b| b.is_empty());
             // the model set no limit of its own: it would take the part for the whole
-            more = whole && r.fill_buf().is_ok_and(|b| !b.is_empty());
+            more = whole && !end;
             break;
         }
         buf.clear();
@@ -208,6 +229,7 @@ fn read_file(
             .map_err(|e| format!("cannot read: {e}"))?
             == 0
         {
+            end = true;
             break;
         }
         if n.is_multiple_of(1024) && ctx.deadline.expired() {
@@ -251,11 +273,20 @@ fn read_file(
     if replaced {
         out.insert_str(0, "[not all of this is UTF-8 text: the marks \u{fffd} stand for bytes of another encoding, and write_file refuses this file]\n");
     }
-    Ok(if late {
-        note(Some("time limit")) + &out
-    } else {
-        out
-    })
+    if late {
+        out.insert_str(0, &note(Some("time limit")));
+    }
+    // a cut result counts for nothing: which lines got through is not looked at
+    if out.chars().count() <= max {
+        let mut known = ctx.known.borrow_mut();
+        if let Some(k) = real.and_then(|r| known.get_mut(&r)) {
+            if skip <= k.upto {
+                k.upto = k.upto.max(n);
+                k.all |= end;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A hash of the whole stream, None when it is no UTF-8 text. Read in pieces: a file may be far over the size edit_file takes.
@@ -281,20 +312,18 @@ fn text_hash(mut r: impl Read) -> std::io::Result<Option<u64>> {
     }
 }
 
-fn remember(ctx: &Ctx, real: PathBuf, hash: u64) {
-    ctx.known.borrow_mut().insert(real, hash);
-}
-
-/// What the coder wrote is what it knows the file to be.
-fn wrote(ctx: &Ctx, real: PathBuf, content: &[u8]) {
+/// The coder knows what it wrote; `all` when that was the whole file.
+fn wrote(ctx: &Ctx, real: PathBuf, content: &[u8], all: bool) {
     if let Ok(Some(hash)) = text_hash(content) {
-        remember(ctx, real, hash);
+        let mut known = ctx.known.borrow_mut();
+        let all = all || known.get(&real).is_some_and(|k| k.all);
+        known.insert(real, Known { hash, upto: 0, all });
     }
 }
 
 fn changed_since_read(ctx: &Ctx, real: &Path, hash: u64, path: &str) -> Result<(), String> {
     match ctx.known.borrow().get(real) {
-        Some(&k) if k != hash => Err(format!(
+        Some(k) if k.hash != hash => Err(format!(
             "refused: {path} changed since you read it, read it again"
         )),
         _ => Ok(()),
@@ -345,6 +374,11 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
             ));
         }
         changed_since_read(ctx, &real, hash, path)?;
+        if !ctx.known.borrow()[&real].all {
+            return Err(format!(
+                "refused: {path} exists and you have seen only a part of it, change it with edit_file or read the whole file first"
+            ));
+        }
         let mut head = [0; 3];
         f.rewind().map_err(bad)?;
         bom = f.read_exact(&mut head).is_ok() && head == *"\u{feff}".as_bytes();
@@ -372,7 +406,7 @@ fn write_file(ctx: &Ctx, path: &str, content: &str) -> Result<String, String> {
         content.insert(0, '\u{feff}');
     }
     let rel = fence::write_atomic(&ctx.root, path, content.as_bytes(), &ctx.imports)?;
-    wrote(ctx, real, content.as_bytes());
+    wrote(ctx, real, content.as_bytes(), true);
     mark(ctx, rel.clone());
     let ends = if crlf {
         "; wrote CRLF line ends, as the file had"
@@ -457,7 +491,7 @@ fn edit_file(ctx: &Ctx, path: &str, old: &str, new: &str) -> Result<String, Stri
     }
     let text = text.replacen(old, new, 1);
     let rel = fence::write_atomic(&ctx.root, path, text.as_bytes(), &ctx.imports)?;
-    wrote(ctx, real, text.as_bytes());
+    wrote(ctx, real, text.as_bytes(), false);
     mark(ctx, rel.clone());
     Ok(format!("edited {rel}"))
 }
@@ -1722,6 +1756,35 @@ mod tests {
         );
         // LF file: nothing changes
         assert_eq!(le("a\nb\n", "a\nb", "x\ny"), ("a\nb".into(), "x\ny".into()));
+    }
+    #[test]
+    fn write_file_needs_the_whole_file_seen() {
+        let d = tmp("part");
+        std::fs::write(d.0.join("a.txt"), "x\n".repeat(30)).unwrap();
+        let mut ctx = ctx(&d, 1000, 60, MAX_ENTRIES);
+        ctx.coder = true;
+        let read = |a: Value, max| call(&ctx, "read_file", &a, max);
+        let write = || {
+            let args = json!({"path": "a.txt", "content": "x\n".repeat(30)});
+            call(&ctx, "write_file", &args, 1000)
+        };
+        let refused = |why: &str| {
+            let said = write();
+            assert!(said.contains("only a part"), "{why}: {said}");
+        };
+        read(json!({"path": "a.txt", "limit": 5}), 1000);
+        refused("the first lines");
+        read(json!({"path": "a.txt", "offset": 11}), 1000);
+        refused("a gap");
+        read(json!({"path": "a.txt"}), 20);
+        refused("a cut result");
+        let edit = json!({"path": "a.txt", "old": "x\n".repeat(30), "new": "x\n".repeat(30)});
+        call(&ctx, "edit_file", &edit, 1000);
+        refused("an edit shows nothing");
+        read(json!({"path": "a.txt", "limit": 10}), 1000);
+        read(json!({"path": "a.txt", "offset": 11, "limit": 20}), 1000);
+        assert!(write().starts_with("wrote"), "two reads cover it");
+        assert!(write().starts_with("wrote"), "what it wrote it knows");
     }
     #[test]
     fn read_capped_stops_at_the_cap() {
