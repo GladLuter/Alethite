@@ -709,6 +709,8 @@ def _copy_project(top, repo, files):
         except (FileNotFoundError, PermissionError):  # gone, locked or refused; anything else (a full disk) fails `new`
             if os.path.lexists(source):  # else deleted since it was listed
                 failed.append(name)
+                with contextlib.suppress(OSError):
+                    _delete(target)  # an empty or cut file would be read as the real one
             continue
         count += 1
         long += len(target) >= 260

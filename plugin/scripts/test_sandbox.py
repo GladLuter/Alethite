@@ -367,6 +367,20 @@ class LeftOutTest(Base):
         self.assertEqual(out['files'], 1)
         self.assertEqual(out['note'], texts.t('sandbox_not_copied', n=2, name='a.txt'))
 
+    def test_a_file_that_could_not_be_copied_is_not_left_empty(self):
+        repo(self.project)
+        real = shutil.copyfile
+
+        def copy(source, target):
+            if source.endswith('a.txt'):
+                with open(target, 'w'):
+                    pass
+                raise PermissionError(13, 'locked')
+            return real(source, target)
+        with mock.patch.object(shutil, 'copyfile', copy):
+            out = self.made()
+        self.assertFalse(os.path.exists(os.path.join(self.root(out), 'repo', 'a.txt')))
+
     def test_another_copy_error_fails_new_with_its_reason(self):
         repo(self.project)
         real = shutil.copyfile
