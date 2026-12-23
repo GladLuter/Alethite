@@ -32,6 +32,7 @@ test('the folder follows the language; Russian keeps the folder of before', () =
 const front = (host: string, date: string, usd: number | null) => ({
   host,
   date,
+  since: '2026-09-11',
   usd_per_owner_msg: usd,
   rewrite_share: 0.3123,
   idle60_share: 0.2,
@@ -44,16 +45,17 @@ test('summary: one row per note, newest first, then by computer', () => {
   const s = summaryNote([front('B', '2026-11-13', 4.5), front('A', '2026-10-20', 5), front('A', '2026-11-13', 4)])
   const rows = s.split('\n').filter(l => /^\| 2026/.test(l))
   expect(rows.map(r => r.split('|')[1]!.trim() + ' ' + r.split('|')[2]!.trim())).toEqual(['2026-11-13 A', '2026-11-13 B', '2026-10-20 A'])
+  expect(rows[0]!.split('|')[3]!.trim()).toBe('2026-09-11') // measurements of different length stand side by side
   expect(rows[0]).toContain('$4.00')
   expect(rows[0]).toContain('31.2%')
   expect(rows[0]).toContain('400 000')
-  expect(rows[0]!.split('|')[8]!.trim()).toBe('3.1%') // stage 3: what recall's results cost
+  expect(rows[0]!.split('|')[9]!.trim()).toBe('3.1%') // stage 3: what recall's results cost
 })
 test('summary: a missing figure is a dash, a file that is no note is left out', () => {
   const s = summaryNote([front('A', '2026-11-13', null), { title: 'not a measurement' }, {}])
   const rows = s.split('\n').filter(l => /^\| 2026/.test(l))
   expect(rows).toHaveLength(1)
-  expect(rows[0]!.split('|')[3]!.trim()).toBe('—')
+  expect(rows[0]!.split('|')[4]!.trim()).toBe('—')
 })
 
 test('al-stats share: days and an install day, either alone, 7 days by default; other words are no share command', () => {

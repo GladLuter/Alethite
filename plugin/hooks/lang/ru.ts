@@ -175,7 +175,7 @@ export const ru: Partial<Texts> = {
   statsSummary: 'Сводка',
   summaryTitle: '# Сводка замеров',
   summaryHint: 'Собрана командой /al-stats из заметок по компьютерам; руками не править.',
-  summaryColumns: ['дата', 'компьютер', '$ на сообщение владельца, главные чаты', 'перезаписи кэша', 'из них после паузы ≥ 60 мин', 'медианный контекст', 'сообщений владельца', 'результаты recall'],
+  summaryColumns: ['дата', 'компьютер', 'с дня', '$ на сообщение владельца, главные чаты', 'перезаписи кэша', 'из них после паузы ≥ 60 мин', 'медианный контекст', 'сообщений владельца', 'результаты recall'],
 
   // lean agents: the rule the model reads in every prompt, to pick the cheap subagent types
   leanRule:

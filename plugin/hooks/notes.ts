@@ -34,6 +34,7 @@ export const summaryNote = (fronts: Record<string, unknown>[]) => {
     .map(({ date, host, f }) => [
       date,
       host,
+      f.since === undefined ? '—' : String(f.since).slice(0, 10), // the first day: a week and nine weeks do not compare
       num(f.usd_per_owner_msg, usd),
       num(f.rewrite_share, pct),
       num(f.idle60_share, pct),
