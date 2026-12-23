@@ -375,6 +375,8 @@ def _keep_better(home, orr, suite):
     scores = {m.get('model'): m for m in was.get('tested') or [] if isinstance(m, dict)}
     tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
     free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
+    # a model that was asked and refused (404: no provider) does not work: not the same as one not tested again
+    free -= {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('chat HTTP 4')}
     rec = dict(orr.get('recommend') or {})
     kept, same = {}, old.get('suite') == suite
     for role, model in picks.items():

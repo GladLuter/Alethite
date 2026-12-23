@@ -505,6 +505,15 @@ class RunTest(Base):
         tasks = rs[rs.index('const TASKS'):rs.index('pub fn worst_requests')]
         self.assertEqual(agents.SET_REQUESTS, sum(map(int, re.findall(r'\bsteps: (\d+)', tasks))))
 
+    def test_a_pick_that_answers_404_is_not_kept(self):
+        def rep(tested, skipped, rec):
+            return {'suite': 3, 'openrouter': {'free': [{'id': 'p/best:free'}, {'id': 'q/ok:free'}], 'tested': tested, 'skipped': skipped, 'recommend': rec}}
+
+        agents.save_check(self.home, rep([{'model': 'p/best:free', 'score': 6, 'of': 6}], [], {'scout': 'p/best:free'}))
+        again = rep([{'model': 'q/ok:free', 'score': 3, 'of': 6}], [{'model': 'p/best:free', 'reason': 'chat HTTP 404: No endpoints found'}], {'scout': 'q/ok:free'})
+        agents.save_check(self.home, again)
+        self.assertEqual(agents.last_check(self.home)['recommend']['openrouter']['scout'], 'q/ok:free')
+
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
             f.write('{"date": "yesterday"}')
