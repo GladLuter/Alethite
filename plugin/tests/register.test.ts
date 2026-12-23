@@ -4546,6 +4546,78 @@ test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', a
   expect(bgVerbs(m)[0]!.argv).toContain(`--command=${command}`)
 })
 
+// the engine's own verdict (`$.tool.check`) decides whether the owner is asked at all
+const verdicts = (on: any, of: Record<string, string | undefined>) => {
+  const asked: { tool: string; input: any }[] = []
+  on('tool.check', (_: unknown, e: any, next: any) => {
+    if (!['Bash', 'PowerShell', 'mcp__alethite__worker_later'].includes(e.tool)) return next(e) // the question's own check
+    asked.push({ tool: e.tool, input: e.input })
+    const decision = of[e.input.command ?? e.tool] ?? of['*']
+    if (decision === 'error') throw new Error('boom')
+    return { decision, reason: 'Bash(rm:*)' }
+  })
+  return asked
+}
+
+test('background_run: an allow of the engine asks nothing, also a command too long for the question', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const checks = verdicts(on, { '*': 'allow' })
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  await bgCall($, { command: `echo ${'x'.repeat(2500)}` })
+  expect(q.asked).toHaveLength(0)
+  expect(ofCg(m, 'bg-start')).toHaveLength(1)
+  expect(checks[0]!.tool).toBe('Bash')
+  expect(await bgCall($, { status_file: 'C:/x/s.txt' })).toEqual({ deny: T.bgStatusOutside('C:/w') }) // the folder rule stays
+  expect(await bgCall($, { agentId: AG })).toEqual({ deny: T.bgSubagent })
+})
+
+for (const decision of ['ask', 'error']) {
+  test(`background_run: ${decision} from the engine asks the owner as before`, async ($, on) => {
+    const q = answeringAs(on, T.ruleAskNo)
+    verdicts(on, { '*': decision })
+    const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+    expect(await bgCall($)).toEqual({ deny: T.runDeclined })
+    expect(q.asked).toHaveLength(1)
+    expect(ofCg(m, 'bg-start')).toHaveLength(0)
+  })
+}
+
+test('background_run: a deny of the engine refuses with its reason, nothing is asked or started', async ($, on) => {
+  const q = answeringAs(on, T.runAskYes)
+  verdicts(on, { '*': 'deny' })
+  const { m } = await runRig($, on)
+  expect(await bgCall($)).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect(ofCg(m, 'bg-start')).toHaveLength(0)
+})
+
+test('background_run and a coder refuse the owner’s cg.py commands though the engine allows them; other cg.py commands run', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const checks = verdicts(on, { '*': 'allow' })
+  const { m } = await runRig($, on)
+  const off = 'python C:/clone/plugin/scripts/cg.py encrypt off'
+  const refused = { deny: T.ownerSlash('encrypt', '/al-encrypt') }
+  expect(await bgCall($, { command: off })).toEqual(refused)
+  expect(await $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'coder', task: 't', commands: ['npm test', off] })).toEqual(refused)
+  expect([checks.length, q.asked.length, ofCg(m, 'bg-start').length]).toEqual([0, 0, 0])
+  await bgCall($, { command: 'python C:/clone/plugin/scripts/cg.py embed' })
+  expect(ofCg(m, 'bg-start')).toHaveLength(1)
+})
+
+test('worker_later: an allow of the engine sets the wait with no question, a deny refuses it', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { '*': 'allow' }
+  const checks = verdicts(on, of)
+  const { m } = await delayed($, on, '')
+  const note = 'n'.repeat(3000)
+  expect(await later($, { at: new Date(SOON).toISOString(), note })).toEqual({ result: T.laterSet(when(new Date(SOON).toISOString(), NOW)) })
+  expect(checks[0]!.tool).toBe('mcp__alethite__worker_later')
+  of['*'] = 'deny'
+  expect(await later($, { at: new Date(SOON).toISOString(), note: 'x' })).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect((m.store.get('delayed:id') as { text: string }).text).toBe(note)
+})
+
 // background runs: what happens when one ends (task 5)
 const WARM = NOW - 60_000
 const COLD = NOW - 2 * 3_600_000
@@ -5470,6 +5542,30 @@ test('cheap_agent: a task too long for the question to show whole is refused, no
   expect(await agentCall($, { task: 'x'.repeat(2001) })).toEqual({ deny: T.askTooLong('task', 2001, 2000) })
   expect(asked).toEqual([])
   expect(seen.req).toBeUndefined()
+})
+
+test('cheap_agent: a coder whose commands the engine allows is not asked about; one refused command refuses, one to ask about asks', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { 'npm test': 'allow', 'npm run long': 'allow', 'rm -rf x': 'deny', 'git push': 'ask' }
+  verdicts(on, of)
+  const seen = spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($, { role: 'coder', task: 'x'.repeat(2500), commands: ['npm test', 'npm run long'] })
+  expect([q.asked.length, seen.req !== undefined]).toEqual([0, true])
+  expect(await agentCall($, { role: 'coder', commands: ['npm test', 'rm -rf x'] })).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect(await agentCall($, { role: 'coder', commands: ['npm test', 'git push'] })).toEqual({ deny: T.runDeclined })
+  expect(await agentCall($, { role: 'coder' })).toEqual({ deny: T.runDeclined }) // no command to judge: asked as before
+  expect(q.asked).toHaveLength(2)
+})
+
+test('cheap_agent: a paid model is asked about though the engine allows the commands', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { '*': 'allow' })
+  const openrouter = { ...AGENTS.openrouter, coder: 'vendor/big', paid: { scout: false, coder: true } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter }, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  expect(await agentCall($, { role: 'coder', backend: 'openrouter', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
+  expect(q.asked[0]).toContain(T.agentAskPaid('vendor/big'))
 })
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {

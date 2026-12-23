@@ -495,6 +495,7 @@ export const en = {
   runUnanswered: 'Alethite: the owner gave no answer: the question was closed, or it could not be shown (with -p, in headless mode or where AskUserQuestion is missing Alethite cannot ask, so it does not do this there); nothing was done.',
   runOther: (words: string) => `Alethite: the owner did not say yes; nothing was done. The owner wrote instead: ${JSON.stringify(words)}`,
   runInterrupted: 'Alethite: the turn was interrupted while the owner was asked; nothing was done.',
+  runDenied: (why: string) => `Alethite: a permission rule or the mode of this session refuses this command${why ? `: ${why}` : ''}; nothing was done.`,
   cmdAsk: (command: string) => `This command did not come from the input line of your terminal (it may come from the desktop app, a remote session, the SDK, another plugin or the model). It changes a setting, deletes data or sends data out. Run it?\n\n${command}`,
   cmdAskYes: 'Yes, run it',
   cmdDeclined: 'Not run: a command that changes a setting, deletes data or sends data out runs only when you type it or say yes.',

@@ -1354,7 +1354,50 @@ const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agen
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
+// What the engine would say to a call now (`$.tool.check`: the session's mode and the owner's rules; nothing runs, no dialog opens). `allow`
+// spares the owner the mod's question, `deny` refuses; anything else, an error or no answer is `ask`: the question as before.
+type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
+const engineSays = async ($: EngineInterface, tool: string, input: Record<string, unknown>): Promise<Verdict> => {
+  const r = (await $.tool.check({ tool, input })) as Verdict | undefined
+  return r?.decision === 'allow' || r?.decision === 'deny' ? r : { decision: 'ask' }
+}
+// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash.
+const commandSays = async ($: EngineInterface, command: string): Promise<Verdict> => {
+  for (const tool of ['Bash', 'PowerShell']) {
+    try {
+      return await engineSays($, tool, { command })
+    } catch {} // no such tool in this session
+  }
+  return { decision: 'ask' }
+}
+
 type Said = 'yes' | 'no' | 'none' | { words: string } // the owner's answer to a question of ownerAllows; `words`: typed under Other
+
+// Why a command line with one of the owner's cg.py commands (guard.ts) is refused, else undefined: for the terminal's tools and for what a
+// background run or a cheap agent would run past them. A failure lets the command run.
+const ownerRefusal = async ($: EngineInterface, command: unknown, settingsFile: string | undefined, homeDir: string | undefined) => {
+  let deny: string | undefined
+  try {
+    for (const { sub, db, line } of ownerCommands(command)) {
+      if (db !== undefined) {
+        if (isUnresolved(db)) {
+          deny = T.ownerDbPath(sub)
+          break
+        }
+        let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
+        try {
+          if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
+        } catch {
+          indexDir = null
+        }
+        if (!isRealIndex(db, indexDir, homeDir)) continue
+      }
+      deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
+      break
+    }
+  } catch {}
+  return deny
+}
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1975,6 +2018,7 @@ export const register: Register = (on, options) => {
     }),
   )
 
+  const deniedBy = (v: Verdict) => ({ deny: T.runDenied(v.reason ?? '') })
   const refusalOf = (said: Said) => ({ deny: typeof said === 'object' ? T.runOther(said.words) : said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
@@ -2031,10 +2075,17 @@ export const register: Register = (on, options) => {
       return { deny: message(err) }
     }
     if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
-    const q = bgQuestion(name, command, cwd, statusFile, ifCold)
+    const owners = await ownerRefusal($, command, settingsFile, homeDir) // the terminal's guard does not see this run
+    if (owners !== undefined) return { deny: owners }
+    const says = await commandSays($, command)
+    if (says.decision === 'deny') return deniedBy(says)
+    const isAllowed = says.decision === 'allow'
+    const q = bgQuestion(name, command, cwd, statusFile, ifCold, isAllowed)
     if ('deny' in q) return q
-    const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
-    if (said !== 'yes') return refusalOf(said)
+    if (!isAllowed) {
+      const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
+      if (said !== 'yes') return refusalOf(said)
+    }
     if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     return served($, 'background_run', async () => {
       // read after the owner's answer, which may take minutes: a chain told and removed meanwhile must not be told again from a stale record
@@ -2088,11 +2139,15 @@ export const register: Register = (on, options) => {
         at = typeof asked === 'string' ? Date.parse(asked) : NaN
         if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
       }
-      // the note goes later as the owner's own message: the owner reads all of it now, each time
-      const long = overLong([['note', note, NOTE_MAX]])
-      if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
-      if (said !== 'yes') return refusalOf(said)
+      const says = await engineSays($, 'mcp__alethite__worker_later', { at: asked, note, ...(model ? { model } : {}) }).catch((): Verdict => ({ decision: 'ask' }))
+      if (says.decision === 'deny') return deniedBy(says)
+      if (says.decision !== 'allow') {
+        // the note goes later as the owner's own message: the owner reads all of it now, each time
+        const long = overLong([['note', note, NOTE_MAX]])
+        if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
+        const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
+        if (said !== 'yes') return refusalOf(said)
+      }
       if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it sets nothing
       // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
       const [cur, after] = await Promise.all([$.store.get(`delayed:${id}`) as Promise<{ by?: unknown } | undefined>, $.clock.now()])
@@ -2178,10 +2233,21 @@ export const register: Register = (on, options) => {
     const or = known?.openrouter
     // the paid model, '?' when nothing says whether there is one: it goes into the question and into the grant, so a yes for a free run covers no other
     const paid = backend !== 'ollama' && !known ? '?' : or?.on === true && or.paid?.[role] === true ? or[role] : undefined
-    const q = agentQuestion(role, backend, task, commands as string[], paid)
+    for (const c of role === 'coder' ? (commands as string[]) : []) {
+      const owners = await ownerRefusal($, c, settingsFile, homeDir)
+      if (owners !== undefined) return { deny: owners }
+    }
+    // a coder's commands are judged as the terminal's: all allowed, no question (a paid model is still asked about)
+    const says = role === 'coder' ? await Promise.all((commands as string[]).map(c => commandSays($, c))) : []
+    const denied = says.find(v => v.decision === 'deny')
+    if (denied) return deniedBy(denied)
+    const isAllowed = paid === undefined && says.length > 0 && says.every(v => v.decision === 'allow')
+    const q = agentQuestion(role, backend, task, commands as string[], paid, isAllowed)
     if ('deny' in q) return q
-    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[], paid }, q.ask).catch(() => 'none' as const)
-    if (said !== 'yes') return refusalOf(said)
+    if (!isAllowed) {
+      const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[], paid }, q.ask).catch(() => 'none' as const)
+      if (said !== 'yes') return refusalOf(said)
+    }
     const signal = next.signal as AbortSignal | undefined
     if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
@@ -2467,26 +2533,7 @@ export const register: Register = (on, options) => {
   // The owner's cg.py commands (guard.ts) are refused each time, to the main chat and every subagent. The mod's own runs do not pass here
   // ($.process), and a failure lets the command run.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    let deny: string | undefined
-    try {
-      for (const { sub, db, line } of ownerCommands(e.command)) {
-        if (db !== undefined) {
-          if (isUnresolved(db)) {
-            deny = T.ownerDbPath(sub)
-            break
-          }
-          let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
-          try {
-            if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
-          } catch {
-            indexDir = null
-          }
-          if (!isRealIndex(db, indexDir, homeDir)) continue
-        }
-        deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
-        break
-      }
-    } catch {}
+    const deny = await ownerRefusal($, e.command, settingsFile, homeDir)
     return deny === undefined ? next(e) : { deny }
   })
 
