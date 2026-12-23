@@ -142,7 +142,7 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
     if let Err(e) = probe(base, &m.name, &d.part(task_secs())) {
         m.reason = if d.expired() {
             BUDGET_SPENT.into()
-        } else if e == BUDGET_SPENT {
+        } else if e == BUDGET_SPENT || e.contains("timed out") {
             "read-a-file probe: the model took too long".into()
         } else if e.is_empty() {
             "failed the read-a-file probe".into()

@@ -629,6 +629,11 @@ fn a_model_that_never_ends_its_probe_answer_leaves_the_others_their_time() {
         ],
     );
     assert_eq!(model(&r, "loop:2b")["scout"], false, "{r}");
+    assert_eq!(
+        model(&r, "loop:2b")["reason"],
+        "read-a-file probe: the model took too long",
+        "{r}"
+    );
     assert_eq!(model(&r, "ok:8b")["scout"], true, "{r}");
 }
 

@@ -43,8 +43,9 @@ enum Fail {
 
 /// A request that failed without a status: a dropped connection, unless the time ran out.
 fn lost(e: String) -> Fail {
-    if e.contains("timed out") {
-        Fail::Other(e)
+    // Windows gives a timeout the system's own text, in the language of Windows: only its number can be told
+    if e.contains("timed out") || e.contains("os error 10060") {
+        Fail::Other("chat: the request timed out".into())
     } else {
         Fail::Dropped(e)
     }
