@@ -1894,11 +1894,11 @@ class BgCommandsTest(unittest.TestCase):
             out.buffer.seek(0)
             out.buffer.truncate()
             with mock.patch('bg.spawn_detached', return_value=1) as spawn, mock.patch.object(sys, 'stdout', out):
-                code = cg.main(['--db', db, 'maintain-detached'])
+                code = cg.main(['--db', db, '--projects', tmp, 'maintain-detached'])
             out.flush()
             self.assertEqual((code, json.loads(out.buffer.getvalue().decode('utf-8'))), (0, want))
             self.assertEqual([c[0][0] for c in spawn.call_args_list],
-                             [[sys.executable, os.path.abspath(cg.__file__), 'maintain']] if on else [])
+                             [[sys.executable, os.path.abspath(cg.__file__), '--projects', tmp, 'maintain']] if on else [])
 
 
 if __name__ == '__main__':
