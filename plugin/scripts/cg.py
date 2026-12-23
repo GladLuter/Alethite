@@ -854,10 +854,10 @@ def _stdin_task():
     return task
 
 
-def _sandbox_new(a):  # {"project", "packages"?, "take"?} on stdin
+def _sandbox_new(a):  # {"project", "packages"?, "take"?, "allow"?: the owner said yes to the place} on stdin
     import sandbox
     task = _stdin_task()
-    return sandbox.new(task.get('project'), task.get('packages'), _agents_home(a), _plugin_dir(), task.get('take'))
+    return sandbox.new(task.get('project'), task.get('packages'), _agents_home(a), _plugin_dir(), task.get('take'), task.get('allow') is True)
 
 
 def _sandbox_run(a):  # {"copy", "command", "stdin"?, "seconds"?, "cwd"?} on stdin
@@ -866,9 +866,10 @@ def _sandbox_run(a):  # {"copy", "command", "stdin"?, "seconds"?, "cwd"?} on std
     return sandbox.run(task.get('copy'), task.get('command'), task.get('stdin'), task.get('seconds'), _agents_home(a), _plugin_dir(), task.get('cwd'))
 
 
-def _sandbox_state(a):  # {"project"} on stdin
+def _sandbox_state(a):  # {"project", "copy"?} on stdin
     import sandbox
-    return sandbox.state(_stdin_task().get('project'), _agents_home(a))
+    task = _stdin_task()
+    return sandbox.state(task.get('project'), _agents_home(a), task.get('copy'))
 
 
 def _agents_key(a):

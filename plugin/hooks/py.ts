@@ -65,7 +65,7 @@ export const healthLines = (h: {
   homeNotes?: string[] // the notes of the move of the mod folder in the status answer shown
 }) => {
   const err = typeof h.index === 'string' ? h.index : undefined
-  const i = (typeof h.index === 'string' ? {} : h.index) as { job?: JobRun | null; vectors?: Vectors; project?: Project; encryption?: EncryptStatus; cleanup?: CleanupStatus; index_dir?: IndexDirStatus; sync?: SyncStatus; sandboxes?: { count: number; mb: number } }
+  const i = (typeof h.index === 'string' ? {} : h.index) as { job?: JobRun | null; vectors?: Vectors; project?: Project; encryption?: EncryptStatus; cleanup?: CleanupStatus; index_dir?: IndexDirStatus; sync?: SyncStatus; sandboxes?: { count: number; mb: number; places?: string[] } }
   const { job, vectors: v, project: p, encryption: enc, cleanup, index_dir: dir, sandboxes: boxes } = i
   return [
     T.healthVersion(h.version),
@@ -83,7 +83,7 @@ export const healthLines = (h: {
     ...(h.lessons === undefined ? [] : [T.healthLessons(h.lessons.count, h.lessons.shown, h.lessons.chars, h.lessons.stopped, h.lessons.isOn)]),
     ...(h.rules && h.rules.global > 0 ? [T.healthRules(h.rules.global, h.rules.tokens, h.lessons?.isOn ?? true)] : []),
     ...(cleanup ? [cleanupHealth(cleanup)] : []),
-    ...(boxes ? [T.healthSandboxes(boxes.count, boxes.mb)] : []),
+    ...(boxes ? [T.healthSandboxes(boxes.count, boxes.mb, boxes.places)] : []),
     ...(h.syncDir === undefined ? [] : syncHealth(h.syncDir, i.sync)),
     ...(err !== undefined || !('job' in i) ? [] : jobHealth(job)),
     // a last error that is a note shown under the sync folder (no key: /al-sync tells it as an error) is said once, as the note

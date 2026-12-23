@@ -1,17 +1,19 @@
 """A sandbox for each project: a copy of its files and of this Python, in which the engine runs programs inside a Windows AppContainer
-(engine/src/sandbox.rs). It lies in <mod folder>-sandbox/<12 hex of the project's path>: `scenarios` and `tools/python` stay, `repo`,
-`tmp` and `home` are made anew by each `new`, from the project as it is then. Its record (<12 hex>.json) lies beside it, out of the
-container's reach."""
+(engine/src/sandbox.rs). It lies in <sandboxDir of the settings, else <mod folder>-sandbox>/<folder name>-<12 hex of the project's path>:
+`scenarios` and `tools/python` stay, `repo`, `tmp` and `home` are made anew by each `new`, from the project as it is then. Its record
+(the same name .json) lies beside it, out of the container's reach."""
 import concurrent.futures
 import contextlib
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 import re
 import shutil
 import site
 import stat
+import subprocess
 import sys
 import sysconfig
 import time
@@ -23,14 +25,16 @@ import handoff
 from texts import t
 
 IDLE = 15 * 60  # seconds a run keeps its sandbox after its last command; longer than the longest command (600 s), so a running one counts
-# `running` of a record: {token: the time its command is over at the latest}, so `take` leaves a running one alone and a killed one ends
+# `running` of a record: the tokens of its commands; each holds <pid>.<token>.lock, which Windows frees however its process ends
 DAY = 86400
 MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
 MAX_PROJECT = 500 * 1024 * 1024
+PLACES = 'sandbox-places.json'  # in the mod's folder: the earlier `sandboxDir`s
 KEY = 'alethite-key.json'  # in tools/python: which Python and packages it was built for, swapped together with it
 WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
-ID = r'[0-9a-f]{12}'
+ID = r'(?:[\w-]{1,40}-)?[0-9a-f]{12}'  # the folder name of the project, for the owner to read, and the hash of its path
+COPY = '(%s)-([0-9a-f]{6})' % ID
 # mkdir(0o700), as tempfile calls it, gives the folder an ACL of the user alone on Windows (Python 3.12.4 and later): not the container
 SITECUSTOMIZE = '''import os
 
@@ -50,8 +54,94 @@ class _No(Exception):
     """A refusal in words for the owner and the model."""
 
 
-def base_dir(home):
+def _default_dir(home):
     return os.path.normpath(home) + '-sandbox'
+
+
+def _configured(home):
+    """The `sandboxDir` of the mod's settings file, '' when it is empty, absent or the file cannot be read."""
+    with contextlib.suppress(Exception):
+        d = crypto._read(os.path.join(home, 'settings.json')).get('sandboxDir')
+        if isinstance(d, str):
+            return d.strip().strip('"')  # "Copy as path" puts quotes around it
+    return ''
+
+
+def base_dir(home):
+    d = _configured(home)
+    return os.path.normpath(d) if d else _default_dir(home)
+
+
+def _check_dir(path, home):
+    """Refuses a `sandboxDir` that is no place for copies of projects."""
+    def no(why):
+        raise _No(t('sandbox_dir_bad', path=path, why=t(why)))
+    if not re.match(r'[A-Za-z]:[\\/]', path):
+        no('sandbox_dir_local')
+    kind = ctypes.windll.kernel32.GetDriveTypeW(path[:2] + '\\')
+    if kind == 4:  # DRIVE_REMOTE
+        no('sandbox_dir_local')
+    if kind < 2 or not os.path.isdir(path[:2] + '\\'):
+        no('sandbox_dir_away')
+    real = os.path.realpath(path)
+    folder = real
+    while True:
+        if os.path.exists(os.path.join(folder, '.git')):
+            no('sandbox_dir_git')
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    claude = os.path.join(os.path.expanduser('~'), '.claude')
+    if any(_within(real, f) for f in [claude, *_private(home)]) and not _within(real, _default_dir(home)):
+        no('sandbox_dir_claude')
+    drives = filter(None, (os.environ.get(n) for n in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')))
+    if any(_within(real, f) for f in drives) or any(p.lower().startswith('onedrive') for p in real.split(os.sep)):
+        no('sandbox_dir_onedrive')
+
+
+def _lock_down(folder):
+    """The folder for the owner, SYSTEM and Administrators alone, nothing inherited: a folder on C: lets every user change what is in it."""
+    system = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+    hidden = {'capture_output': True, 'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0), 'timeout': 60}
+    who = subprocess.run([os.path.join(system, 'whoami.exe'), '/user', '/fo', 'csv', '/nh'], **hidden)
+    sid = re.search(rb'S-1-[0-9-]+', who.stdout)
+    if not sid:
+        raise _No(t('sandbox_failed', e='whoami: no SID'))
+    grants = ['*%s:(OI)(CI)F' % s for s in (sid.group().decode(), 'S-1-5-18', 'S-1-5-32-544')]
+    done = subprocess.run([os.path.join(system, 'icacls.exe'), folder, '/inheritance:r', '/grant:r', *grants], **hidden)
+    if done.returncode:
+        raise _No(t('sandbox_failed', e='icacls: exit %d' % done.returncode))
+
+
+def _places(home):
+    """Every folder sandboxes were made in: today's first, then the one beside the mod's folder and the earlier `sandboxDir`s."""
+    seen = []
+    with contextlib.suppress(Exception), open(os.path.join(home, PLACES), encoding='utf-8') as f:
+        seen = [p for p in json.load(f) if isinstance(p, str)]
+    return list({os.path.normcase(p): p for p in [base_dir(home), _default_dir(home), *seen]}.values())
+
+
+def _take_scenarios(old, pid, root):
+    """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
+    source = os.path.join(old, pid, 'scenarios')
+    if not _kept(os.path.join(old, pid)) or _running(old, pid, _record(old, pid)):
+        return
+    folders = ['']
+    while folders:
+        sub_ = folders.pop()
+        for name in os.listdir(_long(os.path.join(source, sub_))):
+            rel = os.path.join(sub_, name)
+            path, target = _long(os.path.join(source, rel)), _long(os.path.join(root, 'scenarios', rel))
+            st = os.lstat(path)
+            if _is_link(st):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                folders.append(rel)
+            elif not os.path.lexists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copyfile(path, target)
+                _delete(path)
 
 
 # ---- files
@@ -70,36 +160,42 @@ def _long(path):
 
 
 def _delete(path):
-    """Removes a file or tree; a link or junction goes itself and what it points at stays. Read-only files go too."""
-    _delete_one(_long(path))
-
-
-def _delete_one(p):
-    try:
-        attributes = os.lstat(p).st_file_attributes
-    except FileNotFoundError:
-        return
-    link, folder = attributes & 0x400, attributes & 0x10
-    if folder and not link:
-        with os.scandir(p) as it:
-            inside = [e.path for e in it]
-        for e in inside:
-            _delete_one(e)
-    remove = os.rmdir if folder else os.remove
-    try:
-        remove(p)
-    except PermissionError:  # read-only: cleared on `p` itself, never on what a link points at (chmod may reach it)
-        ctypes.windll.kernel32.SetFileAttributesW(p, 0x80)  # FILE_ATTRIBUTE_NORMAL
-        remove(p)
+    """Removes a file or tree; a link or junction goes itself and what it points at stays. Read-only files go too. With a list, not
+    by recursion: a program can nest more folders than Python can call."""
+    todo = [(_long(path), False)]
+    while todo:
+        p, emptied = todo.pop()
+        try:
+            attributes = os.lstat(p).st_file_attributes
+        except FileNotFoundError:
+            continue
+        link, folder = attributes & 0x400, attributes & 0x10
+        if folder and not link and not emptied:
+            with os.scandir(p) as it:
+                inside = [(e.path, False) for e in it]
+            todo.append((p, True))
+            todo.extend(inside)
+            continue
+        remove = os.rmdir if folder else os.remove
+        try:
+            remove(p)
+        except PermissionError:  # read-only: cleared on `p` itself, never on what a link points at (chmod may reach it)
+            ctypes.windll.kernel32.SetFileAttributesW(p, 0x80)  # FILE_ATTRIBUTE_NORMAL
+            remove(p)
 
 
 def _size(path):
-    total = 0
-    with os.scandir(path) as it:
-        for e in it:
-            st = e.stat(follow_symlinks=False)
-            if not _is_link(st):
-                total += _size(e.path) if stat.S_ISDIR(st.st_mode) else st.st_size
+    total, folders = 0, [path]
+    while folders:
+        with os.scandir(folders.pop()) as it:
+            for e in it:
+                st = e.stat(follow_symlinks=False)
+                if _is_link(st):
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    folders.append(e.path)
+                else:
+                    total += st.st_size
     return total
 
 
@@ -137,19 +233,46 @@ def _plain(top, name, seen):
     return st if stat.S_ISREG(st.st_mode) else None
 
 
-def _outside(top, base):
-    """The pathspec that leaves the sandboxes out when the project holds their folder (a home folder that is a repository)."""
-    base = os.path.realpath(base)
-    if not os.path.normcase(base).startswith(os.path.normcase(os.path.join(top, ''))):
-        return []
-    return ['--', '.', ':(exclude,literal,icase)' + os.path.relpath(base, top).replace('\\', '/')]
+def _link_on(top, name, seen):
+    """The first part of `name` that `_plain` found to be a link or junction, as a path of the project, or None."""
+    path, parts = _long(top), name.split('/')
+    for i, part in enumerate(parts):
+        path = os.path.join(path, part)
+        if path in seen and _is_link(seen[path]):
+            return '/'.join(parts[:i + 1])
 
 
-def _files(top, base):
-    """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out)."""
+def _private(home):
+    """The folders of the mod's own data, which no copy holds: its home (settings and index) and the index folder when it is another."""
+    folders = [home, crypto.HOME_DIR]
+    with contextlib.suppress(Exception):  # no settings file or a broken one names no folder
+        d = crypto._read(os.path.join(home, 'settings.json')).get('indexDir')
+        if isinstance(d, str) and d.strip():
+            folders.append(d)
+    return folders
+
+
+def _within(path, folder):
+    return os.path.normcase(os.path.join(os.path.realpath(path), '')).startswith(os.path.normcase(os.path.join(os.path.realpath(folder), '')))
+
+
+def _inside(top, folders):
+    """Those of `folders` that lie in the project (a home folder that is a repository), as its paths."""
+    return [os.path.relpath(os.path.realpath(f), top).replace('\\', '/') for f in folders if _within(f, top) and not _within(top, f)]
+
+
+def _outside(top, away):
+    """The pathspec that leaves `away` out."""
+    found = _inside(top, away)
+    return ['--', '.', *(':(exclude,literal,icase)' + f for f in found)] if found else []
+
+
+def _files(top, away):
+    """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out,
+    the links and junctions that are not followed)."""
     # shortcut: a submodule and a nested repository are listed as a folder and only named; list them by their own git when one is tested
-    out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, base))
-    seen, files, left = {}, [], []
+    out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, away))
+    seen, files, left, links = {}, [], [], {}
     names = dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0')))
     folders = {n[:i] for n in names for i, c in enumerate(n) if c == '/'}  # a tracked file that is a folder now lists what is in it
     for name in names:
@@ -157,22 +280,27 @@ def _files(top, base):
         if st:
             files.append((name, st.st_size))
             continue
+        link = _link_on(top, name.rstrip('/'), seen)
+        if link:
+            links[link] = None
+            continue
         folder = seen.get(os.path.join(_long(top), *name.rstrip('/').split('/')))
-        if folder and stat.S_ISDIR(folder.st_mode) and not _is_link(folder) and name not in folders:
+        if folder and stat.S_ISDIR(folder.st_mode) and name not in folders:
             left.append(name.rstrip('/'))
-    return files, left
+    return files, left, list(links)
 
 
-def _state(top, base):
+def _state(top, away):
     """'<commit>', or '<commit>+<hash>' of the files that differ from it: the same code gives the same word, staged or not."""
     # shortcut: after `git rm --cached`, or a staged change undone in the working tree, the same code gives another word: it only costs
-    # one recheck, comparing each file with its blob in HEAD is not worth it
+    # one recheck, comparing each file with its blob in HEAD is not worth it. So do a file with a git filter (as LFS has) whose time
+    # changed (until the owner's `git status`) and a commit of the tested changes.
     head = handoff._run(top, 'rev-parse', '--short=12', 'HEAD')
     commit = head.stdout.decode('ascii').strip() if not isinstance(head, str) and head.returncode == 0 else 'no-commit'
     off, why = handoff._filters_off(top)
     if why is not None:
         raise _No(t('sandbox_no_git', e=why))
-    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all', *_outside(top, base))
+    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all', *_outside(top, away))
     if not out:
         return commit
     h, seen = hashlib.sha256(), {}
@@ -191,6 +319,22 @@ def _state(top, base):
     return '%s+%s' % (commit, h.hexdigest()[:8])
 
 
+def _digest(repo):
+    """One word for the files of `repo` by name, size and time; __pycache__ is a run's own."""
+    h, folders = hashlib.sha256(), [_long(repo)]
+    while folders:
+        folder = folders.pop()
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            st = os.lstat(path)
+            if stat.S_ISDIR(st.st_mode) and not _is_link(st):
+                if name != '__pycache__':
+                    folders.append(path)
+            else:
+                h.update(('%s\0%d\0%d\0' % (path, st.st_size, st.st_mtime_ns)).encode('utf-8', errors='surrogatepass'))
+    return h.hexdigest()[:16]
+
+
 # ---- its own Python
 
 def _site_dirs():
@@ -202,6 +346,22 @@ def _copy_compiled(source, target):
     shutil.copyfile(source, target)
     st = os.stat(source)
     os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _found(package):
+    """The folders and files of site-packages that are `package`, from one place only: two installed versions must not mix."""
+    prefix = package.lower().replace('-', '_')
+    for folder in filter(os.path.isdir, _site_dirs()):
+        with os.scandir(folder) as it:
+            found = []
+            for e in it:
+                name = e.name.lower().replace('-', '_')
+                if (name.startswith(prefix) if e.is_dir() else  # a package of one file: six.py, or a compiled one
+                        name.split('.')[0] == prefix and name.endswith(('.py', '.pyd'))):
+                    found.append(e)
+        if found:
+            return found
+    return []
 
 
 def _copy_python(dest, packages):
@@ -233,22 +393,14 @@ def _copy_trees(dest, packages, copy):
     packed = os.path.join(dest, 'Lib', 'site-packages')
     os.makedirs(packed)
     for package in packages:
-        prefix = package.lower().replace('-', '_')
-        for folder in filter(os.path.isdir, _site_dirs()):
-            with os.scandir(folder) as it:
-                found = []
-                for e in it:
-                    name = e.name.lower().replace('-', '_')
-                    if (name.startswith(prefix) if e.is_dir() else  # a package of one file: six.py, or a compiled one
-                            name.split('.')[0] == prefix and name.endswith(('.py', '.pyd'))):
-                        found.append(e)
-            for e in found:
-                if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
-                    (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))
-            if found:  # from one place only: two installed versions must not mix
-                break
-        else:
+        found = _found(package)
+        if not found:
             raise _No(t('sandbox_no_package', name=package))
+        if all(e.name.lower().endswith(('.dist-info', '.libs')) for e in found):  # pip's name, not the one the code is imported by
+            raise _No(t('sandbox_import_name', name=package))
+        for e in found:
+            if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
+                (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))
     with open(os.path.join(packed, 'sitecustomize.py'), 'w', encoding='ascii') as f:
         f.write(SITECUSTOMIZE)
 
@@ -265,7 +417,8 @@ def _python(root, packages):
     """tools/python for these packages; a note or None. A new one is built beside and takes the place of the old whole."""
     target = os.path.join(root, 'tools', 'python')
     new, old = target + '.new', target + '.old'
-    key = [sys.version, sorted({p.lower() for p in packages})]
+    key = [sys.version, sorted({p.lower() for p in packages}),  # the dist-info names hold the versions
+           sorted({e.name for p in packages for e in _found(p) if e.name.endswith('.dist-info')})]
     if os.path.isdir(old) and not os.path.exists(target):  # a run killed between the two renames: the only good one
         os.rename(old, target)
     if _built_for(target) == key and os.path.isfile(os.path.join(target, 'python.exe')):
@@ -293,6 +446,23 @@ def _python(root, packages):
 
 # ---- the records and the engine
 
+def _pid(top):
+    name = re.sub(r'[^\w-]+', '_', os.path.basename(top)).strip('_-')[:40]
+    digest = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+    return '%s-%s' % (name, digest) if name else digest
+
+
+def _main_clone(top):
+    """The folder of the clone whose worktree `top` is; `top` itself for a clone."""
+    common = os.path.realpath(os.path.join(top, _git(top, 'rev-parse', '--git-common-dir').decode('utf-8').strip()))
+    return os.path.dirname(common) if os.path.basename(common).lower() == '.git' else top
+
+
+def _kept(root):
+    """Whether the sandbox holds scenarios: a real folder with something in it."""
+    folder = os.path.join(root, 'scenarios')
+    return os.path.isdir(folder) and not _is_link(os.lstat(folder)) and bool(os.listdir(folder))
+
 def _record(base, pid):
     try:
         with open(os.path.join(base, pid + '.json'), encoding='utf-8') as f:
@@ -306,16 +476,54 @@ def _write(base, pid, record):
     crypto.atomic_write(os.path.join(base, pid + '.json'), json.dumps(record).encode('utf-8'))
 
 
+def _lock_path(base, pid, token):
+    return os.path.join(base, '%s.%s.lock' % (pid, token))
+
+
+@contextlib.contextmanager
+def _holding(path):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        yield
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _held(path):
+    """True while the command that made the lock file runs: we cannot take it ourselves."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _running(base, pid, record):
+    return [k for k in record.get('running', ()) if _held(_lock_path(base, pid, k))]
+
+
 def _touch(base, pid, run, command=None, **changes):
-    """Changes the record while it is still this run's: under the lock, False when it is not. `command` is (token, over by), 0: it ended."""
+    """Changes the record while it is still this run's: under the lock, False when it is not. `command` is (token, whether it starts)."""
     with bg._qlock(base):
         record = _record(base, pid)
         if record.get('run') != run:
             return False
         if command:
-            token, until = command
-            running = {k: v for k, v in record.get('running', {}).items() if k != token and v > _now()}
-            changes['running'] = dict(running, **{token: until}) if until else running
+            token, starts = command
+            changes['running'] = [k for k in _running(base, pid, record) if k != token] + ([token] if starts else [])
         _write(base, pid, dict(record, **changes))
     return True
 
@@ -328,14 +536,30 @@ def _engine(plugin_dir, home, command, task, seconds=120):
 
 
 def _remove(base, pid, home, plugin_dir):
-    """The sandbox `pid` with its profile and record. It stays whole for a later try when the engine cannot drop the profile."""
+    """The sandbox `pid` with its profile and record; scenarios, when there are any, stay with their record. It stays whole for a later
+    try when the engine cannot drop the profile."""
     if not re.fullmatch(ID, pid):
         return
     root = os.path.join(base, pid)
     if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
-        _delete(root)
         _delete(root + '.python')
-        _delete(root + '.json')
+        for name in os.listdir(base):
+            if name.startswith(pid + '.') and name.endswith('.lock'):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(base, name))
+        record = _record(base, pid)
+        kept = _kept(root)
+        if kept:
+            for name in os.listdir(root):
+                if name != 'scenarios':
+                    _delete(os.path.join(root, name))
+        else:
+            _delete(root)
+        # the record stays with scenarios, and with the owner's answer while the project is there
+        if kept or record.get('allowed') and os.path.isdir(record.get('project') or ''):
+            _write(base, pid, dict(record, run=None, bare=True, bytes=_size(_long(root)) if kept else 0))
+        else:
+            _delete(root + '.json')
 
 
 def _removing(record):
@@ -345,7 +569,7 @@ def _removing(record):
 
 def _busy(base, pid, record, take):
     """Whether another run holds the sandbox, or it is being removed just now. `take` is the copy of a run that has ended: it holds no
-    longer, unless a command of it is still running."""
+    longer. A command that still runs holds it whatever the time says (a computer may sleep in the middle of one)."""
     if not record:
         try:  # a record that is there and cannot be read may be a running one's
             return _now() - os.path.getmtime(os.path.join(base, pid + '.json')) < IDLE
@@ -353,11 +577,11 @@ def _busy(base, pid, record, take):
             return False
         except OSError:
             return True
-    if _removing(record):
+    if _removing(record) or _running(base, pid, record):
         return True
-    if record.get('free') or _now() - record.get('used', 0) >= IDLE:
+    if record.get('free') or not 0 <= _now() - record.get('used', 0) < IDLE:  # a time ahead: the clock was set back
         return False
-    return take != '%s-%s' % (pid, record.get('run')) or any(v > _now() for v in record.get('running', {}).values())
+    return take != '%s-%s' % (pid, record.get('run'))
 
 
 def _victims(base, own):
@@ -369,7 +593,7 @@ def _victims(base, own):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not project or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not project or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
@@ -403,12 +627,13 @@ def _refusals(fn):
         return {'ok': False, 'error': t('sandbox_failed', e=e)}
 
 
-def new(project, packages, home, plugin_dir, take=None):
-    """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both."""
-    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take))
+def new(project, packages, home, plugin_dir, take=None, allow=None):
+    """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both.
+    With `allow` False and no `sandboxDir`, a project the owner has not allowed yet gives {'ask': the place, 'project'} and nothing is made."""
+    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take, allow))
 
 
-def _new(project, packages, home, plugin_dir, take):
+def _new(project, packages, home, plugin_dir, take, allow):
     if not isinstance(packages, list) or not all(isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9][\w.-]*', p) for p in packages):
         raise _No(t('sandbox_bad_packages'))
     if not agents._spawn_cmd(plugin_dir, home):
@@ -417,19 +642,39 @@ def _new(project, packages, home, plugin_dir, take):
     if 'windowsapps' in os.path.normcase(sys.base_prefix).split(os.sep):  # the Store's Python: its files cannot be copied to run
         raise _No(t('sandbox_store_python'))
     base = base_dir(home)
-    if sum(size for _, size in _files(top, base)[0]) > MAX_PROJECT:
+    configured = _configured(home)
+    if configured:
+        _check_dir(configured, home)
+    private = _private(home)
+    if any(_within(top, f) for f in private):
+        raise _No(t('sandbox_own_folder'))
+    if sum(size for _, size in _files(top, [base, *private])[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
+        if agents.engine_path(plugin_dir, home) == agents.local_engine(plugin_dir):  # a local build wins: a download would change nothing
+            manifest = os.path.normpath(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'))
+            raise _No(t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % manifest))
         raise _No(t('sandbox_no_engine'))
-    pid = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+    pid = _pid(top)
+    if allow is False and not configured and not _record(base, pid).get('allowed'):
+        return {'ok': True, 'ask': base, 'project': top}
+    root = os.path.join(base, pid)
+    if os.path.lexists(root) and not os.path.lexists(root + '.json'):  # not made by us: never touched
+        raise _No(t('sandbox_not_ours', path=root))
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
+    if configured:
+        if not os.listdir(base):  # the records and locks lie in it as they are; a folder that holds something else keeps its rights
+            _lock_down(base)
+        places = os.path.join(home, PLACES)
+        crypto.atomic_write(places, json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'))
     with bg._qlock(base):
         record = _record(base, pid)
         if _busy(base, pid, record, take):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}))
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running=[], bare=False,
+                                allowed=bool(record.get('allowed') or allow and not configured)))
         victims = []
         with contextlib.suppress(Exception):
             victims = _victims(base, pid)
@@ -474,6 +719,8 @@ def _copy_project(top, repo, files):
         except (FileNotFoundError, PermissionError):  # gone, locked or refused; anything else (a full disk) fails `new`
             if os.path.lexists(source):  # else deleted since it was listed
                 failed.append(name)
+                with contextlib.suppress(OSError):
+                    _delete(target)  # an empty or cut file would be read as the real one
             continue
         count += 1
         long += len(target) >= 260
@@ -482,7 +729,14 @@ def _copy_project(top, repo, files):
 
 
 def _build(root, top, packages, run, home, plugin_dir):
-    os.makedirs(root, exist_ok=True)
+    if not os.path.isdir(root):
+        os.makedirs(root)
+        if _configured(home):
+            try:
+                _lock_down(root)
+            except BaseException:
+                os.rmdir(root)
+                raise
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
     for name in ('scenarios', 'tools'):
@@ -496,26 +750,39 @@ def _build(root, top, packages, run, home, plugin_dir):
         granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
     if not granted.get('ok'):
         raise _No(granted.get('error'))
+    base, pid = os.path.split(root)
+    for old in _places(home)[1:]:
+        with contextlib.suppress(OSError):  # what could not be moved stays there for the next `new`
+            _take_scenarios(old, pid, root)
     note = _python(root, packages)
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
-    base = os.path.dirname(root)
     repo = os.path.join(root, 'repo')
+    private = _private(home)
+    away = [base, *private]
     for _ in range(2):  # the project may be edited meanwhile: once more, then say so
         for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
             _delete(os.path.join(repo, name))
-        state = _state(top, base)
-        files, left = _files(top, base)  # listed right beside the state, so both speak of the same files
+        state = _state(top, away)
+        files, left, links = _files(top, away)  # listed right beside the state, so both speak of the same files
         count, notes = _copy_project(top, repo, files)
-        if _state(top, base) == state:
+        if _state(top, away) == state:
             break
     else:
         notes.append(t('sandbox_changed'))
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
+    if links:
+        notes.append(t('sandbox_links', names=', '.join(links)))
+    held = _inside(top, list(filter(os.path.isdir, private)))
+    if held:
+        notes.append(t('sandbox_own_left', names=', '.join(dict.fromkeys(held))))
+    main = _main_clone(top)
+    theirs = os.path.join(base, _pid(main))
+    if main != top and _kept(theirs):
+        notes.append(t('sandbox_main_scenarios', path=os.path.join(theirs, 'scenarios')))
     if note:
         notes.insert(0, note)
-    base, pid = os.path.split(root)
-    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)))
+    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo), state=state, made=_now())
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 
@@ -525,9 +792,9 @@ def run(copy, command, stdin, seconds, home, plugin_dir, cwd=None):
 
 
 def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
-    m = re.fullmatch('(%s)-([0-9a-f]{6})' % ID, copy) if isinstance(copy, str) else None
+    m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     base = base_dir(home)
-    if not m or not os.path.isdir(os.path.join(base, m.group(1))):
+    if not m or not os.path.isdir(os.path.join(base, m.group(1))) or not os.path.isfile(os.path.join(base, m.group(1) + '.json')):
         raise _No(t('sandbox_no_copy'))
     pid, this = m.groups()
     try:
@@ -535,26 +802,56 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     except (TypeError, ValueError, OverflowError):
         limit = 120
     token = os.urandom(3).hex()
-    if not _touch(base, pid, this, (token, _now() + limit + agents.GRACE), used=_now(), free=False):
-        raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
-    try:
-        return _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                     'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
-    finally:
-        _touch(base, pid, this, (token, 0), used=_now())
+    age = int((_now() - _record(base, pid).get('made', _now())) // DAY)
+    with _holding(_lock_path(base, pid, token)):
+        if not _touch(base, pid, this, (token, True), used=_now(), free=False):
+            raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
+        try:
+            out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
+                                                             'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
+        finally:
+            # shortcut: the size is measured after a run, nothing limits what a program writes; a quota when a disk fills up
+            size = {}
+            with contextlib.suppress(OSError):
+                size['bytes'] = _size(_long(os.path.join(base, pid)))
+            ours = _touch(base, pid, this, (token, False), used=_now(), **size)
+    if not ours:  # made anew meanwhile: the command ran on who knows what
+        raise _No(t('sandbox_stale'))
+    return dict(out, note=t('sandbox_old_copy', days=age)) if age > 0 and out.get('ok') else out
 
 
-def state(project, home):
-    """The state of the project as it is now, to set beside the `state` that `new` gave."""
-    return _refusals(lambda: {'ok': True, 'state': _state(_top(project), base_dir(home))})
+def state(project, home, copy=None):
+    """The state of the project as it is now, to set beside the `state` that `new` gave; `touched` when `repo` of `copy` is no longer
+    what was copied into it."""
+    return _refusals(lambda: _state_of(project, home, copy))
+
+
+def _state_of(project, home, copy):
+    base = base_dir(home)
+    out = {'ok': True, 'state': _state(_top(project), [base, *_private(home)])}
+    m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
+    if m:
+        record = _record(base, m.group(1))
+        if record.get('run') == m.group(2) and 'repo' in record and _digest(os.path.join(base, m.group(1), 'repo')) != record['repo']:
+            out['touched'] = True
+    return out
 
 
 def stats(home):
-    """How many sandboxes there are and their size at the last `new` of each, for /al-health."""
-    base = base_dir(home)
-    try:
-        names = os.listdir(base)
-    except OSError:
-        names = []
-    records = [_record(base, n[:-5]) for n in names if re.fullmatch(ID + r'\.json', n)]
-    return {'count': len(records), 'mb': round(sum(r.get('bytes', 0) for r in records) / (1 << 20))}
+    """How many sandboxes there are and their size at the last `new` of each, for /al-health; `places`, today's folder and the earlier
+    ones, while an earlier one still holds a sandbox."""
+    found = []
+    for base in _places(home):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        pids = [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]
+        records = [_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))]
+        if records:
+            found.append((base, records))
+    today = base_dir(home)
+    old = [b for b, _ in found if os.path.normcase(b) != os.path.normcase(today)]
+    records = [r for _, rs in found for r in rs]
+    out = {'count': len(records), 'mb': round(sum(r.get('bytes', 0) for r in records) / (1 << 20))}
+    return dict(out, places=[today, *old]) if old else out

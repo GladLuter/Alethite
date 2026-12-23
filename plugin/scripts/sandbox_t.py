@@ -13,7 +13,10 @@ import tempfile
 def lines(path):
     with open(path, 'rb') as f:
         data = f.read()
-    return [] if b'\0' in data[:4096] else data.decode('utf-8', errors='replace').splitlines()  # a binary file holds no lines
+    if b'\0' in data[:4096]:  # a binary file holds no lines, but silence would read as "looked, not there"
+        print('binary, skipped: %s' % path.replace('\\', '/'), file=sys.stderr)
+        return []
+    return data.decode('utf-8', errors='replace').splitlines()
 
 
 def files(top):
@@ -50,6 +53,8 @@ def scenarios(part, root, seconds=60):
 
 
 def main(args):
+    if not args:
+        sys.exit(__doc__)
     cmd, rest = args[0], args[1:]
     if cmd == 'read':
         all_ = lines(rest[0])
@@ -59,7 +64,10 @@ def main(args):
             print('%d: %s' % (n, all_[n - 1]))
     elif cmd == 'find':
         pattern = re.compile(rest[0])
-        for path in files(rest[1] if len(rest) > 1 else '.'):
+        where = rest[1] if len(rest) > 1 else '.'
+        if not os.path.exists(where):
+            sys.exit('no such file or folder: %s' % where)
+        for path in files(where):
             try:
                 for n, line in enumerate(lines(path), 1):
                     if pattern.search(line):

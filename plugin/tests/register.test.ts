@@ -6021,20 +6021,32 @@ test('sandbox: without copy and project a copy of the chat folder, with the note
   expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
 })
 
-test('sandbox: a project that is not the chat\'s is copied only after the owner\'s Yes', async ($, on) => {
+test('sandbox: a place cg.py asks about is used only after the owner\'s Yes', async ($, on) => {
   const q = answering(on, T.ruleAskNo)
-  const m = await sandboxRig($, on)
-  expect(await sbx($, { project: 'D:/other' })).toEqual({ deny: T.runDeclined })
-  expect(tasks(m, 'sandbox-new')).toEqual([])
-  expect(q[0]).toContain('D:/other')
-  await sbx($, { project: 'c:\\w\\' }) // the chat's own, written another way
-  expect(q).toHaveLength(1)
+  const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, ask: 'C:/place', project: 'C:/w' } })
+  expect(await sbx($)).toEqual({ deny: T.runDeclined })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }])
+  expect(q[0]).toContain('C:/place')
+  expect(q[0]).toContain('sandboxDir')
+})
+
+test('sandbox: the owner\'s Yes to the place makes the copy', async ($, on) => {
+  answering(on, T.sandboxAskYes)
+  let asked = 0
+  const m = await sandboxRig($, on, { 'sandbox-new': { toJSON: () => (asked++ ? { ok: true, copy: COPY, state: 'abc', files: 3 } : { ok: true, ask: 'C:/place', project: 'C:/w' }) } })
+  expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc` })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/w', allow: true }])
 })
 
 test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer holds the exit code and both outputs', async ($, on) => {
   const m = await sandboxRig($, on)
   expect(await sbx($, { copy: COPY, command: 'python t.py scenarios', stdin: 'in', cwd: 'repo', seconds: 900 })).toEqual({ result: 'exit 1\nstdout:\nOUT\nstderr:\nERR' })
   expect(m.spawned.map(e => [e.argv.slice(4), JSON.parse(e.input), e.timeoutMs])).toEqual([[['sandbox-run'], { copy: COPY, command: 'python t.py scenarios', stdin: 'in', seconds: 600, cwd: 'repo' }, undefined]])
+})
+
+test('sandbox: the note of a run, the age of an old copy, goes to the model', async ($, on) => {
+  await sandboxRig($, on, { 'sandbox-run': { ok: true, exit: 0, killed: false, stdout: '', stderr: '', note: 'OLD' } })
+  expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ result: 'exit 0\nstdout:\n\nstderr:\n\nOLD' })
 })
 
 test('sandbox: a killed command says so', async ($, on) => {
@@ -6062,7 +6074,13 @@ test('sandbox: state says whether the project changed since the copy was made', 
   expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxSame('abc') })
   now = 'abc+12345678'
   expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxChanged('abc', 'abc+12345678') })
-  expect(tasks(m, 'sandbox-state')[0]).toEqual({ project: 'C:/w' })
+  expect(tasks(m, 'sandbox-state')[0]).toEqual({ project: 'C:/w', copy: COPY })
+})
+
+test('sandbox: state says when repo/ is no longer what was copied', async ($, on) => {
+  await sandboxRig($, on, { 'sandbox-state': { ok: true, state: 'abc', touched: true } })
+  await sbx($)
+  expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: `${T.sandboxSame('abc')}\n${T.sandboxTouched}` })
 })
 
 test('sandbox: take goes with a new copy only when the one who got the last has ended, or asks again itself', async ($, on) => {
