@@ -735,6 +735,19 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])  # the repeat exports again, with the forget
         self.assertEqual((crypto.is_encrypted(a.db), forgotten()), (True, 1))
 
+    def test_on_works_on_a_disk_without_hard_links(self):  # exFAT
+        a, plain = self.a, self.a.db + '.plain'
+        no_links = mock.patch('os.link', side_effect=OSError(0, 'Incorrect function', None, 1))
+        with no_links, mock.patch.object(encrypt, '_replace', side_effect=ValueError(t('encrypt_busy'))), self.assertRaises(ValueError):
+            self.on(a)
+        self.assertEqual((os.path.exists(plain), crypto.is_encrypted(a.db)), (False, False))  # the repeat finds nobody's data to ask about
+        ui = FakeUI([False])
+        with no_links:
+            self.assertEqual(self.on(a, ui)['notes'], [t('note_plain_kept', path=plain)])
+        self.assertEqual((crypto.is_encrypted(a.db), crypto.is_encrypted(plain), a.rows()), (True, False, 2))
+        with contextlib.closing(sqlite3.connect(plain)) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM chunks').fetchone(), (2,))
+
     def test_on_waits_for_a_file_that_is_in_use(self):
         a = self.a
         real, calls = os.replace, []

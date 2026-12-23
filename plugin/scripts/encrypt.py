@@ -5,6 +5,7 @@ recovery code are in no result, exception or output; the code goes only to the w
 import contextlib
 import os
 import secrets
+import shutil
 import time
 
 import crypto
@@ -143,9 +144,9 @@ def _busy():
 def _convert(path, was, now, keep=None, page=None):
     """The database at `path` under another key (`was` to `now`, None is open): a copy is made beside it under the write lock of the
     original, counted against it from a fresh open, and only then put in its place. `keep` is a hard link to the original made just
-    before, so the old file outlives the replacing. `page`: the page size of an open copy (an encrypted one always has the index's).
+    before (a copy on a disk that has no links, exFAT), so the old file outlives the replacing. `page`: the page size of an open copy (an encrypted one always has the index's).
     A `.cg-new` of a run that died is cleared by the caller."""
-    new = path + '.cg-new'
+    new, copied = path + '.cg-new', None
     try:
         src = _open(path, was)
         try:
@@ -169,10 +170,18 @@ def _convert(path, was, now, keep=None, page=None):
         if got != want:
             raise ValueError(t('encrypt_copy_differs', path=path))
         if keep:
-            os.link(path, keep)
+            try:
+                os.link(path, keep)
+            except FileExistsError:
+                raise
+            except OSError:
+                copied = keep
+                shutil.copyfile(path, keep)  # a write meanwhile is seen by `_replace`
         _replace(new, path, stamp)
     except BaseException:
         _remove(new)
+        if copied:  # a link is told from somebody's data by the caller, a copy is not
+            _remove(copied)
         raise
 
 
