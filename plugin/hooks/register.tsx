@@ -311,6 +311,8 @@ const chainShown = async ($: EngineInterface, key: string, ids: number[]) => {
   if (isChain(cur)) await $.store.set(key, { ...cur, shown: [...new Set([...(cur.shown ?? []), ...ids])] })
 }
 
+// `chain#id` of the finished runs on a message under way (the owner's, or a wake waiting for the chat to be free): no other one tells them too
+const riding = new Set<string>()
 let bgWatching = false // one watch at a time: two at once would each toast the same ended run
 let bgAgain = false // a call that came meanwhile: the running watch makes one more pass, its keys and view may be stale
 
@@ -439,6 +441,8 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     if (!jobs.length) continue
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
+    const rides = ids.map(i => `${rec.chain}#${i}`)
+    if (rides.some(r => riding.has(r))) continue
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
     const prev = turn as { at: number | null; model?: string; ttl?: number } | undefined
     const action = finishAction({ ifCold, at: cachedAt(latestOf(id, prev), model), ttl: ttlOf.get(id) ?? prev?.ttl, now, limits: s?.limits ?? [], isWorking })
@@ -450,7 +454,12 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const text = batchText(jobs, tails, now)
     const name = jobs.map(j => j.name).join(', ')
     if (action === 'wake') {
-      await wake($, text, () => chainTold($, key, ids), name, tag) // not marked told on a failure: the next tick tries again
+      rides.forEach(r => riding.add(r))
+      try {
+        await wake($, text, () => chainTold($, key, ids), name, tag) // not marked told on a failure: the next tick tries again
+      } finally {
+        rides.forEach(r => riding.delete(r))
+      }
     } else if (action === 'newWorker') {
       const r = await startWorker($, python, 'send', compression, undefined, text, ids) // startWorker marks them told and moves the record
       const cur = (await $.store.get(key)) as BgChain | undefined
@@ -2463,7 +2472,6 @@ export const register: Register = (on, options) => {
     }
   })
 
-  const riding = new Set<string>() // `chain#id` of the finished runs on a message under way: one sent right behind it does not carry them too
   // The lessons that fit the owner's message go to the model beside it, in the hidden context, not the system prompt: the prompt cache
   // stays whole. Only the owner's own words; nothing when the project has no lessons (no Python then), when none is close enough, or
   // when the chat was shown it already. A failure costs the owner nothing but a line in /al-health.

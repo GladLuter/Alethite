@@ -4941,6 +4941,20 @@ test('two owner messages sent one right after the other: only one carries the ch
   expect(state.contexts.flat()).toHaveLength(1)
 })
 
+test('a wake that waits its turn behind a busy chat: the messages sent meanwhile do not tell the result too', SLOW, async ($, on) => {
+  let release!: () => void
+  const { m, log, state, store } = await chainRig($, on, [jb(1, { name: 'j1', report: 'now' })], { closed: true, gate: new Promise<void>(r => (release = r)) })
+  await m.clock.advance(30_000)
+  await until(() => told(log).length === 1)
+  const sent = typed($, 'hello')
+  await until(() => log.includes('submit hello'))
+  expect(state.contexts.flat()).toEqual([])
+  release()
+  await sent
+  await until(() => !store.has('bg:id'))
+  expect(told(log)).toHaveLength(1)
+})
+
 test('a dropped owner message leaves the chain notes for the next one', async ($, on) => {
   const { m, state, store } = await chainRig($, on, [jb(1, { name: 'b', report: 'now' }), jb(2, RUNNING)], { at: COLD })
   await m.clock.advance(30_000)
