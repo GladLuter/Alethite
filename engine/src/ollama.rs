@@ -93,9 +93,16 @@ fn tps(count: &Value, ns: &Value, what: &str) -> Result<f64, String> {
 }
 
 pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
-    // A constant filler is enough.
-    let filler =
-        "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10);
+    // A new start each time: Ollama counts the cached part of a text it has seen but not the time it took, so a text left
+    // in its cache by an interrupted check would measure a slow model as fast.
+    let filler = format!(
+        "{} {}",
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos(),
+        "The quick brown fox jumps over the lazy dog. ".repeat(PROBE_PROMPT_TOKENS as usize / 10)
+    );
     let v = call(
         base,
         "/api/generate",

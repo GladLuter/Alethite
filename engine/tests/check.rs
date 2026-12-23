@@ -648,3 +648,24 @@ fn the_probe_takes_a_path_with_a_leading_dot() {
     let (_, r) = run_check(&m.url);
     assert_eq!(model(&r, "big:8b")["probe"], true, "{r}");
 }
+
+#[test]
+fn the_speed_text_is_new_each_time() {
+    let m = ollama(
+        &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+        true,
+    );
+    run_check(&m.url);
+    run_check(&m.url);
+    let texts: Vec<String> = m
+        .requests()
+        .iter()
+        .filter_map(|r| r.body["prompt"].as_str())
+        .map(|p| p.chars().take(40).collect())
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert_ne!(
+        texts[0], texts[1],
+        "Ollama's cache would count it as read already"
+    );
+}
