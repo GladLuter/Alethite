@@ -521,6 +521,7 @@ def _index_dir(a):
 
 
 def _forget(a):
+    import encrypt
     conn = memdb.connect(a.db)
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
@@ -537,9 +538,10 @@ def _forget(a):
                 os.remove(p)
             except OSError:
                 chats.append(p)
-    backup = os.path.join(folder, 'index.before-stage2.db')  # forget does not reach into it, nor into a copy left by /al-index-dir
-    copies = [backup] * os.path.exists(backup) + [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy'))
-                                                  if crypto.norm(d) != crypto.norm(folder) and os.path.isfile(os.path.join(d, 'index.db'))]
+    # forget does not reach into the backup of stage 2, a copy `encrypt` left beside either of them, nor one left by /al-index-dir
+    db, backup = encrypt._files(a.db)
+    copies = [p for p in (backup, *(f + end for f in (db, backup) for end in ('.plain', '.cg-new'))) if os.path.exists(p)]
+    copies += [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')) if not indexdir._same_folder(d, folder) and os.path.isfile(os.path.join(d, 'index.db'))]
     notes = [texts.t('forget_backup', path=p) for p in copies] + ([texts.t('forget_chats', paths=', '.join(chats))] if chats else [])
     if notes:
         out['note'] = ' '.join(notes)

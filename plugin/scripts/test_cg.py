@@ -335,10 +335,13 @@ class CgTest(unittest.TestCase):
         with contextlib.closing(memdb.connect(self.db)) as conn:
             indexdir._set_old(conn, [old, os.path.join(self.tmp, 'gone'), folder])  # the second was deleted by hand, the third is the index itself
         os.remove(os.path.join(self.projects, 'P', 'S2.jsonl'))
+        plain = [self.db + end for end in ('.plain', '.cg-new')]  # kept with No in `encrypt on`, and left by one that was killed
+        for path in plain:
+            open(path, 'w').close()
         code, out = self.run_cg('forget', '--conv', 'S1', '--pos', '0')
         self.assertEqual((code, out['forgotten'], sorted(os.listdir(md('')))), (0, 2, ['S1.sent', 'S3.md']))
         use_lang(self, 'en')
-        self.assertEqual(out['note'], t('forget_backup', path=old) + ' ' + t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl')))
+        self.assertEqual(out['note'], ' '.join([*(t('forget_backup', path=p) for p in (*plain, old)), t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl'))]))
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
