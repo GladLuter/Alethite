@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,7 @@ elif mode == 'garbage':
 elif mode == 'check':
     print(json.dumps({'_task': task, 'envKey': os.environ.get('ALETHITE_OPENROUTER_KEY'), 'budget': os.environ.get('ALETHITE_CHECK_SECONDS'), 'hardware': {'gpus': [], 'ramMb': 1, 'cores': 2},
         **({'ollama': {'ok': True, 'models': [{'name': 'q:4b', 'scout': True, 'coder': False, 'reason': 'r'}, {'name': 'q:30b', 'scout': True, 'coder': True, 'reason': 'r'}]}} if 'ollama' in task else {}),
-        **({'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}, 'tasks': 4, 'worst': 13,
+        **({'suite': 3, 'openrouter': {'ok': False, 'error': 'limit', 'free': [], 'recommend': {'scout': 'a/b:free', 'coder': 'a/b:free'}, 'tasks': 4, 'worst': 13,
             'budget': task['openrouter'].get('budget'), 'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}],
             'skipped': [{'model': 'c/d:free', 'reason': 'busy (429)'}, {'model': 'e/f:free', 'reason': 'not tested: the request budget is spent'},
                         {'model': 'g/h:free', 'reason': 'not tested: the request budget is spent'}, {'model': 'i/j:free', 'reason': 'something new'}]}}
@@ -485,6 +486,24 @@ class RunTest(Base):
         agents.save_check(self.home, rep(2, 'a/a:free', 6))
         agents.save_check(self.home, rep(3, 'b/b:free', 4))
         self.assertEqual(last()['recommend']['openrouter']['scout'], 'b/b:free')
+
+    def test_a_pick_with_no_score_on_the_current_tasks_is_tested_first(self):
+        def saved(suite, tested):
+            agents.save_check(self.home, {'suite': suite, 'openrouter': {'free': [{'id': 'p/best:free'}], 'tested': tested, 'skipped': [{'model': 'q/weak:free', 'reason': 'not tested: the request budget is spent'}],
+                                                                         'recommend': {'scout': 'p/best:free'}}})
+            return agents.prefer(self.home, 40)
+
+        scored = [{'model': 'p/best:free', 'score': 5, 'of': 6}]
+        self.assertEqual(saved(agents.SUITE, scored), ['q/weak:free', 'p/best:free'])
+        self.assertEqual(saved(agents.SUITE - 1, scored), ['p/best:free', 'q/weak:free'])
+        self.assertEqual(saved(agents.SUITE, []), ['p/best:free', 'q/weak:free'])
+
+    def test_the_numbers_of_the_task_set_are_those_of_the_engine(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'engine', 'src', 'suite.rs'), encoding='utf-8') as f:
+            rs = f.read()
+        self.assertEqual(agents.SUITE, int(re.search(r'pub const SUITE: u32 = (\d+)', rs).group(1)))
+        tasks = rs[rs.index('const TASKS'):rs.index('pub fn worst_requests')]
+        self.assertEqual(agents.SET_REQUESTS, sum(map(int, re.findall(r'\bsteps: (\d+)', tasks))))
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:

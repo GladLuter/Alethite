@@ -36,6 +36,7 @@ SHORT_COOL_MINUTES = 5  # the same for a 5-minute cache (an API key, a cloud pro
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
 SET_REQUESTS = 25  # the most one model's task set takes (suite.rs worst_requests)
+SUITE = 3  # suite.rs SUITE: a score on another set of tasks compares with none
 RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
 CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -425,10 +426,18 @@ def save_check(home, rep, today=None, engine=''):
 def prefer(home, budget=None):
     """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
     A `budget` of requests that does not cover two task sets (a 50-a-day limit) puts the untested before the picks, so such checks go through
-    the whole free list over the days; `_keep_better` keeps a pick that was not tested again."""
+    the whole free list over the days; `_keep_better` keeps a pick that was not tested again. A pick with no score on the current
+    task set goes first all the same: `_keep_better` would have nothing to keep it by."""
     picks, rest = _last_openrouter(home)
+    order = [*picks.values(), *rest]
+    if budget is not None and budget < 2 * SET_REQUESTS:
+        d = last_check(home) or {}
+        orr = d.get('openrouter')
+        tested = orr.get('tested') if isinstance(orr, dict) and d.get('suite') == SUITE else None
+        scored = [m.get('model') for m in (tested if isinstance(tested, list) else []) if isinstance(m, dict)]
+        order = [*(m for m in picks.values() if m not in scored), *rest, *picks.values()]
     out = []
-    for m in [*rest, *picks.values()] if budget is not None and budget < 2 * SET_REQUESTS else [*picks.values(), *rest]:
+    for m in order:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out
