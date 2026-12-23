@@ -808,7 +808,11 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
             out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
                                                              'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
         finally:
-            ours = _touch(base, pid, this, (token, False), used=_now())
+            # shortcut: the size is measured after a run, nothing limits what a program writes; a quota when a disk fills up
+            size = {}
+            with contextlib.suppress(OSError):
+                size['bytes'] = _size(_long(os.path.join(base, pid)))
+            ours = _touch(base, pid, this, (token, False), used=_now(), **size)
     if not ours:  # made anew meanwhile: the command ran on who knows what
         raise _No(t('sandbox_stale'))
     return dict(out, note=t('sandbox_old_copy', days=age)) if age > 0 and out.get('ok') else out

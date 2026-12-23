@@ -629,6 +629,17 @@ class BusyAndStateTest(Base):
         self.assertEqual(self.run_in(first['copy'])['note'], texts.t('sandbox_old_copy', days=2))
         self.assertEqual(sandbox._record(self.base, first['copy'][:-7])['state'], first['state'])
 
+    def test_the_size_is_measured_again_after_a_run(self):
+        first = self.made()
+
+        def engine(plugin_dir, home, command, task, *a):
+            write(os.path.join(task['work'], 'tmp', 'big'), 'x' * (3 << 20))
+            return {'ok': True}
+        before = sandbox.stats(self.home)['mb']
+        with mock.patch.object(sandbox, '_engine', engine):
+            self.run_in(first['copy'])
+        self.assertEqual(sandbox.stats(self.home)['mb'], before + 3)
+
     def test_a_killed_command_holds_nothing(self):
         first = self.made()
         pid = first['copy'][:-7]
