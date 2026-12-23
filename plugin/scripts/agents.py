@@ -744,6 +744,7 @@ def _all_refused(orr):
 
 SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget', 'agents_report_or_no_budget'),
              ('not finished: the check time', 'agents_report_or_late'), ('not tested: the check time', 'agents_report_or_late'),
+             ('not finished: the minute limit', 'agents_report_or_minute'),
              ('not finished: the daily limit', 'agents_report_or_daily'), ('not tested: the daily limit', 'agents_report_or_daily'))
 
 

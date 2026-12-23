@@ -442,6 +442,7 @@ fn test_models(
             Outcome::Busy => "busy (429)".into(),
             Outcome::NoProject => "not tested: the task project could not be written".into(),
             Outcome::Late => "not finished: the check time is spent".into(),
+            Outcome::Minute => "not finished: the minute limit".into(),
             Outcome::Daily => {
                 daily = true;
                 "not finished: the daily limit is spent".into()
@@ -476,6 +477,8 @@ enum Outcome {
     NoProject,
     Busy,
     Late,
+    /// The wait for the account's minute limit did not fit the task's time.
+    Minute,
     Daily,
     /// A request failed, so the model was not measured: why.
     Failed(String),
@@ -549,7 +552,7 @@ fn test_model(
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
             Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => {
-                outcome = Some(Outcome::Late)
+                outcome = Some(Outcome::Minute)
             }
             Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
                 outcome = Some(

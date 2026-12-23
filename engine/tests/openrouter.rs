@@ -1027,6 +1027,29 @@ fn the_minute_limit_of_the_account_is_waited_out_in_a_check() {
 }
 
 #[test]
+fn a_wait_for_the_minute_limit_that_does_not_fit_says_so() {
+    let m = Mock::start();
+    five_free(&m, |_| Some((429, PER_MIN.into())));
+    m.reset_in(60_000);
+    let d = tmp("nofit");
+    let task = suite_task(&d, &m, json!({"budget": 500}));
+    let env = [
+        ("ALETHITE_OPENROUTER_URL", task["_url"].as_str().unwrap()),
+        ("ALETHITE_OPENROUTER_KEY", KEY),
+        ("ALETHITE_CHECK_SECONDS", "30"),
+    ];
+    let out = engine("check", task.to_string(), &env, None);
+    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+    let v: Value = serde_json::from_str(s.lines().last().unwrap()).unwrap();
+    let o = &v["openrouter"];
+    assert_eq!(
+        skipped(o, "v/a:free"),
+        "not finished: the minute limit",
+        "{o}"
+    );
+}
+
+#[test]
 fn the_minute_limit_is_no_try_of_a_run() {
     let m = Mock::start();
     let mut n = 0;

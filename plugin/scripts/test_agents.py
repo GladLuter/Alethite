@@ -440,6 +440,12 @@ class RunTest(Base):
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/d:free', 't/c:free'], {'scout': 'p/q:free', 'coder': ''}))
         self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/d:free', 't/c:free'])
 
+    def test_a_model_stopped_by_the_minute_limit_waits_in_its_place_with_its_own_line(self):
+        orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'm/a:free', 'reason': 'not finished: the minute limit'}, {'model': 'm/b:free', 'reason': 'busy (429)'}]}
+        agents.save_check(self.home, {'openrouter': orr})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['m/a:free', 'm/b:free'])
+        self.assertIn(texts.t('agents_report_or_minute', n=1, names='m/a:free'), agents._report_text({'openrouter': orr}))
+
     def test_a_refused_key_keeps_the_queue_and_the_picks(self):
         agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
                                                      'skipped': [{'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
