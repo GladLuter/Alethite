@@ -1518,6 +1518,22 @@ class CgTest(unittest.TestCase):
             self.assertEqual((code, out), (1, {'error': want}))
             self.assertEqual([os.path.exists(os.path.join(home, n)) for n in ('index.db', indexdir.MARK)], [True, True])
 
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_the_state_names_an_open_old_copy_beside_an_encrypted_index_once(self):
+        far, home, settings = self.encrypted_temporary_index()
+        for name in ('index.db', indexdir.MARK):
+            os.remove(os.path.join(home, name))
+        with contextlib.closing(sqlite3.connect(os.path.join(home, 'index.db'))) as conn:  # the old copy in the clear
+            conn.execute('CREATE TABLE x(y)')
+        note = t('note_old_copy_open', dir=home, cur=far)
+        self.assertEqual(self.main_home('encrypt', 'status')[1]['notes'], [note])  # nothing in the index names it, and it is not opened here
+        with contextlib.closing(memdb.connect(os.path.join(far, 'index.db'))) as conn:
+            conn.execute("INSERT INTO meta VALUES('old_copy', ?)", (home,))
+        self.assertEqual(self.main_home('status')[1]['encryption']['notes'], [note])
+        with open(os.path.join(home, indexdir.MARK), 'w', encoding='utf-8') as f:  # a temporary index is no old copy: it is merged and goes
+            f.write(far)
+        self.assertEqual(self.main_home('encrypt', 'status')[1]['notes'], [])
+
     def mixed_indexes(self):
         """The folder is back with an open index, and the temporary one on C: is encrypted under the key of the settings: (far, home, key)."""
         far, home, settings = self.encrypted_temporary_index()

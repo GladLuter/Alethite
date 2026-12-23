@@ -77,15 +77,21 @@ def _state(path):
     return 'none' if not _size(path) else 'sqlcipher' if crypto.is_encrypted(path) else 'efs' if crypto.efs_on(path) else 'plain'
 
 
-def _old_copies(conn, db, state):
-    """The folders of the old copies of the index `db` (/al-index-dir, then No) whose index.db is in that `_state`."""
+def _old_copies(db, folders, state):
+    """Those of the `folders` with an old copy of the index `db` (/al-index-dir, then No) whose index.db is in that `_state`."""
     import indexdir
     out = []
-    for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')):
+    for d in folders:
         with contextlib.suppress(ValueError, OSError):  # one that cannot be looked at now is no reason for the command to fail
             if not indexdir._same_folder(d, os.path.dirname(db)) and _state(os.path.join(d, 'index.db')) == state:
                 out.append(d)
     return out
+
+
+def _noted(conn):
+    """The folders of the old copies the index keeps note of."""
+    import indexdir
+    return indexdir._old_copies(memdb.meta(conn, 'old_copy'))
 
 
 def _counts(conn):
@@ -363,6 +369,9 @@ def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw)
     if sync_dir:
         with contextlib.closing(memdb.connect(db)) as conn:
             _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw)
+    if _size(db):
+        with contextlib.closing(memdb.connect(db)) as conn:
+            notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'plain')]
     return _result(action, notes)
 
 
@@ -530,13 +539,15 @@ def off(db):
     if _size(db):  # no index, nothing to clear; one is not made for it (with the key gone it would be an open one for nothing)
         with contextlib.closing(memdb.connect(db)) as conn:
             _flag(conn, None)
-            notes = [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(conn, db, 'sqlcipher')]
+            notes = [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'sqlcipher')]
     return dict(_result('off', notes), done=True)
 
 
-def status(db):
+def status(db, old=()):
     """Where encryption stands, from the files alone (the index is not opened): on or off, the index ('none', 'sqlcipher', 'efs' or 'plain'),
-    the key, and what is left to finish."""
+    the key, and what is left to finish. `old`: the folders of old copies of the index, from a caller that has it open; without them only the
+    mod's own folder is looked at."""
+    import indexdir
     notes = []
     try:
         key = 'ok' if crypto.load_key(crypto.settings_path(db)) else 'missing'
@@ -549,4 +560,10 @@ def status(db):
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
     notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
-    return {'on': key != 'missing' or state == 'sqlcipher', 'db': state, 'key': key, 'notes': notes}
+    on = key != 'missing' or state == 'sqlcipher'
+    if on and state in ('sqlcipher', 'efs'):
+        home = os.path.dirname(crypto.settings_path(db))
+        if not os.path.exists(os.path.join(home, indexdir.MARK)):  # the index there is an old copy, not one that waits to be merged
+            old = dict.fromkeys([home, *old])
+        notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, old, 'plain')]
+    return {'on': on, 'db': state, 'key': key, 'notes': notes}

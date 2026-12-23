@@ -1069,6 +1069,16 @@ class EncryptTest(unittest.TestCase):
         c.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join([*out.values(), os.path.join(self.root, 'gone')]),))
         return out
 
+    def test_on_names_the_old_copies_that_stay_open_and_the_state_does_too(self):
+        a, cur = self.a, os.path.dirname(self.a.db)
+        old = self.old_copies(a, sealed=secrets.token_bytes(32), plain=None)
+        note = t('note_old_copy_open', dir=old['plain'], cur=cur)
+        res = self.on(a)
+        self.assertEqual((res['done'], res['notes']), (False, [note]))
+        self.assertEqual(encrypt.status(a.db, old.values())['notes'], [note])
+        os.remove(os.path.join(old['plain'], 'index.db'))
+        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([], []))
+
     def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it
         a = self.a
         self.assertTrue(self.on(a)['done'])
