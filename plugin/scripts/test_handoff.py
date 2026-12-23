@@ -87,7 +87,6 @@ class HandoffTest(unittest.TestCase):
         t = self.build()
         for i in range(6, 10):
             self.assertIn('владелец-%d' % i, t)
-        self.assertNotIn('владелец-5', t)
         self.assertLessEqual(len(t), 10500)
 
     def test_replies_left_out_are_counted_where_they_would_stand(self):
@@ -99,14 +98,29 @@ class HandoffTest(unittest.TestCase):
             return self.build(None, 'off', False, note)
         for note in (None, 'з' * 6000):  # dropped by the section's cap, then by the whole text's too
             out = build(20, 900, note)
-            left = 20 - out.count('**Claude:** ')
+            left = 41 - out.count('**Claude:** ') - out.count('**Ты:** ')  # 21 messages of the owner and 20 replies
             line = t('handoff_left_out', n=left)
             self.assertGreater(left, 0)
             self.assertIn(line, out)
-            self.assertNotIn('ответ-%02d' % (left - 1), out)
-            if left < 20:  # in the order of the conversation: after what was said before the last dropped reply, before the oldest kept
-                self.assertLess(out.index(line), out.index('ответ-%02d' % left))
+            kept = [i for i in range(20) if 'ответ-%02d' % i in out]
+            self.assertEqual(kept, list(range(20 - len(kept), 20)))  # the oldest went
+            if kept:  # in the order of the conversation
+                self.assertLess(out.index(line), out.index('ответ-%02d' % kept[0]))
         self.assertNotIn(t('handoff_left_out', n=1)[:12], build(3, 100))
+
+    def test_the_task_stays_after_many_short_answers(self):
+        objs = [u('ЗАДАЧА: не трогай таблицу ORDERS'), a([text('ок')], mid='m0')]
+        for i in range(6):
+            objs += [u('да-%d' % i), a([text('ответ')], mid='m%d' % (i + 1))]
+        self.write('P/S.jsonl', objs)
+        self.assertIn('**Ты:** ЗАДАЧА', self.build())
+
+    def test_a_long_owner_message_keeps_head_and_tail(self):
+        self.write('P/S.jsonl', [u('НАЧАЛО ' + 'лог ' * 2000 + 'СТОП, не выкатывай')])
+        out = self.build()
+        self.assertIn('НАЧАЛО', out)
+        self.assertIn('СТОП, не выкатывай', out)
+        self.assertNotIn('лог ' * 400, out)
 
     def test_last_reply_keeps_head_and_tail(self):
         self.write('P/S.jsonl', [u('вопрос'), a([text('НАЧАЛО' + 'x' * 6000 + 'КОНЕЦ')])])
