@@ -63,15 +63,19 @@ def version():
         return json.load(f)['version']
 
 
-def _span(w):
-    return '%s .. %s (%d days)' % (w[0].isoformat(), (w[1] - datetime.timedelta(days=1)).isoformat(), (w[1] - w[0]).days)
+def _span(w, m):
+    return '%s .. %s (%d days, calls on %d of them)' % (w[0].isoformat(), (w[1] - datetime.timedelta(days=1)).isoformat(), (w[1] - w[0]).days,
+                                                        m['days_with_calls'])
 
 
-def block(ver, before_w, after_w, before, after):
+def block(ver, before_w, after_w, before, after, today):
     """The text for the form, in English whatever the mod's language: reports of different people read alike. `before` and `after` are
     stats.metrics results; only the numbers of ROWS are read from them."""
     empty = not before['main_calls']
     cell = lambda m, key, fmt: '—' if m[key] is None else fmt(m[key])
     rows = ['| %s | %s | %s |' % (label, '—' if empty else cell(before, key, fmt), cell(after, key, fmt)) for label, key, fmt in ROWS]
-    return '\n'.join(['Alethite %s /al-stats share' % ver, 'before: ' + _span(before_w), 'after:  ' + _span(after_w), '', '| | before | after |', '|---|---|---|', *rows]
-                     + (['', 'No chats from before the install are left on this computer.'] if empty else []))
+    notes = ['No chats from before the install are left on this computer.'] if empty else []
+    if before_w[0] < today - datetime.timedelta(days=30):  # Claude Code deletes a chat untouched for 30 days: what is left are the long ones
+        notes.insert(0, 'The "before" window begins more than 30 days ago: chats older than 30 days may be missing.')
+    return '\n'.join(['Alethite %s /al-stats share' % ver, 'before: ' + _span(before_w, before), 'after:  ' + _span(after_w, after), '',
+                      '| | before | after |', '|---|---|---|', *rows] + ([''] + notes if notes else []))

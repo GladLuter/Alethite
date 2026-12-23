@@ -42,7 +42,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     # what the audit charges to the results of recall and recall_more: their tokens in the context of every later request
     tools = [c for c in R['categories'] if c['category'] in MOD_CATEGORIES]
     lean = savings.lean_stats(projects, since, until, gone, time.time() if now is None else now, cache_path)
-    return {'since': since, 'until': until, 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
+    return {'since': since, 'until': until, 'days_with_calls': meta['days_with_calls'], 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
             'lean_ref_tokens': lean['ref_tokens'], 'lean_ref_since': lean['ref_since'], 'cost_main': cost, 'owner_msgs': n, 'usd_per_owner_msg': cost / n if n else None,
             'usd_per_owner_msg_all': cost_all / n if n else None,
             'rewrite_share': rw['total']['share_of_all_cost'], 'idle60_share': rw['by_cause']['idle >= 60 min']['share_of_all_cost'],

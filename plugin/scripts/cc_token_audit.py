@@ -281,6 +281,7 @@ def run_chain(ev, ch, kind, A, since, until=None):
             continue
         total = sum(costs.values())
         A['calls'] += 1
+        A['days'].add(day)
         A['cost'] += total
         A['first'] = min(A['first'] or day, day) if day else A['first']
         A['last'] = max(A['last'], day)
@@ -364,7 +365,7 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
         raise FileNotFoundError('projects dir not found: ' + str(projects))
     kept = {_rel_path(root, s): s for s in saved or ()}
     files = sorted([os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith('.jsonl')] + list(kept))
-    A = {'calls': 0, 'cost': 0.0, 'dup_cost': 0.0, 'first': '', 'last': '', 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
+    A = {'days': set(), 'calls': 0, 'cost': 0.0, 'dup_cost': 0.0, 'first': '', 'last': '', 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
          'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(), 'once': once,
          'rw': {c: {'main': [0, 0.0], 'subagent': [0, 0.0], 'gaps': []} for c in REWRITE_CAUSES},
          'g': {k: defaultdict(lambda: {'chains': 0, 'calls': 0, 'cost_usd': 0.0, 'prompt_tokens': 0, 'cache_read_tokens': 0,
@@ -404,7 +405,7 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
     rw = A['rw']
 
     return {
-        'meta': {'date_from': A['first'], 'date_to': A['last'], 'since': since, 'cost_unit': 'API-equivalent USD',
+        'meta': {'date_from': A['first'], 'date_to': A['last'], 'days_with_calls': len(A['days'] - {''}), 'since': since, 'cost_unit': 'API-equivalent USD',
                  'chars_per_token_estimate': CHARS_PER_TOKEN, 'image_chars': IMAGE_CHARS,
                  'prices_usd_per_mtok_(input,cw5m,cw1h,cache_read,output)': {s: list(p) for s, p in PRICES},
                  'haiku_5_5_over_100k_prompt': list(HAIKU55_LONG),
