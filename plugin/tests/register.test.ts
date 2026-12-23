@@ -2713,6 +2713,11 @@ test('/al-job: on and off go to cg.py with the minutes; the state shows the last
   expect(ofCg(m, 'job').map(r => r.argv)).toEqual([['job', 'install', '--minutes', '30'], ['job', 'install', '--minutes', '15'], ['job', 'remove'], ['job', 'status']])
 })
 
+test('/al-job: a task switched off by hand is not said to be on', async ($, on) => {
+  await started($, on, a => (a[0] === 'job' ? ran('{"supported":true,"minutes":30,"off":true,"last":null}') : ran('{}')))
+  expect((await ($ as any).command.run(typedCmd('al-job', ''))).text).toBe([T.cgJobSwitchedOff, T.jobNever].join('\n'))
+})
+
 test('/al-job: not on this system, said plainly; a failure is a toast', async ($, on) => {
   const m = await started($, on, a => (a[0] !== 'job' ? ran('{}') : a[1] === 'status' ? ran(JSON.stringify({ supported: false, minutes: null, last: null })) : failed('ValueError: the background job is for Windows for now')))
   expect((await ($ as any).command.run(typedCmd('al-job', ''))).text).toBe([T.cgJobState(null), T.jobNever].join('\n'))

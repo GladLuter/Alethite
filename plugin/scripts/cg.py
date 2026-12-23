@@ -348,7 +348,8 @@ def _job(a):
         return job.remove()
     with contextlib.closing(memdb.connect(a.db)) as conn:
         last = memdb.meta(conn, 'job_last')
-    return {'supported': job.is_supported(), 'minutes': job.installed(), 'last': json.loads(last or 'null')}
+    minutes = job.installed()
+    return {'supported': job.is_supported(), 'minutes': minutes, 'off': bool(minutes) and job.switched_off(), 'last': json.loads(last or 'null')}
 
 
 def _last_turn(a):

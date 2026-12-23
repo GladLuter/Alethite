@@ -279,6 +279,16 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.follow(s), [])  # and only once
         self.assertEqual([c[0] for c in s.calls], ['/Query'])
 
+    def test_a_task_switched_off_by_hand_is_told_apart_and_left_off(self):
+        s = Scheduler({'Alethite': (45, 'C:\\clone\\cg.py')})
+        self.assertFalse(job.switched_off(s, lambda: True))
+        head, sep, tail = s.tasks['Alethite'].partition('<Settings>')
+        s.tasks['Alethite'] = head + sep + tail.replace('<Enabled>true</Enabled>', '<Enabled>false</Enabled>')
+        self.assertTrue(job.switched_off(s, lambda: True))
+        before = dict(s.tasks)
+        self.assertEqual(self.follow(s), [])
+        self.assertEqual(s.tasks, before)
+
     def test_follow_leaves_task_with_same_target(self):
         for script in (job.CG, job.CG.upper()):  # Windows paths differ in case only
             s = Scheduler({'Alethite': (45, script)})

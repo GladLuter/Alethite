@@ -186,6 +186,16 @@ def _arguments_in(xml, tag='Arguments'):
     return unescape(m.group(1)) if m else None
 
 
+def _off(xml):
+    """The owner switched the task off in the Task Scheduler (a trigger has an Enabled of its own, so only <Settings> is read)."""
+    settings = re.search(r'<Settings>.*?</Settings>', xml, re.S)
+    return bool(settings) and '<Enabled>false</Enabled>' in settings.group()
+
+
+def switched_off(run=subprocess.run, supported=is_supported, task=TASK):
+    return _off(_query(run, supported, task))
+
+
 def follow(folder, python=sys.executable, run=subprocess.run, supported=is_supported, projects=None):
     """Make the task run the cg.py of the mod that calls (on its transcript folder), with the interval it had: a task made from a plugin cache keeps running that version after
     an update. The notes for `home_notes` (none when all went well): a step that fails never stops the command."""
@@ -196,7 +206,7 @@ def follow(folder, python=sys.executable, run=subprocess.run, supported=is_suppo
         there, wanted = _arguments_in(xml), _arguments(projects)
         command = _arguments_in(xml, 'Command')  # a removed Python leaves a task that starts nothing; '?' is a letter the console cannot print
         gone = command and '?' not in command and not os.path.exists(command)
-        if there and (gone or os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml):
+        if there and not _off(xml) and (gone or os.path.normcase(there) != os.path.normcase(wanted) and '[%s]' % _mark(wanted) not in xml):
             install(folder, installed(run, supported) or MINUTES, python, run, supported=supported, projects=projects)
     except Exception as e:
         return [t('home_job_failed', e=e)]

@@ -330,6 +330,7 @@ export const uk: Partial<Texts> = {
   cgJobOff: 'Фонове завдання вимкнено: завдання «Alethite» видалено. Мод наздоганяє, коли відкривається чат, як раніше.',
   cgJobState: (minutes: number | null) =>
     minutes === null ? 'Фонове завдання: на цій системі поки немає (лише Windows); мод наздоганяє, коли відкривається чат.' : minutes ? `Фонове завдання: увімкнено, раз на ${minutes} хвилин.` : 'Фонове завдання: вимкнено (/al-job on).',
+  cgJobSwitchedOff: 'Фонове завдання: вимкнено в Планувальнику завдань (/al-job on увімкне його знову).',
   jobIndex: (rows: number) => `індекс +${rows}`,
   jobEmbed: (done: number, left: number) => `вектори +${done} (лишилося ${left})`,
   jobOnBattery: 'вектори чекають на мережу',

@@ -2251,7 +2251,7 @@ export const register: Register = (on, options) => {
       const r = await runCg($, python, args, 60_000)
       if (args[1] === 'install') return { text: T.cgJobOn(r.minutes as number) }
       if (args[1] === 'remove') return { text: T.cgJobOff }
-      return { text: [T.cgJobState(r.minutes as number | null), ...jobHealth(r.last as JobRun | null)].join('\n') }
+      return { text: [r.off ? T.cgJobSwitchedOff : T.cgJobState(r.minutes as number | null), ...jobHealth(r.last as JobRun | null)].join('\n') }
     } catch (err) {
       return await failedCmd($, 'al-job', err)
     }

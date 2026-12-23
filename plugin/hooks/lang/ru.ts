@@ -327,6 +327,7 @@ export const ru: Partial<Texts> = {
   cgJobOff: 'Фоновая задача выключена: задача «Alethite» удалена. Мод догоняет при открытии чата, как раньше.',
   cgJobState: (minutes: number | null) =>
     minutes === null ? 'Фоновая задача: на этой системе пока нет (только Windows); мод догоняет при открытии чата.' : minutes ? `Фоновая задача: включена, раз в ${minutes} минут.` : 'Фоновая задача: выключена (/al-job on).',
+  cgJobSwitchedOff: 'Фоновая задача: выключена в Планировщике заданий (/al-job on включит её снова).',
   jobIndex: (rows: number) => `индекс +${rows}`,
   jobEmbed: (done: number, left: number) => `векторы +${done} (осталось ${left})`,
   jobOnBattery: 'векторы ждут сети',

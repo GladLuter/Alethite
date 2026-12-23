@@ -329,6 +329,7 @@ export const en = {
   cgJobOff: 'Background job off: the task "Alethite" is removed. The mod catches up when a chat starts, as before.',
   cgJobState: (minutes: number | null): string =>
     minutes === null ? 'Background job: not on this system yet (Windows only); the mod catches up when a chat starts.' : minutes ? `Background job: on, every ${minutes} minutes.` : 'Background job: off (/al-job on).',
+  cgJobSwitchedOff: 'Background job: switched off in the Task Scheduler (/al-job on switches it on again).',
   jobIndex: (rows: number) => `index +${rows}`,
   jobEmbed: (done: number, left: number) => `vectors +${done} (${left} left)`,
   jobOnBattery: 'vectors wait for the mains',
