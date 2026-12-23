@@ -143,9 +143,9 @@ def _resume(chain, q, auto):
     r = {'resumed': False, 'alive': alive(chain), 'stopped': False}
     if r['alive']:
         return r, None
-    for j in q['jobs']:
-        if j['state'] == 'running':
-            j['state'], j['ended'] = 'lost', _now()
+    lost = [j for j in q['jobs'] if j['state'] == 'running']
+    for j in lost:
+        j['state'], j['ended'] = 'lost', _now()
     if not _waiting(q):
         q['closed'] = True
     elif auto and q['auto_restarted']:
@@ -153,7 +153,8 @@ def _resume(chain, q, auto):
     else:
         q['auto_restarted'] = auto
         r['resumed'] = True
-    _write(chain, q)
+    if lost or not r['stopped']:  # a stopped queue does not change: its rev is what the owner's numbers are checked by
+        _write(chain, q)
     return r, _launch(chain) if r['resumed'] else None
 
 

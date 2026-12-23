@@ -322,6 +322,15 @@ class BgTest(unittest.TestCase):
         self.assertEqual([j['state'] for j in self.q(d)['jobs']], ['waiting', 'waiting'])
         self.assertFalse(bg.alive(d))
 
+    def test_a_stopped_queue_keeps_its_number_at_each_check(self):  # or the list the owner just saw is refused
+        d = self.idle('echo a')
+        with mock.patch('bg._launch', return_value=1):
+            bg.resume(d, True)
+            bg.resume(d, True)
+        rev = self.q(d)['rev']
+        bg.resume(d, True)
+        self.assertEqual((self.q(d)['rev'], bg.resume(d, True)['stopped']), (rev, True))
+
     def test_unreadable_queue_is_a_closed_chain_and_the_run_starts_a_new_one(self):
         d = self.idle('echo a')
         with open(os.path.join(d, 'queue.json'), 'w') as f:
