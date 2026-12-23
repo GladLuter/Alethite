@@ -864,7 +864,9 @@ const runStats = async ($: EngineInterface, python: string, days: number, compre
   start.setHours(0, 0, 0, 0)
   start.setDate(start.getDate() - (days - 1))
   const since = start.toISOString().slice(0, 19)
-  const limits = usage.rateLimits.map(({ kind, percentUsed }) => ({ kind, percentUsed }))
+  // the band's reading, the newest of all chats: this chat's own is that of its last reply, and a new chat has none
+  await refresh($, python).catch(() => {})
+  const limits = ((await read($, snap))?.limits ?? usage.rateLimits).map(({ kind, percentUsed }) => ({ kind, percentUsed }))
   const args = ['stats', '--since', since, '--host', host, '--today', today, '--limits', JSON.stringify(limits), '--rule-chars', String(T.memoryRule.length + T.leanRule.length)]
   args.push('--memory-tokens', String(autoMemTokens(files)), '--compression', compression) // what the memory takes of every request (stage 3)
   const { note, errors } = (await runCg($, python, args, 600_000)) as { note: string; errors: IndexError[] }

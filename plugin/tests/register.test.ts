@@ -851,6 +851,13 @@ test('/al-stats: cg.py gets the period, the computer, the limits and the size of
   expect(text).not.toContain('host: PC-1') // the frontmatter is for the vault, not for the reply
 })
 
+test('/al-stats: the weekly limit is the newest reading of all chats, not only that of this chat', async ($, on) => {
+  const week = { kind: 'seven_day', percentUsed: 44, resetsAt: new Date(10_000_000_000 + 3_600_000).toISOString() }
+  const { m, stats } = await statsRig($, on, undefined, undefined, new Map<string, unknown>([['limits', [week]]]))
+  await stats()
+  expect(JSON.parse(flag(ofCg(m, 'stats')[0]!.argv, '--limits'))).toContainEqual({ kind: 'seven_day', percentUsed: 44 })
+})
+
 test('/al-stats 30: the period is as long as asked', async ($, on) => {
   const { m, stats, today } = await statsRig($, on)
   await stats(' 30 ')
