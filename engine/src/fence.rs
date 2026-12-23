@@ -1402,9 +1402,12 @@ mod tests {
             std::fs::write(d.0.join(f), "x").unwrap();
         }
         let path = |p: &Path| p.display().to_string().replace(' ', "\\ ");
-        // the temp folder is below the profile on Windows
-        let home = std::env::var_os("USERPROFILE").unwrap();
-        let from_home = d.0.strip_prefix(home).unwrap().join("docs/home.md");
+        // the temp folder is below the profile on Windows; TEMP may name it in the 8.3 form (`RUNNER~1`), as the absolute import then does
+        let home = Path::new(&std::env::var_os("USERPROFILE").unwrap())
+            .canonicalize()
+            .unwrap();
+        let real = d.0.canonicalize().unwrap();
+        let from_home = real.strip_prefix(home).unwrap().join("docs/home.md");
         std::fs::write(
             d.0.join("CLAUDE.md"),
             format!(

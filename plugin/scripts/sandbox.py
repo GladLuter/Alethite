@@ -109,9 +109,10 @@ def _lock_down(folder):
     if not sid:
         raise _No(t('sandbox_failed', e='whoami: no SID'))
     grants = ['*%s:(OI)(CI)F' % s for s in (sid.group().decode(), 'S-1-5-18', 'S-1-5-32-544')]
-    done = subprocess.run([os.path.join(system, 'icacls.exe'), folder, '/inheritance:r', '/grant:r', *grants], **hidden)
-    if done.returncode:
-        raise _No(t('sandbox_failed', e='icacls: exit %d' % done.returncode))
+    for args in (['/reset'], ['/inheritance:r', '/grant:r', *grants]):  # the first takes away the rights given to the folder itself, the second the inherited ones
+        done = subprocess.run([os.path.join(system, 'icacls.exe'), folder, *args], **hidden)
+        if done.returncode:
+            raise _No(t('sandbox_failed', e='icacls: exit %d' % done.returncode))
 
 
 def _places(home):

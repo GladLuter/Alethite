@@ -874,6 +874,9 @@ class PlaceTest(Base):
     def setting(self, value):
         write(os.path.join(self.home, 'settings.json'), json.dumps({'sandboxDir': value}))
 
+    def rights(self, folder):
+        return subprocess.run(['icacls', folder], capture_output=True, check=True).stdout.decode('oem', errors='replace')
+
     def gated(self, project=None, allow=False):
         self.clock += sandbox.IDLE
         return sandbox.new(project or self.project, [], self.home, PLUGIN, allow=allow)
@@ -906,14 +909,16 @@ class PlaceTest(Base):
 
     def test_a_folder_of_the_settings_is_used_without_a_question(self):
         self.setting('"%s"' % self.place)
+        os.mkdir(self.place)  # empty, with a right of its own for everyone, which `/inheritance:r` alone leaves there
+        subprocess.run(['icacls', self.place, '/grant', '*S-1-1-0:(OI)(CI)M'], capture_output=True, check=True)
         out = self.gated()
         root = os.path.join(self.place, out['copy'][:-7])
         self.assertTrue(os.path.isfile(os.path.join(root, 'repo', 'a.txt')), out)
         self.assertEqual(self.run_in(out['copy'])['stdout'], 'ran')
         for folder in (self.place, root):  # the records lie in the first
-            rights = subprocess.run(['icacls', folder], capture_output=True, check=True).stdout.decode('oem', errors='replace')
+            rights = self.rights(folder)
             self.assertNotIn('(I)', rights)
-            self.assertEqual(rights.count('(OI)(CI)(F)'), 3, rights)
+            self.assertEqual((rights.count('(OI)(CI)(F)'), rights.count(':(')), (3, 3), rights)
         self.setting('')
         self.assertIn('ask', self.gated())  # no yes was given for this project
 
@@ -950,10 +955,10 @@ class PlaceTest(Base):
         self.setting(self.place)
         theirs = os.path.join(self.place, sandbox._pid(self.project), 'repo', 'mine.txt')
         write(theirs, 'mine')
+        before = self.rights(self.place)
         self.assertEqual(self.gated()['ok'], False)
         self.assertEqual(read(theirs), 'mine')
-        rights = subprocess.run(['icacls', self.place], capture_output=True, check=True).stdout.decode('oem', errors='replace')
-        self.assertIn('(I)', rights)  # nor the rights of a folder that holds something already
+        self.assertEqual(self.rights(self.place), before)  # nor the rights of a folder that holds something already
 
     def test_clear_goes_on_after_an_open_file_and_takes_the_empty_place(self):
         repo(self.project + '2')
