@@ -124,6 +124,7 @@ The plugin is then read straight from the clone folder, so an update is a `git p
    Restart the desktop app after that.
 3. If you want the data gone too, delete these by hand:
    - `%USERPROFILE%\.claude\alethite`: the index, `settings.json` with the encryption key, the handoffs.
+   - The sandboxes of the tester, if it ever ran: `%USERPROFILE%\.claude\alethite-sandbox`, your `sandboxDir` and the folders `alethite.sandbox.*` in `%LOCALAPPDATA%\Packages`. From a clone one command does it, run it before the plugin is removed: `python C:\_git\Alethite\plugin\scripts\cg.py sandbox-clear`.
    - The index folder, if you moved it with `/al-index-dir`.
    - This computer's subfolder in the sync folder (`<folder>\<computer name>`), if you used sync.
    - The clone.
@@ -372,7 +373,7 @@ Off by default. `/al-cleanup on` turns it on, `/al-cleanup off` turns it off, `/
 
 ### Lean agent types
 
-Alethite ships six agent types. Each starts with only the tools it needs, so a helper costs far less than the built-in `general-purpose` (about 64k tokens at start on the author's computer, where it depends on the MCP servers and skills installed). The main chat is told to pick them. Start is the measured size of the first call.
+Alethite ships seven agent types. Each starts with only the tools it needs, so a helper costs far less than the built-in `general-purpose` (about 64k tokens at start on the author's computer, where it depends on the MCP servers and skills installed). The main chat is told to pick them. Start is the measured size of the first call.
 
 | Type | Tools | Model | Start |
 |---|---|---|---|
@@ -382,8 +383,22 @@ Alethite ships six agent types. Each starts with only the tools it needs, so a h
 | `coder` | Read, Edit, Write, Bash, PowerShell, Grep, Glob | sonnet | 11.3k |
 | `resident` (expensive) | Read, Grep, Glob, Bash, PowerShell | sonnet | 10.8k |
 | `browser` | Claude in Chrome, the desktop's built-in browser | sonnet | 5.1k |
+| `tester` | the sandbox of the mod | sonnet | not measured |
 
 `browser` operates a web browser, so pages and screenshots stay out of the main chat. It needs a session connected to Chrome. The start of 5,138 tokens was measured on 2026-11-24 in a headless probe. When several browsers are connected and the task names none, it lists them and stops. Before acting it names the end state it expects, and after the last action it reads the page again and quotes what proves it. With no proof it reports "not confirmed".
+
+`tester` attacks finished code: hand it the project and your rules before a merge or a release, and it reports what it broke, with the command that proves it. It works on a copy of the project in a sandbox (below), so it cannot spoil your files. The mod asks once per project where to put the copy.
+
+#### The sandbox of the tester
+
+- **What it is.** An AppContainer, the Windows fence that browsers use for their pages. Programs inside have no network and cannot read your files outside the copy. They can write only in the folders of the copy. It is not a virtual machine: a hole in Windows itself would let a program out, so do not run malware in it. Windows only.
+- **What goes in.** The files git tracks or lists, up to 500 MB, and a copy of your Python with the packages the agent asks for. Ignored files, `.git`, submodules and what lies behind links stay out.
+- **What does not work inside:** npm, cargo, Git Bash and git repositories. A program gets up to 10 minutes, 4 GB of memory and 64 processes.
+- **Where it lies.** In `%USERPROFILE%\.claude\alethite-sandbox`, one folder per project. For a folder of your own set `sandboxDir` in `settings.json`, for example `"sandboxDir": "C:\\ai_sandbox"`. The mod then puts every sandbox there and does not ask. A new or empty folder is closed to the other users of the computer. The folder must be on a disk of this computer, outside git projects, `.claude` and OneDrive.
+- **How long it stays.** The sandbox of a project is kept and filled anew for each run. It takes about 40 MB plus the project and the packages. After 30 days without use, or a day after the project folder is gone, it is removed when the next sandbox is made. The attack scripts the agent kept in `scenarios` stay: the next run starts with them.
+- `/al-health` shows how many sandboxes there are and their size.
+
+#### For all of them
 
 The table was tested on Windows. The types with `PowerShell` in their tools were not tried elsewhere.
 
