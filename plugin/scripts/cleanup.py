@@ -8,6 +8,7 @@ import time
 from collections import Counter
 
 import cc_token_audit
+import memdb
 import savings
 import stats
 from transcripts import _load as _record, last_usage, lp
@@ -176,6 +177,22 @@ def _damaged(path):
     return False
 
 
+def _reread(conn, projects, path):
+    """Every .jsonl of the chat is read once more from its start: 0.14 passed over text that today's parser takes (what was typed after a
+    slash command) and marked the file read. True when the chat has a new record: the share does not hold it yet. What was forgotten stays out."""
+    files = [p for p in _files(path) if p.endswith('.jsonl')]
+    convs = [os.path.basename(p)[:-6] for p in files]
+
+    def count():  # not what _file answers: another process may read the file first, and its new record counts too
+        return sum(conn.execute('SELECT count(*) FROM keys WHERE conv = ?', (c,)).fetchone()[0] for c in set(convs))
+
+    before = count()
+    for p, conv in zip(files, convs):
+        conn.execute('DELETE FROM files WHERE path = ?', (p,))  # a kill here leaves the file not read: the chat waits, the next update reads it whole
+        memdb._file(conn, p, conv, memdb.parent_of(os.path.dirname(p)[len(lp(projects)):]), False, None)
+    return count() > before
+
+
 def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     """Remove the handed-off chats that are indexed, `synced` (the caller says whether the share holds all of ours) and cold: the numbers
     first (snapshot), then the transcript, its folder and, in `handoffs_dir`, its handoff text and mark. What cannot be removed is in 'errors' and tried again.
@@ -190,6 +207,9 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
             if _damaged(path):
                 out['waiting'] += 1
                 out['damaged'].append(path)
+                continue
+            if _reread(conn, projects, path):  # removed by the next pass, after the sync has sent the new record
+                out['waiting'] += 1
                 continue
             mb = _mb(path)
             snapshot(conn, projects, path)
