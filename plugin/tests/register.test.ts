@@ -6344,6 +6344,51 @@ test('sandbox: a refusal of the engine goes to the model as text, with no toast'
   expect(m.toasts).toEqual([])
 })
 
+const testerRig = async ($: any, on: any, check: () => any) => {
+  let started_ = 0
+  on('agent.spawn', () => (started_++, { model: 'm', agentId: AG }))
+  const m = await started($, on, a => (a[0] === 'sandbox-check' ? check() : ran('{}')))
+  return { m, spawned: () => started_, spawn: (type = 'alethite:tester') => $.agent.spawn({ prompt: 'p', subagentType: type }) }
+}
+
+test('tester: starts when the rights are in order, the check asked first, and no other agent is checked', async ($, on) => {
+  const r = await testerRig($, on, () => ran('{"ok":true}'))
+  await r.spawn('alethite:coder')
+  expect(ofCg(r.m, 'sandbox-check')).toEqual([])
+  expect(await r.spawn()).toEqual({ model: 'm', agentId: AG })
+  expect(ofCg(r.m, 'sandbox-check').length).toBe(1)
+  expect(r.m.toasts).toEqual([])
+})
+
+test('tester: with others on the sandbox folder it is not started, the owner gets a toast', async ($, on) => {
+  const r = await testerRig($, on, () => ran(JSON.stringify({ ok: false, warn: true, error: 'OPEN\nicacls x /reset' })))
+  expect(await r.spawn()).toEqual({ deny: 'OPEN\nicacls x /reset' })
+  expect(r.spawned()).toBe(0)
+  expect(r.m.toasts).toEqual([T.toast('OPEN')])
+})
+
+for (const [name, check] of [
+  ['an error of cg.py', () => ran('{"ok":false,"error":"boom"}')],
+  ['no JSON', () => ran('garbage')],
+  ['an empty answer', () => ran('{}')],
+  ['a process that does not start', () => ({ deny: 'boom' })],
+] as const)
+  test(`tester: a check that breaks (${name}) starts nothing`, async ($, on) => {
+    const r = await testerRig($, on, check)
+    const out: any = await r.spawn()
+    expect(out.deny).toContain(T.sandboxCheckFailed('').split(' (')[0]!)
+    expect(r.spawned()).toBe(0)
+    expect(r.m.toasts.length).toBe(1)
+  })
+
+test('sandbox: others have access: the refusal to the agent, its first line to the owner, each time', async ($, on) => {
+  const open = { ok: false, warn: true, error: 'OPEN\nicacls x /reset' }
+  const m = await sandboxRig($, on, { 'sandbox-run': open, 'sandbox-new': open })
+  expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ deny: open.error })
+  expect(await sbx($)).toEqual({ deny: open.error })
+  expect(m.toasts).toEqual([T.toast('OPEN'), T.toast('OPEN')])
+})
+
 test('sandbox: input that asks for nothing is refused, nothing run', async ($, on) => {
   const m = await sandboxRig($, on)
   for (const input of [{ command: 'x' }, { state: true }, { copy: COPY }, { copy: COPY, command: '  ' }]) expect(await sbx($, input)).toEqual({ deny: T.sandboxBadInput })

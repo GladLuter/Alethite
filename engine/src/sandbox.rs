@@ -21,8 +21,9 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, FreeSid, GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERITED_ACE,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
+    EqualSid, FreeSid, GetAce, GetTokenInformation, LookupAccountSidW, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERITED_ACE, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::*;
@@ -48,13 +49,23 @@ pub struct SandboxTask {
     result_chars: Option<usize>,
 }
 
+/// The task of `sandbox-drop` and `sandbox-rights`.
 #[derive(Deserialize)]
-pub struct DropTask {
+pub struct WorkTask {
     work: PathBuf,
 }
 
-fn refused(error: String) -> Value {
-    json!({"ok": false, "error": error})
+/// A refusal as the answer that goes back.
+struct No(Value);
+
+impl<T: Into<String>> From<T> for No {
+    fn from(error: T) -> No {
+        No(json!({"ok": false, "error": error.into()}))
+    }
+}
+
+fn refused(no: No) -> Value {
+    no.0
 }
 
 /// A new profile for this sandbox alone: the container gets read and execute on `work`, and modify on the folders of `write` only.
@@ -67,10 +78,24 @@ pub fn run(t: SandboxTask) -> Value {
 }
 
 /// Removes the sandbox's profile (none there is fine); the files of `work` stay.
-pub fn drop_profile(t: DropTask) -> Value {
+pub fn drop_profile(t: WorkTask) -> Value {
     profile_name(&t.work)
         .and_then(|name| delete_profile(&name))
+        .map_err(No::from)
         .map_or_else(refused, |()| json!({"ok": true}))
+}
+
+/// Whether someone else has a right on the folder of the sandboxes or, where they are there, on `work` and its folders.
+pub fn rights(t: WorkTask) -> Value {
+    try_rights(t).map_or_else(refused, |()| json!({"ok": true}))
+}
+
+fn try_rights(t: WorkTask) -> Result<(), No> {
+    if !t.work.is_absolute() {
+        return Err("work must be an absolute path".into());
+    }
+    let sid = Sid::derived(&profile_name(&t.work)?)?.text()?;
+    check(&t.work, &sid)
 }
 
 /// One AppContainer profile per sandbox, named after the 12 hex digits its folder ends in (`<project>-<hex>` or the hex alone):
@@ -130,7 +155,7 @@ fn system32() -> Result<PathBuf, String> {
     Ok(PathBuf::from(root).join("System32"))
 }
 
-fn try_grant(t: GrantTask) -> Result<(), String> {
+fn try_grant(t: GrantTask) -> Result<(), No> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
     // every name is checked before the first grant; Windows drops a trailing dot or space, so those are no plain names
@@ -141,7 +166,8 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
         if !plain || !plain_dir(&t.work.join(name)) {
             return Err(format!(
                 "write takes names of folders directly in work, not links: {name:?}"
-            ));
+            )
+            .into());
         }
     }
     // TEMP of the container is below it (`temp_folder`)
@@ -174,69 +200,300 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
         |dir: &Path, rights: &str| change(dir, &["/grant:r", &format!("*{sid}:(OI)(CI){rights}")]);
     // the name gives the same SID as before: what an earlier grant gave it, on work or below, goes first
     let take = |p: &Path| change(p, &["/remove", &format!("*{sid}"), "/Q"]);
-    let given = ungrant(&work, made.0, &take)
-        .and_then(|()| give(&work, "RX"))
-        .and_then(|()| {
-            t.write.iter().try_for_each(|folder| {
-                // modify on what is inside, on the folder itself no delete: a program cannot take the folder away
-                let dir = work.join(folder);
-                give(&dir, "(IO)M")?;
-                change(&dir, &["/grant", &format!("*{sid}:(RX,W)")])
-            })
-        });
+    let given = (|| -> Result<(), No> {
+        let mut allowed = allowed()?;
+        check_place(&t.work, &allowed)?;
+        allowed.push(sid.clone());
+        // every file and folder: the rights are checked, and the container's own taken back
+        let visit = |p: &Path, shown: &Path| -> Result<(), No> {
+            let rights = Rights::read(p)?;
+            rights.only(shown, &allowed)?;
+            if rights.grants(made.0)? {
+                take(p)?;
+            }
+            Ok(())
+        };
+        walk(&work, &t.work, &visit)?;
+        // the kept Python stands beside `work` while the rights are given (sandbox.py, `_aside`)
+        let mut aside = work.clone().into_os_string();
+        aside.push(".python");
+        if plain_dir(Path::new(&aside)) {
+            walk(Path::new(&aside), &t.work.join(r"tools\python"), &visit)?;
+        }
+        give(&work, "RX")?;
+        for folder in &t.write {
+            // modify on what is inside, on the folder itself no delete: a program cannot take the folder away
+            let dir = work.join(folder);
+            give(&dir, "(IO)M")?;
+            change(&dir, &["/grant", &format!("*{sid}:(RX,W)")])?;
+        }
+        Ok(())
+    })();
     if given.is_err() {
         let _ = delete_profile(&name); // half the rights: nothing may run in it
     }
     given
 }
 
-/// Whether `p` itself carries a grant to `sid`; an inherited one goes with its source.
-fn granted(p: &Path, sid: PSID) -> Result<bool, String> {
-    let w = wide(p);
-    let (mut acl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
-    // SAFETY: the name is NUL-terminated; `acl` points into `descriptor`, which is freed after the last use of both.
-    unsafe {
-        let got = GetNamedSecurityInfoW(
-            w.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            &mut acl,
-            null_mut(),
-            &mut descriptor,
-        );
-        if got != 0 {
+/// The owner and the list of rights of a file or folder.
+struct Rights {
+    owner: PSID,
+    acl: *mut ACL,
+    descriptor: PSECURITY_DESCRIPTOR,
+    path: PathBuf,
+}
+impl Rights {
+    /// Fails closed: what cannot be read is an error, never an empty list. A long path needs the `\\?\` form.
+    fn read(p: &Path) -> Result<Rights, String> {
+        let w = wide(p);
+        let mut r = Rights {
+            owner: null_mut(),
+            acl: null_mut(),
+            descriptor: null_mut(),
+            path: p.to_path_buf(),
+        };
+        // SAFETY: the name is NUL-terminated; `owner` and `acl` point into `descriptor`, which lives as long as `r`.
+        let got = unsafe {
+            GetNamedSecurityInfoW(
+                w.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut r.owner,
+                null_mut(),
+                &mut r.acl,
+                null_mut(),
+                &mut r.descriptor,
+            )
+        };
+        if got != 0 || r.owner.is_null() {
             return Err(format!(
                 "cannot read the rights of {}: error {got}",
                 p.display()
             ));
         }
-        let count = if acl.is_null() { 0 } else { (*acl).AceCount };
-        let found = (0..u32::from(count)).any(|i| {
-            let mut ace = null_mut();
-            if GetAce(acl, i, &mut ace) == 0 {
-                return false;
+        Ok(r)
+    }
+
+    /// The entries of the list; none for a folder without one (a NULL DACL).
+    fn entries(&self) -> Result<Vec<*mut ACCESS_ALLOWED_ACE>, String> {
+        // SAFETY: a list that is not null is a valid ACL inside `descriptor`.
+        let count = if self.acl.is_null() {
+            0
+        } else {
+            unsafe { (*self.acl).AceCount }
+        };
+        (0..u32::from(count))
+            .map(|i| {
+                let mut ace = null_mut();
+                // SAFETY: as above; `ace` receives a pointer into the list.
+                if unsafe { GetAce(self.acl, i, &mut ace) } == 0 {
+                    return Err(os_error(&format!(
+                        "reading the rights of {}",
+                        self.path.display()
+                    )));
+                }
+                Ok(ace.cast())
+            })
+            .collect()
+    }
+
+    /// Whether it carries a grant to `sid` of its own; an inherited one goes with its source.
+    fn grants(&self, sid: PSID) -> Result<bool, String> {
+        Ok(self.entries()?.into_iter().any(|ace| {
+            // SAFETY: an entry of the list; type 0 is an allow entry, the only kind with this layout that a grant makes.
+            unsafe {
+                (*ace).Header.AceType == 0
+                    && u32::from((*ace).Header.AceFlags) & INHERITED_ACE == 0
+                    && EqualSid(std::ptr::addr_of_mut!((*ace).SidStart).cast(), sid) != 0
             }
-            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
-            // type 0 is an allow entry, the only kind with this layout that a grant makes
-            (*ace).Header.AceType == 0
-                && u32::from((*ace).Header.AceFlags) & INHERITED_ACE == 0
-                && EqualSid(std::ptr::addr_of_mut!((*ace).SidStart).cast(), sid) != 0
-        });
-        LocalFree(descriptor);
-        Ok(found)
+        }))
+    }
+
+    /// Who besides `allowed` (SIDs as text) is let in, by name, and whether the owner is one of them.
+    fn strangers(&self, allowed: &[String]) -> Result<(Vec<String>, bool), String> {
+        let mut who = Vec::new();
+        if self.acl.is_null() {
+            who.push("Everyone".to_owned()); // no list at all lets everybody in
+        }
+        for ace in self.entries()? {
+            // SAFETY: every entry begins with this header.
+            let kind = unsafe { (*ace).Header.AceType };
+            let name = match kind {
+                1 | 6 | 10 | 12 => continue, // the kinds that deny
+                // allow and allow with a condition: the same layout, the SID begins at `SidStart`
+                0 | 9 => {
+                    // SAFETY: an entry of one of these two kinds holds a SID there.
+                    let sid: PSID = unsafe { std::ptr::addr_of_mut!((*ace).SidStart).cast() };
+                    if allowed.contains(&sid_text(sid)?) {
+                        continue;
+                    }
+                    account(sid)?
+                }
+                _ => format!("an allow entry of type {kind}"),
+            };
+            if !who.contains(&name) {
+                who.push(name);
+            }
+        }
+        let owner = !allowed.contains(&sid_text(self.owner)?);
+        if owner {
+            let name = account(self.owner)?;
+            if !who.contains(&name) {
+                who.push(name);
+            }
+        }
+        Ok((who, owner))
+    }
+
+    /// Refuses when anybody else is let in; `shown` is the path as the caller knows it.
+    fn only(&self, shown: &Path, allowed: &[String]) -> Result<(), No> {
+        let (who, owner) = self.strangers(allowed)?;
+        if who.is_empty() {
+            return Ok(());
+        }
+        let error = format!(
+            "others have access to {}: {}",
+            shown.display(),
+            who.join(", ")
+        );
+        Err(No(
+            json!({"ok": false, "error": error, "rights": {"path": shown, "who": who, "owner": owner}}),
+        ))
     }
 }
 
-/// Runs `take` on `p` and everything below that carries a grant to `sid`. Links are not followed (`icacls /T` follows
-/// them, round and round when one leads up). With a list, not by recursion: a program can nest more folders than the
-/// stack holds.
-fn ungrant(p: &Path, sid: PSID, take: &impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
-    let mut todo = vec![p.to_path_buf()];
+impl Drop for Rights {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is null or came from GetNamedSecurityInfoW; freed once.
+        unsafe { LocalFree(self.descriptor) };
+    }
+}
+
+/// Who may hold a right on a sandbox: the current user, SYSTEM, Administrators, OWNER RIGHTS and CREATOR OWNER.
+fn allowed() -> Result<Vec<String>, String> {
+    let mut token: HANDLE = null_mut();
+    // SAFETY: the pseudo handle of this process is always good; `token` receives a new handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(os_error("OpenProcessToken"));
+    }
+    // SAFETY: the handle is new and ours.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut buf = [0u64; 32]; // TOKEN_USER and the longest SID (68 bytes), aligned
+    let mut len = 0;
+    // SAFETY: the buffer is passed with its size in bytes.
+    let got = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        )
+    };
+    if got == 0 {
+        return Err(os_error("GetTokenInformation"));
+    }
+    // SAFETY: on success the buffer begins with a TOKEN_USER whose SID lies in the same buffer.
+    let user = sid_text(unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid })?;
+    let known = ["S-1-5-18", "S-1-5-32-544", "S-1-3-4", "S-1-3-0"];
+    Ok(known.map(str::to_owned).into_iter().chain([user]).collect())
+}
+
+fn sid_text(sid: PSID) -> Result<String, String> {
+    let mut p: *mut u16 = null_mut();
+    // SAFETY: `sid` is a valid SID; `p` receives a string that is freed below.
+    if unsafe { ConvertSidToStringSidW(sid, &mut p) } == 0 {
+        return Err(os_error("ConvertSidToStringSid"));
+    }
+    // SAFETY: `p` is NUL-terminated, read up to the NUL and freed once.
+    unsafe {
+        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        let s = OsString::from_wide(std::slice::from_raw_parts(p, len));
+        LocalFree(p.cast());
+        Ok(s.to_string_lossy().into_owned())
+    }
+}
+
+/// `DOMAIN\name` of the SID, or its text when Windows knows no name.
+fn account(sid: PSID) -> Result<String, String> {
+    let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
+    let (mut name_len, mut domain_len, mut kind) = (512u32, 512u32, 0);
+    // SAFETY: both buffers are passed with their sizes in characters.
+    let got = unsafe {
+        LookupAccountSidW(
+            null(),
+            sid,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    if got == 0 {
+        return sid_text(sid);
+    }
+    let text = |b: &[u16], len: u32| String::from_utf16_lossy(&b[..len as usize]);
+    let (name, domain) = (text(&name, name_len), text(&domain, domain_len));
+    Ok(if domain.is_empty() {
+        name
+    } else {
+        format!(r"{domain}\{name}")
+    })
+}
+
+/// The folder of the sandboxes, the one above `work`: itself no link (it could be turned elsewhere), and closed to others.
+fn check_place(work: &Path, allowed: &[String]) -> Result<(), No> {
+    let place = work.parent().ok_or("work has no folder above it")?;
+    if !plain_dir(place) {
+        return Err(format!(
+            "the folder of the sandboxes must be a folder itself, not a link or junction: {}",
+            place.display()
+        )
+        .into());
+    }
+    let real = std::fs::canonicalize(place)
+        .map_err(|e| format!("cannot resolve {}: {e}", place.display()))?;
+    Rights::read(&real)?.only(place, allowed)
+}
+
+/// What is looked at before a program starts: the place, `work` and the folders directly in it (a program of the project
+/// may make files with rights of their own while it runs; the whole tree is checked by each `sandbox-grant`).
+fn check(work: &Path, sandbox: &str) -> Result<(), No> {
+    let mut allowed = allowed()?;
+    check_place(work, &allowed)?;
+    match std::fs::symlink_metadata(work) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => work_dir(work)?,
+    }
+    allowed.push(sandbox.to_owned());
+    let real = std::fs::canonicalize(work)
+        .map_err(|e| format!("cannot resolve {}: {e}", work.display()))?;
+    Rights::read(&real)?.only(work, &allowed)?;
+    let bad = |e: std::io::Error| format!("cannot list {}: {e}", work.display());
+    for e in std::fs::read_dir(&real).map_err(bad)? {
+        let e = e.map_err(bad)?;
+        let m = e.metadata().map_err(bad)?;
+        if m.is_dir() && m.file_attributes() & REPARSE_POINT == 0 {
+            Rights::read(&e.path())?.only(&work.join(e.file_name()), &allowed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Calls `visit` on `root` and on every file and folder below, a folder before what is in it, with the path as it is read
+/// and as the caller knows it (`shown` for `root`). Links are not followed (`icacls /T` follows them, round and round
+/// when one leads up). With a list, not by recursion: a program can nest more folders than the stack holds.
+fn walk(
+    root: &Path,
+    shown: &Path,
+    visit: &impl Fn(&Path, &Path) -> Result<(), No>,
+) -> Result<(), No> {
+    let mut todo = vec![root.to_path_buf()];
     while let Some(p) = todo.pop() {
-        if granted(&p, sid)? {
-            take(&p)?;
+        match p.strip_prefix(root) {
+            Ok(rest) if !rest.as_os_str().is_empty() => visit(&p, &shown.join(rest))?,
+            _ => visit(&p, shown)?,
         }
         if !plain_dir(&p) {
             continue;
@@ -309,6 +566,11 @@ impl Sid {
         if !made {
             return Err("the sandbox is not made yet: run sandbox-grant first".into());
         }
+        Sid::derived(name)
+    }
+
+    /// The SID that goes with the name, whether the profile is there or not.
+    fn derived(name: &str) -> Result<Sid, String> {
         let w = wide(name);
         let mut sid: PSID = null_mut();
         // SAFETY: the name is NUL-terminated; `sid` receives a SID that `Sid` frees.
@@ -320,18 +582,7 @@ impl Sid {
     }
 
     fn text(&self) -> Result<String, String> {
-        let mut p: *mut u16 = null_mut();
-        // SAFETY: `self.0` is a valid SID; `p` receives a string that is freed below.
-        if unsafe { ConvertSidToStringSidW(self.0, &mut p) } == 0 {
-            return Err(os_error("ConvertSidToStringSid"));
-        }
-        // SAFETY: `p` is NUL-terminated, read up to the NUL and freed once.
-        unsafe {
-            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-            let s = OsString::from_wide(std::slice::from_raw_parts(p, len));
-            LocalFree(p.cast());
-            Ok(s.to_string_lossy().into_owned())
-        }
+        sid_text(self.0)
     }
 }
 
@@ -524,7 +775,7 @@ fn wait(process: HANDLE, millis: u32) -> Result<(bool, i32), String> {
     }
 }
 
-fn try_run(t: SandboxTask) -> Result<Value, String> {
+fn try_run(t: SandboxTask) -> Result<Value, No> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
     let asked = t.cwd.unwrap_or_default();
@@ -541,7 +792,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
             .zip(real(&t.work))
             .is_some_and(|(d, w)| d.starts_with(w));
     if !inside {
-        return Err(format!("cwd must be a folder inside work: {asked:?}"));
+        return Err(format!("cwd must be a folder inside work: {asked:?}").into());
     }
     // Windows would cut the line at a NUL, and reads a leading space as an empty program name
     let command = t.command.trim_start();
@@ -559,6 +810,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         .unwrap_or_default();
     let prog = program(&argv[0], &dir, path)?;
     let sid = Sid::existing(&name)?;
+    check(&t.work, &sid.text()?)?;
     temp_folder(&t.work, &name)?;
     let mut block: Vec<u16> = Vec::new();
     for (k, v) in &env {
@@ -615,7 +867,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         )
     };
     if made == 0 {
-        return Err(os_error(&format!("starting {} in the sandbox", argv[0])));
+        return Err(os_error(&format!("starting {} in the sandbox", argv[0])).into());
     }
     // SAFETY: CreateProcessW succeeded, so both handles are new and ours.
     let (process, thread) = unsafe {
@@ -632,7 +884,7 @@ fn try_run(t: SandboxTask) -> Result<Value, String> {
         let why = os_error("putting the program in its job");
         // SAFETY: the process handle is open.
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-        return Err(why);
+        return Err(why.into());
     }
     drop((child_in, child_out, child_err)); // or the pipes never end
 
@@ -692,6 +944,7 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let work = t.0.join(id);
+        close(&t.0); // whatever TEMP of this computer lets in
         for d in WRITE.iter().chain(&["tools"]) {
             std::fs::create_dir_all(work.join(d)).unwrap();
         }
@@ -1048,7 +1301,7 @@ mod tests {
         let rule = format!("*{text}:(OI)(CI)M");
         let args = [gone.as_os_str(), OsStr::new("/grant"), OsStr::new(&rule)];
         assert!(host("icacls.exe", &args).status.success());
-        assert!(granted(&gone, sid.0).unwrap());
+        assert!(Rights::read(&gone).unwrap().grants(sid.0).unwrap());
         // what work and repo give is inherited all the way down
         for d in [&kept, &gone] {
             let out = host("icacls.exe", &[d.join("a.txt").as_os_str()]);
@@ -1058,7 +1311,7 @@ mod tests {
         assert_eq!(give(&work, &["repo", "home"]), json!({"ok": true}));
         let sid = Sid::existing(&profile_name(&work).unwrap()).unwrap();
         assert!(
-            !granted(&gone, sid.0).unwrap(),
+            !Rights::read(&gone).unwrap().grants(sid.0).unwrap(),
             "the old right is still there"
         );
     }
@@ -1271,6 +1524,195 @@ mod tests {
         );
         assert_eq!(v["ok"], false, "{v}");
         assert!(!work.join("repo").join("marker.txt").exists());
+    }
+
+    const EVERYONE: &str = "*S-1-1-0";
+    const MARK: &str = r"cmd.exe /c echo x> repo\marker.txt";
+
+    fn icacls(path: &Path, args: &[&str]) {
+        let mut all = vec![path.as_os_str()];
+        all.extend(args.iter().map(OsStr::new));
+        let out = host("icacls.exe", &all);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// Nothing inherited: the current user, SYSTEM and Administrators alone.
+    fn close(path: &Path) {
+        let all = allowed().unwrap();
+        let grants = [all.last().unwrap(), &all[0], &all[1]].map(|s| format!("*{s}:(OI)(CI)F"));
+        let [a, b, c] = grants.each_ref().map(String::as_str);
+        icacls(path, &["/inheritance:r", "/grant:r", a, b, c]);
+    }
+
+    fn open_to(path: &Path, who: &str, right: &str) {
+        icacls(path, &["/grant", &format!("{who}:{right}")]);
+    }
+
+    fn check_of(work: &Path) -> Value {
+        rights(serde_json::from_value(json!({"work": work})).unwrap())
+    }
+
+    /// The name Windows gives Everyone in its own language.
+    fn everyone() -> String {
+        let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+            (New-Object Security.Principal.SecurityIdentifier 'S-1-1-0').Translate([Security.Principal.NTAccount]).Value";
+        let out = host(
+            "powershell.exe",
+            &["-NoProfile", "-Command", script].map(OsStr::new),
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn refused_for(v: &Value, path: &Path) -> Vec<String> {
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["rights"]["path"], json!(path), "{v}");
+        serde_json::from_value(v["rights"]["who"].clone()).unwrap()
+    }
+
+    #[test]
+    fn a_folder_open_to_others_runs_nothing() {
+        let (t, work) = sandbox("sb-open");
+        let marker = work.join(r"repo\marker.txt");
+        assert_eq!(check_of(&work), json!({"ok": true}), "clean folders pass");
+        sh(&work, MARK);
+        assert!(marker.is_file(), "control");
+        std::fs::remove_file(&marker).unwrap();
+        let folders = [
+            t.tmp.0.clone(),
+            work.clone(),
+            work.join("scenarios"),
+            work.join("tools"),
+        ];
+        for folder in folders {
+            for right in ["(OI)(CI)F", "(OI)(CI)R", "(OI)(CI)(IO)R"] {
+                open_to(&folder, EVERYONE, right);
+                for v in [check_of(&work), go(&work, json!({"command": MARK}))] {
+                    assert_eq!(refused_for(&v, &folder), [everyone()], "{v}");
+                }
+                assert!(!marker.exists(), "{}", folder.display());
+                icacls(&folder, &["/remove", EVERYONE]);
+            }
+        }
+        sh(&work, MARK);
+        // a deny entry lets nobody in
+        icacls(&work, &["/deny", &format!("{EVERYONE}:(DE)")]);
+        assert_eq!(check_of(&work), json!({"ok": true}));
+    }
+
+    #[test]
+    fn a_grant_looks_at_every_file_and_folder() {
+        let (t, work) = folders("sb-open-grant");
+        let deep = work.join(r"scenarios\a\b");
+        let mut aside = work.clone().into_os_string();
+        aside.push(".python");
+        let aside = PathBuf::from(aside);
+        for d in [&deep, &aside.join("Lib")] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("s.py"), "x").unwrap();
+        }
+        let cases = [
+            (t.tmp.0.clone(), t.tmp.0.clone()),
+            (deep.join("s.py"), deep.join("s.py")),
+            (work.join("tools"), work.join("tools")),
+            (aside.join(r"Lib\s.py"), work.join(r"tools\python\Lib\s.py")),
+        ];
+        for (opened, named) in cases {
+            open_to(&opened, EVERYONE, "R");
+            assert_eq!(refused_for(&give(&work, &WRITE), &named), [everyone()]);
+            assert!(!profile_folder(&work).exists());
+            let v = go(&work, json!({"command": MARK}));
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(!work.join(r"repo\marker.txt").exists());
+            icacls(&opened, &["/remove", EVERYONE]);
+        }
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        // before a command the tree is not walked again
+        open_to(&deep.join("s.py"), EVERYONE, "R");
+        sh(&work, MARK);
+    }
+
+    #[test]
+    fn a_container_has_no_right_on_the_folder_above_work() {
+        let (t, work) = sandbox("sb-above");
+        let own = Sid::derived(&profile_name(&work).unwrap()).unwrap();
+        let other = Sid::derived("alethite.sandbox.0123456789ab").unwrap();
+        for sid in [own.text().unwrap(), other.text().unwrap()] {
+            let who = format!("*{sid}");
+            open_to(&t.tmp.0, &who, "(OI)(CI)R");
+            assert_eq!(refused_for(&check_of(&work), &t.tmp.0).len(), 1);
+            icacls(&t.tmp.0, &["/remove", &who]);
+        }
+        // another sandbox's container is a stranger below the parent too
+        let who = format!("*{}", other.text().unwrap());
+        open_to(&work.join("tools"), &who, "R");
+        refused_for(&check_of(&work), &work.join("tools"));
+    }
+
+    #[test]
+    fn the_rights_are_checked_before_work_is_there() {
+        let t = tmp("sb-early");
+        close(&t.0);
+        let work = t.0.join("0123456789cd");
+        assert_eq!(check_of(&work), json!({"ok": true}));
+        open_to(&t.0, EVERYONE, "R");
+        assert_eq!(refused_for(&check_of(&work), &t.0), [everyone()]);
+        icacls(&t.0, &["/remove", EVERYONE]);
+        std::fs::write(&work, "").unwrap();
+        assert_eq!(check_of(&work)["ok"], false, "work that is no folder");
+        // rights that cannot be read: the folder of the place is not there
+        assert_eq!(check_of(&t.0.join(r"none\0123456789cd"))["ok"], false);
+    }
+
+    #[test]
+    fn a_place_that_is_a_junction_is_refused() {
+        let t = tmp("sb-place");
+        close(&t.0);
+        let (real, link) = (t.0.join("real"), t.0.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        junction(&link, &real);
+        let work = link.join("0123456789cd");
+        std::fs::create_dir_all(work.join("home")).unwrap();
+        for v in [check_of(&work), give(&work, &["home"])] {
+            assert!(
+                v["ok"] == false && text(&v, "error").contains("junction"),
+                "{v}"
+            );
+        }
+        assert_eq!(check_of(&real.join("0123456789cd")), json!({"ok": true}));
+    }
+
+    #[test]
+    fn a_folder_without_a_list_of_rights_is_open_to_everyone() {
+        let t = tmp("sb-nulldacl");
+        close(&t.0);
+        let script = "$a = New-Object Security.AccessControl.DirectorySecurity; \
+            $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); [IO.Directory]::SetAccessControl($env:SB_OPEN, $a)";
+        let out = {
+            let _starts = spawning();
+            std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", script])
+                .env("SB_OPEN", &t.0)
+                .output()
+                .unwrap()
+        };
+        assert!(out.status.success(), "{out:?}");
+        let v = check_of(&t.0.join("0123456789cd"));
+        assert_eq!(refused_for(&v, &t.0), ["Everyone"]);
+        icacls(&t.0, &["/reset"]);
+    }
+
+    /// Giving a folder a foreign owner takes an administrator: the list of the allowed is emptied instead.
+    #[test]
+    fn the_owner_of_the_folder_must_be_allowed_too() {
+        let t = tmp("sb-owner");
+        close(&t.0);
+        let rights = Rights::read(&std::fs::canonicalize(&t.0).unwrap()).unwrap();
+        let (who, owner) = rights.strangers(&[]).unwrap();
+        assert!(owner && !who.is_empty(), "{who:?}");
+        assert_eq!(
+            rights.strangers(&allowed().unwrap()).unwrap(),
+            (vec![], false)
+        );
     }
 
     #[test]

@@ -32,7 +32,8 @@ export const parseJson = (stdout: string): Answer => {
 
 export const parseCg = ({ exitCode, stderr }: { exitCode: number; stderr: string }, json: Answer): Record<string, unknown> => {
   if (exitCode === 0 && json && !json.error) return json
-  throw new Error((json?.error as string | undefined) || lastChars(stderr.trim(), 300) || `exit ${exitCode}`)
+  const error = new Error((json?.error as string | undefined) || lastChars(stderr.trim(), 300) || `exit ${exitCode}`)
+  throw json?.warn === true ? Object.assign(error, { warn: true }) : error // `warn`: the owner is told too
 }
 
 // Why cg.py cannot use the index (index_problem, in an error answer too): '' when the answer has none, undefined when it is no JSON.

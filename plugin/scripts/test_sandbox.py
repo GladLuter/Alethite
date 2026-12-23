@@ -30,8 +30,8 @@ STUB = r'''
 import json, sys
 log, mode = sys.argv[1], sys.argv[2]
 task = json.loads(sys.stdin.buffer.read().decode('utf-8'))
-if mode == 'sandbox-grant' and log.endswith('old.log') and not task:
-    print(json.dumps({'ok': False, 'error': 'unknown command: sandbox-grant'}))
+if mode == 'sandbox-rights' and log.endswith('old.log'):
+    print(json.dumps({'ok': False, 'error': 'unknown command: sandbox-rights'}))
     sys.exit(2)
 with open(log, 'a', encoding='utf-8') as f:
     f.write(json.dumps([mode, task]) + '\n')
@@ -136,7 +136,8 @@ class CopyTest(Base):
         self.assertRegex(out['copy'], r'\Aproject-[0-9a-f]{12}-[0-9a-f]{6}\Z')
         self.assertRegex(out['state'], r'\A[0-9a-f]{12}\+[0-9a-f]{8}\Z')
         self.assertEqual(read(os.path.join(self.root(out), 't.py')), read(T_PY))
-        self.assertEqual(self.calls(), [['sandbox-grant', {}], ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
+        self.assertEqual(self.calls(), [['sandbox-rights', {}], ['sandbox-rights', {'work': self.root(out)}],
+                                        ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
 
     def test_a_subfolder_is_the_same_project(self):
         repo(self.project, **{'sub/b.txt': 'b'})
@@ -927,6 +928,44 @@ class PlaceTest(Base):
         self.setting('')
         self.assertIn('ask', self.gated())  # no yes was given for this project
 
+    def test_the_default_place_and_each_sandbox_are_closed_too(self):
+        os.makedirs(self.base)  # empty, open to everyone
+        subprocess.run(['icacls', self.base, '/grant', '*S-1-1-0:(OI)(CI)M'], capture_output=True, check=True)
+        out = self.made()
+        for folder in (self.base, self.root(out)):
+            rights = self.rights(folder)
+            self.assertNotIn('(I)', rights)
+            self.assertEqual((rights.count('(OI)(CI)(F)'), rights.count(':(')), (3, 3), rights)
+
+    def test_a_place_that_is_a_junction_is_refused_and_left_alone(self):
+        real = os.path.join(self.tmp, 'real')
+        os.mkdir(real)
+        before = self.rights(real)
+        for place in (self.place, self.base):
+            _winapi.CreateJunction(real, place)
+            self.setting(self.place if place == self.place else '')
+            refusal = {'ok': False, 'error': texts.t('sandbox_dir_bad', path=place, why=texts.t('sandbox_dir_link'))}
+            self.assertEqual(self.new(), refusal)
+            self.assertEqual(sandbox.check(self.home, PLUGIN), refusal)
+            os.rmdir(place)
+        self.assertEqual((os.listdir(real), self.rights(real), [c for c in self.calls() if c[1]]), ([], before, []))  # the probe alone
+
+    def test_the_check_asks_for_the_place_alone_and_changes_nothing(self):
+        self.assertEqual(sandbox.check(self.home, PLUGIN), {'ok': True})  # no place yet
+        os.makedirs(self.base)
+        before = self.rights(self.base)
+        self.assertEqual(sandbox.check(self.home, PLUGIN), {'ok': True})  # an empty one: `new` closes it
+        self.assertEqual((self.calls(), self.rights(self.base)), ([], before))
+        write(os.path.join(self.base, 'x'), 'x')
+        self.assertEqual(sandbox.check(self.home, PLUGIN), {'ok': True})
+        self.assertEqual(self.calls(), [['sandbox-rights', {'work': os.path.join(self.base, '0' * 12)}]])
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: None):
+            self.assertEqual(sandbox.check(self.home, PLUGIN), {'ok': True})  # no engine: `new` says so
+        for answer, ok in (({'ok': False, 'error': 'unknown command: sandbox-rights'}, True), ({'ok': False, 'error': 'boom'}, False), ({}, False)):
+            with mock.patch.object(sandbox, '_engine', lambda *a: answer):
+                self.assertEqual(sandbox.check(self.home, PLUGIN)['ok'], ok, answer)
+        self.assertEqual(os.listdir(self.base), ['x'])
+
     def test_a_folder_that_is_no_place_for_copies_is_refused(self):
         away = next(d + ':\\boxes' for d in 'QRSTUVWXY' if not os.path.exists(d + ':\\'))
         claude = os.path.join(self.tmp, 'user', '.claude', 'boxes')
@@ -1041,6 +1080,18 @@ class PlaceTest(Base):
         self.assertEqual([c.args[0] for c in written.call_args_list if c.args[0].endswith(sandbox.PLACES)], [])
 
 
+def open_to_everyone(path, right='(OI)(CI)M'):
+    subprocess.run(['icacls', path, '/grant', '*S-1-1-0:' + right], capture_output=True, check=True)
+
+
+def repair(error):
+    """The lines of the refusal, run as the owner runs them: in PowerShell."""
+    lines = [line for line in error.split('\n') if line.startswith('icacls ')]
+    assert lines, error
+    subprocess.run(['powershell.exe', '-NoProfile', '-Command', '; '.join(lines + ['exit $LASTEXITCODE'])], capture_output=True, check=True)
+    return lines
+
+
 def remove_all(home):
     base = sandbox.base_dir(home)
     for name in os.listdir(base) if os.path.isdir(base) else []:
@@ -1088,6 +1139,60 @@ class RealTest(unittest.TestCase):
     def test_files_are_deleted_inside_and_the_folders_are_not(self):
         r = self.inside('''python -c "import os,shutil,tempfile;d=tempfile.mkdtemp();open(d+'/x','w').close();shutil.rmtree(d);open('tmp/a','w').close();os.remove('tmp/a');f=('tmp','scenarios');[os.system('rmdir '+n) for n in f];print(all(map(os.path.isdir,f)))"''')
         self.assertEqual(r['stdout'].strip(), 'True', r)
+
+    def again(self):
+        """A `new` now: a sandbox that a refusal left busy would say so."""
+        out = sandbox.new(self.project, [], self.home, PLUGIN, take=self.out.get('copy'))
+        self.assertTrue(out['ok'], out)
+        type(self).out = out
+        return out
+
+    def test_the_owners_lines_close_the_folder_again_and_python_runs(self):
+        self.again()
+        base = sandbox.base_dir(self.home)
+        root = os.path.join(base, self.out['copy'][:-7])
+        for folder, lines in ((base, 2), (root, 2), (os.path.join(root, 'tools'), 1), (os.path.join(root, 'scenarios'), 1)):
+            open_to_everyone(folder)
+            r = sandbox.run(self.out['copy'], 'python -c 1', None, 60, self.home, PLUGIN)
+            self.assertEqual((r['ok'], r.get('warn')), (False, True), r)
+            self.assertIn(folder, r['error'])
+            # nothing holds it: `new` without `take` is refused for the rights, not as busy
+            n = sandbox.new(self.project, [], self.home, PLUGIN)
+            self.assertEqual((n['ok'], n.get('warn')), (False, True), n)
+            self.assertEqual(sandbox.check(self.home, PLUGIN).get('warn', False), folder == base)
+            self.assertEqual(len(repair(r['error'])), lines, r)
+            out = sandbox.new(self.project, [], self.home, PLUGIN)
+            self.assertTrue(out['ok'], (folder, out))
+            type(self).out = out
+            self.assertEqual(self.inside('python -c "print(1)"')['stdout'].strip(), '1', folder)
+
+    def test_a_stranger_deep_in_the_tree_stops_the_next_new(self):
+        self.again()
+        root = os.path.join(sandbox.base_dir(self.home), self.out['copy'][:-7])
+        for target in (os.path.join(root, 'scenarios', 'a', 's.py'), os.path.join(root, 'tools', 'python', 'Lib', 'os.py')):
+            if not os.path.exists(target):
+                write(target, 'x')
+            open_to_everyone(target, 'R')
+            n = sandbox.new(self.project, [], self.home, PLUGIN, take=self.out['copy'])
+            self.assertEqual((n['ok'], n.get('warn')), (False, True), n)
+            self.assertIn(target, n['error'])
+            repair(n['error'])
+            self.again()
+            self.assertEqual(self.inside('python -c "print(1)"')['stdout'].strip(), '1', target)
+
+    def test_a_sandbox_dir_of_the_owner_that_is_open_is_refused_and_keeps_its_rights(self):
+        place = os.path.join(os.path.dirname(self.home), 'boxes')
+        write(os.path.join(place, 'mine.txt'), 'mine')
+        open_to_everyone(place)
+        settings = os.path.join(self.home, 'settings.json')
+        write(settings, json.dumps({'sandboxDir': place}))
+        self.addCleanup(os.remove, settings)
+        before = subprocess.run(['icacls', place], capture_output=True, check=True).stdout
+        for r in (sandbox.new(self.project, [], self.home, PLUGIN), sandbox.check(self.home, PLUGIN)):
+            self.assertEqual((r['ok'], r.get('warn')), (False, True), r)
+            self.assertIn(place, r['error'])
+        self.assertEqual(subprocess.run(['icacls', place], capture_output=True, check=True).stdout, before)
+        self.assertEqual(os.listdir(place), ['mine.txt'])
 
     def test_tools_and_t_py_cannot_be_written(self):
         for target in ('tools/x', 'tools/python/python.exe', 't.py'):

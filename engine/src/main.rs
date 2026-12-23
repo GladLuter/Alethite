@@ -57,7 +57,10 @@ fn main() {
         Some("sandbox") => serve("SandboxTask", sandbox::run),
         Some("sandbox-grant") => serve("GrantTask", sandbox::grant),
         Some("sandbox-drop") => serve("DropTask", sandbox::drop_profile),
+        Some("sandbox-rights") => serve("RightsTask", sandbox::rights),
         Some(c) => fail(&format!("unknown command: {c}")),
-        None => fail("usage: alethite-engine check|run|sandbox|sandbox-grant|sandbox-drop"),
+        None => fail(
+            "usage: alethite-engine check|run|sandbox|sandbox-grant|sandbox-drop|sandbox-rights",
+        ),
     }
 }
