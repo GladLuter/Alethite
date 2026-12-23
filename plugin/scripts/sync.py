@@ -19,6 +19,7 @@ import struct
 import time
 
 import crypto
+import handoff
 import memdb
 from texts import t
 from transcripts import project_key
@@ -175,6 +176,8 @@ def _restart(conn, machine, n):
             conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': list(k)}, ensure_ascii=False),))
         else:
             memdb.forget_key(conn, *k)
+    for row in conn.execute('SELECT conv, hash, at FROM dropped').fetchall():
+        conn.execute('INSERT INTO outbox(line) VALUES(?)', (memdb.drop_line(*row),))
     conn.execute("DELETE FROM meta WHERE key = 'share_plain'")
     conn.execute("UPDATE meta SET value = 'old' WHERE key = 'restart_share'")
 
@@ -570,6 +573,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         if own:  # forgotten when the mark of this batch was lost, so that forget did not take it out of the share
                             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         continue
+                    if memdb.is_dropped(conn, conv, h, o['pos']):
+                        continue
                     row = conn.execute('SELECT id FROM keys WHERE conv = ? AND cls = ? AND hash = ? AND n = ?', (conv, cls, h, k)).fetchone()
                     if row:
                         if own:  # ours, and in our batches already
@@ -629,6 +634,9 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                     else:  # an open generation, or a forget_open: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
+                    counts['forgets'] += 1
+                elif kind == 'drop' and gen.cipher:  # an open generation: whoever can write to the share could have written it
+                    memdb.drop(conn, o['conv'], o['hash'], int(o['at']))
                     counts['forgets'] += 1
                 # another type is of a later format: left for the version that knows it
             except (ValueError, KeyError, TypeError) as e:
@@ -931,6 +939,14 @@ def decide_facts(conn, ids, yes):
                          [('yes' if yes else 'no', 'fact:' + i) for i in ids])
 
 
+def main_folder(cwd):
+    """The main folder of the repository `cwd` lies in (a worktree beside it, a subfolder), else `cwd`: Claude Code gives all of them
+    one memory folder, so they are one project of the short memory."""
+    ok, out = handoff._git(cwd, 'rev-parse', '--git-common-dir')
+    d = os.path.normpath(os.path.join(cwd, out[0])) if ok and out else ''
+    return os.path.dirname(d) if os.path.basename(d).lower() == '.git' else cwd
+
+
 def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, errors=None, ask_all=False):
     """Facts made on this computer go into its folder, the newest FACTS_MAX of them, and one the owner deleted here goes out of it; facts of
     the other computers come into `memory_dir` when it lacks them. A file here is never overwritten unless it is a copy taken in earlier and
@@ -943,8 +959,11 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         raise FileNotFoundError(t('memory_dir_missing', dir=memory_dir))
     errors = [] if errors is None else errors
     out = {'pushed': 0, 'pulled': 0, 'conflicts': 0}
-    taken = {name: (src, src_name, h) for name, src, src_name, h in conn.execute(
-        'SELECT name, source, src_name, hash FROM mem_files WHERE project = ?', (key,))}
+    # what came into this very folder under another key (0.14 keyed a worktree or a subfolder by itself) is known too: it does not go back
+    place = os.stat(memory_dir).st_ino
+    others = [k[7:] for k, v in conn.execute("SELECT key, value FROM meta WHERE key LIKE 'shared:%'") if json.loads(v).get('place') == place]
+    taken = {name: (src, src_name, h) for project in [*others, key] for name, src, src_name, h in conn.execute(
+        'SELECT name, source, src_name, hash FROM mem_files WHERE project = ?', (project,))}  # `key` last: its own record wins
 
     def read(gen, who):
         try:
@@ -970,7 +989,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
             ours = sorted(ours, key=lambda n: os.stat(os.path.join(memory_dir, n)).st_mtime, reverse=True)[:FACTS_MAX]
         # deleted here: it was in this very folder at an earlier sync. Another folder at that place (Windows reinstalled, the chats deleted) or
         # a new index tells of no deletion, and what is in the share may be the last copy
-        k, place = 'shared:' + key, os.stat(memory_dir).st_ino
+        k = 'shared:' + key
         was = json.loads(memdb.meta(conn, k) or '{}')
         gone = (set(was['names']) if was.get('place') == place else set()) - set(ours)
         rest = [n for n in mine if n not in gone and n not in ours]  # only in the share
@@ -1177,7 +1196,7 @@ def sync(conn, sync_dir, machine=None, model=MODEL, max_seconds=60, memory_dir=N
                     g = generation(os.path.join(sync_dir, p))
                     if not _above(os.path.join(sync_dir, p), g):  # told by the pull too: the facts of an older one are not its facts now
                         gens[p] = g
-            report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(project_cwd or os.getcwd(), home), gens, key,
+            report['memory'] = sync_memory(conn, sync_dir, machine, peers, memory_dir, project_key(main_folder(project_cwd or os.getcwd()), home), gens, key,
                                            report['errors'], ask_facts)
     except Exception as e:
         report['errors'].append({'where': 'sync', 'error': str(e) if isinstance(e, (OSError, ValueError)) and str(e) else '%s: %s' % (type(e).__name__, e),

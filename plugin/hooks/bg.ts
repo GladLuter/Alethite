@@ -3,15 +3,16 @@ import type { BgChain, BgJob, BgQueue, BgWaiting, Snap } from '../types'
 import { delayTimes, when } from './band'
 import { CACHE_MS } from './guard'
 import { orderArg } from './lessons'
-import { askBlock, askLine, cut, lengthOf, linesOf, oneLine, overLong } from './quote'
+import { askBlock, askLine, cut, lengthOf, linesOf, noTags, oneLine, overLong } from './quote'
 import { T } from './text'
 
 // A cache with under 2 minutes left is treated as cold: the wake-up would arrive after it expired.
 export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean; ttl?: number }) => {
   if (i.isWorking) return 'wait'
   const isSpent = i.limits.some(l => l.percentUsed >= 100)
-  if (i.at !== null && i.now - i.at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
-  if (i.ifCold === 'show') return 'show'
+  const at = i.at !== null && i.at > i.now + 60_000 ? null : i.at // a time ahead of the clock (it was set back) is no time, as for the band
+  if (at !== null && i.now - at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
+  if (i.ifCold === 'show' || at === null) return 'show' // no time known: a chat is not cleared on a guess
   if (!isSpent) return 'newWorker'
   const [afterReset] = delayTimes(i.limits, i.now)
   return afterReset === undefined ? 'show' : { afterReset }
@@ -19,11 +20,11 @@ export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; n
 
 // The last full line; a final line without its newline may be half written, so it counts only when it is the only one.
 export const lastLine = (text: string) => {
-  const lines = text.split('\n')
-  const isOpen = !text.endsWith('\n')
+  const lines = text.split(/\r\n|\r|\n/) // tqdm, curl, pip redraw their line with a bare \r
+  const isOpen = !/[\r\n]$/.test(text)
   const full = (isOpen ? lines.slice(0, -1) : lines).map(l => l.trim()).filter(Boolean)
   const line = full.at(-1) ?? (isOpen ? lines.at(-1)?.trim() : '')
-  return line ? line.slice(0, 80) : '—'
+  return line ? cut(line, 80) : '—'
 }
 
 export const minutes = (from: number, to: number) => Math.max(0, Math.floor((to - from) / 60_000)) || 0 // NaN (bad date) is 0
@@ -88,7 +89,7 @@ export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
   jobs
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now
-      const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${cut(l, TAIL_CHARS)}`)
+      const tail = (tails[i] ?? []).flatMap(tailLines).slice(-5).map(l => `  > ${noTags(cut(l, TAIL_CHARS))}`)
       return T.bgFinish(nameOf(j), codeOf(j), when(new Date(at).toISOString(), now), T.bgElapsed(minutes(Date.parse(j.started ?? ''), at)), tail.join('\n'), j.log)
     })
     .join('\n\n')
@@ -143,6 +144,23 @@ export const bgArg = (args: string) => {
 export const queueText = (waiting: BgWaiting[]) =>
   waiting.length ? waiting.map((j, i) => `${i + 1}. ${T.bgQueueLine(j.name, j.report, j.expected_minutes)}`).join('\n') : T.bgQueueEmpty
 
+// cmd.exe runs the command, and the engine judges a command as Bash reads it: to Bash `echo 'a & del x'` is one command, to cmd.exe two. This is
+// the line as cmd.exe reads it, written for Bash: `'`, `$`, a backtick and a backslash are letters, `^` hides the next sign outside "...".
+// A line both read alike comes back as it is.
+export const asCmd = (command: string) => {
+  if (!/['`$^]|\\["&|<>()]/.test(command)) return command
+  let out = ''
+  let isQuoted = false
+  for (let i = 0; i < command.length; i++) {
+    let c = command[i]!
+    if (c === '"') isQuoted = !isQuoted
+    else if (c === '^' && !isQuoted) c = `\\${command[++i] ?? ''}`
+    else if (/['`$\\]/.test(c)) c = `\\${c}`
+    out += c
+  }
+  return out
+}
+
 // A path inside a folder, as text: either slash, any case (Windows), and no empty, `.` or `..` part below the folder, since nothing is resolved.
 const pathOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 export const isInside = (file: string, dir: string) => {
@@ -153,8 +171,8 @@ export const isInside = (file: string, dir: string) => {
 // The owner's question before a background run: the whole command, its name and folder, the status file the mod will read and what a cold
 // cache will do; a text too long to show whole is refused, not cut. The mod reads the status file itself (no permission check of the engine)
 // and its lines go into the chat, so it must be inside the command's folder (cwd): the run writes it there, and no other file of the disk is read.
-export const bgQuestion = (name: string, command: string, cwd: string, statusFile: string | undefined, ifCold: 'show' | 'new_worker'): { ask: string } | { deny: string } => {
-  const long = overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500], ['status_file', statusFile ?? '', 500]])
+export const bgQuestion = (name: string, command: string, cwd: string, statusFile: string | undefined, ifCold: 'show' | 'new_worker', isAllowed = false): { ask: string } | { deny: string } => {
+  const long = isAllowed ? undefined : overLong([['name', name, 100], ['command', command, 2000], ['cwd', cwd, 500], ['status_file', statusFile ?? '', 500]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
   if (statusFile !== undefined && !isInside(statusFile, cwd)) return { deny: T.bgStatusOutside(askLine(cwd)) }
   const more = `${statusFile === undefined ? '' : T.bgAskStatus(askLine(statusFile))}${ifCold === 'new_worker' ? T.bgAskNewWorker : T.bgAskShow}`

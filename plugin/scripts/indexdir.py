@@ -34,7 +34,7 @@ CLOUD = ('OneDrive', 'OneDriveCommercial', 'OneDriveConsumer')  # the folders a 
 # the keys of the temporary index (tmp) that the index (main) has neither as a record nor as a forgotten text (in any conv, under either class
 # of memdb._kin), and the forgets it lacks
 _NEW = ('SELECT conv, cls, hash, n FROM tmp.keys k WHERE NOT EXISTS (SELECT 1 FROM main.forgotten f WHERE f.cls IN (k.cls, CASE k.cls %s END) '
-        'AND f.hash = k.hash) EXCEPT SELECT conv, cls, hash, n FROM main.keys'
+        'AND f.hash = k.hash) AND NOT EXISTS (SELECT 1 FROM main.dropped d JOIN tmp.chunks c ON c.rowid = k.id WHERE d.conv = k.conv AND d.hash = k.hash AND d.at >= c.pos) EXCEPT SELECT conv, cls, hash, n FROM main.keys'
         % ' '.join("WHEN '%s' THEN '%s'" % (c, other) for c, kin in memdb._KIN.items() for other in kin if other != c))
 _UNFORGOTTEN = 'SELECT conv, cls, hash, n FROM tmp.forgotten EXCEPT SELECT conv, cls, hash, n FROM main.forgotten'
 
@@ -182,12 +182,16 @@ def _absorb(conn):
     conn.execute('CREATE INDEX IF NOT EXISTS main.forgotten_text ON forgotten(cls, hash)')  # the _NEW query needs it; an index from before 0.9.2 lacks it
     conn.execute('CREATE TABLE IF NOT EXISTS main.file_tails(path TEXT PRIMARY KEY, offset INTEGER, tail TEXT, mtime INTEGER)')  # 0.14.0 opened it last
     conn.execute('CREATE TABLE IF NOT EXISTS main.masked(cls TEXT, hash TEXT, PRIMARY KEY(cls, hash))')  # the same
+    conn.execute('CREATE TABLE IF NOT EXISTS main.dropped(conv TEXT, hash TEXT, at INTEGER, PRIMARY KEY(conv, hash))')
     masked = set(conn.execute('SELECT cls, hash FROM tmp.masked')) if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'masked'").fetchone() else ()
     forgets = records = vectors = 0
     for k in _unforgotten(conn):
         memdb.forget_text(conn, k[1], k[2], push=False, masked=k[1:3] in masked)  # the copies under a conv the temporary index never had too
         memdb.forget_key(conn, *k, push=False)  # the line for the other computers comes with the outbox, below
         forgets += 1
+    if conn.execute("SELECT 1 FROM tmp.sqlite_master WHERE name = 'dropped'").fetchone():  # lessons deleted in one project while it stood in
+        for row in conn.execute('SELECT conv, hash, at FROM tmp.dropped').fetchall():
+            memdb.drop(conn, *row)
     conn.execute('INSERT INTO main.outbox(line) SELECT line FROM tmp.outbox WHERE line NOT IN (SELECT line FROM main.outbox) ORDER BY seq')
     have, theirs = (conn.execute("SELECT value FROM %s.meta WHERE key = 'embed_model'" % name).fetchone() for name in ('main', 'tmp'))
     have, theirs = have and have[0], theirs and theirs[0]

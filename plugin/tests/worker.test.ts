@@ -37,6 +37,7 @@ const fake = (o: { draft?: string; handoffError?: string; clearError?: string; s
       if (o.markError) throw new Error(o.markError)
     },
     toast: text => void (calls.push('toast'), toasts.push(text)),
+    save: async () => void calls.push('save'),
     currentModel: async () => 'haiku',
     switchModel: async m => (calls.push(`model ${m}`), !o.modelFails),
   }

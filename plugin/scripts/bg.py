@@ -34,7 +34,7 @@ def spawn_detached(argv, cwd=None):
     ps = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     env = dict(os.environ, BG_CMD=subprocess.list2cmdline(argv), BG_CWD=cwd or os.getcwd(), BG_FLAGS=str(flags))
     r = subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command', _WMI], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                       text=True, errors='replace', creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)  # the mod gives bg-start 40 s, 15 of them for the lock
+                       text=True, errors='replace', creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)  # the mod gives bg-start 60 s, 15 of them for the lock
     code, _, pid = r.stdout.strip().partition(' ')
     if r.returncode or code != '0' or not pid.isdigit():
         raise OSError('Win32_Process.Create failed: %s %s' % (r.stdout.strip(), r.stderr.strip()))

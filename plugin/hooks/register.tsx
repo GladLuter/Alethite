@@ -24,13 +24,13 @@ import { CATALOG_CATEGORIES, catalogArg, catalogList, catalogTokens, clip, END, 
 import type { CatalogEntry, Found, Lesson, ShareResult, SuggestGroup, WhyHit } from './lessons'
 import { expandArgs, fitHide, formatHits, formatRows, HIDE_MAX, isPassable, recallArgs, ROW_FORM, rowOf, tickEmbedArgs, turnIndexArgs, turnIndexErrors } from './recall'
 import type { Hit, IndexError, Row } from './recall'
-import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, bgQuestion } from './bg'
+import { batchText, bgArg, bgRow, chainDone, chainNote, finishAction, isChain, jobNote, lastLine, queueText, readyAll, readyBatches, rowJob, tailLines, asCmd, bgQuestion } from './bg'
 import { skipArgs, syncArgs, syncFailure, syncReport } from './sync'
 import type { SyncResult } from './sync'
 import { oldSettingsPath, settingsPath, withFile } from './settings'
 import { language, setLanguage, T } from './text'
-import { launch } from './worker'
-import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong } from './quote'
+import { keptBack, launch } from './worker'
+import { askBlock, askLine, fenced, HIDDEN, lengthOf, overLong, lastChars } from './quote'
 import { chatLabel, grantKey, typedByOwner } from './grant'
 import type { Grant } from './grant'
 import type { LaunchIO, Model } from './worker'
@@ -440,7 +440,8 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
-    const action = finishAction({ ifCold, at: cachedAt(turn as { at: number | null; model?: string } | undefined, model), ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
+    const prev = turn as { at: number | null; model?: string; ttl?: number } | undefined
+    const action = finishAction({ ifCold, at: cachedAt(latestOf(id, prev), model), ttl: ttlOf.get(id) ?? prev?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
     // a New worker now would leave the wait that is set behind, under the old chat's id: shown instead, the worker of the wait carries it
@@ -517,10 +518,13 @@ type HeldFact = { id: string; project: string; peer: string; name: string; line:
 let heldFacts: { python: string; items: HeldFact[] } = { python: '', items: [] }
 const factsAsked = new Set<string>() // as rulesAsked
 // The lessons of this chat's project (stage 4).
+let listRoot: string | undefined // the project of the list in use: `/cd` moves the root with no session.start
 let listReadAt = 0 // when the read whose list is in use began (epoch ms): a failed read must not mark the list fresh
 const lessonsOf = async ($: EngineInterface, python: string) => {
   const at = await $.clock.now() // before the read: a change during it is read again next time
-  const r = await runCg($, python, ['lessons', '--cwd', await $.session.root()])
+  const root = await $.session.root()
+  const r = await runCg($, python, ['lessons', '--cwd', root])
+  listRoot = root
   const list = (r.lessons as Lesson[] | undefined) ?? []
   heldFacts = { python, items: (r.facts as HeldFact[] | undefined) ?? [] }
   listReadAt = at // the last list to arrive is the one in use, even if its read began earlier
@@ -766,6 +770,10 @@ const ttlOf = new Map<string, number>()
 const cachedAt = (last: { at: number | null; model?: string } | undefined, model: string) =>
   last?.at != null && last.model && !sameModel(last.model, model) ? 0 : (last?.at ?? null)
 
+// The latest request of the chat known: the turn's end wrote one, and a turn stopped later leaves its requests in `stepAt` only.
+const latestOf = (id: string, rec: { at: number | null; model?: string } | undefined) =>
+  stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
@@ -783,7 +791,7 @@ const refresh = async ($: EngineInterface, python: string) => {
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
   // the latest request, the turn's own while it is still running: its time is when the engine read the limits, and it refreshed the cache of its model
-  const last = stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+  const last = latestOf(id, rec)
   let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt, ...(last.at ? { at: last.at } : {}) }))
   try {
     const kept = ((await $.store.get('limits')) as typeof limits | undefined) ?? []
@@ -941,6 +949,23 @@ const waitOf = async ($: EngineInterface, id: string) => {
   return { at, model, text: typeof wait?.text === 'string' ? wait.text : undefined, ids: Array.isArray(wait?.ids) ? (wait.ids as number[]) : undefined, by: wait?.by === 'agent' ? ('agent' as const) : undefined, draft: typeof wait?.draft === 'string' ? wait.draft : undefined }
 }
 
+// The text a wait was set with, when the wait is given up with no launch: back into the box (worker.ts).
+const giveUpDraft = async ($: EngineInterface, draft: string | undefined) => {
+  if (!draft?.trim()) return
+  await keptBack(
+    {
+      draft: async () => (await $.prompt.read()).text,
+      fill: async text => {
+        const r = await $.prompt.fill({ text })
+        if (!r.isFilled) throw new Error(T.fillRefused[r.refusal ?? 'other'])
+      },
+      toast: text => toast($, text),
+      save: (path, text) => $.fs.write(path, text),
+    },
+    draft,
+  )
+}
+
 // The delayed New worker: the wait is a store key of its chat; the 30 s tick starts it once due. The key goes first, so it never fires twice.
 // A turn or a launch in progress leaves the wait where it is for the next tick. The band shows the wait of the chat that is open (a /clear or /resume
 // changes the id without a session.start), so a wait goes only after the band has shown it for a tick.
@@ -954,7 +979,8 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   if (at !== null && at < now - 86_400_000) {
     await $.store.delete(`delayed:${id}`)
     await update($, delayedAt, () => null)
-    return toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+    toast($, T.waitExpired(when(new Date(at).toISOString(), now)))
+    return await giveUpDraft($, draft)
   }
   if (at === null || at > now || isWorking || shown !== at) return
   await $.store.delete(`delayed:${id}`)
@@ -963,7 +989,7 @@ const fireDue = async ($: EngineInterface, python: string, compression: string) 
   const r = await startWorker($, python, 'send', compression, model, by === 'agent' && text !== undefined ? `${T.agentNote}\n${text}` : text, ids, draft)
   if (r) return
   if (r === null) {
-    if (threwAt === at) return // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
+    if (threwAt === at) return await giveUpDraft($, draft) // a step before /clear keeps throwing: one put-back per wait, not a toast every tick
     threwAt = at
   }
   if ((await $.store.get(`delayed:${id}`)) !== undefined) return // a worker_later set or cancel during the launch decides: no overwrite, no resurrection
@@ -1029,6 +1055,7 @@ const startWorker = async ($: EngineInterface, python: string, mode: 'send' | 'f
         toast($, text)
         told = text
       },
+      save: (path, text) => $.fs.write(path, text),
       currentModel: () => $.session.model(),
       // a worker_later note (a message with no result ids) has no other copy: into the empty box, else into the file the toast names
       ...(finish !== undefined && finishIds === undefined && {
@@ -1253,14 +1280,15 @@ const afterSave = async ($: EngineInterface, python: string, old: Lesson[], isNe
 }
 
 // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
-const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
+const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, e: { command: string; args: string; origin?: unknown }, ref: number | string) => {
   let entry: CatalogEntry | undefined
   if (typeof ref === 'number') {
     entry = c.catalogShown.get(await $.session.id())?.[ref - 1]
     if (!entry) return { text: T.catalogShowAgain, lessons }
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
-  if (isRule && !typedByOwner(origin)) {
+  if (entry && !isRule && !(await ownerTyped($, e, `\n\n${fenced(shownPreview(entry.lesson))}`))) return { text: T.cmdDeclined, lessons } // saved after a Yes, as any lesson of a project
+  if (isRule && !typedByOwner(e.origin)) {
     if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
@@ -1330,7 +1358,50 @@ const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agen
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set
+// What the engine would say to a call now (`$.tool.check`: the session's mode and the owner's rules; nothing runs, no dialog opens). `allow`
+// spares the owner the mod's question, `deny` refuses; anything else, an error or no answer is `ask`: the question as before.
+type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
+const engineSays = async ($: EngineInterface, tool: string, input: Record<string, unknown>): Promise<Verdict> => {
+  const r = (await $.tool.check({ tool, input })) as Verdict | undefined
+  return r?.decision === 'allow' || r?.decision === 'deny' ? r : { decision: 'ask' }
+}
+// A command line, as it would be judged in the terminal: by `Bash`, by `PowerShell` where there is no Bash.
+const commandSays = async ($: EngineInterface, command: string): Promise<Verdict> => {
+  for (const tool of ['Bash', 'PowerShell']) {
+    try {
+      return await engineSays($, tool, { command })
+    } catch {} // no such tool in this session
+  }
+  return { decision: 'ask' }
+}
+
 type Said = 'yes' | 'no' | 'none' | { words: string } // the owner's answer to a question of ownerAllows; `words`: typed under Other
+
+// Why a command line with one of the owner's cg.py commands (guard.ts) is refused, else undefined: for the terminal's tools and for what a
+// background run or a cheap agent would run past them. A failure lets the command run.
+const ownerRefusal = async ($: EngineInterface, command: unknown, settingsFile: string | undefined, homeDir: string | undefined) => {
+  let deny: string | undefined
+  try {
+    for (const { sub, db, line } of ownerCommands(command)) {
+      if (db !== undefined) {
+        if (isUnresolved(db)) {
+          deny = T.ownerDbPath(sub)
+          break
+        }
+        let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
+        try {
+          if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
+        } catch {
+          indexDir = null
+        }
+        if (!isRealIndex(db, indexDir, homeDir)) continue
+      }
+      deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
+      break
+    }
+  } catch {}
+  return deny
+}
 
 export const register: Register = (on, options) => {
   // the settings: /config's values now, the mod's own file over them once session.start has read it
@@ -1951,6 +2022,7 @@ export const register: Register = (on, options) => {
     }),
   )
 
+  const deniedBy = (v: Verdict) => ({ deny: T.runDenied(v.reason ?? '') })
   const refusalOf = (said: Said) => ({ deny: typeof said === 'object' ? T.runOther(said.words) : said === 'no' ? T.runDeclined : T.runUnanswered })
 
   on('tool.call', { tool: 'mcp__alethite__lesson_save' }, ($, e, next) =>
@@ -2007,10 +2079,21 @@ export const register: Register = (on, options) => {
       return { deny: message(err) }
     }
     if (/^[\\/]{2}/.test(cwd)) return { deny: T.bgUncCwd(askLine(cwd)) } // cmd.exe would run in C:\Windows
-    const q = bgQuestion(name, command, cwd, statusFile, ifCold)
+    let says: Verdict = { decision: 'ask' }
+    for (const line of new Set([command, asCmd(command)])) {
+      const owners = await ownerRefusal($, line, settingsFile, homeDir) // the terminal's guard does not see this run
+      if (owners !== undefined) return { deny: owners }
+      says = await commandSays($, line)
+      if (says.decision === 'deny') return deniedBy(says)
+      if (says.decision === 'ask') break
+    }
+    const isAllowed = says.decision === 'allow'
+    const q = bgQuestion(name, command, cwd, statusFile, ifCold, isAllowed)
     if ('deny' in q) return q
-    const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
-    if (said !== 'yes') return refusalOf(said)
+    if (!isAllowed) {
+      const said = await ownerAllows($, { kind: 'bg', command, cwd, name, statusFile, ifCold, report }, q.ask).catch(() => 'none' as const)
+      if (said !== 'yes') return refusalOf(said)
+    }
     if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     return served($, 'background_run', async () => {
       // read after the owner's answer, which may take minutes: a chain told and removed meanwhile must not be told again from a stale record
@@ -2064,11 +2147,15 @@ export const register: Register = (on, options) => {
         at = typeof asked === 'string' ? Date.parse(asked) : NaN
         if (!(at > now && at <= now + 8 * 86_400_000)) return { deny: T.laterBadTime }
       }
-      // the note goes later as the owner's own message: the owner reads all of it now, each time
-      const long = overLong([['note', note, NOTE_MAX]])
-      if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
-      const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
-      if (said !== 'yes') return refusalOf(said)
+      const says = await engineSays($, 'mcp__alethite__worker_later', { at: asked, note, ...(model ? { model } : {}) }).catch((): Verdict => ({ decision: 'ask' }))
+      if (says.decision === 'deny') return deniedBy(says)
+      if (says.decision !== 'allow') {
+        // the note goes later as the owner's own message: the owner reads all of it now, each time
+        const long = overLong([['note', note, NOTE_MAX]])
+        if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
+        const said = await ownerAllows($, null, T.laterAsk(askBlock(note), when(new Date(at).toISOString(), now), model))
+        if (said !== 'yes') return refusalOf(said)
+      }
       if ((next.signal as AbortSignal | undefined)?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it sets nothing
       // the answer may come minutes later: a wait the owner or a finished run set meanwhile stays, and a time gone by is not set
       const [cur, after] = await Promise.all([$.store.get(`delayed:${id}`) as Promise<{ by?: unknown } | undefined>, $.clock.now()])
@@ -2154,10 +2241,21 @@ export const register: Register = (on, options) => {
     const or = known?.openrouter
     // the paid model, '?' when nothing says whether there is one: it goes into the question and into the grant, so a yes for a free run covers no other
     const paid = backend !== 'ollama' && !known ? '?' : or?.on === true && or.paid?.[role] === true ? or[role] : undefined
-    const q = agentQuestion(role, backend, task, commands as string[], paid)
+    for (const c of role === 'coder' ? (commands as string[]) : []) {
+      const owners = await ownerRefusal($, c, settingsFile, homeDir)
+      if (owners !== undefined) return { deny: owners }
+    }
+    // a coder's commands are judged as the terminal's: all allowed, no question (a paid model is still asked about)
+    const says = role === 'coder' ? await Promise.all((commands as string[]).map(c => commandSays($, c))) : []
+    const denied = says.find(v => v.decision === 'deny')
+    if (denied) return deniedBy(denied)
+    const isAllowed = paid === undefined && says.length > 0 && says.every(v => v.decision === 'allow')
+    const q = agentQuestion(role, backend, task, commands as string[], paid, isAllowed)
     if ('deny' in q) return q
-    const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[], paid }, q.ask).catch(() => 'none' as const)
-    if (said !== 'yes') return refusalOf(said)
+    if (!isAllowed) {
+      const said = await ownerAllows($, role === 'coder' && !(commands as string[]).length ? null : { kind: role, backend, commands: commands as string[], paid }, q.ask).catch(() => 'none' as const)
+      if (said !== 'yes') return refusalOf(said)
+    }
     const signal = next.signal as AbortSignal | undefined
     if (signal?.aborted) return { deny: T.runInterrupted } // Esc while the question was open: a yes after it starts nothing
     let refusal: string | undefined // what the engine or cg.py said no with: not a failure, so no toast and nothing for /al-health
@@ -2185,7 +2283,7 @@ export const register: Register = (on, options) => {
         let rest = ''
         await drain(child, signal, async ({ stream, text }) => {
           if (stream === 'stderr') {
-            stderr = (stderr + text).slice(-300)
+            stderr = lastChars(stderr + text, 300)
             return
           }
           const f = feed(rest, text)
@@ -2250,7 +2348,7 @@ export const register: Register = (on, options) => {
       let out = ''
       let stderr = ''
       await drain(child, next.signal as AbortSignal | undefined, async ({ stream, text }) => {
-        if (stream === 'stderr') stderr = (stderr + text).slice(-300)
+        if (stream === 'stderr') stderr = lastChars(stderr + text, 300)
         else out += text
       })
       const json = parseJson(out)
@@ -2309,7 +2407,7 @@ export const register: Register = (on, options) => {
           return typeof why === 'string' ? { text: why } : why
         }
         const before = lessonList
-        const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
+        const added = await addFromCatalog($, c, before, isLessonsOn, e, cat.ref)
         if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
         return { text: added.text }
       } catch (err) {
@@ -2320,12 +2418,11 @@ export const register: Register = (on, options) => {
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
     // what goes for good is shown in the question, not only its number
-    const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
-    // a text other projects hold too goes from them with it, and cannot be added again: the question says so, even to a typed command
-    const elsewhere = gone ? await runCg($, python, ['forget', `--conv=${gone.conv}`, `--pos=${gone.pos}`, '--dry-run']).then(r => Number(r.projects ?? 0), () => 0) : 0
-    const about = gone ? T.forgetWhich(fenced(shownPreview(gone.text))) + (elsewhere ? T.forgetElsewhere(elsewhere) : '') : ''
+    const known = pos === null ? [] : await lessonsOr($, python, lessonList)
+    const gone = known.find(l => l.pos === pos)
+    // every text at that place is shown: a copy from an older version's folder can hold two
+    const about = gone ? T.forgetWhich(known.filter(l => l.conv === gone.conv && l.pos === pos).map(l => fenced(shownPreview(l.text))).join('\n')) : ''
     if ((nums?.length || pos !== null) && !(await ownerTyped($, e, about))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
-    if (elsewhere && typedByOwner(e.origin) && (await $.ui.ask(`${about.trim()}\n\n${T.forgetSure}`, [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)) !== T.cgForgetYes) return { text: T.cmdDeclined }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
@@ -2343,7 +2440,7 @@ export const register: Register = (on, options) => {
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
-      const done = lesson ? await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`]) : undefined
+      const done = lesson ? await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`, ...(lesson.global ? [] : ['--here'])]) : undefined
       const n = done ? (done.forgotten as number) : 0
       if (n && wasInForce) await rulesChanged($) // before the re-read: a failed read must not leave the other windows on the forgotten rule
       lessonList = await lessonsOf($, python)
@@ -2416,6 +2513,7 @@ export const register: Register = (on, options) => {
       } catch {}
     }
     if (!isLessonsOn || !isOwnerText) return pass()
+    if (listRoot !== undefined && listRoot !== (await $.session.root())) lessonList = await reloadLessons($, python, lessonList)
     const own = lessonList.filter(l => !l.global)
     if (own.length && e.text.trim().length >= 12) {
       try {
@@ -2427,6 +2525,8 @@ export const register: Register = (on, options) => {
           const r = await runCg($, python, lessonsMatchArgs(e.text, root, embedModel, lessonsMinScore, 2 + shown.size + own.filter(l => l.open).length), 8_000)
           if (r.down) ollamaQuietUntil = (await $.clock.now()) + 5 * 60_000 // a dead Ollama costs seconds on every message
           found = r.lessons as Found[]
+          // Ollama off, or vectors of another model: cg.py says so beside an empty list, and /al-health keeps it once
+          if (r.vector && r.vector !== 'ok' && !isLessonsNoted) (await noteError($, 'lessons', r.vector), (isLessonsNoted = true))
         }
         const fresh = (await usable($, found.filter(l => !shown.has(lessonKey(l))))).slice(0, 2) // a held one is no lesson yet; cg.py matches the project's lessons only
         if (fresh.length) {
@@ -2448,26 +2548,7 @@ export const register: Register = (on, options) => {
   // The owner's cg.py commands (guard.ts) are refused each time, to the main chat and every subagent. The mod's own runs do not pass here
   // ($.process), and a failure lets the command run.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    let deny: string | undefined
-    try {
-      for (const { sub, db, line } of ownerCommands(e.command)) {
-        if (db !== undefined) {
-          if (isUnresolved(db)) {
-            deny = T.ownerDbPath(sub)
-            break
-          }
-          let indexDir: string | null | undefined // read from the file only now: it matters for a --db alone
-          try {
-            if (settingsFile && (await $.fs.exists(settingsFile))) indexDir = (JSON.parse((await $.fs.read(settingsFile)).replace(/^\uFEFF/, '')) as { indexDir?: string }).indexDir
-          } catch {
-            indexDir = null
-          }
-          if (!isRealIndex(db, indexDir, homeDir)) continue
-        }
-        deny = OWNER_SLASH[sub] ? T.ownerSlash(sub, OWNER_SLASH[sub]!) : OWNER_TOOL[sub] ? T.ownerTool(sub, OWNER_TOOL[sub]!) : T.ownerTerminal(sub, line)
-        break
-      }
-    } catch {}
+    const deny = await ownerRefusal($, e.command, settingsFile, homeDir)
     return deny === undefined ? next(e) : { deny }
   })
 
@@ -2483,6 +2564,7 @@ export const register: Register = (on, options) => {
   // A Bash or PowerShell command that holds a lesson's trigger is stopped once in a chat, with the lesson; the same command again passes.
   // Whatever goes wrong here lets the command run: the lessons must never be what stops the owner's work.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    if (isLessonsOn && listRoot !== undefined && listRoot !== (await $.session.root().catch(() => listRoot))) lessonList = await reloadLessons($, python, lessonList)
     if (!isLessonsOn || lessonList.length === 0) return next(e)
     let lesson: Lesson | undefined
     try {

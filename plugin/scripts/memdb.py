@@ -35,6 +35,9 @@ CREATE INDEX IF NOT EXISTS keys_text ON keys(cls, hash);
 -- the forgotten texts that a fix of the filter or the parser took (`_drop`), here or on another computer, and not their owner: our forget
 -- lines of them say so (sync._collect). Not a column of `forgotten`, which 0.14 writes by position
 CREATE TABLE IF NOT EXISTS masked(cls TEXT, hash TEXT, PRIMARY KEY(cls, hash));
+-- a lesson of a project deleted in that project only (/al-lessons forget): its records saved up to `at` (ms, as their pos) stay out; the
+-- same text stays wherever else it is and can be saved here again
+CREATE TABLE IF NOT EXISTS dropped(conv TEXT, hash TEXT, at INTEGER, PRIMARY KEY(conv, hash));
 -- forget lines for our next batch
 CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, line TEXT NOT NULL);
 -- every computer whose folder we read, ourselves included: the last batch taken in, the ones skipped by hand, what its batches said;
@@ -336,6 +339,37 @@ def forget(conn, conv, pos):
         n = sum(forget_text(conn, *x) for x in texts)
     optimize_fts(conn)  # the words of the text out of the file now, not at the next background run
     return n
+
+
+def drop(conn, conv, h, at):
+    """The records of the lesson (conv, hash) saved up to `at` go, and none of them comes in again. Inside the caller's transaction."""
+    for (rid,) in conn.execute('SELECT k.id FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND k.hash = ? AND c.pos <= ?', (conv, h, at)).fetchall():
+        _delete(conn, rid)
+    conn.execute('INSERT INTO dropped VALUES(?, ?, ?) ON CONFLICT(conv, hash) DO UPDATE SET at = max(at, excluded.at)', (conv, h, at))
+
+
+def is_dropped(conn, conv, h, pos):
+    return conn.execute('SELECT 1 FROM dropped WHERE conv = ? AND hash = ? AND at >= ?', (conv, h, pos)).fetchone() is not None
+
+
+def drop_line(conv, h, at):
+    """The batch line of a drop. 0.14 skips a type it does not know."""
+    return json.dumps({'type': 'drop', 'conv': conv, 'hash': h, 'at': at})
+
+
+def drop_lesson(conn, conv, pos, now=None):
+    """The owner deletes a lesson of one project: every record at `pos` of its conv, here and through our next batch on the other
+    computers. Unlike `forget` the text is barred nowhere and stays in other projects. The number of records dropped."""
+    now = int((time.time() if now is None else now) * 1000)
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        rows = conn.execute('SELECT k.hash FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND c.pos = ?', (conv, pos)).fetchall()
+        for h in {r[0] for r in rows}:
+            at = max(now, conn.execute('SELECT max(c.pos) FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ? AND k.hash = ?', (conv, h)).fetchone()[0])
+            drop(conn, conv, h, at)
+            conn.execute('INSERT INTO outbox(line) VALUES(?)', (drop_line(conv, h, at),))
+    optimize_fts(conn)
+    return len(rows)
 
 
 def fts_dirty(conn):

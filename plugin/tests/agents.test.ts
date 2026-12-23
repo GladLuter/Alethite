@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { agentQuestion, agentRefusalText, agentResultText, agentRow, agentsArg, agentsStatusText, drain, feed, hasRecommendation, recheckNote } from '../hooks/agents'
+import { parseCg } from '../hooks/py'
 import { askBlock } from '../hooks/quote'
 import { T } from '../hooks/text'
 
@@ -43,11 +44,22 @@ test('feed: pieces cut in the middle of a line are joined', () => {
 })
 
 // C1: the engine writes camelCase (engine/src/proto.rs)
+test('agentResultText, parseCg: a cut never leaves half of an emoji', () => {
+  expect(agentResultText({ ok: true, text: 'x'.repeat(19_998) + '😀' + 'y'.repeat(9) })).not.toMatch(/\p{Cs}/u)
+  let msg = ''
+  try {
+    parseCg({ exitCode: 1, stderr: '😀' + 'x'.repeat(299) }, undefined)
+  } catch (err) {
+    msg = (err as Error).message
+  }
+  expect(msg).not.toMatch(/\p{Cs}/u)
+})
+
 test('agentResultText: the files and commands come after the text, and a long text is cut before them', () => {
   const r = { text: 'x'.repeat(30_000), filesChanged: ['a.ts', 'b.ts'], commandsRun: [{ command: 'npm test', exitCode: 0 }, { command: 'ls', exitCode: 0 }] }
   const out = agentResultText(r)
   expect(out.endsWith(`${T.agentsFiles('a.ts, b.ts')}\n${T.agentsCommands(2, `${T.agentsExit('npm test', 0)}\n${T.agentsExit('ls', 0)}`)}\n${T.agentsOtherFiles}`)).toBe(true)
-  expect(out.startsWith('x'.repeat(20_000) + `\n${T.agentsCut}\n`)).toBe(true)
+  expect(out.startsWith('x'.repeat(19_999) + '…' + `\n${T.agentsCut}\n`)).toBe(true)
   expect(agentResultText({ text: 'hi', filesChanged: [], commandsRun: [] })).toBe('hi')
 })
 

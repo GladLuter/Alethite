@@ -15,6 +15,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+from xml.sax.saxutils import escape
 import cc_token_audit
 import cg
 import crypto
@@ -649,6 +650,11 @@ class CgTest(unittest.TestCase):
         self.assertEqual([(e['where'], 'boom' in e['error']) for e in out['errors']], [('index', True)])
         self.assertEqual(out['embed'], {'skipped': 'battery'})  # the next step ran
 
+    def test_maintain_says_which_transcript_it_could_not_read(self):
+        u = {'rows': 0, 'errors': [{'path': 'C:/p/a.jsonl', 'error': 'PermissionError: x'}]}
+        with mock.patch.object(memdb, 'update', lambda *a, **kw: u):
+            self.assertIn({'where': 'index', 'error': 'C:/p/a.jsonl: PermissionError: x'}, self.maintain()['errors'])
+
     def test_maintain_merges_the_words_of_what_a_run_forgot(self):  # a forget from a batch or a merge marks the index; the job takes the words out of the file
         os.makedirs(self.projects)
         conn = memdb.connect(self.db)
@@ -1074,7 +1080,7 @@ class CgTest(unittest.TestCase):
         code, out, _ = self.main_home('--follow-job', 'status')  # before the command, like --lang
         self.assertEqual((code, 'home_notes' in out), (0, False), out)
         self.assertEqual([c[0] for c in s.calls], ['/Query', '/Query', '/Query', '/Create'])  # the old task, where it points, its interval, the new task
-        self.assertEqual(job.target(s, lambda: True), job.CG)
+        self.assertIn('<Arguments>"%s"' % escape(job.CG), s.tasks['Alethite'])
         self.assertIn('<Interval>PT45M</Interval>', s.tasks['Alethite'])
         self.assertTrue(os.path.isfile(os.path.join(home, 'job.xml')))
 

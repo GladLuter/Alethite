@@ -439,6 +439,7 @@ const bad = { path: 'C:/p/a.jsonl', error: 'PermissionError: x' }
 const found = (extra: object = {}) => ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok', ...extra }))
 const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringify({ error }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
+const atRoot = { now: 'C:/w' } // $.session.root() of `started`
 // A session that has started: cg.py answers `answer(argv)` and every run is recorded in `runs`; the tools and the index timer exist.
 const started = async ($: any, on: any, answer: (a: string[]) => unknown, statuses: (string | undefined)[] = [], answerUsage: () => unknown = () => ({ value: usage }), env: Record<string, string> = {}, lastTurn: () => unknown = noTurn, store = new Map<string, unknown>(), cwd = 'C:/w/plugin/scripts') => {
   mock.env(on, env) // no USERPROFILE: no settings file
@@ -446,7 +447,7 @@ const started = async ($: any, on: any, answer: (a: string[]) => unknown, status
   on('ui.toast', (_: unknown, e: { text: string }) => (m.toasts.push(e.text), { value: undefined }))
   on('tool.register', (_: unknown, e: unknown) => (m.specs.push(e), { value: { tool: 'x' } }))
   on('command.register', () => ({ value: { command: 'x' } }))
-  on('session.root', () => ({ value: 'C:/w' }))
+  on('session.root', () => ({ value: atRoot.now }))
   on('session.cwd', () => ({ value: cwd })) // by default after a shell `cd` to C:/w/plugin/scripts: must not reach the search
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   // argv: python, cg.py, --lang, <language>, then the command
@@ -1435,6 +1436,24 @@ const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score:
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
   return { m, contexts }
 }
+test('after /cd the lessons of the new project are read before a command is judged by them', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(a.at(-1) === 'C:/w' ? [lesson] : []) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  atRoot.now = 'C:/other' // /cd
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x/y' })).toEqual({ result: 'ran' })
+  expect(ofCg(m, 'lessons').at(-1)!.argv).toEqual(['lessons', '--cwd', 'C:/other'])
+  atRoot.now = 'C:/w'
+})
+
+test('lessons that cannot be looked for by meaning are said in /al-health', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [], vector: 'Ollama does not answer' })) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  await typed($, 'the build answers 429 again, what now?')
+  expect(m.store.get('lastError')).toMatchObject({ where: 'lessons', msg: 'Ollama does not answer' })
+})
+
 const typed = ($: any, text: string, extra: object = {}) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...extra })
 // the gate's denial of the lesson above, between the marks the index cuts out (transcripts.py)
 const gateText = () => ['[al-lessons]', T.lessonGate('Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos', false), '[/al-lessons]'].join('\n')
@@ -1597,26 +1616,30 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
     'pos=1792000000000 [2026-10-20] Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos',
   )
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 1792000000000' })).text).toBe(T.cgLessonsForgotten(1))
-  expect(ofCg(m, 'forget').map(r => r.argv).find(a => !a.includes('--dry-run'))).toEqual(['forget', '--conv=lessons-abc', '--pos=1792000000000'])
+  expect(ofCg(m, 'forget').map(r => r.argv)).toEqual([['forget', '--conv=lessons-abc', '--pos=1792000000000', '--here']])
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 5' })).text).toBe(T.cgLessonsForgotten(0))
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
-test('/al-lessons forget: a lesson other projects hold too is asked about, even typed, and the answer names the count', async ($, on) => {
+test('/al-lessons add of a project lesson that the owner did not type is asked about, with its text', async ($, on) => {
   const q = answering(on, T.ruleAskNo)
-  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
-  const run = () => ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })
-  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
-  expect((await run()).text).toBe(T.cmdDeclined)
-  expect(q.at(-1)).toContain(T.forgetElsewhere(1))
-  expect(ofCg(m, 'forget').map(r => r.argv.includes('--dry-run'))).toEqual([true])
+  const entry = { id: 'p1', category: 'all', scope: 'project', why: {}, text: 'Do it', lesson: 'Action: a\nCause: CATALOG cause\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry] })) : a[0] === 'lessons' ? listed([]) : ran('{}')))
+  expect((await ($ as any).command.run({ origin: { kind: 'model' }, command: 'al-lessons', args: 'add p1' })).text).toBe(T.cmdDeclined)
+  expect(q.at(-1)).toContain('CATALOG cause')
+  expect(ofCg(m, 'catalog-add')).toEqual([])
 })
 
-test('/al-lessons forget: the answer names the count over 1', async ($, on) => {
-  answering(on, T.cgForgetYes)
-  await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
-  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
-  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(2))
+test('/al-lessons forget: the question shows every text at that place; only a rule for all projects goes everywhere', async ($, on) => {
+  const q = answering(on, T.cmdAskYes)
+  const twin = { ...lesson, id: 77, text: 'Action: a second text at the same place' }
+  const rule8 = { ...lesson, id: 8, conv: RULES_CONV, pos: 5, global: true }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson, twin, rule8]) : a[0] === 'forget' ? ran('{"forgotten":2}') : ran('{}')))
+  const forget = (pos: number) => ($ as any).command.run({ origin: { kind: 'sdk' }, command: 'al-lessons', args: `forget ${pos}` })
+  await forget(lesson.pos)
+  expect(q.at(-1)).toContain('a second text at the same place')
+  await forget(5)
+  expect(ofCg(m, 'forget').map(r => r.argv.includes('--here'))).toEqual([true, false])
 })
 
 test('/al-lessons forget: a rule for all projects says it stays in chats already open, a lesson of the project does not', async ($, on) => {
@@ -3306,6 +3329,50 @@ test('a wait is dropped when the owner sends its draft himself, and stays for an
   expect(log.filter(l => l === '/clear')).toEqual([])
 })
 
+test('at the set time the agreed text is sent, and another one in the box goes back into the box', SLOW, async ($, on) => {
+  const { m, log, state } = await delayed($, on, 'btw do not del', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await m.clock.advance(SOON - NOW)
+  await until(() => m.toasts.length > 0)
+  expect(log).toEqual(['/clear', 'submit h\n\nthe agreed draft'])
+  expect(state.text).toBe('btw do not del')
+  expect(m.toasts).toContain(T.toast(T.waitBoxKept))
+})
+
+test('at the set time a box that begins with the agreed text is sent as it is', SLOW, async ($, on) => {
+  const { m, log } = await delayed($, on, 'the agreed draft, and more', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await m.clock.advance(SOON - NOW)
+  expect(log).toEqual(['/clear', 'submit h\n\nthe agreed draft, and more'])
+})
+
+for (const [way, spoil] of [['a refused send', (s: any) => void (s.drop = 'no')], ['a failed /clear', (s: any) => void (s.clearFail = true)]] as const) {
+  test(`the kept draft goes into the empty box after ${way}`, SLOW, async ($, on) => {
+    const { m, state } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+    spoil(state)
+    await m.clock.advance(SOON - NOW)
+    await until(() => state.text === 'the agreed draft')
+    expect(m.toasts).toContain(T.toast(T.keptInBox))
+  })
+}
+
+test('the kept draft goes into the box when the handoff fails a second time and the wait is given up', SLOW, async ($, on) => {
+  const state = box(on, '', [])
+  const m = await started($, on, a => (a[0] === 'handoff' ? failed('database is locked') : ran('{}')), [], nearLimit(), {}, noTurn, new Map<string, unknown>([['delayed:id', { at: SOON, draft: 'the agreed draft' }]]))
+  await $.ui.mount(UI)
+  await m.clock.advance(SOON - NOW)
+  expect(state.text).toBe('') // one put-back of the wait first
+  await m.clock.advance(60_000)
+  await until(() => state.text === 'the agreed draft')
+  expect(m.store.has('delayed:id')).toBe(false)
+})
+
+test('the kept draft is put back when the wait is given up over a day late', SLOW, async ($, on) => {
+  const at = NOW - 25 * 3_600_000
+  const { m, state } = await delayed($, on, '', new Map<string, unknown>([['delayed:id', { at, draft: 'the agreed draft' }]]))
+  await m.clock.advance(60_000)
+  await until(() => state.text === 'the agreed draft')
+  expect(m.toasts).toContain(T.toast(T.keptInBox))
+})
+
 test('a wait over a day past its time stays for its chat, which says so and drops it', SLOW, async ($, on) => {
   const at = NOW - 25 * 3_600_000
   const { m, log } = await delayed($, on, 'x', new Map<string, unknown>([['delayed:id', { at, draft: 'продолжаем' }], ['delayed:other', { at }]]))
@@ -4502,6 +4569,88 @@ test('background_run: quotes, &, Cyrillic and a leading - stay one argv item', a
   expect(bgVerbs(m)[0]!.argv).toContain(`--command=${command}`)
 })
 
+// the engine's own verdict (`$.tool.check`) decides whether the owner is asked at all
+const verdicts = (on: any, of: Record<string, string | undefined>) => {
+  const asked: { tool: string; input: any }[] = []
+  on('tool.check', (_: unknown, e: any, next: any) => {
+    if (!['Bash', 'PowerShell', 'mcp__alethite__worker_later'].includes(e.tool)) return next(e) // the question's own check
+    asked.push({ tool: e.tool, input: e.input })
+    const decision = of[e.input.command ?? e.tool] ?? of['*']
+    if (decision === 'error') throw new Error('boom')
+    return { decision, reason: 'Bash(rm:*)' }
+  })
+  return asked
+}
+
+test('background_run: an allow of the engine asks nothing, also a command too long for the question', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const checks = verdicts(on, { '*': 'allow' })
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  await bgCall($, { command: `echo ${'x'.repeat(2500)}` })
+  expect(q.asked).toHaveLength(0)
+  expect(ofCg(m, 'bg-start')).toHaveLength(1)
+  expect(checks[0]!.tool).toBe('Bash')
+  expect(await bgCall($, { status_file: 'C:/x/s.txt' })).toEqual({ deny: T.bgStatusOutside('C:/w') }) // the folder rule stays
+  expect(await bgCall($, { agentId: AG })).toEqual({ deny: T.bgSubagent })
+})
+
+for (const decision of ['ask', 'error']) {
+  test(`background_run: ${decision} from the engine asks the owner as before`, async ($, on) => {
+    const q = answeringAs(on, T.ruleAskNo)
+    verdicts(on, { '*': decision })
+    const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+    expect(await bgCall($)).toEqual({ deny: T.runDeclined })
+    expect(q.asked).toHaveLength(1)
+    expect(ofCg(m, 'bg-start')).toHaveLength(0)
+  })
+}
+
+test('background_run: a deny of the engine refuses with its reason, nothing is asked or started', async ($, on) => {
+  const q = answeringAs(on, T.runAskYes)
+  verdicts(on, { '*': 'deny' })
+  const { m } = await runRig($, on)
+  expect(await bgCall($)).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect(ofCg(m, 'bg-start')).toHaveLength(0)
+})
+
+test('background_run and a coder refuse the owner’s cg.py commands though the engine allows them; other cg.py commands run', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const checks = verdicts(on, { '*': 'allow' })
+  const { m } = await runRig($, on)
+  const off = 'python C:/clone/plugin/scripts/cg.py encrypt off'
+  const refused = { deny: T.ownerSlash('encrypt', '/al-encrypt') }
+  expect(await bgCall($, { command: off })).toEqual(refused)
+  expect(await $.tool.call({ tool: 'mcp__alethite__cheap_agent', role: 'coder', task: 't', commands: ['npm test', off] })).toEqual(refused)
+  expect([checks.length, q.asked.length, ofCg(m, 'bg-start').length]).toEqual([0, 0, 0])
+  await bgCall($, { command: 'python C:/clone/plugin/scripts/cg.py embed' })
+  expect(ofCg(m, 'bg-start')).toHaveLength(1)
+})
+
+test('background_run: a line cmd.exe splits where Bash sees one quoted text is asked about, and the owner’s command in it is refused', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { "echo 'a & del x'": 'allow', '*': 'ask' })
+  const { m } = await runRig($, on, new Map<string, unknown>([['allowRun:id', []]]))
+  expect(await bgCall($, { command: "echo 'a & del x'" })).toEqual({ deny: T.runDeclined })
+  expect(q.asked).toHaveLength(1)
+  expect(await bgCall($, { command: "echo 'a & python C:/c/cg.py encrypt off'" })).toEqual({ deny: T.ownerSlash('encrypt', '/al-encrypt') })
+  expect(ofCg(m, 'bg-start')).toHaveLength(0)
+})
+
+test('worker_later: an allow of the engine sets the wait with no question, a deny refuses it', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { '*': 'allow' }
+  const checks = verdicts(on, of)
+  const { m } = await delayed($, on, '')
+  const note = 'n'.repeat(3000)
+  expect(await later($, { at: new Date(SOON).toISOString(), note })).toEqual({ result: T.laterSet(when(new Date(SOON).toISOString(), NOW)) })
+  expect(checks[0]!.tool).toBe('mcp__alethite__worker_later')
+  of['*'] = 'deny'
+  expect(await later($, { at: new Date(SOON).toISOString(), note: 'x' })).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect((m.store.get('delayed:id') as { text: string }).text).toBe(note)
+})
+
 // background runs: what happens when one ends (task 5)
 const WARM = NOW - 60_000
 const COLD = NOW - 2 * 3_600_000
@@ -4513,6 +4662,16 @@ const finRig = async ($: any, on: any, o: { at?: number | null; draft?: string; 
   return { ...r, log, state, store }
 }
 const bgSent = (log: string[]) => log.filter(l => l.startsWith('submit'))
+
+test('a finished run after a stopped turn: the cache is as old as the last request, the agent is woken', async ($, on) => {
+  stepHook(on)
+  const { m, log } = await finRig($, on, { at: COLD })
+  for await (const _ of stepOf($)) void _ // then Esc: the turn ends without usage, turn:id stays 2 h old
+  await m.clock.advance(30_000)
+  await until(() => bgSent(log).length === 1)
+  expect(log).not.toContain('/clear')
+  ids.now = 'after-step' // stepAt is module-wide
+})
 
 // cleanup after a New worker (task 6): only a launch that went through asks cg.py to start it
 for (const key of ['send', 'pick']) {
@@ -5416,6 +5575,30 @@ test('cheap_agent: a task too long for the question to show whole is refused, no
   expect(await agentCall($, { task: 'x'.repeat(2001) })).toEqual({ deny: T.askTooLong('task', 2001, 2000) })
   expect(asked).toEqual([])
   expect(seen.req).toBeUndefined()
+})
+
+test('cheap_agent: a coder whose commands the engine allows is not asked about; one refused command refuses, one to ask about asks', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  const of: Record<string, string> = { 'npm test': 'allow', 'npm run long': 'allow', 'rm -rf x': 'deny', 'git push': 'ask' }
+  verdicts(on, of)
+  const seen = spawning(on, [OKRUN])
+  await agentRig($, on, { store: new Map<string, unknown>([['allowRun:id', []]]) })
+  await agentCall($, { role: 'coder', task: 'x'.repeat(2500), commands: ['npm test', 'npm run long'] })
+  expect([q.asked.length, seen.req !== undefined]).toEqual([0, true])
+  expect(await agentCall($, { role: 'coder', commands: ['npm test', 'rm -rf x'] })).toEqual({ deny: T.runDenied('Bash(rm:*)') })
+  expect(q.asked).toHaveLength(0)
+  expect(await agentCall($, { role: 'coder', commands: ['npm test', 'git push'] })).toEqual({ deny: T.runDeclined })
+  expect(await agentCall($, { role: 'coder' })).toEqual({ deny: T.runDeclined }) // no command to judge: asked as before
+  expect(q.asked).toHaveLength(2)
+})
+
+test('cheap_agent: a paid model is asked about though the engine allows the commands', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskNo)
+  verdicts(on, { '*': 'allow' })
+  const openrouter = { ...AGENTS.openrouter, coder: 'vendor/big', paid: { scout: false, coder: true } }
+  await agentRig($, on, { status: { ...AGENTS, openrouter }, store: new Map<string, unknown>([['allowRun:id', []]]) })
+  expect(await agentCall($, { role: 'coder', backend: 'openrouter', commands: ['npm test'] })).toEqual({ deny: T.runDeclined })
+  expect(q.asked[0]).toContain(T.agentAskPaid('vendor/big'))
 })
 
 test('/al-agents without arguments asks agents-status and prints it', async ($, on) => {

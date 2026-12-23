@@ -82,7 +82,7 @@
       "scope": "project",
       "action": "Passed a large file body to a command through a heredoc or one long argument",
       "symptom": "The command failed with: Argument list too long, or: The command line is too long",
-      "cause": "Windows limits one command line to about 32 thousand characters",
+      "cause": "Windows limits one command line to about 32 thousand characters, and cmd.exe to 8191",
       "fix": "Write the content to a file with the Write tool and pass the file path instead",
       "why": {
         "en": "A command with a big file inside it fails on Windows with a too-long error.",

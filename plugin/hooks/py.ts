@@ -9,6 +9,7 @@ import { jobHealth } from './job'
 import type { JobRun } from './job'
 import { syncHealth } from './sync'
 import type { SyncStatus } from './sync'
+import { lastChars } from './quote'
 import { T } from './text'
 
 export type LastError = { at: number; where: string; msg: string }
@@ -31,7 +32,7 @@ export const parseJson = (stdout: string): Answer => {
 
 export const parseCg = ({ exitCode, stderr }: { exitCode: number; stderr: string }, json: Answer): Record<string, unknown> => {
   if (exitCode === 0 && json && !json.error) return json
-  throw new Error((json?.error as string | undefined) || stderr.trim().slice(-300) || `exit ${exitCode}`)
+  throw new Error((json?.error as string | undefined) || lastChars(stderr.trim(), 300) || `exit ${exitCode}`)
 }
 
 // Why cg.py cannot use the index (index_problem, in an error answer too): '' when the answer has none, undefined when it is no JSON.

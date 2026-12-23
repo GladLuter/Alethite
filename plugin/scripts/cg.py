@@ -276,6 +276,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
         memdb.sweep_imports(conn, sync.machine_name())
         u = memdb.update(conn, a.projects)
         out['index'] = {'rows': u['rows'], 'errors': len(u['errors'])}
+        if u['errors']:  # the count alone is shown nowhere
+            out['errors'].append({'where': 'index', 'error': '%s: %s' % (u['errors'][0]['path'], u['errors'][0]['error'])})
     except Exception as e:
         fault('index', e)
     if broken:  # the default model would replace every vector of the owner's one
@@ -343,9 +345,9 @@ def _job(a):
     import job
     folder = os.path.dirname(a.db)
     if a.action == 'install':
-        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects)
+        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects, timeout=job.OWNER_TIMEOUT)
     if a.action == 'remove':
-        return job.remove()
+        return job.remove(timeout=job.OWNER_TIMEOUT)
     with contextlib.closing(memdb.connect(a.db)) as conn:
         last = memdb.meta(conn, 'job_last')
     minutes = job.installed()
@@ -532,11 +534,11 @@ def _index_dir(a):
 def _forget(a):
     import encrypt
     conn = memdb.connect(a.db)
+    if a.here:  # a lesson of a project, deleted in that project only (/al-lessons forget)
+        return {'forgotten': memdb.drop_lesson(conn, a.conv, a.pos)}
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
     if a.dry_run:
-        if a.conv.startswith('lessons-'):  # a catalog lesson has one text in every project that added it
-            found['projects'] = len(convs - {a.conv})
         return found
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
     if not out['forgotten']:
@@ -1081,6 +1083,7 @@ def _parser():
     s.add_argument('--conv', required=True)
     s.add_argument('--pos', type=int, required=True)
     s.add_argument('--dry-run', action='store_true')  # list the texts, delete nothing
+    s.add_argument('--here', action='store_true')  # a lesson of one project: the same text stays elsewhere and can be saved again
     s = add('agents-status', _agents_status)
     s.add_argument('--cwd', required=True)
     s = add('agents-check', _agents_check)

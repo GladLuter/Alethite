@@ -1,6 +1,6 @@
 // Pure side of the cheap agents: the words of /al-agents, the band row, the result text. `$` lives in register.tsx.
 import { progressBar, minutes } from './bg'
-import { askBlock, askLine, lengthOf, overLong } from './quote'
+import { askBlock, askLine, cut, lengthOf, overLong } from './quote'
 import { T } from './text'
 import type { AgentRun } from '../types'
 
@@ -19,9 +19,9 @@ export type AgentsStatus = {
 // The owner reads the whole task and every command before a cheap agent starts: a longer one is refused, not cut (the agent would get all of it).
 export const TASK_MAX = 2000
 export const COMMANDS_MAX = 2000
-export const agentQuestion = (role: 'scout' | 'coder', backend: string, task: string, commands: readonly string[], paid?: string): { ask: string } | { deny: string } => {
+export const agentQuestion = (role: 'scout' | 'coder', backend: string, task: string, commands: readonly string[], paid?: string, isAllowed = false): { ask: string } | { deny: string } => {
   const list = commands.map(askLine).join('\n') // one command a line: a break inside one must not pass it off as two
-  const long = overLong([['task', task, TASK_MAX], ['commands', list, COMMANDS_MAX]])
+  const long = isAllowed ? undefined : overLong([['task', task, TASK_MAX], ['commands', list, COMMANDS_MAX]])
   if (long) return { deny: T.askTooLong(long[0], lengthOf(long[1]), long[2]) }
   const more = (commands.length ? T.agentAskCommands(askBlock(list)) + (role === 'coder' ? T.agentAskCoderRisk : '') : '') + (paid === '?' ? T.agentAskPriceUnknown : paid ? T.agentAskPaid(askLine(paid)) : '')
   return { ask: T.agentAsk(role === 'coder' ? T.agentCoder : T.agentScout, backend, askBlock(task), more) }
@@ -110,7 +110,7 @@ const tailOf = (r: Record<string, unknown>) => {
 // What the model reads of a finished run: the text (at most 20 000 characters) and then what it changed or ran, never cut.
 export const agentResultText = (r: Record<string, unknown>) => {
   const text = String(r.text ?? '')
-  return [text.slice(0, 20_000), ...(text.length > 20_000 ? [T.agentsCut] : []), ...tailOf(r)].join('\n')
+  return [cut(text, 20_000), ...(lengthOf(text) > 20_000 ? [T.agentsCut] : []), ...tailOf(r)].join('\n')
 }
 
 // A run that did not finish: the engine's reason, and the tail when it changed files or ran commands before it stopped.
