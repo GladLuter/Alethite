@@ -1799,9 +1799,10 @@ export const register: Register = (on, options) => {
       return { text: isState ? encryptHealth(r as unknown as EncryptStatus, shareCipher).join('\n') : encryptReply(r as unknown as EncryptResult) }
     } catch (err) {
       // cut at the time limit: not "Python did not start" (what runCg says of any failure of the process), but what to do
-      const cut = !isState && isTimeout(message(err)) ? T.encryptTimeout(args[1]!) : undefined
-      await fail($, 'al-encrypt', cut ?? err)
-      return { text: cut === undefined ? T.cgEncryptFailed : `al-encrypt ${args[1]}: ${cut}` }
+      if (isState || !isTimeout(message(err))) return await failedCmd($, 'al-encrypt', err)
+      const cut = T.encryptTimeout(args[1]!)
+      await fail($, 'al-encrypt', cut)
+      return { text: `al-encrypt ${args[1]}: ${cut}` }
     }
   })
 

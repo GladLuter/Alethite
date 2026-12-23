@@ -85,9 +85,15 @@ def _clipboard_clear(seq):
         user32.CloseClipboard()
 
 
+def _by_key(entry, keycode, letter, event):
+    """Ctrl+`letter` in the field by the key itself: Tk tells the shortcut by its Latin letter, and under a Cyrillic layout the key gives another."""
+    entry.bind('<Control-KeyPress>', lambda e: entry.event_generate(event) if e.keycode == keycode and e.keysym.lower() != letter else None)
+
+
 def _window_show_code(tkinter, root, code):
     """The recovery code in a window: the explanation, the code in a field that can be selected but not changed, Copy and OK. Closing it (OK,
-    the cross, Escape) empties the clipboard if our code is still there. A clipboard failure is told in the window, which stays."""
+    the cross, Escape) empties the clipboard if our code is still there. A clipboard failure is told in the window, which stays; closing it
+    once more goes through whatever the clipboard does."""
     root.title(t('dlg_title'))
     root.attributes('-topmost', True)
     root.resizable(False, False)
@@ -99,11 +105,11 @@ def _window_show_code(tkinter, root, code):
     tkinter.Label(root, text=t('dlg_code_tail'), padx=12, pady=8, justify='left', wraplength=460).pack()
     status = tkinter.Label(root, text='', padx=12)
     status.pack()
-    seq = []
+    seq, told = [], []
 
     def copy(_=None):
         try:
-            seq[:] = [_clipboard_set(code)]
+            seq[:], told[:] = [_clipboard_set(code)], []
             status.config(text='')
         except OSError as e:  # the message holds the failed call and its error number only
             status.config(text=str(e))
@@ -113,8 +119,12 @@ def _window_show_code(tkinter, root, code):
         try:
             if seq:
                 _clipboard_clear(seq[0])
-        finally:
-            root.destroy()
+        except OSError as e:
+            if not told:
+                told.append(True)
+                status.config(text=t('dlg_clipboard_kept', e=e))
+                return
+        root.destroy()
 
     row = tkinter.Frame(root)
     row.pack(pady=8)
@@ -124,6 +134,7 @@ def _window_show_code(tkinter, root, code):
     root.bind('<Return>', close)
     root.bind('<Escape>', close)
     entry.bind('<<Copy>>', copy)
+    _by_key(entry, 67, 'c', '<<Copy>>')
     entry.focus_force()
     root.mainloop()
 
@@ -144,8 +155,10 @@ def _window_code(tkinter, root, prompt=None):
 
     row = tkinter.Frame(root)
     row.pack(pady=8)
+    tkinter.Button(row, text=t('dlg_paste'), width=10, command=lambda: entry.event_generate('<<Paste>>')).pack(side='left', padx=4)
     tkinter.Button(row, text=t('dlg_ok'), width=10, command=ok).pack(side='left', padx=4)
     tkinter.Button(row, text=t('dlg_cancel'), width=10, command=root.destroy).pack(side='left', padx=4)
+    _by_key(entry, 86, 'v', '<<Paste>>')
     root.bind('<Return>', ok)
     root.bind('<Escape>', lambda _: root.destroy())
     entry.focus_force()

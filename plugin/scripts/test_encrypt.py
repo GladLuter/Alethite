@@ -72,7 +72,7 @@ class EncryptTest(unittest.TestCase):
         """`fn` as the command line runs it for computer `c`: its connection is shut meanwhile (Windows will not replace an open file)."""
         c.close()
         try:
-            return fn(c.db, share or c.share, *cipher, c.name, ui, memory_dir=c.memory, project_cwd=c.cwd, **kw)
+            return fn(c.db, share or c.share, *cipher, c.name, ui, **kw)
         finally:
             with contextlib.suppress(ValueError):  # an encrypted index with no key does not open, and that is the test
                 c.open()
@@ -308,6 +308,51 @@ class EncryptTest(unittest.TestCase):
     def test_lost_key_and_code_with_the_folder_deleted_by_hand(self):
         self.assertEqual(self.lost_key_and_code(True), ['gen-0001'])
 
+    def lost(self, c):
+        """The index of `c` is deleted, and its settings hold a key this Windows account cannot open: the settings as they are then."""
+        settings = crypto.settings_path(c.db)
+        with open(settings, encoding='utf-8') as f:
+            fields = {**json.load(f), 'encryptionKey': 'dpapi:AAAA', 'language': 'uk'}
+        self.write_settings(settings, fields)
+        c.close()
+        os.remove(c.db)
+        return settings, fields
+
+    def test_an_unreadable_key_with_the_code_lost_gives_way_to_a_new_key_after_yes(self):  # INSTALL: delete the encrypted index, then `on`
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        settings = crypto.settings_path(a.db)
+        self.write_settings(settings, {'encryptionKey': 'dpapi:AAAA'})
+        ui = FakeUI()
+        with self.assertRaises(ValueError) as cm:  # an index under the key is still there: the code is asked for
+            self.on(a, ui)
+        self.assertEqual((str(cm.exception), ui.asked, ui.shown), (t('key_unreadable'), [], []))
+        settings, fields = self.lost(a)
+        for answers, note in (([False], 'new_key_declined'), ([True, False], 'code_not_saved')):
+            self.assertEqual(self.on(a, FakeUI(answers))['notes'], [t(note)])
+            with open(settings, encoding='utf-8') as f:
+                self.assertEqual(json.load(f), fields)  # nothing was changed
+        ui = FakeUI()
+        self.assertTrue(self.on(a, ui)['done'])
+        self.assertEqual(ui.asked[:2], [t('dlg_new_key', n=1), t('dlg_code_saved')])
+        self.assertEqual(crypto.parse_code(ui.shown[0]), self.key(a))
+        self.assertTrue(crypto.is_encrypted(a.db))
+        a.index()
+        self.assertEqual(a.rows(), 2)
+
+    def test_an_unreadable_key_that_nothing_is_encrypted_under_is_asked_about_in_words_of_its_own(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        settings, fields = self.lost(a)
+        shutil.rmtree(self.own(a))
+        no = FakeUI([False])
+        self.assertEqual(self.on(a, no)['notes'], [t('new_key_declined')])
+        self.assertEqual((no.asked, no.shown), ([t('dlg_lost_key')], []))
+        self.assertTrue(self.on(a)['done'])
+        self.write_settings(settings, ['broken'])  # a file that is no settings at all is still told, and not written over
+        with self.assertRaises(crypto.SettingsBroken):
+            self.on(a)
+
     def both_reinstalled(self):
         """HOMEPC and NOTEBOOK both reinstalled and the code lost: HOMEPC makes a new key after Yes. Its code, for NOTEBOOK to join."""
         a, b = self.a, self.b
@@ -358,7 +403,7 @@ class EncryptTest(unittest.TestCase):
             return out
         before = files()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)  # `cmd` would open the index after it
         path = os.path.join(self.own(b), 'gen-0001')
         self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
         self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
@@ -376,7 +421,7 @@ class EncryptTest(unittest.TestCase):
         with open(b.db, 'rb') as f:
             before = f.read()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)  # `cmd` would open the index after it
         path = os.path.join(self.own(b), 'gen-0001')
         self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
         self.assertEqual(ui.asked, [t('dlg_own_other_key', path=path)])
@@ -414,7 +459,7 @@ class EncryptTest(unittest.TestCase):
             before = files()
             ui = FakeUI(code=code)
             with self.assertRaises(ValueError) as cm:  # called as the command line calls it: `cmd` would open an index after it
-                encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+                encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)
             self.assertEqual(str(cm.exception), t('own_other_key_planted', path=planted), junk)
             self.assertEqual((ui.asked, self.key(b), files()), ([], None, before))  # no question, nothing written, no index made
             if junk:
@@ -449,7 +494,7 @@ class EncryptTest(unittest.TestCase):
                             (code, t('own_other_key_planted', path=planted))):
             ui = FakeUI(code=other)
             with self.assertRaises(ValueError) as cm:  # as the command line calls it: `cmd` would open an index after it
-                encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+                encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui)
             self.assertEqual(str(cm.exception), text)
             self.assertEqual((ui.asked, self.key(a), files()), ([], None, before))  # no question, nothing written, no index made
         shutil.rmtree(planted)  # by hand, as the refusal says
@@ -467,7 +512,7 @@ class EncryptTest(unittest.TestCase):
             before = f.read()
         ui = FakeUI(code=crypto.make_code(secrets.token_bytes(32)))
         with self.assertRaises(ValueError) as cm:  # as the command line calls it
-            encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+            encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui)
         self.assertEqual(str(cm.exception), t('code_other_key'))
         self.assertEqual((ui.asked, self.key(a)), ([], key))
         with open(a.db, 'rb') as f:
@@ -541,7 +586,7 @@ class EncryptTest(unittest.TestCase):
                     if name.startswith('batch-'):
                         shutil.copy(os.path.join(theirs, name), planted)
             ui = FakeUI([False], code=code)
-            r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+            r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)
             self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=real)]})
             self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=real)], None))  # no refusal: the question, as before
         ui = FakeUI()
@@ -609,8 +654,10 @@ class EncryptTest(unittest.TestCase):
             f.write(b'garbage')
         ui = FakeUI()
         res = self.on(a, ui)
-        self.assertEqual((res['done'], res['notes'], len(ui.asked)), (True, [], 3))  # the code, the open copy, the old data of the folder
-        self.assertEqual(sorted(os.listdir(self.own(a))), ['gen-0001'])
+        # the code and the open copy; the old data of the folder is not asked about, as the index here did not write that batch
+        self.assertEqual((res['notes'], len(ui.asked)), ([t('note_old_share_unread', paths=os.path.join(self.own(a), 'batch-*'))], 2))
+        self.assertEqual(sorted(os.listdir(self.own(a))), ['batch-00000001.jsonl.gz', 'batch-00000002.jsonl.gz', 'gen-0001'])
+        self.assertFalse(cgsync.pending(a.conn))
         self.assertEqual(sum(l['type'] == 'chunk' for l in a.batch_lines(1, self.key(a))), 2)
 
     def test_on_share_blocked_by_an_own_batch_that_is_broken(self):  # a sealed one is read to its end before a new generation starts
@@ -688,6 +735,19 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])  # the repeat exports again, with the forget
         self.assertEqual((crypto.is_encrypted(a.db), forgotten()), (True, 1))
 
+    def test_on_works_on_a_disk_without_hard_links(self):  # exFAT
+        a, plain = self.a, self.a.db + '.plain'
+        no_links = mock.patch('os.link', side_effect=OSError(0, 'Incorrect function', None, 1))
+        with no_links, mock.patch.object(encrypt, '_replace', side_effect=ValueError(t('encrypt_busy'))), self.assertRaises(ValueError):
+            self.on(a)
+        self.assertEqual((os.path.exists(plain), crypto.is_encrypted(a.db)), (False, False))  # the repeat finds nobody's data to ask about
+        ui = FakeUI([False])
+        with no_links:
+            self.assertEqual(self.on(a, ui)['notes'], [t('note_plain_kept', path=plain)])
+        self.assertEqual((crypto.is_encrypted(a.db), crypto.is_encrypted(plain), a.rows()), (True, False, 2))
+        with contextlib.closing(sqlite3.connect(plain)) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM chunks').fetchone(), (2,))
+
     def test_on_waits_for_a_file_that_is_in_use(self):
         a = self.a
         real, calls = os.replace, []
@@ -720,7 +780,7 @@ class EncryptTest(unittest.TestCase):
             stale = f.read()
         ui = FakeUI([True, False])  # the code is saved; the older copy stays
         res = self.on(a, ui)
-        self.assertEqual((res['done'], res['notes']), (False, [t('note_plain_kept', path=plain)]))
+        self.assertEqual((res['done'], res['notes']), (False, [t('note_plain_kept', path=plain), t('note_file_plain', path=a.db)]))
         self.assertEqual((ui.asked[1:], crypto.is_encrypted(a.db)), ([t('dlg_delete_plain', path=plain)], False))  # asked before, not converted
         with open(plain, 'rb') as f:
             self.assertEqual(f.read(), stale)
@@ -748,6 +808,20 @@ class EncryptTest(unittest.TestCase):
         leave()  # and the same when it is open already
         self.assertTrue(self.off(a)['done'])
         self.assertEqual([os.path.exists(p) for p in left], [False, False])
+
+    def test_the_state_names_the_open_copy_of_an_off_that_was_killed(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        new = a.db + '.cg-new'
+        with mock.patch.object(encrypt, '_replace', side_effect=KeyboardInterrupt), mock.patch.object(encrypt, '_remove'), self.assertRaises(KeyboardInterrupt):
+            self.off(a)  # a kill cleans nothing up
+        self.assertEqual((crypto.is_encrypted(a.db), crypto.is_encrypted(new), os.path.exists(new)), (True, False, True))
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_cut_copy', path=new)])
+        self.assertTrue(self.on(a)['done'])
+        self.assertEqual((os.path.exists(new), encrypt.status(a.db)['notes']), (False, []))
+        self.off(a)
+        crypto.open_db(new, secrets.token_bytes(32)).close()  # of a killed `on`: encrypted, and the state says "off" anyway
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
 
     def test_old_share_dialog_counts_generations(self):
         a = self.a
@@ -814,6 +888,27 @@ class EncryptTest(unittest.TestCase):
         memdb.forget(a.conn, 'conv-new', a.q("SELECT pos FROM chunks WHERE text = 'новый секрет'"))
         self.assertEqual(a.sync(key=self.key(a))['errors'], [])
         self.assertEqual(os.listdir(os.path.join(a.share, 'HOMEPC')), ['gen-0001', 'gen-0003'])  # a forget takes what was read, not this
+
+    def test_the_own_open_history_a_new_index_never_read_is_named_and_not_deleted(self):  # reinstalled before encryption: it may be the only copy
+        a = self.a
+        self.open_history(a)
+        os.makedirs(os.path.join(self.own(a), 'memory'), exist_ok=True)
+        was = sorted(os.listdir(self.own(a)))
+        self.assertIn('batch-00000001.jsonl.gz', was)
+        self.reinstall(a)
+        ui = FakeUI()
+        note = t('note_old_share_unread', paths=', '.join(os.path.join(self.own(a), n) for n in ('batch-*', 'memory')))
+        self.assertEqual((self.on(a, ui)['notes'], ui.asked), ([note], [t('dlg_code_saved')]))
+        code = ui.shown[0]
+        a.say('conv-new', 'новый секрет', 'ответ')
+        a.index()
+        a.sync(key=self.key(a))
+        memdb.forget(a.conn, 'conv-new', a.q("SELECT pos FROM chunks WHERE text = 'новый секрет'"))
+        self.assertEqual(a.sync(key=self.key(a))['errors'], [])
+        self.assertEqual(sorted(os.listdir(self.own(a))), sorted([*was, 'gen-0002']))  # a forget takes our older sealed one, not this
+        self.reinstall(a)  # and another new index, which finds it below the sealed generation
+        ui = FakeUI()
+        self.assertEqual((self.join(a, code, ui)['notes'], ui.asked), ([note], []))
 
     def test_the_old_data_is_not_offered_for_deletion_while_facts_lie_only_there(self):
         a = self.a
@@ -988,6 +1083,47 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(listing(), before)
         self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # B still reads what A sealed
         self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []})
+
+    def old_copies(self, c, **keys):
+        """Old copies of the index of `c`, left by /al-index-dir and noted in it: {name: folder}, each with one record, open or under its key."""
+        out = {}
+        for name, key in keys.items():
+            out[name] = os.path.join(self.root, name)
+            os.makedirs(out[name])
+            path = os.path.join(out[name], 'index.db')
+            with contextlib.closing(crypto.open_db(path, key, page=crypto.INDEX_PAGE) if key else sqlite3.connect(path)) as conn:
+                conn.execute('CREATE TABLE x(y)')
+        c.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join([*out.values(), os.path.join(self.root, 'gone')]),))
+        return out
+
+    def test_on_names_the_old_copies_that_stay_open_and_the_state_does_too(self):
+        a, cur = self.a, os.path.dirname(self.a.db)
+        old = self.old_copies(a, sealed=secrets.token_bytes(32), plain=None)
+        note = t('note_old_copy_open', dir=old['plain'], cur=cur)
+        res = self.on(a)
+        self.assertEqual((res['done'], res['notes']), (False, [note]))
+        self.assertEqual(encrypt.status(a.db, old.values())['notes'], [note])
+        path = os.path.join(old['plain'], 'index.db')
+        os.rename(path, os.path.join(old['plain'], 'index.before-stage2.db'))  # the backup alone holds the text too
+        self.assertEqual(self.on(a)['notes'], [note])
+        os.remove(os.path.join(old['plain'], 'index.before-stage2.db'))
+        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([], []))
+
+    def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        old = self.old_copies(a, sealed=self.key(a), plain=None)
+        res = self.off(a)
+        self.assertEqual((res['done'], res['notes']), (True, [t('note_old_copy_encrypted', dir=old['sealed'], cur=os.path.dirname(a.db))]))
+        self.assertFalse(crypto.is_encrypted(a.db))
+
+    def test_off_names_the_open_copy_an_on_left_and_says_to_delete_it_by_hand(self):  # `on` would make a new key to delete one file
+        a = self.a
+        plain = a.db + '.plain'
+        self.assertEqual(self.on(a, FakeUI([True, False, True]))['notes'], [t('note_plain_kept', path=plain)])
+        res = self.off(a)
+        self.assertEqual((res['done'], res['notes']), (True, [t('note_plain_left', path=plain)]))
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_plain_left', path=plain)])
 
     def test_off_keeps_the_old_share_when_told_to(self):  # the owner kept the open data at `on`: `off` deletes nothing of it either
         a = self.a
@@ -1175,8 +1311,48 @@ class EncryptTest(unittest.TestCase):
         code = self.both_reinstalled()
         b.close()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs', memory_dir=b.memory, project_cwd=b.cwd)
+        r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs')
         self.assertEqual((r['done'], len(ui.asked), crypto.efs_on(os.path.dirname(b.db))), (False, 1, False))
+
+    def fake_efs(self):
+        """EFS as a set of paths: what is made in a folder of the set is in it too."""
+        held = set()
+        for name, fn in (('efs_encrypt', lambda p: held.add(crypto.norm(p))), ('efs_decrypt', lambda p: held.discard(crypto.norm(p))),
+                         ('efs_on', lambda p: os.path.exists(p) and crypto.norm(p) in held), ('efs_supported', lambda p: True)):
+            p = mock.patch.object(crypto, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        return held
+
+    def test_a_run_with_efs_cut_in_the_walk_is_seen_in_the_state(self):
+        a = self.a
+        folder, backup, handoff, lock = self.efs_files(a)
+        self.fake_efs()
+        real = crypto.efs_encrypt
+
+        def cut(path):
+            if os.path.basename(path) == 'handoffs':
+                raise KeyboardInterrupt
+            real(path)
+
+        with mock.patch.object(crypto, 'efs_encrypt', cut), self.assertRaises(KeyboardInterrupt):
+            self.efs(a)
+        self.assertEqual(self.flag(a), 'pending')  # the sync folder was not touched yet: /al-health says so
+        state = encrypt.status(a.db)
+        self.assertEqual((state['db'], state['notes']), ('efs', [t('note_efs_unfinished', dir=os.path.dirname(handoff))]))
+        self.assertTrue(self.efs(a)['done'])
+        self.assertEqual((self.flag(a), encrypt.status(a.db)['notes']), (None, []))
+        crypto.efs_decrypt(handoff)  # cut between the folder and the files in it
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_efs_unfinished', dir=os.path.dirname(handoff))])
+
+    def test_a_folder_left_under_efs_with_no_key_is_named(self):  # killed while the code was on the screen
+        a = self.a
+        folder = os.path.dirname(a.db)
+        self.fake_efs()
+        crypto.efs_encrypt(folder)
+        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': [t('note_efs_no_key', dir=folder)]})
+        self.assertTrue(self.off(a)['done'])
+        self.assertEqual(encrypt.status(a.db)['notes'], [])
 
     def test_efs_on_unsupported_changes_nothing(self):
         a = self.a
@@ -1228,10 +1404,13 @@ class EncryptTest(unittest.TestCase):
         home, folder = self.apart(a)
         folder, backup, handoff, lock = self.efs_files(a)
         job = os.path.join(folder, 'job.xml')
-        with open(job, 'w', encoding='utf-8') as f:
-            f.write('<Task/>')
+        log = os.path.join(folder, 'bg', 'S1-1', '1', 'log.txt')  # of a background run
+        os.makedirs(os.path.dirname(log))
+        for path in (job, log):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('<Task/>')
         self.assertTrue(self.efs(a)['done'])
-        paths = (home, crypto.settings_path(a.db), folder, a.db, backup, os.path.dirname(handoff), handoff, job)
+        paths = (home, crypto.settings_path(a.db), folder, a.db, backup, os.path.dirname(handoff), handoff, job, log)
         self.assertEqual([crypto.efs_on(p) for p in paths], [True] * len(paths))
         self.assertTrue(self.off(a)['done'])
         self.assertEqual([crypto.efs_on(p) for p in paths], [False] * len(paths))
@@ -1496,7 +1675,7 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.efs(a)['done'])
         self.assertEqual(encrypt.status(a.db), {'on': True, 'db': 'efs', 'key': 'ok', 'notes': []})
         crypto.save_key(settings, None)
-        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'efs', 'key': 'missing', 'notes': []})  # EFS alone, with no key: the batches go out open
+        self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'efs', 'key': 'missing', 'notes': [t('note_efs_no_key', dir=os.path.dirname(a.db))]})  # EFS alone
         self.assertTrue(self.on(b, share=self.alone(b))['done'])
         self.assertEqual(encrypt.status(b.db), {'on': True, 'db': 'sqlcipher', 'key': 'ok', 'notes': []})
 

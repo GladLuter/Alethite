@@ -48,6 +48,11 @@ def claude_line(text, cwd='C:\\a'):
     return dict(type='assistant', timestamp=TS, cwd=cwd, message=m)
 
 
+def open_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
 def setUpModule():
     # cg.main without --db moves the old mod folder: no test of this module may reach the real ~/.claude/cacheguard or ~/.claude/alethite
     d = tempfile.TemporaryDirectory()
@@ -330,10 +335,13 @@ class CgTest(unittest.TestCase):
         with contextlib.closing(memdb.connect(self.db)) as conn:
             indexdir._set_old(conn, [old, os.path.join(self.tmp, 'gone'), folder])  # the second was deleted by hand, the third is the index itself
         os.remove(os.path.join(self.projects, 'P', 'S2.jsonl'))
+        plain = [self.db + end for end in ('.plain', '.cg-new')]  # kept with No in `encrypt on`, and left by one that was killed
+        for path in plain:
+            open(path, 'w').close()
         code, out = self.run_cg('forget', '--conv', 'S1', '--pos', '0')
         self.assertEqual((code, out['forgotten'], sorted(os.listdir(md('')))), (0, 2, ['S1.sent', 'S3.md']))
         use_lang(self, 'en')
-        self.assertEqual(out['note'], t('forget_backup', path=old) + ' ' + t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl')))
+        self.assertEqual(out['note'], ' '.join([*(t('forget_backup', path=p) for p in (*plain, old)), t('forget_chats', paths=os.path.join(self.projects, 'P', 'S1.jsonl'))]))
 
     def test_status_project(self):  # /al-health shows which project «в этом проекте» means and how many conversations it finds
         self.write('A/S1.jsonl', [owner_line('здесь', cwd='C:\a')])
@@ -679,6 +687,12 @@ class CgTest(unittest.TestCase):
         self.assertEqual(self.run_cg('encrypt', 'status'), (0, {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []}))
         self.assertFalse(os.path.exists(self.db + '.maintain.lock'))  # a question takes no lock
 
+    def named(self, name):
+        """This computer has that name, and its folder in the sync folder too."""
+        p = mock.patch.dict(os.environ, {'COMPUTERNAME': name})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_status_has_encryption(self):
         self.assertFalse(self.run_cg('status')[1]['encryption']['on'])
 
@@ -687,9 +701,9 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share, ui = self.share_dir(), FakeUI()
-        no_memory = os.path.join(self.tmp, 'no-memory')  # a folder that is not there is no memory to sync, not a failed sync
+        self.named('M')
         with mock.patch('dialogs.WindowsUI', lambda: ui), mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
-            code, out, text = self.main_json('encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', no_memory)
+            code, out, text = self.main_json('encrypt', 'on', '--sync-dir', share)
         self.assertEqual((code, out['done'], out['notes']), (0, True, []))
         self.assertTrue(crypto.is_encrypted(self.db))
         self.assertEqual(len(ui.shown), 1)
@@ -702,7 +716,8 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share = self.share_dir()
-        on = ('--lang', 'ru', 'encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', os.path.join(self.tmp, 'no-memory'))
+        self.named('M')
+        on = ('--lang', 'ru', 'encrypt', 'on', '--sync-dir', share)
         notes = lambda: self.main_json('--lang', 'ru', 'status')[1]['encryption']['notes']
         self.addCleanup(gc.collect)
         with mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
@@ -725,9 +740,9 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share = self.share_dir()
+        self.named('M')
         with mock.patch('dialogs.WindowsUI', lambda: FakeUI()), mock.patch('urllib.request.build_opener', side_effect=OSError):
-            code, out, _ = self.main_json('encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', os.path.join(self.tmp, 'no-memory'),
-                                          '--share-cipher', 'cryptography')
+            code, out, _ = self.main_json('encrypt', 'on', '--sync-dir', share, '--share-cipher', 'cryptography')
         self.assertEqual((code, out['done']), (0, True))
         gen = os.path.join(share, 'M', 'gen-0001')
         self.assertEqual(sorted(os.listdir(gen)), ['batch-00000001.aesgcm', 'generation.json'])
@@ -754,14 +769,6 @@ class CgTest(unittest.TestCase):
             code, out, _ = self.main_json('--lang', 'ru', 'encrypt', 'on')
         self.assertEqual(code, 1)
         self.assertIn(t('encrypt_busy'), out['error'])
-
-    def test_encrypt_holds_the_facts_of_the_share_for_the_owners_yes_as_sync_does(self):  # join brings the facts of a new computer
-        self.settings(askSyncedFacts=True)
-        calls = []
-        for action in ('on', 'join'):
-            with mock.patch.object(encrypt, action, lambda *a, **kw: calls.append(kw) or {'done': True}):
-                self.main_json('encrypt', action, '--memory-dir', self.tmp)
-        self.assertEqual([kw['ask_facts'] for kw in calls], [True, True])
 
     def test_encrypt_off_takes_the_index_alone_and_opens_no_window(self):  # it leaves the sync folder as it is and asks nothing
         calls = []
@@ -811,7 +818,6 @@ class CgTest(unittest.TestCase):
             code, out, _ = self.main_json('encrypt', 'on', '--share-cipher', 'rot13')
         self.assertEqual([(a[1], a[2]) for a, _ in calls], [(share, 'cryptography'), ('', 'sqlcipher')])
         self.assertEqual([kw['seconds'] for _, kw in calls], [120, 120])  # the push is short: the mod gives the whole command 600 s at most
-        self.assertEqual([kw['ask_facts'] for _, kw in calls], [False, False])
         self.assertLess(sum(cg.ENCRYPT_WAITS.values()) + cg.ENCRYPT_PUSH_SECONDS, 400)  # and the owner is left the rest, 200 s and more, in the windows
         self.assertEqual(code, 1)
         self.settings(shareCipher='rot13')
@@ -1453,6 +1459,19 @@ class CgTest(unittest.TestCase):
         self.assertEqual(out['index_notice'], t('index_settings_fallback', path=path, e=t('settings_broken', path=path), home=home))
         self.assertEqual(out['index_dir']['notes'], [out['index_notice']])
 
+    def test_encrypt_and_index_dir_are_refused_while_the_settings_cannot_be_read(self):  # the old copy on C: would be taken for the index in use
+        far, home = self.forgotten_in_the_folder(old_copy=True)
+        os.rename(far + '-away', far)
+        path = self.break_settings(home)
+        before = {n: open_bytes(os.path.join(home, n)) for n in ('settings.json', 'index.db')}
+        e = t('settings_broken', path=path)
+        want = {'error': 'ValueError: ' + t('index_settings_unreadable', path=path, e=e), 'index_notice': t('index_settings_fallback', path=path, e=e, home=home)}
+        with mock.patch('dialogs.WindowsUI') as ui, mock.patch.object(indexdir, 'apply_forgets'):
+            for cmd in (('encrypt', 'on'), ('encrypt', 'join'), ('encrypt', 'off'), ('index-dir', '--path', os.path.join(self.tmp, 'third'))):
+                self.assertEqual(self.main_home(*cmd)[:2], (1, want), cmd)
+        self.assertEqual(ui.return_value.mock_calls, [])
+        self.assertEqual({n: open_bytes(os.path.join(home, n)) for n in before}, before)
+
     def test_a_pending_merge_of_plain_indexes_never_reads_the_key(self):  # a key that cannot be read stops no plain index, merges included
         far, home = self.temporary_index()
         with open(os.path.join(home, 'settings.json'), 'w', encoding='utf-8') as f:
@@ -1499,6 +1518,56 @@ class CgTest(unittest.TestCase):
                 code, out, _ = self.main_home('status')
             self.assertEqual((code, out), (1, {'error': want}))
             self.assertEqual([os.path.exists(os.path.join(home, n)) for n in ('index.db', indexdir.MARK)], [True, True])
+
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_the_state_names_an_open_old_copy_beside_an_encrypted_index_once(self):
+        far, home, settings = self.encrypted_temporary_index()
+        for name in ('index.db', indexdir.MARK):
+            os.remove(os.path.join(home, name))
+        with contextlib.closing(sqlite3.connect(os.path.join(home, 'index.db'))) as conn:  # the old copy in the clear
+            conn.execute('CREATE TABLE x(y)')
+        note = t('note_old_copy_open', dir=home, cur=far)
+        self.assertEqual(self.main_home('encrypt', 'status')[1]['notes'], [note])  # nothing in the index names it, and it is not opened here
+        with contextlib.closing(memdb.connect(os.path.join(far, 'index.db'))) as conn:
+            conn.execute("INSERT INTO meta VALUES('old_copy', ?)", (home,))
+        self.assertEqual(self.main_home('status')[1]['encryption']['notes'], [note])
+        with open(os.path.join(home, indexdir.MARK), 'w', encoding='utf-8') as f:  # a temporary index is no old copy: it is merged and goes
+            f.write(far)
+        self.assertEqual(self.main_home('encrypt', 'status')[1]['notes'], [])
+
+    def mixed_indexes(self):
+        """The folder is back with an open index, and the temporary one on C: is encrypted under the key of the settings: (far, home, key)."""
+        far, home, settings = self.encrypted_temporary_index()
+        os.remove(os.path.join(far, 'index.db'))
+        key = crypto.load_key(settings)
+        crypto.set_fields(settings, {crypto.KEY_FIELD: None})
+        memdb.connect(os.path.join(far, 'index.db')).close()
+        return far, home, key
+
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_encrypt_on_goes_through_when_the_merge_waits_for_it(self):  # an `on` cut after the key, then the folder away for one run
+        far, home, key = self.mixed_indexes()
+        settings = os.path.join(home, 'settings.json')
+        crypto.save_key(settings, key)
+        with mock.patch('dialogs.WindowsUI', FakeUI):
+            code, out, _ = self.main_home('encrypt', 'off')
+            self.assertEqual((code, out['error']), (1, 'ValueError: ' + t('encrypt_index_away', dir=far, home=home)))
+            code, out, _ = self.main_home('encrypt', 'on')
+        self.assertEqual((code, out.get('done')), (0, True), out)
+        gc.collect()
+        code, out, _ = self.main_home('status')
+        self.assertEqual((code, out['rows'], out['index_notice']), (0, 2, t('index_merged', dir=far, home=home, n=2)))
+        self.assertEqual((crypto.is_encrypted(os.path.join(far, 'index.db')), os.path.exists(os.path.join(home, 'index.db'))), (True, False))
+
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_encrypt_join_goes_through_when_the_merge_waits_for_its_key(self):  # `off` with an encrypted old copy left, which then stood in
+        far, home, key = self.mixed_indexes()
+        ran = {'action': 'join', 'done': True, 'notes': []}
+        with mock.patch('dialogs.WindowsUI', FakeUI), mock.patch('encrypt.join', return_value=ran), mock.patch('encrypt.on', side_effect=AssertionError):
+            code, out, _ = self.main_home('encrypt', 'on')  # a new key would never open the index on C:
+            self.assertEqual((code, out['error']), (1, 'ValueError: ' + t('encrypt_index_away', dir=far, home=home)))
+            code, out, _ = self.main_home('encrypt', 'join')
+        self.assertEqual((code, out['done'], out['index_notice']), (0, True, t('index_merge_failed', dir=far, home=home, e=t('key_missing'))))
 
     # index-dir: the move, as the mod runs it
 
@@ -1761,6 +1830,29 @@ class DialogsTest(unittest.TestCase):
         self.assertEqual(fake.formats[13], 'CG1-AAAA\0'.encode('utf-16-le'))
         self.assertEqual(fake.formats[fake.ids['CanIncludeInClipboardHistory']], b'\0\0\0\0')
 
+    def ctrl(self, entry, keycode, keysym):
+        """Ctrl with that key in the field: what the window makes of it."""
+        entry.event_generate.reset_mock()
+        next(c[0][1] for c in entry.bind.call_args_list if c[0][0] == '<Control-KeyPress>')(SimpleNamespace(keycode=keycode, keysym=keysym))
+        return [c[0][0] for c in entry.event_generate.call_args_list]
+
+    def test_ctrl_c_and_ctrl_v_work_under_a_cyrillic_layout_too(self):  # Tk knows them by the Latin letter only
+        tk, _ = self.code_window(FakeClipboard(), lambda copy, ok, root, status: None)
+        entry = tk.Entry.return_value
+        self.assertEqual([self.ctrl(entry, *k) for k in ((67, 'Cyrillic_es'), (67, 'c'), (67, 'C'), (86, 'Cyrillic_em'))], [['<<Copy>>'], [], [], []])
+        tk = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+            self.assertIsNone(dialogs.WindowsUI().ask_code())
+        entry = tk.Entry.return_value
+        self.assertEqual([self.ctrl(entry, *k) for k in ((86, 'Cyrillic_em'), (86, 'v'), (86, 'V'), (67, 'Cyrillic_es'))], [['<<Paste>>'], [], [], []])
+
+    def test_the_window_that_asks_for_the_code_has_a_paste_button(self):
+        tk = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+            dialogs.WindowsUI().ask_code()
+        next(c[1]['command'] for c in tk.Button.call_args_list if c[1]['text'] == t('dlg_paste'))()
+        tk.Entry.return_value.event_generate.assert_called_once_with('<<Paste>>')
+
     def test_closing_clears_the_clipboard_only_while_it_still_holds_our_code(self):
         for change, cleared in ((False, True), (True, False)):
             fake = FakeClipboard()
@@ -1775,6 +1867,22 @@ class DialogsTest(unittest.TestCase):
         fake = FakeClipboard()
         self.code_window(fake, lambda copy, ok, root, status: ok())  # never copied: nothing to clear, the clipboard is not touched
         self.assertEqual(fake.opened, 0)
+
+    def test_a_clipboard_busy_at_the_close_is_told_and_a_second_close_goes_through(self):
+        for free in (True, False):  # by the second close
+            fake = FakeClipboard()
+
+            def play(copy, ok, root, status, fake=fake, free=free):
+                copy()
+                fake.fail_open = True
+                ok()
+                root.destroy.assert_not_called()
+                self.assertEqual(status.config.call_args[1]['text'], t('dlg_clipboard_kept', e='OpenClipboard failed: error 5'))
+                fake.fail_open = not free
+                ok()
+                root.destroy.assert_called_once_with()
+            self.code_window(fake, play)
+            self.assertEqual(fake.formats == {}, free)
 
     def test_the_cross_and_escape_close_the_same_way_as_ok(self):
         fake = FakeClipboard()

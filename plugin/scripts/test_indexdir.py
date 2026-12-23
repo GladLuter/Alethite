@@ -15,6 +15,7 @@ import encrypt
 import indexdir
 import lessons
 import memdb
+import suggest
 import sync as cgsync
 import texts
 from indexdir import MARK, MIN_FREE, Where, absorb, merge_back, resolve
@@ -151,6 +152,19 @@ class ResolveTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))
         self.assertEqual(self.asked, [])
 
+    @unittest.skipUnless(os.name == 'nt', 'only Windows refuses to open a file that is being replaced')
+    def test_settings_that_are_being_replaced_are_waited_for_and_the_old_copy_is_not_taken_for_the_index(self):
+        import _winapi
+        self.touch(self.far_db)
+        self.touch(self.db)  # the old copy, kept with No
+        self.settings(indexDir=self.far)
+        handle = _winapi.CreateFile(os.path.join(self.home, 'settings.json'), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        with mock.patch('time.sleep') as sleep:  # it stays held: after a second the home index is all there is to go by
+            self.assertTrue(self.where().settings_error)
+        self.assertEqual(sleep.call_count, 10)
+        with mock.patch('time.sleep', side_effect=lambda s: _winapi.CloseHandle(handle)):
+            self.assertEqual(self.where(), Where(self.far_db, self.far, False, None))
+
     def test_settings_that_cannot_be_read_and_no_index_is_an_error_that_says_which_file(self):
         self.settings(raw='{ "indexDir": ')
         with self.assertRaises(ValueError) as e:
@@ -202,6 +216,25 @@ class StatusTest(unittest.TestCase):
         self.conn = sqlite3.connect(':memory:')
         self.addCleanup(self.conn.close)
         self.conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)')
+        p = mock.patch.object(crypto, 'HOME_DIR', 'H')  # no such folder: the real one is not looked at
+        p.start()
+        self.addCleanup(p.stop)
+
+    def old(self, name='old'):
+        """A folder with an old copy of the index in it."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, name)
+        os.makedirs(path)
+        open(os.path.join(path, 'index.db'), 'w').close()
+        return path
+
+    def test_an_old_copy_that_was_deleted_by_hand_is_not_named(self):
+        gone, backup = self.old(), self.old()
+        os.remove(os.path.join(gone, 'index.db'))
+        os.rename(os.path.join(backup, 'index.db'), os.path.join(backup, 'index.before-stage2.db'))  # its backup holds the text too
+        self.meta(old_copy='\n'.join((gone, backup, 'X:\\away')))
+        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=backup)])
 
     def meta(self, **kv):
         self.conn.executemany('INSERT INTO meta VALUES(?, ?)', kv.items())
@@ -213,15 +246,17 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None)), dict(quiet, configured='D:\\x'))
 
     def test_work_on_the_standard_folder_and_an_old_copy_are_notes_in_this_order_and_a_failed_merge_with_no_index_to_merge_is_none(self):
-        self.meta(old_copy='C:\\old', merge_error='диск занят')
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')
         out = indexdir.status(self.conn, Where('H\\index.db', 'D:\\x', True, None))
-        self.assertEqual(out, {'configured': 'D:\\x', 'fallback': True, 'notes': [t('index_fallback', dir='D:\\x', home='H'), t('index_old_copy', dir='C:\\old')]})
-        self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None))['notes'], [t('index_old_copy', dir='C:\\old')])  # the temporary index is gone
+        self.assertEqual(out, {'configured': 'D:\\x', 'fallback': True, 'notes': [t('index_fallback', dir='D:\\x', home='H'), t('index_old_copy', dir=old)]})
+        self.assertEqual(indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, None))['notes'], [t('index_old_copy', dir=old)])  # the temporary index is gone
 
     def test_a_failed_merge_follows_the_old_copy_while_the_temporary_index_waits(self):
-        self.meta(old_copy='C:\\old', merge_error='диск занят')
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')
         out = indexdir.status(self.conn, Where('D:\\x\\index.db', 'D:\\x', False, 'H\\index.db'))
-        self.assertEqual(out['notes'], [t('index_old_copy', dir='C:\\old'), t('index_merge_failed', dir='D:\\x', home='H', e='диск занят')])
+        self.assertEqual(out['notes'], [t('index_old_copy', dir=old), t('index_merge_failed', dir='D:\\x', home='H', e='диск занят')])
         self.assertIn('H', out['notes'][1])
         self.assertIn('диск занят', out['notes'][1])
 
@@ -237,14 +272,18 @@ class StatusTest(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         old, new = (os.path.join(d.name, n) for n in ('old', 'new'))
-        self.meta(old_copy=os.path.join(old, 'idx') + '\nC:\\other', merge_done=json.dumps({'dir': 'D:\\x', 'home': old, 'n': 3}))
+        other = self.old('other')
+        os.makedirs(os.path.join(new, 'idx'))
+        open(os.path.join(new, 'idx', 'index.db'), 'w').close()
+        self.meta(old_copy=os.path.join(old, 'idx') + '\n' + other, merge_done=json.dumps({'dir': 'D:\\x', 'home': old, 'n': 3}))
         with mock.patch.object(crypto, 'OLD_HOME_DIR', old), mock.patch.object(crypto, 'HOME_DIR', new):
             notes = indexdir.status(self.conn, None)['notes']
-        self.assertEqual(notes, [t('index_old_copy', dir=os.path.join(new, 'idx')), t('index_old_copy', dir='C:\\other'), t('index_merged', dir='D:\\x', home=new, n=3)])
+        self.assertEqual(notes, [t('index_old_copy', dir=os.path.join(new, 'idx')), t('index_old_copy', dir=other), t('index_merged', dir='D:\\x', home=new, n=3)])
 
     def test_the_notes_of_the_index_itself_show_without_a_where(self):  # a run with --db has none
-        self.meta(old_copy='C:\\old', merge_error='диск занят')  # a failed merge needs both folders to be told, and a run with --db knows neither
-        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir='C:\\old')])
+        old = self.old()
+        self.meta(old_copy=old, merge_error='диск занят')  # a failed merge needs both folders to be told, and a run with --db knows neither
+        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=old)])
 
 
 HOME = 'C:\\Users\\x'  # the home the project keys are made against
@@ -472,6 +511,31 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=0))
         self.assertEqual([os.path.exists(p) for p in (self.src, self.mark)], [False, False])
 
+    def test_a_lesson_saved_on_the_temporary_index_at_the_end_of_the_merge_is_not_deleted_with_it(self):
+        self.two()
+        real = indexdir._set_old
+
+        def late(*a):
+            real(*a)
+            with contextlib.closing(memdb.connect(self.src)) as conn:
+                put(conn, 'S1', 'late lesson', kind='lesson', pos=9)
+
+        with mock.patch.object(indexdir, '_set_old', late):
+            self.assertIsNone(merge_back(self.where, None))
+        self.assertTrue(os.path.exists(self.src) and os.path.exists(self.mark))
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=1))  # the next run takes it
+        self.assertIn('late lesson', texts_of(self.index(self.db)))
+        self.assertFalse(os.path.exists(self.src))
+
+    def test_a_suggestion_turned_down_on_the_temporary_index_stays_turned_down(self):
+        self.two()
+        keys = ['%016x' % i for i in range(3)]
+        for path, had in ((self.db, keys[:2]), (self.src, keys[1:])):
+            for k in had:
+                suggest.dismiss(self.index(path), k)
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
+        self.assertEqual(suggest.dismissed(self.index(self.db)), keys)
+
     def test_the_read_marks_of_the_transcripts_come_over_so_the_next_update_adds_no_twin(self):
         self.two()
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
@@ -552,6 +616,15 @@ class MergeTest(unittest.TestCase):
         self.assertTrue(all(os.path.exists(p) for p in (self.src, self.mark)))
         self.free()
 
+    def test_an_encrypted_temporary_index_merges_into_one_that_efs_holds(self):  # `encrypt on` with EFS leaves the file open for ever: not the mix
+        key = secrets.token_bytes(32)
+        self.two(None, key)
+        with mock.patch.object(crypto, 'efs_on', lambda path: path == self.db):
+            self.assertEqual(self.merge(key), t('index_merged', dir=self.far, home=self.home, n=2))
+        d = self.index(self.db)
+        self.assertEqual(texts_of(d), ['alpha one', 'beta two', 'delta four', 'gamma three'])
+        self.assertFalse(crypto.is_encrypted(self.db) or os.path.exists(self.src))
+
     def test_the_failed_merge_text_names_both_folders_and_the_reason_in_every_language(self):
         for lang in texts.TABLES:
             with mock.patch.object(texts, 'lang', lang):
@@ -603,6 +676,16 @@ class MergeTest(unittest.TestCase):
         d.execute("INSERT INTO meta VALUES('old_copy', ?)", (self.home.upper() + '\\',))  # the same folder, written another way
         self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
         self.assertIsNone(memdb.meta(self.index(self.db), 'old_copy'))
+
+    def test_the_note_of_an_old_copy_stays_while_its_backup_lies_there(self):  # the text is in it, and nothing else names it
+        self.two()
+        backup = os.path.join(self.home, 'index.before-stage2.db')
+        open(backup, 'w').close()
+        self.index(self.db).execute("INSERT INTO meta VALUES('old_copy', ?)", (self.home,))
+        self.assertEqual(self.merge(), t('index_merged', dir=self.far, home=self.home, n=2))
+        d = self.index(self.db)
+        self.assertEqual((memdb.meta(d, 'old_copy'), os.path.exists(self.src), os.path.exists(backup)), (self.home, False, True))
+        self.assertIn(t('index_old_copy', dir=self.home), indexdir.status(d, Where(self.db, self.far, False, None))['notes'])
 
     def test_the_note_of_another_old_copy_stays(self):
         self.two()
@@ -1054,11 +1137,23 @@ class MoveTest(unittest.TestCase):
             self.assertEqual(counts(self.new_db())['chunks'], 2)
             self.assertIsNone(self.old_copy(self.new_db()))
 
+    def test_a_move_back_neither_calls_the_live_index_an_old_copy_nor_keeps_the_word_of_an_old_merge(self):
+        self.full_home()
+        self.move(ui=FakeUI([False]))
+        with contextlib.closing(memdb.connect(self.new_db())) as conn:
+            conn.execute("INSERT INTO meta VALUES('merge_done', ?)", (json.dumps({'dir': self.target, 'home': self.home, 'n': 3}),))
+        for name in ('index.db', 'index.before-stage2.db'):  # the old copy is deleted by hand
+            os.remove(os.path.join(self.home, name))
+        self.move(self.home, where=resolve(self.home, self.free), ui=FakeUI([False]))
+        self.assertEqual(self.old_copy(self.src), self.target)
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            self.assertEqual(indexdir.status(conn, resolve(self.home, self.free))['notes'], [t('index_old_copy', dir=self.target)])
+
     def test_a_move_cut_after_the_rename_and_before_the_setting_is_finished_by_the_repeat(self):
         self.full_home()
         was = self.fields()
-        with mock.patch.object(crypto, 'set_fields', side_effect=OSError('cut')), self.assertRaises(OSError):
-            self.move()
+        with mock.patch.object(crypto, 'set_fields', side_effect=OSError('cut')), mock.patch.object(encrypt, '_remove'), self.assertRaises(OSError):
+            self.move()  # a kill cleans nothing up
         self.assertEqual(self.fields(), was)
         self.assertTrue(os.path.exists(self.new_db()))  # renamed already
         out = self.move(ui=FakeUI([False]))  # the same index in the target is the half-done copy of this move
@@ -1066,6 +1161,39 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(self.fields(), dict(was, indexDir=self.target))
         self.assertEqual(counts(self.new_db()), counts(self.src))
         self.assertEqual(sorted(os.listdir(self.target)), ['handoffs', 'index.before-stage2.db', 'index.db', 'job.xml'])
+
+    def test_a_move_that_cannot_write_the_settings_leaves_nothing_the_repeat_would_call_foreign(self):
+        self.full_home()
+        self.write(os.path.join(self.target, 'handoffs', 'S0.md'), 'of the target')
+        with open(self.settings, encoding='utf-8'), mock.patch('time.sleep'), self.assertRaises(PermissionError):  # an editor holds the file
+            self.move()
+        self.assertEqual(self.tree(self.target), {os.path.join(self.target, 'handoffs', 'S0.md'): b'of the target'})
+        self.late('late lesson')  # a chat goes on in the index meanwhile
+        self.assertEqual(self.move()['notes'], [])
+        self.assertTrue(self.has(self.new_db(), 'late lesson'))
+
+    def test_the_copy_of_a_move_that_was_killed_is_named_and_the_next_move_deletes_it(self):
+        self.full_home()
+        left = self.new_db() + '.cg-move'
+        with mock.patch.object(indexdir, '_copy', side_effect=lambda path, copy, key: shutil.copyfile(path, copy) and 1 / 0), \
+                mock.patch.object(encrypt, '_remove'), mock.patch('os.remove'), self.assertRaises(ZeroDivisionError):
+            self.move()  # a kill cleans nothing up
+        self.assertTrue(os.path.exists(left))
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            self.assertEqual(indexdir.status(conn, self.where)['notes'], [t('index_move_cut', path=left)])
+        other = os.path.join(self.root, 'other')
+        self.assertTrue(self.move(other, ui=FakeUI([False]))['done'])  # to another folder this time
+        self.assertEqual(os.listdir(self.target), [])
+        with contextlib.closing(memdb.connect(self.new_db(other))) as conn:
+            self.assertEqual(indexdir.status(conn, Where(self.new_db(other), other, False, None))['notes'], [t('index_old_copy', dir=self.home)])
+        self.assertNotIn(indexdir.MOVING, os.listdir(self.home))
+
+    def test_the_copies_of_runs_that_were_killed_go_with_the_old_copy(self):
+        self.full_home()
+        for name in ('index.db.cg-new', 'index.before-stage2.db.cg-new', 'index.db.cg-move'):
+            self.write(os.path.join(self.home, name))
+        self.move()
+        self.assertEqual(sorted(os.listdir(self.home)), ['settings.json', 'settings.json.settings.lock'])
 
     def test_another_index_in_the_target_is_refused_and_nothing_changes(self):
         self.full_home()
@@ -1247,6 +1375,72 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.target), [])  # no .cg-move, no index, and no handoffs or job.xml: "nothing was changed" is true
         self.assertEqual((self.fields(), self.ui.asked, crypto.INDEX_DIRS), ({'language': 'ru'}, [], set()))
         self.assertTrue(self.move()['done'])  # and a try that finds it quiet goes through
+
+    def late(self, text):
+        """A chat that began before the move saves `text` in the index in the home folder."""
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            put(conn, 'S', text, kind='lesson', pos=9)
+
+    def has(self, db, text):
+        with contextlib.closing(memdb.connect(db)) as conn:
+            return text in texts_of(conn)
+
+    def test_a_lesson_saved_while_the_handoffs_are_copied_stops_the_move_before_the_switch(self):
+        self.full_home()
+        real = indexdir._copy_extras
+        with mock.patch.object(indexdir, '_copy_extras', lambda *a: (real(*a), self.late('late lesson'))), self.assertRaises(ValueError) as e:
+            self.move()
+        self.assertEqual(str(e.exception), t('index_dir_busy'))
+        self.assertEqual((os.listdir(self.target), self.fields(), self.ui.asked), ([], {'language': 'ru'}, []))  # "nothing was changed" is true
+        self.assertTrue(self.move()['done'])
+        self.assertTrue(self.has(self.new_db(), 'late lesson'))
+
+    def test_a_lesson_saved_after_the_last_look_keeps_the_old_copy_whatever_the_answer_and_says_so(self):
+        for yes in (True, False):
+            with self.subTest(yes=yes):
+                self.make_home(os.path.join(self.root, 'home%d' % yes))
+                target = os.path.join(self.root, 'new%d' % yes)
+                self.full_home()
+                real = crypto.set_fields
+                with mock.patch.object(crypto, 'set_fields', lambda *a, **kw: (self.late('late lesson'), real(*a, **kw))):
+                    out = self.move(target, ui=FakeUI([yes]))
+                self.assertEqual((out['done'], out['notes']), (True, [t('index_old_changed', dir=self.home)]))
+                self.assertEqual((self.has(self.src, 'late lesson'), self.has(self.new_db(target), 'late lesson')), (True, False))
+                self.assertEqual(self.old_copy(self.new_db(target)), self.home)  # /al-health goes on naming it
+
+    def test_a_handoff_written_after_the_copy_is_not_deleted_with_the_old_copy(self):
+        self.full_home()
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: self.write(os.path.join(self.home, 'handoffs', 'S2.md'), 'late') or True
+        self.move(ui=ui)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.target, 'handoffs'))), ['S1.md', 'S2.md'])
+        self.assertFalse(os.path.exists(os.path.join(self.home, 'handoffs')))
+
+    def test_an_old_copy_on_a_disk_that_is_away_is_not_taken_for_deleted(self):
+        self.full_home()
+        old, far = os.path.join(self.root, 'old'), os.path.join(self.root, 'away')
+        self.index(self.new_db(old), 'alpha')
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            conn.execute("INSERT INTO meta VALUES('old_copy', ?)", (old,))
+        os.rename(old, far)  # the disk is unplugged
+        out = self.move(self.home)
+        self.assertEqual((out['notes'], self.ui.asked), ([t('index_dir_here', dir=self.home), t('index_old_away', dir=old)], []))
+        self.assertEqual(self.old_copy(self.src), old)
+        os.rename(far, old)
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: os.rename(old, far) or True  # unplugged while the question stands
+        self.assertEqual(self.move(self.home, ui=ui)['notes'][1:], [t('index_old_busy', dir=old)])
+        os.rename(far, old)
+        os.remove(self.new_db(old))  # deleted by hand: nothing to ask about, and the line goes
+        self.assertEqual(self.move(self.home)['notes'], [t('index_dir_here', dir=self.home)])
+        self.assertEqual((self.ui.asked, self.old_copy(self.src)), ([], None))
+
+    def test_an_old_copy_deleted_by_hand_while_the_question_stands_is_no_failure(self):
+        self.full_home()
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: os.remove(self.src) or True
+        self.assertEqual(self.move(ui=ui)['notes'], [])
+        self.assertIsNone(self.old_copy(self.new_db()))
 
     def test_an_encrypted_index_moves_and_opens_in_the_target_with_the_key_of_the_home_settings(self):
         key = secrets.token_bytes(32)
@@ -1529,6 +1723,13 @@ class MoveTest(unittest.TestCase):
             self.move()
         self.assertEqual(str(e.exception), t('index_dir_locked_after', dir=self.target))
         self.assertEqual(self.fields()['indexDir'], self.target)
+        self.move(where=Where(self.new_db(), None, False, None))  # a run with --db: the index at home may be the one in use, and is not offered
+        self.assertEqual(self.ui.asked, [])
+        where = resolve(self.home, self.free)  # the repeat asks, as that text says, though no line names the old copy
+        self.assertEqual(self.move(where=where, ui=FakeUI([False]))['notes'], [t('index_dir_here', dir=self.target), t('index_old_kept', dir=self.home)])
+        self.assertEqual((self.ui.asked, self.old_copy(self.new_db())), ([t('dlg_delete_old_index', dir=self.home)], self.home))
+        self.assertEqual(self.move(where=where)['notes'], [t('index_dir_here', dir=self.target)])
+        self.assertEqual((len(self.ui.asked), os.path.exists(self.src), self.old_copy(self.new_db())), (1, False, None))
 
     def test_a_locked_index_on_the_here_path_is_busy_because_nothing_moved(self):
         self.full_home()

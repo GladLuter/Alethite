@@ -69,7 +69,7 @@ def _status(a):
     conn = memdb.connect(a.db)
     out = memdb.status(conn)
     out['sync'] = sync.status(conn, a.machine)
-    out['encryption'] = encrypt.status(a.db)
+    out['encryption'] = encrypt.status(a.db, encrypt._noted(conn))
     # sync goes only through an encrypted folder: with no key here, /al-health says once what to do (shown while a folder is set). Not
     # when there is one it cannot read, or an encrypted index without one: the encryption line says to join, and `on` would refuse
     out['sync']['notes'] = [] if out['encryption']['on'] else [texts.t('sync_needs_key')]
@@ -496,17 +496,20 @@ def _encrypt(a):
     import dialogs, encrypt
     if a.action == 'status':
         return encrypt.status(a.db)  # from the files alone: no lock, no connection
-    if a.where and (a.where.fallback or a.where.merge_from):  # it would turn one of two indexes (and `off` would take the key from the other)
+    if a.where:
+        indexdir.refuse_unread(a.where)
+    # it would turn one of two indexes (and `off` would take the key from the other); but for the command the merge itself waits for (indexdir.absorb)
+    if a.where and (a.where.fallback or a.where.merge_from and not (
+            indexdir.mixed(a.where.db, a.where.merge_from) and a.action == ('on' if _key(a) else 'join'))):
         raise ValueError(texts.t('encrypt_index_away', dir=a.where.configured, home=os.path.dirname(a.where.merge_from or a.where.db)))
     s, _ = _settings(crypto.settings_path(a.db))
     sync_dir = _sync_dir(s) if a.sync_dir is None else a.sync_dir
-    kw = dict(model=a.model, memory_dir=_memory_dir(a.memory_dir), project_cwd=a.project_cwd, seconds=ENCRYPT_PUSH_SECONDS,
-              ask_facts=s.get('askSyncedFacts') is True)  # the facts a join brings are held for the owner's yes as in /al-sync
     with _all_locks(a, 'encrypt_busy'):
         if a.action == 'off':
             return encrypt.off(a.db)
         ui = dialogs.WindowsUI()
-        return getattr(encrypt, a.action)(a.db, sync_dir, _cipher(s, a.share_cipher), a.machine, ui, index_cipher=_cipher(s, a.index_cipher, True), **kw)
+        return getattr(encrypt, a.action)(a.db, sync_dir, _cipher(s, a.share_cipher), None, ui, index_cipher=_cipher(s, a.index_cipher, True),
+                                          model=a.model, seconds=ENCRYPT_PUSH_SECONDS)  # the facts of the short memory wait for the next /al-sync
 
 
 def _index_dir(a):
@@ -527,6 +530,7 @@ def _index_dir(a):
 
 
 def _forget(a):
+    import encrypt
     conn = memdb.connect(a.db)
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
@@ -545,9 +549,10 @@ def _forget(a):
                 os.remove(p)
             except OSError:
                 chats.append(p)
-    backup = os.path.join(folder, 'index.before-stage2.db')  # forget does not reach into it, nor into a copy left by /al-index-dir
-    copies = [backup] * os.path.exists(backup) + [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy'))
-                                                  if crypto.norm(d) != crypto.norm(folder) and os.path.isfile(os.path.join(d, 'index.db'))]
+    # forget does not reach into the backup of stage 2, a copy `encrypt` left beside either of them, nor one left by /al-index-dir
+    db, backup = encrypt._files(a.db)
+    copies = [p for p in (backup, *(f + end for f in (db, backup) for end in ('.plain', '.cg-new'))) if os.path.exists(p)]
+    copies += [d for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')) if not indexdir._same_folder(d, folder) and indexdir._left(d)]
     notes = [texts.t('forget_backup', path=p) for p in copies] + ([texts.t('forget_chats', paths=', '.join(chats))] if chats else [])
     if notes:
         out['note'] = ' '.join(notes)
@@ -998,10 +1003,7 @@ def _parser():
     s.add_argument('--sync-dir')  # the settings file's by default; '' leaves the sync folder alone
     s.add_argument('--share-cipher', choices=crypto.CIPHERS)
     s.add_argument('--index-cipher', choices=crypto.INDEX_CIPHERS)  # of the index files; the settings file's by default
-    s.add_argument('--machine')
     s.add_argument('--model', default=vectors.MODEL)
-    s.add_argument('--memory-dir')
-    s.add_argument('--project-cwd')
     add('index-dir', _index_dir).add_argument('--path')  # a window chooses the folder without it
     for name, fn in (('lesson-save', _lesson_save), ('lesson-width', _lesson_width)):  # one set of flags: the mod builds both alike
         s = add(name, fn)

@@ -215,7 +215,7 @@ Each computer puts its new conversations, vectors and auto-memory facts into a s
 
 What else to know:
 - **A folder that already holds unencrypted data** (from an older version of Alethite) is never read again, this computer's own subfolder included: anyone who can write to the folder could have put it there. `/al-encrypt on` starts the encrypted generation from what the index here holds and deletes this computer's old unencrypted data after Yes. Nothing of another computer is deleted. A computer that still writes unencrypted is named in `/al-health` and in `/al-sync`: update Alethite on it and run `/al-encrypt join` there. Before you reinstall a computer that synced without encryption, keep its `index.db`: a new index does not get its unencrypted history back.
-- **A new index** (after a reinstall) takes its history back only from this computer's encrypted generation, once `/al-encrypt join` has the key here again. If the folder holds only an unencrypted history of this computer, nothing is taken from it, and the index is built again from the conversations on disk.
+- **A new index** (after a reinstall) takes its history back only from this computer's encrypted generation, once `/al-encrypt join` has the key here again. If the folder holds only an unencrypted history of this computer, nothing is taken from it, and the index is built again from the conversations on disk. That history may be the only copy, so the mod never deletes it: `/al-encrypt on` and `join` name it, and you delete it by hand when you do not need it.
 - **Short memory** is synced for the project of the current chat.
   - Facts created on this computer go to the shared folder. One you delete or rename here goes out of it too, but a copy that another computer has already taken stays there. At most 1000 facts of a project go out, the newest.
   - The other computer's facts are copied into the auto-memory folder when they are not there, and a pointer line is added to `MEMORY.md`.
@@ -234,8 +234,8 @@ Repairs, only when something went wrong:
   python C:\_git\Alethite\plugin\scripts\cg.py forget --conv <conversation id> --pos <pos>
   ```
   `conv` and `pos` come from the line of a `recall` hit. In the chat, `/al-index forget <conv> <pos>` does the same: it shows the record and asks whether to forget it. Claude cannot start this or another owner's command of `cg.py` (encryption, moving the index, cleanup, agent settings and the like) from its terminal, a copy of the index named with `--db` excepted. Apart from that and the old text a rebuild forgets after a fix of the secret filter or the parser, nothing ever leaves the index, also not when Claude Code rewrites or deletes transcripts.
-  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later. Your words and Claude's replies go from the copy a subagent started with too. The handoff text the mod saved for the chat is deleted too. The text stays in the transcript of the chat while that is on the disk, in `index.before-stage2.db` if it lies next to the index, and in an old copy of the index you kept after `/al-index-dir`. The answer to the forget names them: delete what you do not need.
-  If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. The other computer reads the new generation again and skips the repeats.
+  The text is forgotten, not one line. The same text of the same kind goes from every chat, now and later, and no longer reaches the index, even from a session resumed later. Your words and Claude's replies go from the copy a subagent started with too. The handoff text the mod saved for the chat is deleted too. The text stays in the transcript of the chat while that is on the disk, in `index.before-stage2.db` if it lies next to the index, in the unencrypted `index.db.plain` you kept with No in `/al-encrypt on`, and in an old copy of the index you kept after `/al-index-dir`. The answer to the forget names them: delete what you do not need.
+  If the record had already gone to the sync folder (lessons too), the forget starts a new generation of the folder. This computer sends all its records and vectors there again. As soon as the new generation is fully out, the old ones are deleted without a question, including the ones you kept with No in `/al-encrypt`. Only one that the index here could not read stays. The other computer reads the new generation again and skips the repeats.
   Records, rules and forgets that an older version took in from an unencrypted sync folder stay in the index as they were taken: `recall` marks such a record, and a forget that came that way removed only the records that came from the computer that sent it, never another computer's own.
 
 ### Memory compression
@@ -267,7 +267,7 @@ The index (with its backup `index.before-stage2.db`, if there is one) and everyt
 **The ciphers.** The index and the sync folder are encrypted each in its own way, and each computer chooses them itself:
 - The index, key `indexCipher`:
   - `sqlcipher` (the default): SQLCipher, needs the `sqlcipher3` package.
-  - `efs`: the file encryption of Windows itself. It needs Windows Pro (or Enterprise, Education) and an NTFS drive. There is no package to install. The whole plugin folder `%USERPROFILE%\.claude\alethite` goes under EFS, and the index folder too if it is another one: the index, its journal, the backups, the handoffs, `settings.json`, `forgotten.json`.
+  - `efs`: the file encryption of Windows itself. It needs Windows Pro (or Enterprise, Education) and an NTFS drive. There is no package to install. The whole plugin folder `%USERPROFILE%\.claude\alethite` goes under EFS, and the index folder too if it is another one: the index, its journal, the backups, the handoffs, the logs of background runs (`bg`), `settings.json`, `forgotten.json`.
 - The sync folder, key `shareCipher`:
   - `sqlcipher` (the default): SQLCipher, needs the `sqlcipher3` package.
   - `cryptography`: AES-GCM, built into Windows (`bcrypt.dll`). The `cryptography` package is no longer needed.
@@ -289,7 +289,7 @@ The index (with its backup `index.before-stage2.db`, if there is one) and everyt
 3. **The first computer:** `/reload-plugins`, then `/al-encrypt on`. The "Alethite" windows may appear behind other windows.
    - With `efs` the command first checks that the drive can do EFS. If it cannot (Windows Home, or a drive that is not NTFS), it refuses before any key is made and changes nothing.
    - With `efs` the index also needs a folder of its own. EFS would encrypt everything in the folder, so when the index folder is not the plugin's own folder and holds files that are not the plugin's, the command refuses before any key is made. Move the index into a folder of its own with `/al-index-dir`, then repeat.
-   - The first window shows the **recovery code**, once. Ctrl+C copies the text of the window: paste the code into a password manager. Without it the encrypted history cannot be read if the computers or their Windows accounts are lost.
+   - The first window shows the **recovery code**, once. Press "Copy" and paste the code into a password manager before you close the window: closing it clears the clipboard. Without it the encrypted history cannot be read if the computers or their Windows accounts are lost.
    - The question "Is the recovery code saved?" defaults to No. Encryption starts only after Yes.
    - The index and its backup are encrypted. With `sqlcipher` the unencrypted copies (`index.db.plain`) are deleted only after Yes. After No they stay, and `/al-encrypt on` asks again.
    - With `efs` the plugin folder and the index folder go under the encryption of Windows, and a SQLCipher index becomes an ordinary database under EFS with 16 KB pages. There is never an unencrypted copy outside EFS, so there is no question about `index.db.plain`.
@@ -333,11 +333,12 @@ The background job and the `recall` and `lesson_save` tools use the new folder o
 What else to know:
 - **What moves:** `index.db`, its backup `index.before-stage2.db` (if there is one), the `handoffs` folder and the background job's `job.xml`. An encrypted index moves encrypted. An index under EFS stays under EFS: the target folder is encrypted before the copy.
 - **What stays on C:** the `settings.json` file (it holds the encryption key and the new `indexDir` line) and Claude Code's conversations, `%USERPROFILE%\.claude\projects`.
+- **What stays in the old folder:** `bg`, the commands and logs of the background runs so far. The mod does not look into it any more: delete it by hand once no background run is going. New runs get a `bg` beside the index in its new place.
 - **A refusal.** The command changes nothing and names the reason if:
   - the folder is not on a local fixed disk (network paths, network disks and removable disks do not fit) or lies inside OneDrive
   - the folder already holds another `index.db`, and the command does not write over a foreign index
   - the target disk lacks space (it needs the size of the index files plus 200 MB)
-  - an `index.db.plain` lies beside the index, so finish `/al-encrypt on` first
+  - an `index.db.plain` lies beside the index: delete it first, with Yes to its question in `/al-encrypt on`, or by hand if encryption is off
   - the index is under EFS and the target drive cannot encrypt files (it needs NTFS): choose a folder on an NTFS drive, or turn the encryption off first (`/al-encrypt off`)
   - what was saved on C: while the folder was away is not merged yet (see below).
 - **If the folder or the `index.db` in it is gone** (the disk was unplugged, the folder deleted), the plugin says so in a toast, once per session, and in a `/al-health` line: "the index in D:\Alethite is not available, working with …". It works with the index on C: and leaves `indexDir` alone.

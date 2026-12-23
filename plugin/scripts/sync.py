@@ -139,8 +139,13 @@ def old_generations(machine_dir):
     cur = generation(machine_dir).n
     if not cur:
         return []  # generation 0 is the current one: nothing is old
-    return ([os.path.join(machine_dir, n) for n in sorted(os.listdir(machine_dir)) if n.startswith('batch-') or n == 'memory']
+    return ([os.path.join(machine_dir, n) for n in _zero(machine_dir)]
             + [p for n, p in sorted(_gens(machine_dir).items()) if n < cur])
+
+
+def _zero(machine_dir):
+    """The names of what generation 0 put into the folder itself."""
+    return [n for n in sorted(os.listdir(machine_dir)) if n.startswith('batch-') or n == 'memory']
 
 
 def delete(path):
@@ -231,13 +236,25 @@ def give_up(conn, fingerprints):
 
 
 def unread_below(conn):
-    """The names of our older generations the index here never read and cannot (another key, no package, a broken first batch): what is in them
-    may be nowhere else, so only the owner deletes them, by hand."""
+    """The names of our older generations the index here never read and cannot (another key, no package, a broken first batch, an open one; for
+    generation 0 those of its entries): what is in them may be nowhere else, so only the owner deletes them, by hand."""
     return set(json.loads(memdb.meta(conn, 'own_unread_below') or '[]'))
 
 
+def _note_unread(conn, names):
+    if names:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('own_unread_below', ?)", (json.dumps(sorted(unread_below(conn).union(names))),))
+
+
+def _open_names(conn, own, gen, machine):
+    """The names (`unread_below`) of our open generation `gen` when the index here has not read all of it, else none."""
+    if gen.cipher or not own_unread(conn, gen, machine):
+        return []
+    return [os.path.basename(gen.path)] if gen.n else _zero(own)
+
+
 def own_unread(conn, gen, machine):
-    """Whether the index here (`conn`; None: there is none) has not read all the batches of our sealed generation `gen`."""
+    """Whether the index here (`conn`; None: there is none) has not read all the batches of our generation `gen`, or put them out itself."""
     row = conn.execute('SELECT gen, last_batch FROM peers WHERE machine = ?', (machine,)).fetchone() if conn else None
     return max(_batches(gen.path, crypto.EXT[gen.cipher]), default=0) > (row[1] if row and row[0] == gen.n else 0)
 
@@ -309,9 +326,11 @@ def _own_generation(conn, own, machine, cipher, key, pull):
         older = [g for n, p in sorted(_gens(own).items()) if (row[0] if row else 1) <= n < gen.n for g in [_label(p, n)]
                  if g and g.cipher and g.fingerprint not in old_keys(conn) and own_unread(conn, g, machine)]
         below = [g for g in older[-OPEN_TRIES:] if g.fingerprint == gen.fingerprint and _opened(g, machine, key)]
-        closed = {os.path.basename(g.path) for g in older if g not in below}
-        if closed:
-            conn.execute("INSERT OR REPLACE INTO meta VALUES('own_unread_below', ?)", (json.dumps(sorted(closed | unread_below(conn))),))
+        closed = [os.path.basename(g.path) for g in older if g not in below]
+        if not row:  # a new index: an open one below was never read either (else it was noted when the sealed one started over it)
+            closed += [name for n, p in [(0, own), *_gens(own).items()] if n < gen.n
+                       for g in [_label(p, n) if n else Gen(0, own, None, None)] if g for name in _open_names(conn, own, g, machine)]
+        _note_unread(conn, closed)
         for g in below:
             pull(g)
             if own_unread(conn, g, machine):
@@ -333,6 +352,7 @@ def _own_generation(conn, own, machine, cipher, key, pull):
     if not unreadable:
         pull(gen)
     elif not gen.cipher:  # our own open history is never read either: the new generation holds what the index here has
+        _note_unread(conn, _open_names(conn, own, gen, machine))  # a new index did not write it: it may be the only copy
         return start_generation(conn, own, machine, cipher, key)
     elif gen.fingerprint in old_keys(conn):  # a key the owner gave up for a new one (`encrypt on` or `join`): nobody reads it any more
         return start_generation(conn, own, machine, cipher, key)

@@ -2841,9 +2841,9 @@ test('/al-encrypt: the state asks no window and shows the health lines; a word i
   expect(m.toasts).toEqual([])
 })
 
-test('/al-encrypt: cg.py fails: a toast with its words, a short reply, the error kept for /al-health', async ($, on) => {
+test('/al-encrypt: cg.py fails: its words in a toast and in the reply (the toast may be gone before it is read), the error kept for /al-health', async ($, on) => {
   const m = await started($, on, a => (a[0] === 'encrypt' ? failed('ValueError: the recovery code is not right') : ran('{}')))
-  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'join' })).text).toBe(T.cgEncryptFailed)
+  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'join' })).text).toBe(T.cmdFailed('al-encrypt', 'ValueError: the recovery code is not right'))
   expect(m.toasts).toEqual([T.toast(T.encryptWindow), T.toast(T.failed('al-encrypt', 'ValueError: the recovery code is not right'))])
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-encrypt', msg: 'ValueError: the recovery code is not right' })
 })
@@ -2857,7 +2857,7 @@ test('/al-encrypt: a run the host stopped at its time limit says so and what to 
   expect(m.toasts[1]).not.toContain('al-encrypt — al-encrypt') // the name once at the head of the toast, not twice
   expect(m.store.get('lastError')).toMatchObject({ where: 'al-encrypt', msg: T.encryptTimeout('join') })
   why = 'failed to start: ENOENT'
-  expect(await run('on')).toBe(T.cgEncryptFailed)
+  expect(await run('on')).toContain(T.pythonMissing('python'))
   expect(m.toasts.at(-1)).toContain(T.pythonMissing('python'))
 })
 
@@ -4134,7 +4134,7 @@ test('every command failure reads the same', async ($, on) => {
 test('a Python command that is a .bat shim runs nothing and says what to set instead', { options: { python: 'C:\\pyenv\\shims\\python.bat' } }, async ($, on) => {
   const m = await started($, on, () => ran('{}'))
   const { text } = await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-encrypt', args: 'on' })
-  expect(text).toBe(T.cgEncryptFailed)
+  expect(text).toBe(T.cmdFailed('al-encrypt', T.pythonScript('C:\\pyenv\\shims\\python.bat')))
   expect(m.toasts.at(-1)).toContain(T.pythonScript('C:\\pyenv\\shims\\python.bat'))
   expect(m.runs).toEqual([]) // no start was tried, with a shell or without
 })

@@ -355,7 +355,6 @@ export const uk: Partial<Texts> = {
         : "Шифрування ввімкнено: індекс і те, що цей комп'ютер кладе до теки синхронізації, зашифровані.",
   encryptUnfinished: 'al-encrypt: не завершено. Команду можна безпечно повторити: вона продовжить з того місця, де зупинилась.',
   encryptTimeout: (action: string) => `не завершилося за 10 хвилин і було зупинено. Кожен крок можна безпечно повторити: запустіть /al-encrypt ${action} ще раз або подивіться /al-encrypt status.`,
-  cgEncryptFailed: 'al-encrypt: не вийшло, причина — у сповіщенні.',
   healthEncryptionOn: (index: string, share: string) => `Шифрування: ввімкнено (індекс: ${index}, папка синхронізації: ${share})`,
   healthEncryptionOff: 'Шифрування: вимкнено',
 

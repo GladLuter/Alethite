@@ -5,6 +5,7 @@ recovery code are in no result, exception or output; the code goes only to the w
 import contextlib
 import os
 import secrets
+import shutil
 import time
 
 import crypto
@@ -67,8 +68,31 @@ def _open(path, key):
     import sqlcipher3
     conn = sqlcipher3.connect(path, isolation_level=None, timeout=30)
     conn.execute('PRAGMA cipher_log_level = NONE')
-    conn.execute('PRAGMA temp_store = MEMORY')  # as in crypto.plain_db
+    conn.execute('PRAGMA temp_store = MEMORY')  # as in crypto.plain_db, both
+    conn.execute('PRAGMA secure_delete = ON')
     return conn
+
+
+def _state(path):
+    """How an index file lies on the disk: 'none', 'sqlcipher', 'efs' or 'plain'."""
+    return 'none' if not _size(path) else 'sqlcipher' if crypto.is_encrypted(path) else 'efs' if crypto.efs_on(path) else 'plain'
+
+
+def _old_copies(db, folders, state):
+    """Those of the `folders` with an old copy of the index `db` (/al-index-dir, then No) where an index file is in that `_state`."""
+    import indexdir
+    out = []
+    for d in folders:
+        with contextlib.suppress(ValueError, OSError):  # one that cannot be looked at now is no reason for the command to fail
+            if not indexdir._same_folder(d, os.path.dirname(db)) and state in map(_state, _files(os.path.join(d, 'index.db'))):
+                out.append(d)
+    return out
+
+
+def _noted(conn):
+    """The folders of the old copies the index keeps note of."""
+    import indexdir
+    return indexdir._old_copies(memdb.meta(conn, 'old_copy'))
 
 
 def _counts(conn):
@@ -120,9 +144,9 @@ def _busy():
 def _convert(path, was, now, keep=None, page=None):
     """The database at `path` under another key (`was` to `now`, None is open): a copy is made beside it under the write lock of the
     original, counted against it from a fresh open, and only then put in its place. `keep` is a hard link to the original made just
-    before, so the old file outlives the replacing. `page`: the page size of an open copy (an encrypted one always has the index's).
+    before (a copy on a disk that has no links, exFAT), so the old file outlives the replacing. `page`: the page size of an open copy (an encrypted one always has the index's).
     A `.cg-new` of a run that died is cleared by the caller."""
-    new = path + '.cg-new'
+    new, copied = path + '.cg-new', None
     try:
         src = _open(path, was)
         try:
@@ -146,10 +170,18 @@ def _convert(path, was, now, keep=None, page=None):
         if got != want:
             raise ValueError(t('encrypt_copy_differs', path=path))
         if keep:
-            os.link(path, keep)
+            try:
+                os.link(path, keep)
+            except FileExistsError:
+                raise
+            except OSError:
+                copied = keep
+                shutil.copyfile(path, keep)  # a write meanwhile is seen by `_replace`
         _replace(new, path, stamp)
     except BaseException:
         _remove(new)
+        if copied:  # a link is told from somebody's data by the caller, a copy is not
+            _remove(copied)
         raise
 
 
@@ -175,6 +207,7 @@ def _encrypt_file(path, key, ui, notes):
             if os.path.samefile(plain, path):
                 os.remove(plain)  # the link of a replace that failed: the same file, no data goes with it
             elif not _drop_plain(plain, ui, notes):
+                notes.append(t('note_file_plain', path=path))
                 return
         _convert(path, None, key, keep=plain)
     if os.path.exists(plain):
@@ -209,13 +242,13 @@ def _efs_probed(db, index_cipher):
 
 def _own_only(folder):
     """EFS takes everything that lies in a folder, so an index folder that is not the mod's own one may hold only what the mod makes in it: the
-    index files and their copies, journals and locks (index.*), `handoffs` and job.xml. Else it is told, and nothing is changed."""
+    index files and their copies, journals and locks (index.*), `handoffs`, `bg` (the background runs) and job.xml. Else it is told, and nothing is changed."""
     try:
         names = [n.lower() for n in os.listdir(folder)]
     except OSError as e:
         _unlistable(e)  # a folder that is not there yet holds nothing
         return
-    if any(not (n.startswith('index.') or n in ('handoffs', 'job.xml')) for n in names):
+    if any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names):
         raise ValueError(t('efs_foreign_files', dir=folder))
 
 
@@ -317,8 +350,9 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
         notes += [e['error'] for e in report['errors'] if e['where'] in stop or e.get('machine') == machine]
         return
     unread = [p for p in old if os.path.basename(p) in sync.unread_below(conn)]
-    if unread:
-        notes.append(t('note_old_share_unread', paths=', '.join(unread)))
+    if unread:  # generation 0 may have hundreds of batches: one name for all of them
+        paths = [p if not os.path.basename(p).startswith('batch-') else os.path.join(own, 'batch-*') for p in unread]
+        notes.append(t('note_old_share_unread', paths=', '.join(dict.fromkeys(paths))))
         old = [p for p in old if p not in unread]
     if old:
         _flag(conn, 'old')
@@ -333,6 +367,9 @@ def _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw):
 def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw):
     """What `on` and `join` do once the key is in the settings: the index files, then the sync folder."""
     notes = []
+    if sync_dir and _size(db):  # before the first step: a run cut in the index files has not touched the sync folder either
+        with _busy(), contextlib.closing(memdb.connect(db)) as conn:
+            _flag(conn, 'pending')
     if index_cipher == 'efs':
         _efs_all(db, crypto.efs_encrypt, True)  # all of it first: what _to_efs writes beside a file is born encrypted
         for path in _files(db):
@@ -345,22 +382,34 @@ def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw)
     if sync_dir:
         with contextlib.closing(memdb.connect(db)) as conn:
             _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw)
+    if _size(db):
+        with contextlib.closing(memdb.connect(db)) as conn:
+            notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'plain')]
     return _result(action, notes)
 
 
 # ---- the commands
 
-def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
+def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, seconds=600):
     """Encryption on: a key (shown once as a recovery code), the index files encrypted by `index_cipher` ('efs': their folders are, and the
     files become plain SQLite with 16 KB pages), the sync folder switched to `cipher`; both go into the settings file beside the key (the
     background job reads them there) on every run. With the key in the settings already the code is not shown again. With none, and a sync
     folder already encrypted under a key this computer does not have, the new key is made only after the owner says Yes: the data there
     under the old key is then lost to every computer, ours included (our own generation under it is left unread, and goes after Yes like
     any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
-    push to the sync folder."""
+    push to the sync folder. A key in the settings that this Windows account cannot open counts as none once no index file is encrypted,
+    after a Yes: with the code lost too there is no other way on."""
     _can(db, index_cipher, cipher)
     with _efs_probed(db, index_cipher) as key_saved:
-        settings, key = _key(db)
+        lost = False
+        try:
+            settings, key = _key(db)
+        except crypto.SettingsBroken:
+            raise
+        except ValueError:
+            if any(crypto.is_encrypted(p) for p in _files(db)):
+                raise
+            settings, key, lost = crypto.settings_path(db), None, True
         machine = machine or sync.machine_name()
         sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
 
@@ -380,22 +429,23 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
             # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
             # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
             # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
-            if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
+            if (sealed or lost) and not ui.confirm(t('dlg_new_key', n=len(sealed)) if sealed else t('dlg_lost_key')):
                 return _result('on', [t('new_key_declined')])
             key = secrets.token_bytes(32)
             ui.show_code(crypto.make_code(key))
             if not ui.confirm(t('dlg_code_saved')):
                 return _result('on', [t('code_not_saved')])
+            if lost:  # memdb makes no new index beside a key that cannot be opened
+                crypto.save_key(settings, None)
             if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
                 with contextlib.closing(memdb.connect(db)) as conn:
                     sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
         crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
         key_saved()
-    return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
-                    max_seconds=seconds, ask_facts=ask_facts)
+    return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, max_seconds=seconds)
 
 
-def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
+def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, seconds=600):
     """The key of another computer entered from its recovery code, after it was checked against what it must open (the encrypted data in the
     sync folder, the encrypted index here), then the same as `on`. Also the way back when the key here was lost. Our own generation sealed
     under another key, which the index here has not all read (it was made anew), would stop every sync here: after the owner says Yes that
@@ -437,8 +487,7 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
         with contextlib.closing(memdb.connect(db)) as conn:
             sync.give_up(conn, [gone.fingerprint])
-    return _encrypt('join', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir,
-                    project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
+    return _encrypt('join', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, max_seconds=seconds)
 
 
 def _opens(db, key):
@@ -487,8 +536,9 @@ def off(db):
     """Encryption off: the index files open again (the encrypted ones are replaced, no copy is kept), EFS taken off the folders that hold it
     and what lies in them, the key gone from the settings. The sync folder is left as it is: sync goes only through an encrypted folder, so
     it stops here until a `join` with the recovery code, and nothing of ours goes out open (the other computers keep reading what we sealed).
-    What an `on` left unfinished there is no more to finish."""
+    What an `on` left unfinished there is no more to finish. An old copy of the index that stays encrypted is named: the key that opens it goes."""
     settings, key = _key(db)
+    notes = _plain_left(db)
     for path in _files(db):
         _remove(path + '.cg-new')  # of a run that died: a plain copy of the encrypted index
         if crypto.is_encrypted(path):
@@ -500,22 +550,44 @@ def off(db):
     if _size(db):  # no index, nothing to clear; one is not made for it (with the key gone it would be an open one for nothing)
         with contextlib.closing(memdb.connect(db)) as conn:
             _flag(conn, None)
-    return _result('off', [])
+            notes += [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'sqlcipher')]
+    return dict(_result('off', notes), done=True)
 
 
-def status(db):
+def _plain_left(db):
+    """The open copies an `on` left beside the index, for whom encryption is off: `on` only to delete them would make a new key."""
+    return [t('note_plain_left', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
+
+
+def status(db, old=()):
     """Where encryption stands, from the files alone (the index is not opened): on or off, the index ('none', 'sqlcipher', 'efs' or 'plain'),
-    the key, and what is left to finish."""
+    the key, and what is left to finish. `old`: the folders of old copies of the index, from a caller that has it open; without them only the
+    mod's own folder is looked at."""
+    import indexdir
     notes = []
     try:
         key = 'ok' if crypto.load_key(crypto.settings_path(db)) else 'missing'
     except (ValueError, OSError) as e:  # a key that cannot be opened, a settings file that is broken or cannot be opened; the text says which
         key = 'unreadable'
         notes.append(str(e))
-    state = 'none' if not _size(db) else 'sqlcipher' if crypto.is_encrypted(db) else 'efs' if crypto.efs_on(db) else 'plain'
+    state = _state(db)
     if state == 'sqlcipher' and key == 'missing':
         notes.append(t('key_missing'))
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
-    notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
-    return {'on': key != 'missing' or state == 'sqlcipher', 'db': state, 'key': key, 'notes': notes}
+    on = key != 'missing' or state == 'sqlcipher'
+    notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')] if on else _plain_left(db)
+    if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear
+        notes += [t('note_cut_copy', path=p + '.cg-new') for p in _files(db) if _state(p + '.cg-new') == 'plain']
+    home = os.path.dirname(crypto.settings_path(db))
+    if key == 'missing' and crypto.efs_on(home):
+        notes.append(t('note_efs_no_key', dir=home))
+    if key != 'missing' and state == 'efs':  # the walk of `_efs_all` goes from the top: a run cut in it leaves the folders below
+        folder = os.path.join(os.path.dirname(db), 'handoffs')
+        if os.path.isdir(folder) and not all(map(crypto.efs_on, [folder, *indexdir._handoffs_in(os.path.dirname(db))])):
+            notes.append(t('note_efs_unfinished', dir=folder))
+    if on and state in ('sqlcipher', 'efs'):
+        if not os.path.exists(os.path.join(home, indexdir.MARK)):  # the index there is an old copy, not one that waits to be merged
+            old = dict.fromkeys([home, *old])
+        notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, old, 'plain')]
+    return {'on': on, 'db': state, 'key': key, 'notes': notes}
