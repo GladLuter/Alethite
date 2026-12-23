@@ -15,6 +15,8 @@ on:
 
 permissions: {}
 
+concurrency: engine  # two runs of one version must not upload side by side; the running one is never cancelled
+
 jobs:
   check:  # its own runner: the test binaries and their build never share a target folder with the release exe
     runs-on: windows-latest
