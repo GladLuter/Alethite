@@ -201,7 +201,11 @@ fn probe(base: &str, model: &str, d: &Deadline) -> bool {
     // Only the one probe file n.txt exists, and it holds 4817; any other path fails the probe.
     let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
         .unwrap_or(Value::Null);
-    if args["path"].as_str() != Some("n.txt") {
+    if args["path"]
+        .as_str()
+        .map(|p| p.strip_prefix("./").unwrap_or(p))
+        != Some("n.txt")
+    {
         return false;
     }
     msgs.push(first.clone());

@@ -634,3 +634,17 @@ fn a_model_with_a_small_context_is_not_fit() {
         }
     }
 }
+
+#[test]
+fn the_probe_takes_a_path_with_a_leading_dot() {
+    let m = ollama(
+        &[("big:8b", "8B", vec!["completion", "tools"], 400.0, 45.0)],
+        true,
+    );
+    m.seq(
+        "/api/chat",
+        vec![call("read_file", json!({"path": "./n.txt"})), say("4817")],
+    );
+    let (_, r) = run_check(&m.url);
+    assert_eq!(model(&r, "big:8b")["probe"], true, "{r}");
+}
