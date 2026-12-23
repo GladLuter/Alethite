@@ -1205,7 +1205,7 @@ mod tests {
 
     #[test]
     fn deep_folders_left_in_scenarios_do_not_stop_the_next_grant() {
-        let (_t, work) = sandbox("sb-deep");
+        let (_t, work) = sandbox("sb-nested");
         let mut deep = work.join("scenarios");
         for _ in 0..1500 {
             deep.push("d");
