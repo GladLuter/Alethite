@@ -2217,8 +2217,9 @@ export const register: Register = (on, options) => {
         const made = [...sandboxes].find(([, s]) => s.copy === copy)
         if (!made) return { deny: T.sandboxUnknownCopy }
         const [project, { state }] = made
-        const now = (await ask('sandbox-state', { project })).state as string
-        return { result: now === state ? T.sandboxSame(now) : T.sandboxChanged(state, now) }
+        const r = await ask('sandbox-state', { project, copy })
+        const now = r.state as string
+        return { result: [now === state ? T.sandboxSame(now) : T.sandboxChanged(state, now), r.touched === true ? T.sandboxTouched : ''].filter(Boolean).join('\n') }
       }
       if (typeof command !== 'string' || !command.trim()) return { deny: T.sandboxBadInput }
       const seconds = typeof input.seconds === 'number' ? Math.min(input.seconds, 600) : undefined

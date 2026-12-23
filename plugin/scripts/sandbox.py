@@ -31,6 +31,7 @@ MAX_PROJECT = 500 * 1024 * 1024
 KEY = 'alethite-key.json'  # in tools/python: which Python and packages it was built for, swapped together with it
 WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
 ID = r'[0-9a-f]{12}'
+COPY = '(%s)-([0-9a-f]{6})' % ID
 # mkdir(0o700), as tempfile calls it, gives the folder an ACL of the user alone on Windows (Python 3.12.4 and later): not the container
 SITECUSTOMIZE = '''import os
 
@@ -197,7 +198,8 @@ def _files(top, away):
 def _state(top, away):
     """'<commit>', or '<commit>+<hash>' of the files that differ from it: the same code gives the same word, staged or not."""
     # shortcut: after `git rm --cached`, or a staged change undone in the working tree, the same code gives another word: it only costs
-    # one recheck, comparing each file with its blob in HEAD is not worth it
+    # one recheck, comparing each file with its blob in HEAD is not worth it. So do a file with a git filter (as LFS has) whose time
+    # changed (until the owner's `git status`) and a commit of the tested changes.
     head = handoff._run(top, 'rev-parse', '--short=12', 'HEAD')
     commit = head.stdout.decode('ascii').strip() if not isinstance(head, str) and head.returncode == 0 else 'no-commit'
     off, why = handoff._filters_off(top)
@@ -220,6 +222,22 @@ def _state(top, away):
                 one.update(b'unreadable')
             h.update(one.digest())
     return '%s+%s' % (commit, h.hexdigest()[:8])
+
+
+def _digest(repo):
+    """One word for the files of `repo` by name, size and time; __pycache__ is a run's own."""
+    h, folders = hashlib.sha256(), [_long(repo)]
+    while folders:
+        folder = folders.pop()
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            st = os.lstat(path)
+            if stat.S_ISDIR(st.st_mode) and not _is_link(st):
+                if name != '__pycache__':
+                    folders.append(path)
+            else:
+                h.update(('%s\0%d\0%d\0' % (path, st.st_size, st.st_mtime_ns)).encode('utf-8', errors='surrogatepass'))
+    return h.hexdigest()[:16]
 
 
 # ---- its own Python
@@ -582,7 +600,7 @@ def _build(root, top, packages, run, home, plugin_dir):
     if note:
         notes.insert(0, note)
     base, pid = os.path.split(root)
-    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)))
+    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo))
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 
@@ -592,7 +610,7 @@ def run(copy, command, stdin, seconds, home, plugin_dir, cwd=None):
 
 
 def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
-    m = re.fullmatch('(%s)-([0-9a-f]{6})' % ID, copy) if isinstance(copy, str) else None
+    m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     base = base_dir(home)
     if not m or not os.path.isdir(os.path.join(base, m.group(1))):
         raise _No(t('sandbox_no_copy'))
@@ -611,9 +629,21 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
         _touch(base, pid, this, (token, 0), used=_now())
 
 
-def state(project, home):
-    """The state of the project as it is now, to set beside the `state` that `new` gave."""
-    return _refusals(lambda: {'ok': True, 'state': _state(_top(project), [base_dir(home), *_private(home)])})
+def state(project, home, copy=None):
+    """The state of the project as it is now, to set beside the `state` that `new` gave; `touched` when `repo` of `copy` is no longer
+    what was copied into it."""
+    return _refusals(lambda: _state_of(project, home, copy))
+
+
+def _state_of(project, home, copy):
+    base = base_dir(home)
+    out = {'ok': True, 'state': _state(_top(project), [base, *_private(home)])}
+    m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
+    if m:
+        record = _record(base, m.group(1))
+        if record.get('run') == m.group(2) and 'repo' in record and _digest(os.path.join(base, m.group(1), 'repo')) != record['repo']:
+            out['touched'] = True
+    return out
 
 
 def stats(home):

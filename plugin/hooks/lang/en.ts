@@ -440,7 +440,8 @@ export const en = {
   sandboxAsk: (project: string) => `The model wants a copy of a folder that is not this chat's project, to run commands in it:\n\n${project}\n\nMake the copy?`,
   sandboxUnknownCopy: 'The mod does not know what this copy was made of: it was reloaded, or a newer copy took its place.',
   sandboxKilled: 'stopped at the time limit',
-  sandboxSame: (state: string) => `The project has not changed since the copy was made: ${state}.`,
+  sandboxSame: (state: string) => `The files git tracks or lists have not changed since the copy was made: ${state}.`,
+  sandboxTouched: 'repo/ in the sandbox differs from what was copied into it: results may come from changed files.',
   sandboxChanged: (was: string, now: string) => `The project has changed since the copy was made: it was ${was}, it is ${now}.`,
   cheapAgentDescription: 'Hands a small job to a cheap agent that runs on a local Ollama model or a free OpenRouter model: scout reads and searches the project (read-only); coder also edits files and runs only the commands you list in `commands`. It works up to 30 steps and returns its text. It is much weaker than Claude and can miscount or mix up numbers: small, easily checked jobs only, and check the result yourself (diff, tests, counts). A command in `commands` runs without a shell: the project folder is not searched for programs, and `.bat` or `.cmd` is not added to a name, so name one of the project with its path and its extension (`.\\gradlew.bat test`, `.\\mvnw.cmd test`) or in full.',
   cheapRule:

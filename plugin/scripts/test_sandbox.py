@@ -652,6 +652,15 @@ class BusyAndStateTest(Base):
         self.assertNotEqual(state(), one)
         self.assertEqual(read(os.path.join(self.root(out), 'repo', 'a.txt')), 'alpha\n')
 
+    def test_the_state_says_when_repo_is_no_longer_what_was_copied(self):
+        out = self.made()
+        state = lambda copy=out['copy']: sandbox.state(self.project, self.home, copy)
+        write(os.path.join(self.root(out), 'repo', '__pycache__', 'a.pyc'), 'x')
+        self.assertEqual(state(), {'ok': True, 'state': out['state']})
+        write(os.path.join(self.root(out), 'repo', 'a.txt'), 'planted\n')
+        self.assertEqual(state(), {'ok': True, 'state': out['state'], 'touched': True})
+        self.assertEqual(state(None), {'ok': True, 'state': out['state']})
+
     def test_plain_words_when_it_cannot_start(self):
         plain = os.path.join(self.tmp, 'plain')
         os.makedirs(plain)

@@ -5979,7 +5979,13 @@ test('sandbox: state says whether the project changed since the copy was made', 
   expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxSame('abc') })
   now = 'abc+12345678'
   expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: T.sandboxChanged('abc', 'abc+12345678') })
-  expect(tasks(m, 'sandbox-state')[0]).toEqual({ project: 'C:/w' })
+  expect(tasks(m, 'sandbox-state')[0]).toEqual({ project: 'C:/w', copy: COPY })
+})
+
+test('sandbox: state says when repo/ is no longer what was copied', async ($, on) => {
+  await sandboxRig($, on, { 'sandbox-state': { ok: true, state: 'abc', touched: true } })
+  await sbx($)
+  expect(await sbx($, { copy: COPY, state: true })).toEqual({ result: `${T.sandboxSame('abc')}\n${T.sandboxTouched}` })
 })
 
 test('sandbox: take goes with a new copy only when the one who got the last has ended, or asks again itself', async ($, on) => {
