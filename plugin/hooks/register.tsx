@@ -518,10 +518,13 @@ type HeldFact = { id: string; project: string; peer: string; name: string; line:
 let heldFacts: { python: string; items: HeldFact[] } = { python: '', items: [] }
 const factsAsked = new Set<string>() // as rulesAsked
 // The lessons of this chat's project (stage 4).
+let listRoot: string | undefined // the project of the list in use: `/cd` moves the root with no session.start
 let listReadAt = 0 // when the read whose list is in use began (epoch ms): a failed read must not mark the list fresh
 const lessonsOf = async ($: EngineInterface, python: string) => {
   const at = await $.clock.now() // before the read: a change during it is read again next time
-  const r = await runCg($, python, ['lessons', '--cwd', await $.session.root()])
+  const root = await $.session.root()
+  const r = await runCg($, python, ['lessons', '--cwd', root])
+  listRoot = root
   const list = (r.lessons as Lesson[] | undefined) ?? []
   heldFacts = { python, items: (r.facts as HeldFact[] | undefined) ?? [] }
   listReadAt = at // the last list to arrive is the one in use, even if its read began earlier
@@ -2501,6 +2504,7 @@ export const register: Register = (on, options) => {
       } catch {}
     }
     if (!isLessonsOn || !isOwnerText) return pass()
+    if (listRoot !== undefined && listRoot !== (await $.session.root())) lessonList = await reloadLessons($, python, lessonList)
     const own = lessonList.filter(l => !l.global)
     if (own.length && e.text.trim().length >= 12) {
       try {
@@ -2551,6 +2555,7 @@ export const register: Register = (on, options) => {
   // A Bash or PowerShell command that holds a lesson's trigger is stopped once in a chat, with the lesson; the same command again passes.
   // Whatever goes wrong here lets the command run: the lessons must never be what stops the owner's work.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    if (isLessonsOn && listRoot !== undefined && listRoot !== (await $.session.root().catch(() => listRoot))) lessonList = await reloadLessons($, python, lessonList)
     if (!isLessonsOn || lessonList.length === 0) return next(e)
     let lesson: Lesson | undefined
     try {

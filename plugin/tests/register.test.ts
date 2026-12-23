@@ -439,6 +439,7 @@ const bad = { path: 'C:/p/a.jsonl', error: 'PermissionError: x' }
 const found = (extra: object = {}) => ran(JSON.stringify({ hits: [hit], errors: [], vector: 'ok', ...extra }))
 const failed = (error: string) => ({ value: { exitCode: 1, stdout: JSON.stringify({ error }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
+const atRoot = { now: 'C:/w' } // $.session.root() of `started`
 // A session that has started: cg.py answers `answer(argv)` and every run is recorded in `runs`; the tools and the index timer exist.
 const started = async ($: any, on: any, answer: (a: string[]) => unknown, statuses: (string | undefined)[] = [], answerUsage: () => unknown = () => ({ value: usage }), env: Record<string, string> = {}, lastTurn: () => unknown = noTurn, store = new Map<string, unknown>(), cwd = 'C:/w/plugin/scripts') => {
   mock.env(on, env) // no USERPROFILE: no settings file
@@ -446,7 +447,7 @@ const started = async ($: any, on: any, answer: (a: string[]) => unknown, status
   on('ui.toast', (_: unknown, e: { text: string }) => (m.toasts.push(e.text), { value: undefined }))
   on('tool.register', (_: unknown, e: unknown) => (m.specs.push(e), { value: { tool: 'x' } }))
   on('command.register', () => ({ value: { command: 'x' } }))
-  on('session.root', () => ({ value: 'C:/w' }))
+  on('session.root', () => ({ value: atRoot.now }))
   on('session.cwd', () => ({ value: cwd })) // by default after a shell `cd` to C:/w/plugin/scripts: must not reach the search
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   // argv: python, cg.py, --lang, <language>, then the command
@@ -1435,6 +1436,16 @@ const lessonRig = async ($: any, on: any, found: object[] = [{ ...lesson, score:
   await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' }) // the list, awaited: the start reads it in the background
   return { m, contexts }
 }
+test('after /cd the lessons of the new project are read before a command is judged by them', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }))
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed(a.at(-1) === 'C:/w' ? [lesson] : []) : ran('{}')))
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
+  atRoot.now = 'C:/other' // /cd
+  expect(await ($ as any).tool.call({ tool: 'Bash', command: 'gh api /repos/x/y' })).toEqual({ result: 'ran' })
+  expect(ofCg(m, 'lessons').at(-1)!.argv).toEqual(['lessons', '--cwd', 'C:/other'])
+  atRoot.now = 'C:/w'
+})
+
 test('lessons that cannot be looked for by meaning are said in /al-health', async ($, on) => {
   on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
   const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'lessons-match' ? ran(JSON.stringify({ lessons: [], vector: 'Ollama does not answer' })) : ran('{}')))
