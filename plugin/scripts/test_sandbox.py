@@ -594,6 +594,13 @@ class BusyAndStateTest(Base):
         with mock.patch.object(sandbox, '_engine', engine):
             self.assertEqual(self.run_in(first['copy']), {'ok': False, 'error': texts.t('sandbox_stale')})
 
+    def test_a_run_in_an_old_copy_names_its_age(self):
+        first = self.made()
+        self.assertNotIn('note', self.run_in(first['copy']))
+        self.clock += 2 * 86400 + 5
+        self.assertEqual(self.run_in(first['copy'])['note'], texts.t('sandbox_old_copy', days=2))
+        self.assertEqual(sandbox._record(self.base, first['copy'][:-7])['state'], first['state'])
+
     def test_a_killed_command_holds_nothing(self):
         first = self.made()
         pid = first['copy'][:-7]

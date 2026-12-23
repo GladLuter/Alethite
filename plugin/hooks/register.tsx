@@ -2238,7 +2238,7 @@ export const register: Register = (on, options) => {
       })
       const json = parseJson(out)
       const r = parseCg({ exitCode: json && !json.error ? 0 : 1, stderr }, json)
-      return { result: [`exit ${r.exit}${r.killed ? ` (${T.sandboxKilled})` : ''}`, 'stdout:', r.stdout, 'stderr:', r.stderr].join('\n') }
+      return { result: [`exit ${r.exit}${r.killed ? ` (${T.sandboxKilled})` : ''}`, 'stdout:', r.stdout, 'stderr:', r.stderr, ...(r.note ? [r.note] : [])].join('\n') }
     } catch (err) {
       return { deny: message(err) } // a refusal in words (busy, made anew) is no failure of the mod: no toast
     }

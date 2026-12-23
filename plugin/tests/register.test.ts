@@ -5961,6 +5961,11 @@ test('sandbox: a command runs in the copy, over 600 seconds is 600, the answer h
   expect(m.spawned.map(e => [e.argv.slice(4), JSON.parse(e.input), e.timeoutMs])).toEqual([[['sandbox-run'], { copy: COPY, command: 'python t.py scenarios', stdin: 'in', seconds: 600, cwd: 'repo' }, undefined]])
 })
 
+test('sandbox: the note of a run, the age of an old copy, goes to the model', async ($, on) => {
+  await sandboxRig($, on, { 'sandbox-run': { ok: true, exit: 0, killed: false, stdout: '', stderr: '', note: 'OLD' } })
+  expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ result: 'exit 0\nstdout:\n\nstderr:\n\nOLD' })
+})
+
 test('sandbox: a killed command says so', async ($, on) => {
   await sandboxRig($, on, { 'sandbox-run': { ok: true, exit: -1, killed: true, stdout: '', stderr: '' } })
   expect(await sbx($, { copy: COPY, command: 'x' })).toEqual({ result: `exit -1 (${T.sandboxKilled})\nstdout:\n\nstderr:\n` })

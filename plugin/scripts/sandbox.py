@@ -770,7 +770,7 @@ def _build(root, top, packages, run, home, plugin_dir):
         notes.append(t('sandbox_main_scenarios', path=os.path.join(theirs, 'scenarios')))
     if note:
         notes.insert(0, note)
-    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo))
+    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo), state=state, made=_now())
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 
@@ -790,6 +790,7 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
     except (TypeError, ValueError, OverflowError):
         limit = 120
     token = os.urandom(3).hex()
+    age = int((_now() - _record(base, pid).get('made', _now())) // DAY)
     with _holding(_lock_path(base, pid, token)):
         if not _touch(base, pid, this, (token, True), used=_now(), free=False):
             raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
@@ -800,7 +801,7 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
             ours = _touch(base, pid, this, (token, False), used=_now())
     if not ours:  # made anew meanwhile: the command ran on who knows what
         raise _No(t('sandbox_stale'))
-    return out
+    return dict(out, note=t('sandbox_old_copy', days=age)) if age > 0 and out.get('ok') else out
 
 
 def state(project, home, copy=None):
