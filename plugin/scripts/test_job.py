@@ -345,6 +345,12 @@ class MaintainTest(unittest.TestCase):
         self.addCleanup(conn.close)
         self.assertEqual(json.loads(memdb.meta(conn, 'job_last'))['sync']['pushed'], 2)  # kept for /al-health
 
+    def test_the_clean_up_after_a_new_worker_reads_the_same_transcript_folder(self):  # WMI passes no CLAUDE_CONFIG_DIR on
+        args = cg._parser().parse_args(['--db', self.db, '--projects', self.projects, 'maintain-detached'])
+        with mock.patch.object(cg, '_cleanup_on', lambda a: True), mock.patch('bg.spawn_detached') as spawn:
+            args.fn(args)
+        self.assertEqual(spawn.call_args[0][0][-3:], ['--projects', self.projects, 'maintain'])
+
     def test_on_battery_the_vectors_wait_the_rest_runs(self):
         out = self.run_job(battery=True)
         self.assertEqual((out['embed'], out['sync']['pushed']), ({'skipped': 'battery'}, 2))
