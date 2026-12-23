@@ -133,6 +133,20 @@ class GroupsTest(unittest.TestCase):
             self.error(c, 1, command='mcp__alethite__recall: charmap')
         self.assertEqual(self.groups(), [])
 
+    def test_a_refusal_of_the_mods_own_tool_is_not_in_the_index(self):  # it was tied to the last ordinary command
+        projects = os.path.join(os.path.dirname(self.db), 'projects')
+        for c in ('c1', 'c2', 'c3'):
+            line = lambda t, content: {'type': t, 'timestamp': '2026-12-01T10:00:0%sZ' % c[1], 'cwd': 'C:\\w', 'message': {'role': t, 'content': content}}
+            use = lambda name, i: line('assistant', [{'type': 'tool_use', 'id': i, 'name': name, 'input': {'command': 'git status'}}])
+            fail = lambda i, text: line('user', [{'type': 'tool_result', 'tool_use_id': i, 'is_error': True, 'content': text}])
+            os.makedirs(os.path.join(projects, 'C--w'), exist_ok=True)
+            with open(os.path.join(projects, 'C--w', c + '.jsonl'), 'w', encoding='utf-8') as f:
+                for o in (use('Bash', 't1'), use('mcp__alethite__recall', 't2'), fail('t2', 'The engine (alethite-engine.exe) is not installed'), fail('t1', 'fatal: not a git repository here')):
+                    f.write(json.dumps(o) + '\n')
+        memdb.update(self.conn, projects)
+        rows = self.conn.execute("SELECT DISTINCT text FROM chunks WHERE kind = 'error'").fetchall()
+        self.assertEqual(rows, [('fatal: not a git repository here',)])
+
     def test_a_lesson_by_its_trigger_or_by_its_text_covers_the_group(self):
         for c in ('c1', 'c2', 'c3'):
             self.error(c, 1)
