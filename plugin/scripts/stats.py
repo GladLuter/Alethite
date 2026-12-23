@@ -13,6 +13,7 @@ from transcripts import HANDOFF_BLOCK, MOD_TOOL_PREFIXES, lp
 MOD_TOOLS = tuple(p + n for p in MOD_TOOL_PREFIXES for n in ('recall', 'recall_more'))
 MOD_CATEGORIES = {cc_token_audit.tool_cat(n) for n in MOD_TOOLS}
 
+# The author's numbers from 2026-10-13, counted before copies of forked chats were left out: part of a difference may come from the counting.
 BASELINE = {'usd_per_owner_msg': 5.20, 'rewrite_share': 0.417, 'idle60_share': 0.319, 'median_main_context': 428000}  # weekly limit: t('stats_weekly_base')
 
 
