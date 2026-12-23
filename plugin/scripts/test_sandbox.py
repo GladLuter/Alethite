@@ -906,6 +906,10 @@ class RealTest(unittest.TestCase):
         self.assertNotEqual(self.inside('python t.py write tools/python/x', stdin='x')['exit'], 0)
         self.assertFalse(os.path.exists(sandbox.base_dir(self.home) + os.sep + self.out['copy'][:-7] + '.python'))
 
+    def test_files_are_deleted_inside_and_the_folders_are_not(self):
+        r = self.inside('''python -c "import os,shutil,tempfile;d=tempfile.mkdtemp();open(d+'/x','w').close();shutil.rmtree(d);open('tmp/a','w').close();os.remove('tmp/a');f=('tmp','scenarios');[os.system('rmdir '+n) for n in f];print(all(map(os.path.isdir,f)))"''')
+        self.assertEqual(r['stdout'].strip(), 'True', r)
+
     def test_tools_and_t_py_cannot_be_written(self):
         for target in ('tools/x', 'tools/python/python.exe', 't.py'):
             r = self.inside('python t.py write ' + target, stdin='x')

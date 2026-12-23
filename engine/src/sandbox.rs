@@ -177,9 +177,12 @@ fn try_grant(t: GrantTask) -> Result<(), String> {
     let given = ungrant(&work, made.0, &take)
         .and_then(|()| give(&work, "RX"))
         .and_then(|()| {
-            t.write
-                .iter()
-                .try_for_each(|folder| give(&work.join(folder), "M"))
+            t.write.iter().try_for_each(|folder| {
+                // modify on what is inside, on the folder itself no delete: a program cannot take the folder away
+                let dir = work.join(folder);
+                give(&dir, "(IO)M")?;
+                change(&dir, &["/grant", &format!("*{sid}:(RX,W)")])
+            })
         });
     if given.is_err() {
         let _ = delete_profile(&name); // half the rights: nothing may run in it
@@ -982,6 +985,19 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_program_cannot_delete_the_folders_it_writes_to() {
+        let (_t, work) = sandbox("sb-keep");
+        for folder in WRITE {
+            let v = sh(&work, &format!("cmd.exe /c rmdir {folder}"));
+            assert!(work.join(folder).is_dir(), "{folder}: {v}");
+        }
+        // control: what is inside is made and deleted (files: the real test in Python, cmd's `del` is refused in a container)
+        let v = sh(&work, r"cmd.exe /c mkdir tmp\d && rmdir tmp\d");
+        assert_eq!(v["exit"], 0, "{v}");
+        assert!(!work.join(r"tmp\d").exists(), "{v}");
     }
 
     #[test]
