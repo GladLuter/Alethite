@@ -88,6 +88,15 @@ class SavingsTest(unittest.TestCase):
                 self.assertEqual(p['links'], 1)
                 self.assertAlmostEqual(p['usd'], alone['usd'] + (OLD - 60588) * 0.2e-6, 6)  # the longer one
 
+    def test_a_5_minute_cache_is_cold_after_5_minutes_and_written_at_its_own_price(self):
+        c = call('oa', T, cc=OLD)
+        c['message']['usage']['cache_creation'] = {'ephemeral_5m_input_tokens': OLD}
+        self.write(A, [c])
+        self.new(B, A, MIN10, tail=[call('x', MIN10, cc=50000, cr=10000)])
+        w = self.run_savings(B)['worker']
+        first = OLD * 5e-6 - (60586 * 8e-6 + 2 * 4e-6)
+        self.assertAlmostEqual(w['usd'], first + (OLD - 60588) * 5e-6, 6)
+
     def test_tail_counts_each_call_once(self):
         self.old(A)
         t = call('x', HOUR2, cr=70000)

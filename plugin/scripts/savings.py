@@ -14,7 +14,7 @@ CACHE_VERSION = 4  # raise it when read_new, last_usage or agent_start return so
 COLD_AFTER = 3600  # seconds: the cache of a chat that was silent this long is gone
 WINDOW, SPARE, RESUME = 14 * 86400, 20, (300, 3600)  # reference window (s), spare records, a pause (s, exclusive) after which a call resumes a cold cache
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-# shortcut: every cache write is priced as the 1h write (what Claude Code sends); a 5m write in the first call is split off when the usage names it
+# shortcut: a write of the new chat's first call with no named lifetime is priced as the 1h write (what Claude Code sends)
 
 
 def _call(o):
@@ -119,14 +119,17 @@ def link(paths, new, cache, gone=None):
     if not o:
         return None
     t_old, t_new = o['tokens'], r['tokens']
-    _, _, p_cw1, p_cr, _ = price(o['model'], t_old)[0]
+    # the old chat's own cache lifetime (ms): 5 minutes with an API key, a cloud provider or usage credits, its writes are cheaper then
+    ttl = o.get('ttl') or COLD_AFTER * 1000
+    write = 1 if ttl < COLD_AFTER * 1000 else 2  # the column of the price table
+    pr = price(o['model'], t_old)[0]
     # shortcut: tokens are the window size (prompt + output of the last call) on both sides; an unparsable time counts as warm, the cheaper read, so the saving is never overstated
-    cold = (minutes(o['at'], r['ts']) or 0) * 60 >= COLD_AFTER
+    cold = (minutes(o['at'], r['ts']) or 0) * 60 >= ttl / 1000
     p = price(r['model'], t_new)[0]
     (i, c5, c1, cr) = r['usage']
-    first = t_old * (p_cw1 if cold else p_cr) - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
+    first = t_old * pr[write if cold else 3] - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
     d = max(0, t_old - t_new)
-    tail = sum(n * d * price(m, t_old)[0][2 if c else 3] for m, c, n in r['tail'])
+    tail = sum(n * d * price(m, t_old)[0][write if c else 3] for m, c, n in r['tail'])
     return {'new': new, 'id': r['id'], 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
             'calls': sum(n for _, _, n in r['tail'])}
 
