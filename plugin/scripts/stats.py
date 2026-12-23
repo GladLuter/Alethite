@@ -89,7 +89,7 @@ def memory_load(since, until=None):
                     continue
                 seen.add(uid[0])
             # a snapshot of 0.14 has the date alone: then the dates are compared
-            if day[:len(since)] >= since[:len(day)] and (until is None or day[:len(until)] < until[:len(day)]):
+            if day and day[:len(since)] >= since[:len(day)] and (until is None or day[:len(until)] < until[:len(day)]):
                 out['recall_calls' if kind == 'r' else 'handoffs'] += 1
                 out['recall_chars' if kind == 'r' else 'handoff_chars'] += chars
 

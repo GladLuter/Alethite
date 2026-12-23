@@ -68,6 +68,15 @@ class SavingsTest(unittest.TestCase):
         self.assertAlmostEqual(r['usd'], OLD * 0.2e-6 - (60586 * 8e-6 + 2 * 4e-6), 6)
         self.assertLess(r['usd'], 0)
 
+    def test_a_removed_worker_kept_by_0_14_still_counts(self):
+        self.old(A)
+        self.new(B, A, HOUR2)
+        kept = savings.read_new(os.path.join(self.dir, 'p', B + '.jsonl'))
+        del kept['id']  # 0.14 kept no id of the first call
+        os.remove(os.path.join(self.dir, 'p', B + '.jsonl'))
+        r = savings.savings(self.dir, A, [A, B], self.cache, {B: {'read_new': kept}})
+        self.assertEqual(r['project']['links'], 1)
+
     def test_the_old_chat_opened_again_after_the_handoff_changes_nothing(self):
         self.old(A)
         self.new(B, A, HOUR2, tail=[call('x', HOUR2, cr=70000)])

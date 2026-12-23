@@ -134,7 +134,7 @@ def link(paths, new, cache, gone=None):
     first = t_old * pr[write if cold else 3] - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
     d = max(0, t_old - t_new)
     tail = sum(n * d * price(m, t_old)[0][write if c else 3] for m, c, n in r['tail'])
-    return {'new': new, 'id': r['id'], 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
+    return {'new': new, 'id': r.get('id'), 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
             'calls': sum(n for _, _, n in r['tail'])}
 
 
