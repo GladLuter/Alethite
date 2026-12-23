@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, price, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
+import { isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, price, isGuessed, shouldDenyBackground, shouldStop, statusText } from '../hooks/guard'
 import { setLanguage } from '../hooks/text'
 import type { Snap } from '../types'
 
@@ -16,6 +16,15 @@ const inRussian = (body: () => void) => {
 const now = 10_000_000_000
 const snap = (over: Partial<Snap> = {}): Snap => ({ id: 'id', model: 'claude-opus-5-5', now, tokens: 512_000, at: now - 6.2 * 3_600_000, cost: null,
   limits: [{ kind: 'five_hour', percentUsed: 7 }, { kind: 'seven_day', percentUsed: 70 }], ...over })
+
+test('price: a newer model of a known family is guessed by that family, Sonnet 5 only when there is none', () => {
+  expect(price('claude-haiku-5-6', 100_000, true)).toBe(price('claude-haiku-5-5', 100_000, true))
+  expect(price('claude-haiku-6', 300_000, true)).toBe(0.3)
+  expect(price('claude-opus-6', 1_000_000, false)).toBe(0.2)
+  expect(price('claude-sonnet-6', 1_000_000, false)).toBe(0.1)
+  expect(price('claude-zzz-9', 1_000_000, false)).toBe(0.2)
+  expect(isGuessed('claude-opus-6')).toBe(true)
+})
 
 test('price: haiku-5-5 over 100k uses the long-context price', () => {
   expect(price('claude-haiku-5-5', 300_000, true)).toBe(0.3)

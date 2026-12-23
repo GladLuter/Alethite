@@ -55,13 +55,11 @@ INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|ba
 
 
 def price(model, pt):
-    for sub, pr in PRICES:
-        if sub in model:
-            known = not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
-            if not known:
-                sub, pr = next(r for r in PRICES if r[0].startswith(sub.split('-')[0]))
-            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), known
-    return SON5, False
+    sub = next((s for s, _ in PRICES if s in model), None)
+    known = bool(sub) and not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
+    if not known:  # a guess: the newest one of the family the name holds
+        sub = next((s for s, _ in PRICES if s.split('-')[0] in model), 'sonnet-5')
+    return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else dict(PRICES)[sub]), known
 
 
 def num(d, k):

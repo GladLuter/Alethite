@@ -25,13 +25,13 @@ const PRICES: Row[] = [
 ]
 const HAIKU55_LONG: Row = ['haiku-5-5', 1, 0.05] // haiku-5-5 with a context over 100k
 
-// The row of a model; isGuess: the model is not in the table (a newer version of a listed one gets the row of the newest one of its family).
+// The row of a model; isGuess: the model is not in the table (it gets the row of the newest one of the family its name holds).
 const rowOf = (model: string): { row: Row; isGuess: boolean } => {
   const id = model.toLowerCase().replace(/[^a-z0-9]+/g, '-')
   const found = PRICES.find(([key]) => id.includes(key))
-  if (!found) return { row: SONNET5, isGuess: true }
-  const isNewer = /^-\d{1,2}(?![a-z0-9])/.test(id.slice(id.indexOf(found[0]) + found[0].length)) // one more version number (a date is longer)
-  return { row: isNewer ? PRICES.find(([key]) => key.startsWith(found[0].split('-')[0]!))! : found, isGuess: isNewer }
+  const isKnown = found && !/^-\d{1,2}(?![a-z0-9])/.test(id.slice(id.indexOf(found[0]) + found[0].length)) // one more version number (a date is longer)
+  if (isKnown) return { row: found, isGuess: false }
+  return { row: PRICES.find(([key]) => id.includes(key.split('-')[0]!)) ?? SONNET5, isGuess: true }
 }
 export const isGuessed = (model: string) => rowOf(model).isGuess
 

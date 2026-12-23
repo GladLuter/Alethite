@@ -55,6 +55,14 @@ class PricesTest(unittest.TestCase):
         for model in ('claude-opus-5-5-20261001', 'claude-opus-5-5[1m]', 'claude-opus-5-20260101', 'claude-haiku-4-5'):
             self.assertTrue(price(model, 1)[1], model)
 
+    def test_a_newer_family_member_is_guessed_by_its_family_not_as_sonnet(self):
+        price = cc_token_audit.price
+        self.assertEqual(price('claude-haiku-5-6', 5000), ((.1, .125, .2, .01, .5), False))
+        self.assertEqual(price('claude-haiku-6', 200_000), (cc_token_audit.HAIKU55_LONG, False))
+        self.assertEqual(price('claude-opus-6', 1), ((4, 5, 8, .2, 20), False))
+        self.assertEqual(price('claude-sonnet-6', 1), ((2, 2.5, 4, .1, 10), False))
+        self.assertEqual(price('claude-unknown-9', 1), (cc_token_audit.SON5, False))
+
 
 if __name__ == '__main__':
     unittest.main()
