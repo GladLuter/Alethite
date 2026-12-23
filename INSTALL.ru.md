@@ -116,15 +116,19 @@
 ## Удаление Alethite
 
 1. Если фоновая задача включена, выключите её в чате: `/al-job off`.
-2. Удалите плагин и его маркетплейс. В новом окне PowerShell `$CC` пуста, поэтому сначала выполните команду из раздела «Установка», шаг 1. Затем:
+2. Если тестировщик запускался и вы хотите убрать его песочницы, сделайте это до удаления плагина и до удаления `%USERPROFILE%\.claude\alethite`. Из клона сначала запустите `cg.py sandbox-clear`: ей нужны настройки и движок из `%USERPROFILE%\.claude\alethite`. Скрипты атак, сохранённые в `scenarios`, тоже удаляются.
+   ```powershell
+   python C:\_git\Alethite\plugin\scripts\cg.py sandbox-clear
+   ```
+   Без клона удалите вручную: `%USERPROFILE%\.claude\alethite-sandbox`, папки песочниц в вашей `sandboxDir` (она записана в `settings.json`) и папки `alethite.sandbox.*` в `%LOCALAPPDATA%\Packages`.
+3. Удалите плагин и его маркетплейс. В новом окне PowerShell `$CC` пуста, поэтому сначала выполните команду из раздела «Установка», шаг 1. Затем:
    ```powershell
    & $CC plugin uninstall alethite@alethite
    & $CC plugin marketplace remove alethite
    ```
    После этого перезапустите десктопное приложение.
-3. Если нужно убрать и данные, удалите вручную:
+4. Если нужно убрать и данные, удалите вручную:
    - `%USERPROFILE%\.claude\alethite`: индекс, `settings.json` с ключом шифрования, передачи дел.
-   - Песочницы тестировщика, если он запускался: `%USERPROFILE%\.claude\alethite-sandbox`, вашу папку `sandboxDir` и папки `alethite.sandbox.*` в `%LOCALAPPDATA%\Packages`. Из клона это делает одна команда, запустите её до удаления плагина: `python C:\_git\Alethite\plugin\scripts\cg.py sandbox-clear`.
    - Папку индекса, если вы переносили её командой `/al-index-dir`.
    - Подпапку этого компьютера в папке синхронизации (`<папка>\<имя компьютера>`), если вы пользовались синхронизацией.
    - Клон.

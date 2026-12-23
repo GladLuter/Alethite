@@ -116,15 +116,19 @@ The plugin is then read straight from the clone folder, so an update is a `git p
 ## Removing Alethite
 
 1. If the background job is on, turn it off in a chat: `/al-job off`.
-2. Remove the plugin and its marketplace. A new PowerShell window has `$CC` empty, so first run the command from "Installing", step 1. Then:
+2. If the tester ever ran and you want its sandboxes gone, do this before you remove the plugin and before you delete `%USERPROFILE%\.claude\alethite`. From a clone run `cg.py sandbox-clear` first: it needs the settings and the engine in `%USERPROFILE%\.claude\alethite`. The attack scripts kept in `scenarios` go too.
+   ```powershell
+   python C:\_git\Alethite\plugin\scripts\cg.py sandbox-clear
+   ```
+   Without a clone delete by hand: `%USERPROFILE%\.claude\alethite-sandbox`, the sandbox folders in your `sandboxDir` (it is written in `settings.json`) and the folders `alethite.sandbox.*` in `%LOCALAPPDATA%\Packages`.
+3. Remove the plugin and its marketplace. A new PowerShell window has `$CC` empty, so first run the command from "Installing", step 1. Then:
    ```powershell
    & $CC plugin uninstall alethite@alethite
    & $CC plugin marketplace remove alethite
    ```
    Restart the desktop app after that.
-3. If you want the data gone too, delete these by hand:
+4. If you want the data gone too, delete these by hand:
    - `%USERPROFILE%\.claude\alethite`: the index, `settings.json` with the encryption key, the handoffs.
-   - The sandboxes of the tester, if it ever ran: `%USERPROFILE%\.claude\alethite-sandbox`, your `sandboxDir` and the folders `alethite.sandbox.*` in `%LOCALAPPDATA%\Packages`. From a clone one command does it, run it before the plugin is removed: `python C:\_git\Alethite\plugin\scripts\cg.py sandbox-clear`.
    - The index folder, if you moved it with `/al-index-dir`.
    - This computer's subfolder in the sync folder (`<folder>\<computer name>`), if you used sync.
    - The clone.
