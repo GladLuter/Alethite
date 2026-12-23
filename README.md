@@ -32,16 +32,16 @@ A free, MIT-licensed plugin for the Claude Code desktop app on Windows.
 
 I audited my own Claude Code transcripts (May to October 2026, at API prices) to see where the money goes.
 
-- **89%** went on re-sending context that already existed (cache writes and reads).
-- **32%** went on the first message after a pause of over an hour in a big chat. The one-hour cache had expired, so the whole context was written again at double price.
+- **92%** went on re-sending context that already existed (cache writes and reads).
+- **31%** went on the first message after a pause of over an hour in a big chat. The one-hour cache had expired, so the whole context was written again at double price.
 
 The money goes on coming back to a big idle chat. Alethite shows you the price before you pay it, and keeps a memory of your past chats so a fresh one starts informed.
 
-After nine weeks with Alethite (October 19 to December 20, same computer, API prices) one message I sent cost 57% less, subagents included. The first message after a long pause went from 32% of all spend to 2%. This is a before-and-after count on one person's work. It is not a controlled test.
+After nine weeks with Alethite (October 19 to December 22, same computer, API prices) one message I sent cost 57% less, subagents included. The first message after a long pause went from 31% of all spend to 1%. This is a before-and-after count on one person's work. It is not a controlled test.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/before-after-dark.svg"><img src="assets/before-after-light.svg" alt="Before and after nine weeks with Alethite: one message costs 57% less, the first message after a long pause falls from 32% to 2% of all spend, and cache rewrites from 41% to 2%. A lean agent starts about 5 times smaller. One subagent run costs 26% less on average: 1,350 runs from May 25 to November 14, 726 runs from November 15 to December 20, 670 of them lean. The start of a run was 11% of subagent spend before and is 6% now." width="880"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/before-after-dark.svg"><img src="assets/before-after-light.svg" alt="Before and after nine weeks with Alethite: one message costs 57% less, the first message after a long pause falls from 31% to 1% of all spend, and cache rewrites from 41% to 2%. A lean agent starts about 5 times smaller. One subagent run costs 15% less on average: 1,358 runs from May 25 to November 14, 845 runs from November 15 to December 22, 794 of them lean. The start of a run was 11% of subagent spend before and is 4% now." width="880"></picture>
 
-The same count showed where the money goes now. From October 19 to November 15 subagents grew to 44% of all spend. Every agent pays for its start before it does any work. A general-purpose agent starts with about 64k tokens of tool descriptions, skill lists and instructions. Alethite's lean agent types start with 5-11k. At work, with the task, their median start was 17k until November 24. Since November 25 they start without your CLAUDE.md and MEMORY.md (the rules they need are in the agent types themselves), and the median is about 12k. I compared 1,350 runs of the old subagents (May 25 to November 14) with 726 runs from November 15 to December 20, 670 of them lean: one run costs 26% less on average, and the start fell from 11% of subagent spend to 6%. Claude Code versions and the task mix also changed between the two periods, so 26% is what I measured. It does not prove the lean agents caused it.
+The same count showed where the money goes now. From October 19 to November 15 subagents grew to 47% of all spend. Every agent pays for its start before it does any work. A general-purpose agent starts with about 64k tokens of tool descriptions, skill lists and instructions. Alethite's lean agent types start with 5-11k. At work, with the task, their median start was 17k until November 24. Since November 25 they start without your CLAUDE.md and MEMORY.md (the rules they need are in the agent types themselves), and the median is about 12k. I compared 1,358 runs of the old subagents (May 25 to November 14) with 845 runs from November 15 to December 22, 794 of them lean: one run costs 15% less on average, and the start fell from 11% of subagent spend to 4%. Claude Code versions and the task mix also changed between the two periods, so 15% is what I measured. It does not prove the lean agents caused it.
 
 ---
 
@@ -59,12 +59,12 @@ The block holds only numbers and dates. The install day is the first call of Ale
 | Form field | Value |
 |---|---|
 | How long have you used Alethite? | 9 weeks |
-| Days measured | 63 (`/al-stats 63`) |
-| $ per owner message | $1.50 |
-| Share of cache rewrites in all costs | 2.3% |
-| Of them after a pause of 60 min or more | 1.6% |
-| Median context of a main session | 221 368 |
-| Subagents in the period, lean ones, saved | 1199, 670 lean, $163.68 |
+| Days measured | 65 (`/al-stats 65`) |
+| $ per owner message | $1.46 |
+| Share of cache rewrites in all costs | 2.2% |
+| Of them after a pause of 60 min or more | 1.1% |
+| Median context of a main session | 226 026 |
+| Subagents in the period, lean ones, saved | 1325, 794 lean, $205.92 |
 | Model you use most | opus, helpers on sonnet |
 
 </details>
