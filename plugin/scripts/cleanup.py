@@ -156,12 +156,15 @@ def _mb(path):
     return sum(os.path.getsize(p) for p in _files(path)) / 2 ** 20
 
 
+def _cold(path, now):
+    return all(now - os.path.getmtime(p) >= savings.COLD_AFTER for p in _files(path))
+
+
 def _ready(conn, path, now):
     """The chat is read into the index to its last byte (the transcript and every .jsonl of its folder) and untouched for COLD_AFTER."""
-    files = _files(path)
-    if any(now - os.path.getmtime(p) < savings.COLD_AFTER for p in files):
+    if not _cold(path, now):
         return False
-    for p in (p for p in files if p.endswith('.jsonl')):
+    for p in (p for p in _files(path) if p.endswith('.jsonl')):
         row = conn.execute('SELECT size, offset FROM files WHERE path = ?', (p,)).fetchone()
         if not row or not row[0] == row[1] == os.path.getsize(p):
             return False
@@ -201,14 +204,15 @@ def run(conn, projects, synced, handoffs_dir=None, now=time.time):
     t = now()
     for path in candidates(conn, projects, handoffs_dir):
         try:
-            if not (synced and _ready(conn, path, t)):
+            if not (synced and _cold(path, t)):
                 out['waiting'] += 1
                 continue
-            if _damaged(path):
+            if _damaged(path):  # asked before _ready: a last line cut off is never read, the chat would wait with no reason given
                 out['waiting'] += 1
                 out['damaged'].append(path)
                 continue
-            if _reread(conn, projects, path):  # removed by the next pass, after the sync has sent the new record
+            # a new record: removed by the next pass, after the sync has sent it
+            if not _ready(conn, path, t) or _reread(conn, projects, path):
                 out['waiting'] += 1
                 continue
             mb = _mb(path)

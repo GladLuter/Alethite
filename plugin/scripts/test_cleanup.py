@@ -428,6 +428,17 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.run_cleanup()['waiting'], 1)
         self.assertTrue(os.path.exists(self.path(A)))
 
+    def test_a_cut_last_line_is_named_as_damaged(self):  # the index stops before it, so the chat is never read to its end
+        self.ready()
+        path = os.path.join(self.projects, 'P', A, 'subagents', 'agent-1.jsonl')
+        with open(path, 'a') as f:
+            f.write('{"type":"assistant","mess')
+        memdb.update(self.conn, self.projects)
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['waiting'], out['damaged'], out['errors']), (0, 1, [self.path(A)], []))
+        self.assertEqual(self.run_cleanup(synced=False)['damaged'], [])
+        self.assertEqual(cleanup.run(self.conn, self.projects, True, self.handoffs)['damaged'], [])  # still warm: the line may be on its way
+
     def test_a_chat_with_a_damaged_line_stays_and_the_status_says_why(self):  # the index skipped the line: its words are nowhere else
         for name in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
             with self.subTest(name):
