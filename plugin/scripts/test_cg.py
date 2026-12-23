@@ -687,6 +687,12 @@ class CgTest(unittest.TestCase):
         self.assertEqual(self.run_cg('encrypt', 'status'), (0, {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []}))
         self.assertFalse(os.path.exists(self.db + '.maintain.lock'))  # a question takes no lock
 
+    def named(self, name):
+        """This computer has that name, and its folder in the sync folder too."""
+        p = mock.patch.dict(os.environ, {'COMPUTERNAME': name})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_status_has_encryption(self):
         self.assertFalse(self.run_cg('status')[1]['encryption']['on'])
 
@@ -695,9 +701,9 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share, ui = self.share_dir(), FakeUI()
-        no_memory = os.path.join(self.tmp, 'no-memory')  # a folder that is not there is no memory to sync, not a failed sync
+        self.named('M')
         with mock.patch('dialogs.WindowsUI', lambda: ui), mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
-            code, out, text = self.main_json('encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', no_memory)
+            code, out, text = self.main_json('encrypt', 'on', '--sync-dir', share)
         self.assertEqual((code, out['done'], out['notes']), (0, True, []))
         self.assertTrue(crypto.is_encrypted(self.db))
         self.assertEqual(len(ui.shown), 1)
@@ -710,7 +716,8 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share = self.share_dir()
-        on = ('--lang', 'ru', 'encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', os.path.join(self.tmp, 'no-memory'))
+        self.named('M')
+        on = ('--lang', 'ru', 'encrypt', 'on', '--sync-dir', share)
         notes = lambda: self.main_json('--lang', 'ru', 'status')[1]['encryption']['notes']
         self.addCleanup(gc.collect)
         with mock.patch('urllib.request.build_opener', side_effect=OSError):  # no Ollama to ask
@@ -733,9 +740,9 @@ class CgTest(unittest.TestCase):
         self.write('P/S1.jsonl', [owner_line('вопрос про ёжика'), claude_line('ответ')])
         self.run_cg('index')
         share = self.share_dir()
+        self.named('M')
         with mock.patch('dialogs.WindowsUI', lambda: FakeUI()), mock.patch('urllib.request.build_opener', side_effect=OSError):
-            code, out, _ = self.main_json('encrypt', 'on', '--sync-dir', share, '--machine', 'M', '--memory-dir', os.path.join(self.tmp, 'no-memory'),
-                                          '--share-cipher', 'cryptography')
+            code, out, _ = self.main_json('encrypt', 'on', '--sync-dir', share, '--share-cipher', 'cryptography')
         self.assertEqual((code, out['done']), (0, True))
         gen = os.path.join(share, 'M', 'gen-0001')
         self.assertEqual(sorted(os.listdir(gen)), ['batch-00000001.aesgcm', 'generation.json'])
@@ -762,14 +769,6 @@ class CgTest(unittest.TestCase):
             code, out, _ = self.main_json('--lang', 'ru', 'encrypt', 'on')
         self.assertEqual(code, 1)
         self.assertIn(t('encrypt_busy'), out['error'])
-
-    def test_encrypt_holds_the_facts_of_the_share_for_the_owners_yes_as_sync_does(self):  # join brings the facts of a new computer
-        self.settings(askSyncedFacts=True)
-        calls = []
-        for action in ('on', 'join'):
-            with mock.patch.object(encrypt, action, lambda *a, **kw: calls.append(kw) or {'done': True}):
-                self.main_json('encrypt', action, '--memory-dir', self.tmp)
-        self.assertEqual([kw['ask_facts'] for kw in calls], [True, True])
 
     def test_encrypt_off_takes_the_index_alone_and_opens_no_window(self):  # it leaves the sync folder as it is and asks nothing
         calls = []
@@ -819,7 +818,6 @@ class CgTest(unittest.TestCase):
             code, out, _ = self.main_json('encrypt', 'on', '--share-cipher', 'rot13')
         self.assertEqual([(a[1], a[2]) for a, _ in calls], [(share, 'cryptography'), ('', 'sqlcipher')])
         self.assertEqual([kw['seconds'] for _, kw in calls], [120, 120])  # the push is short: the mod gives the whole command 600 s at most
-        self.assertEqual([kw['ask_facts'] for _, kw in calls], [False, False])
         self.assertLess(sum(cg.ENCRYPT_WAITS.values()) + cg.ENCRYPT_PUSH_SECONDS, 400)  # and the owner is left the rest, 200 s and more, in the windows
         self.assertEqual(code, 1)
         self.settings(shareCipher='rot13')

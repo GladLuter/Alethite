@@ -72,7 +72,7 @@ class EncryptTest(unittest.TestCase):
         """`fn` as the command line runs it for computer `c`: its connection is shut meanwhile (Windows will not replace an open file)."""
         c.close()
         try:
-            return fn(c.db, share or c.share, *cipher, c.name, ui, memory_dir=c.memory, project_cwd=c.cwd, **kw)
+            return fn(c.db, share or c.share, *cipher, c.name, ui, **kw)
         finally:
             with contextlib.suppress(ValueError):  # an encrypted index with no key does not open, and that is the test
                 c.open()
@@ -403,7 +403,7 @@ class EncryptTest(unittest.TestCase):
             return out
         before = files()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)  # `cmd` would open the index after it
         path = os.path.join(self.own(b), 'gen-0001')
         self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
         self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=path)], None))
@@ -421,7 +421,7 @@ class EncryptTest(unittest.TestCase):
         with open(b.db, 'rb') as f:
             before = f.read()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)  # `cmd` would open the index after it
+        r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)  # `cmd` would open the index after it
         path = os.path.join(self.own(b), 'gen-0001')
         self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=path)]})
         self.assertEqual(ui.asked, [t('dlg_own_other_key', path=path)])
@@ -459,7 +459,7 @@ class EncryptTest(unittest.TestCase):
             before = files()
             ui = FakeUI(code=code)
             with self.assertRaises(ValueError) as cm:  # called as the command line calls it: `cmd` would open an index after it
-                encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+                encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)
             self.assertEqual(str(cm.exception), t('own_other_key_planted', path=planted), junk)
             self.assertEqual((ui.asked, self.key(b), files()), ([], None, before))  # no question, nothing written, no index made
             if junk:
@@ -494,7 +494,7 @@ class EncryptTest(unittest.TestCase):
                             (code, t('own_other_key_planted', path=planted))):
             ui = FakeUI(code=other)
             with self.assertRaises(ValueError) as cm:  # as the command line calls it: `cmd` would open an index after it
-                encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+                encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui)
             self.assertEqual(str(cm.exception), text)
             self.assertEqual((ui.asked, self.key(a), files()), ([], None, before))  # no question, nothing written, no index made
         shutil.rmtree(planted)  # by hand, as the refusal says
@@ -512,7 +512,7 @@ class EncryptTest(unittest.TestCase):
             before = f.read()
         ui = FakeUI(code=crypto.make_code(secrets.token_bytes(32)))
         with self.assertRaises(ValueError) as cm:  # as the command line calls it
-            encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui, memory_dir=a.memory, project_cwd=a.cwd)
+            encrypt.join(a.db, a.share, 'sqlcipher', a.name, ui)
         self.assertEqual(str(cm.exception), t('code_other_key'))
         self.assertEqual((ui.asked, self.key(a)), ([], key))
         with open(a.db, 'rb') as f:
@@ -586,7 +586,7 @@ class EncryptTest(unittest.TestCase):
                     if name.startswith('batch-'):
                         shutil.copy(os.path.join(theirs, name), planted)
             ui = FakeUI([False], code=code)
-            r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui, memory_dir=b.memory, project_cwd=b.cwd)
+            r = encrypt.join(b.db, b.share, 'sqlcipher', b.name, ui)
             self.assertEqual(r, {'action': 'join', 'done': False, 'notes': [t('own_other_key_kept', path=real)]})
             self.assertEqual((ui.asked, self.key(b)), ([t('dlg_own_other_key', path=real)], None))  # no refusal: the question, as before
         ui = FakeUI()
@@ -1311,7 +1311,7 @@ class EncryptTest(unittest.TestCase):
         code = self.both_reinstalled()
         b.close()
         ui = FakeUI([False], code=code)
-        r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs', memory_dir=b.memory, project_cwd=b.cwd)
+        r = encrypt.join(b.db, b.share, 'cryptography', b.name, ui, index_cipher='efs')
         self.assertEqual((r['done'], len(ui.asked), crypto.efs_on(os.path.dirname(b.db))), (False, 1, False))
 
     def fake_efs(self):

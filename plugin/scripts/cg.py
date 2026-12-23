@@ -494,13 +494,12 @@ def _encrypt(a):
         raise ValueError(texts.t('encrypt_index_away', dir=a.where.configured, home=os.path.dirname(a.where.merge_from or a.where.db)))
     s, _ = _settings(crypto.settings_path(a.db))
     sync_dir = _sync_dir(s) if a.sync_dir is None else a.sync_dir
-    kw = dict(model=a.model, memory_dir=_memory_dir(a.memory_dir), project_cwd=a.project_cwd, seconds=ENCRYPT_PUSH_SECONDS,
-              ask_facts=s.get('askSyncedFacts') is True)  # the facts a join brings are held for the owner's yes as in /al-sync
     with _all_locks(a, 'encrypt_busy'):
         if a.action == 'off':
             return encrypt.off(a.db)
         ui = dialogs.WindowsUI()
-        return getattr(encrypt, a.action)(a.db, sync_dir, _cipher(s, a.share_cipher), a.machine, ui, index_cipher=_cipher(s, a.index_cipher, True), **kw)
+        return getattr(encrypt, a.action)(a.db, sync_dir, _cipher(s, a.share_cipher), None, ui, index_cipher=_cipher(s, a.index_cipher, True),
+                                          model=a.model, seconds=ENCRYPT_PUSH_SECONDS)  # the facts of the short memory wait for the next /al-sync
 
 
 def _index_dir(a):
@@ -971,10 +970,7 @@ def _parser():
     s.add_argument('--sync-dir')  # the settings file's by default; '' leaves the sync folder alone
     s.add_argument('--share-cipher', choices=crypto.CIPHERS)
     s.add_argument('--index-cipher', choices=crypto.INDEX_CIPHERS)  # of the index files; the settings file's by default
-    s.add_argument('--machine')
     s.add_argument('--model', default=vectors.MODEL)
-    s.add_argument('--memory-dir')
-    s.add_argument('--project-cwd')
     add('index-dir', _index_dir).add_argument('--path')  # a window chooses the folder without it
     for name, fn in (('lesson-save', _lesson_save), ('lesson-width', _lesson_width)):  # one set of flags: the mod builds both alike
         s = add(name, fn)

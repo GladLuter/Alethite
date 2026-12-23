@@ -390,7 +390,7 @@ def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw)
 
 # ---- the commands
 
-def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
+def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, seconds=600):
     """Encryption on: a key (shown once as a recovery code), the index files encrypted by `index_cipher` ('efs': their folders are, and the
     files become plain SQLite with 16 KB pages), the sync folder switched to `cipher`; both go into the settings file beside the key (the
     background job reads them there) on every run. With the key in the settings already the code is not shown again. With none, and a sync
@@ -442,11 +442,10 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
                     sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})
         crypto.save_key(settings, key, cipher, index_cipher)  # a new key and the ciphers in one write; a key that is there is written again (same key, new blob)
         key_saved()
-    return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir, project_cwd=project_cwd,
-                    max_seconds=seconds, ask_facts=ask_facts)
+    return _encrypt('on', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, max_seconds=seconds)
 
 
-def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, memory_dir=None, project_cwd=None, seconds=600, ask_facts=False):
+def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL, seconds=600):
     """The key of another computer entered from its recovery code, after it was checked against what it must open (the encrypted data in the
     sync folder, the encrypted index here), then the same as `on`. Also the way back when the key here was lost. Our own generation sealed
     under another key, which the index here has not all read (it was made anew), would stop every sync here: after the owner says Yes that
@@ -488,8 +487,7 @@ def join(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODE
     if gone:  # after the key: the index is then opened as the sync opens it (a new one made encrypted); a run cut before this asks again
         with contextlib.closing(memdb.connect(db)) as conn:
             sync.give_up(conn, [gone.fingerprint])
-    return _encrypt('join', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, memory_dir=memory_dir,
-                    project_cwd=project_cwd, max_seconds=seconds, ask_facts=ask_facts)
+    return _encrypt('join', db, sync_dir, cipher, machine, ui, key, index_cipher, model=model, max_seconds=seconds)
 
 
 def _opens(db, key):
