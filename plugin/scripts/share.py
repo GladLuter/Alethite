@@ -12,8 +12,8 @@ _HINT = re.compile('|'.join(map(re.escape, MOD_TOOL_PREFIXES)) + '|' + HANDOFF_M
 ROWS = (('$ per owner message, subagents included', 'usd_per_owner_msg_all', _usd), ('owner messages', 'owner_msgs', _int),
         ('API calls of main chats', 'main_calls', _int), ('$ per owner message, main chats only', 'usd_per_owner_msg', _usd),
         ('$ per API call of main chats', 'usd_per_main_call', _usd3),
-        ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('of them after a pause of 60 min or more', 'idle60_share', _pct),
-        ('median context of a main session', 'median_main_context', _int))
+        ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('cache rewrites after a pause of 60 min or more, share of all costs', 'idle60_share', _pct),
+        ('median context of a call in main chats', 'median_main_context', _int))
 
 
 def _first_day(path):
