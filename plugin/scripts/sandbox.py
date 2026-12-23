@@ -459,6 +459,18 @@ def _main_clone(top):
     return os.path.dirname(common) if os.path.basename(common).lower() == '.git' else top
 
 
+def _allowed(base, top):
+    """Whether the owner said yes for this project, or for the clone it is a worktree of: one question per project."""
+    if _record(base, _pid(top)).get('allowed'):
+        return True
+    main = _main_clone(top)
+    if main == top or not _record(base, _pid(main)).get('allowed'):
+        return False
+    # the clone itself must list it: any folder can hold a `.git` file that points at an allowed project
+    listed = _git(main, 'worktree', 'list', '--porcelain').decode('utf-8', errors='surrogateescape').splitlines()
+    return any(os.path.normcase(os.path.realpath(line[9:])) == os.path.normcase(top) for line in listed if line.startswith('worktree '))
+
+
 def _kept(root):
     """Whether the sandbox holds scenarios: a real folder with something in it."""
     folder = os.path.join(root, 'scenarios')
@@ -675,7 +687,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
             raise _No(t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % manifest))
         raise _No(t('sandbox_no_engine'))
     pid = _pid(top)
-    if allow is False and not configured and not _record(base, pid).get('allowed'):
+    if allow is False and not configured and not _allowed(base, top):
         return {'ok': True, 'ask': base, 'project': top}
     root = os.path.join(base, pid)
     if os.path.lexists(root) and not os.path.lexists(root + '.json') or _foreign(root + '.json'):  # not made by us: never touched

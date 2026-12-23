@@ -890,6 +890,20 @@ class PlaceTest(Base):
         self.assertFalse(os.path.exists(os.path.join(self.base, out['copy'][:-7])))
         self.assertIn('copy', self.gated())
 
+    def test_the_yes_for_a_clone_counts_for_its_worktrees(self):
+        tree = os.path.join(self.tmp, 'tree')
+        git(self.project, 'worktree', 'add', '-q', tree)
+        self.assertIn('copy', self.gated(tree, allow=True))
+        self.assertIn('ask', self.gated())  # not the other way round
+        self.gated(allow=True)
+        other = os.path.join(self.tmp, 'other-tree')
+        git(self.project, 'worktree', 'add', '-q', other)
+        self.assertIn('copy', self.gated(other))
+        # a folder that only points at the clone is no worktree of it
+        forged = os.path.join(self.tmp, 'forged')
+        write(os.path.join(forged, '.git'), 'gitdir: %s\n' % os.path.join(self.project, '.git').replace('\\', '/'))
+        self.assertIn('ask', self.gated(forged))
+
     def test_a_folder_of_the_settings_is_used_without_a_question(self):
         self.setting('"%s"' % self.place)
         out = self.gated()
