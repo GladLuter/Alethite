@@ -112,7 +112,24 @@ test('after a restart the size comes from cg.py last-turn, asked once per chat',
   await ($ as any).command.run({ command: 'al-band', args: '' })
   expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
   expect(argvs.filter(a => a.includes('last-turn')).length).toBe(1)
-  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000 })
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, model: 'm' })
+})
+
+test('after /model the cache of the other model is cold; the same model, with or without a mark, and a record without one are warm', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const store = new Map<string, unknown>()
+  wire(on, statuses, () => ({ value: usage }), undefined, store)
+  await ($ as any).turn.complete(turn)
+  expect(store.get('turn:id')).toMatchObject({ model: 'claude-opus-5-5' })
+  const after = async (model: string) => {
+    chat.model = model
+    await ($ as any).command.run({ command: 'al-band', args: '' })
+    return statuses.at(-1)
+  }
+  expect(await after('claude-sonnet-5-5')).toBe(T.ctx('512k', T.cacheExpired))
+  expect(await after('claude-opus-5-5[1m]')).toBe(T.ctx('512k', T.cacheLeft(60)))
+  store.set('turn:id', { at: 10_000_000_000, tokens: 512_000 })
+  expect(await after('claude-sonnet-5-5')).toBe(T.ctx('512k', T.cacheLeft(60)))
 })
 
 test('the turn size is kept for the last 200 chats: the 201st pushes out the oldest by at', SLOW, async ($, on) => {
@@ -127,7 +144,7 @@ test('the turn size is kept for the last 200 chats: the 201st pushes out the old
   expect(turns.length).toBe(200)
   expect(store.has('turn:c1')).toBe(false)
   expect(store.get('turn:c2')).toEqual({ at: 2, tokens: 2 })
-  expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000 })
+  expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000, model: 'claude-opus-5-5' })
 })
 
 test('over 200 chats: a chat in its first turn, with no size yet, keeps what it was allowed', SLOW, async ($, on) => {
@@ -5428,7 +5445,7 @@ test('after a restart a chat on a 5-minute cache does not show an hour', async (
   wire(on, statuses, noSize, () => ran(JSON.stringify({ tokens: 300_000, at, model: 'm', ttl: 300_000 })), store)
   await ($ as any).command.run({ command: 'al-band', args: '' })
   expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
-  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000 })
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000, model: 'm' })
 })
 
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {

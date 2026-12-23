@@ -41,6 +41,12 @@ export const price = (model: string, tokens: number, isExpired: boolean, ttl = C
   return (tokens / 1e6) * (isExpired ? write * (ttl < CACHE_MS ? 0.625 : 1) : read) // the table has the 1-hour write (2x input); 5 minutes is 1.25x
 }
 
+// A cache belongs to one model: the ids with no mark like [1m] and no date are compared.
+export const sameModel = (a: string, b: string) => {
+  const id = (m: string) => m.toLowerCase().replace(/\[[^\]]*\]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/-\d{8}$/, '')
+  return id(a) === id(b)
+}
+
 export const cacheState = (at: number | null, now: number, ttl = CACHE_MS) =>
   at === null ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
 
