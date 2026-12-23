@@ -593,6 +593,12 @@ fn catalog(base: &str, d: &Deadline) -> Result<Vec<(String, u64)>, String> {
                         .as_array()
                         .is_some_and(|p| p.iter().any(|x| x == "tools"))
                 })
+                // a router sends each request to another model, and a ~ alias is another model tomorrow
+                .filter(|m| {
+                    m["id"]
+                        .as_str()
+                        .is_some_and(|id| id != "openrouter/free" && !id.starts_with('~'))
+                })
                 .filter_map(|m| {
                     Some((
                         m["id"].as_str()?.to_string(),
