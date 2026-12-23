@@ -139,23 +139,6 @@ pub fn unload(base: &str, name: &str, d: &Deadline) -> bool {
     .is_ok()
 }
 
-/// True when this model sits fully in video memory.
-pub fn fully_in_gpu(base: &str, name: &str, d: &Deadline) -> bool {
-    let Ok(t) = d.cap(10) else { return false };
-    call(base, "/api/ps", None, t)
-        .ok()
-        .and_then(|v| {
-            v["models"]
-                .as_array()?
-                .iter()
-                .find(|m| m["name"] == name || m["model"] == name)
-                .cloned()
-        })
-        .is_some_and(|m| {
-            m["size"].as_u64().unwrap_or(0) > 0 && m["size_vram"].as_u64() >= m["size"].as_u64()
-        })
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

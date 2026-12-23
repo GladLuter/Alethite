@@ -14,7 +14,6 @@ pub fn run(task: CheckTask) -> CheckReport {
         .min(CHECK_SECONDS);
     let deadline = Deadline::new(secs); // started first: hardware detection spends from it too
     let hardware = crate::hw::detect();
-    let vram = hardware.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
     // OpenRouter first, with 5/16 of the time (150 s of 480) when Ollama is checked too: its tasks must not eat the Ollama
     // measuring. Without Ollama it has the whole budget (left after the hardware detection).
     let share = if task.ollama.is_some() {
@@ -32,9 +31,6 @@ pub fn run(task: CheckTask) -> CheckReport {
     let ollama = task.ollama.map(|o| check_ollama(&o.url, &deadline));
     CheckReport {
         suite: crate::suite::SUITE,
-        pull: Pull {
-            class: pull_class(vram).into(),
-        },
         hardware,
         ollama,
         openrouter,
@@ -117,7 +113,6 @@ fn check_model(base: &str, m: &mut ModelReport, d: &Deadline, loaded: &mut Vec<S
         }
     };
     (m.prefill_tps, m.gen_tps) = (sp.prefill_tps, sp.gen_tps);
-    m.fully_in_gpu = ollama::fully_in_gpu(base, &m.name, d);
     m.start_seconds = START_TOKENS / sp.prefill_tps;
     if sp.prefill_tps < START_TOKENS / MAX_START_SECONDS / EARLY_STOP_FACTOR {
         m.reason = format!(

@@ -107,12 +107,13 @@ fn fast_gpu_model_passes_both_roles() {
         (x["probe"].clone(), x["scout"].clone(), x["coder"].clone()),
         (json!(true), json!(true), json!(true))
     );
-    assert_eq!(x["fullyInGpu"], true);
+    assert!(x.get("fullyInGpu").is_none(), "nobody reads it");
+    assert_eq!(m.count("/api/ps"), 0);
     assert_eq!(r["ollama"]["version"], "0.40.21");
     assert_eq!(r["ollama"]["stoppedEarly"], false);
     assert!(r["hardware"]["cores"].as_u64().unwrap() > 0);
     assert!(r["hardware"]["ramMb"].as_u64().unwrap() > 0);
-    assert!(r["pull"]["class"].is_string());
+    assert!(r.get("pull").is_none(), "nobody reads it");
 }
 
 #[test]
