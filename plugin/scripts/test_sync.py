@@ -920,6 +920,24 @@ class SyncTest(unittest.TestCase):
             self.a.sync()
             self.assertEqual(sorted(self.a.shared_facts()), ['kept.md', 'new.md'])
 
+    def test_facts_that_are_only_in_the_share_are_not_deleted_past_the_cap(self):  # a reinstall: the share may hold the last copy
+        for name in ('old1.md', 'old2.md'):
+            self.a.fact(name, name)
+        self.a.sync()
+        self.lost(self.a)
+        os.remove(os.path.join(self.a.memory, 'old1.md'))
+        os.remove(os.path.join(self.a.memory, 'old2.md'))
+        self.a.fact('new1.md', 'v1')
+        self.a.fact('new2.md', 'v1')
+        with mock.patch.object(cgsync, 'FACTS_MAX', 3):
+            error, = self.a.sync()['errors']
+            self.assertEqual(error['error'], t('facts_over', dir=self.a.memory, n=4, most=3))
+            self.assertEqual(sorted(self.a.shared_facts()), ['old1.md', 'old2.md'])  # the file stays as it was
+            self.assertEqual(self.a.sync()['errors'], [])  # told once
+            os.remove(os.path.join(self.a.memory, 'new2.md'))
+            self.a.sync()
+            self.assertEqual(sorted(self.a.shared_facts()), ['new1.md', 'old1.md', 'old2.md'])
+
     def test_past_the_cap_the_newest_facts_go_on_and_the_owner_is_told_once(self):
         def put(*names):
             for i, name in enumerate(names):

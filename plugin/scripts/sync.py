@@ -1006,7 +1006,10 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         before = set(was['names']) if was.get('place') == place else set()
         gone = before - set(ours) - vanished
         rest = [n for n in mine if n not in gone and n not in ours]  # only in the share
-        gone |= set(rest[max(FACTS_MAX - len(ours), 0):])
+        over = rest[max(FACTS_MAX - len(ours), 0):]
+        here = set(_facts(memory_dir))
+        last = [n for n in over if n not in here and n not in vanished]  # may be the last copy: then our file of the share stays as it is
+        gone |= set(over)
         for name in ours:
             try:
                 data = _masked(_read(os.path.join(memory_dir, name)))  # the file here stays as it is
@@ -1015,11 +1018,14 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 continue
             if mine.get(name) != data:
                 new[name] = data
-        if new or gone & set(mine):
+        if last:
+            new = {}
+        elif new or gone & set(mine):
             _write_facts(gens[machine], machine, key, secret, new, gone)
-        now = {'place': place, 'names': sorted({*ours, *(before & vanished)}), 'over': many > FACTS_MAX}
+        # nothing written: the names deleted here stay noted, for the sync that writes
+        now = {'place': place, 'names': sorted({*ours, *(before if last else before & vanished)}), 'over': many > FACTS_MAX or bool(last)}
         if now['over'] and not was.get('over'):  # once, not at every sync
-            errors.append({'where': 'memory', 'machine': machine, 'error': t('facts_over', dir=memory_dir, n=many, most=FACTS_MAX)})
+            errors.append({'where': 'memory', 'machine': machine, 'error': t('facts_over', dir=memory_dir, n=many + len([n for n in rest if n not in here]), most=FACTS_MAX)})
         if now != was:
             conn.execute('INSERT OR REPLACE INTO meta VALUES(?, ?)', (k, json.dumps(now, ensure_ascii=False)))
     out['pushed'] = len(new)
