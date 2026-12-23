@@ -522,6 +522,8 @@ def _forget(a):
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
     if a.dry_run:
+        if a.conv.startswith('lessons-'):  # a catalog lesson has one text in every project that added it
+            found['projects'] = len(convs - {a.conv})
         return found
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
     if not out['forgotten']:

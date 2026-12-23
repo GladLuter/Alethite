@@ -297,7 +297,9 @@ export const uk: Partial<Texts> = {
   suggestSent: 'Надіслано агентові цього чату. Урок він збереже через lesson_save.',
   suggestNotSent: (why: string) => `Не надіслано: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nПомилка, яка більше не пропонуватиметься:\n\n${text}`,
-  forgetWhich: (text: string) => `\n\nУрок, який буде забуто назавжди:\n\n${text}`,
+  forgetElsewhere: (n: number) => `\n\nВін видалиться ще й у ${n} проєкті(ах).`,
+  forgetSure: 'Видалити?',
+  forgetWhich: (text: string) => `\n\nУрок, який буде забуто назавжди (той самий текст знову додати не можна):\n\n${text}`,
   suggestDismissed: "Ця помилка більше не пропонується на цьому комп'ютері.",
   lessonShareHead: 'Урок для форми каталогу. Перечитайте його: він піде у відкритий доступ як є.',
   lessonShareFoot: (form: string) => `Вставте його у форму уроку і надішліть самі: ${form}`,
@@ -308,7 +310,7 @@ export const uk: Partial<Texts> = {
   rulesOrderBad: (n: number) => `Порядок не змінено: потрібні всі номери від 1 до ${n}, кожен один раз.`,
   rulesOrderNone: 'Немає правил для всіх проєктів, які можна впорядкувати.',
   ruleForgottenLater: 'У системному промпті вже відкритих чатів правило лишається до нового чату або /compact.',
-  cgLessonsForgotten: (n: number) => (n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
+  cgLessonsForgotten: (n: number) => (n > 1 ? `Урок видалено в ${n} місцях: тут, а з наступною синхронізацією і на інших комп’ютерах.` : n ? "Урок видалено тут, а з наступною синхронізацією — і на інших комп'ютерах." : 'Уроку з таким pos немає.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Уроки: у цьому проєкті ${count}; показано з повідомленням ${shown} разів (~${Math.round(chars / 3.5)} токенів загалом), команд зупинено ${stopped}`

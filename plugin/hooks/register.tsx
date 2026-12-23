@@ -2300,7 +2300,11 @@ export const register: Register = (on, options) => {
     if (pos === undefined) return { text: T.cgLessonsUsage }
     // what goes for good is shown in the question, not only its number
     const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
-    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, gone ? T.forgetWhich(fenced(shownPreview(gone.text))) : ''))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    // a text other projects hold too goes from them with it, and cannot be added again: the question says so, even to a typed command
+    const elsewhere = gone ? await runCg($, python, ['forget', `--conv=${gone.conv}`, `--pos=${gone.pos}`, '--dry-run']).then(r => Number(r.projects ?? 0), () => 0) : 0
+    const about = gone ? T.forgetWhich(fenced(shownPreview(gone.text))) + (elsewhere ? T.forgetElsewhere(elsewhere) : '') : ''
+    if ((nums?.length || pos !== null) && !(await ownerTyped($, e, about))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
+    if (elsewhere && typedByOwner(e.origin) && (await $.ui.ask(`${about.trim()}\n\n${T.forgetSure}`, [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)) !== T.cgForgetYes) return { text: T.cmdDeclined }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)

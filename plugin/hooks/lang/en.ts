@@ -296,6 +296,8 @@ export const en = {
   suggestSent: 'Sent to the agent of this chat. It saves the lesson with lesson_save.',
   suggestNotSent: (why: string) => `It was not sent: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nThe error that will not be offered again:\n\n${text}`,
+  forgetElsewhere: (n: number) => `\n\nIt goes from ${n} other project(s) too.`,
+  forgetSure: 'Forget it?',
   forgetWhich: (text: string) => `\n\nThe lesson that will be forgotten for good:\n\n${text}`,
   suggestDismissed: 'This error is not offered again on this computer.',
   lessonShareHead: 'The lesson for the catalog form. Read it once more: it goes public as it is.',
@@ -307,7 +309,7 @@ export const en = {
   rulesOrderBad: (n: number) => `The order was not changed: give every number from 1 to ${n}, each once.`,
   rulesOrderNone: 'There are no rules for all projects to put in order.',
   ruleForgottenLater: 'The rule stays in the system prompt of the chats already open until a new chat or /compact.',
-  cgLessonsForgotten: (n: number): string => (n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
+  cgLessonsForgotten: (n: number): string => (n > 1 ? `Lesson deleted in ${n} places, here and, with the next sync, on the other computers.` : n ? 'Lesson deleted, here and, with the next sync, on the other computers.' : 'No lesson at that pos.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Lessons: ${count} in this project; shown with a message ${shown} times (~${Math.round(chars / 3.5)} tokens in all), commands stopped ${stopped} times`

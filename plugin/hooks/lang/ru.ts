@@ -294,7 +294,9 @@ export const ru: Partial<Texts> = {
   suggestSent: 'Отправлено агенту этого чата. Урок он сохранит через lesson_save.',
   suggestNotSent: (why: string) => `Не отправлено: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nОшибка, которая больше не будет предлагаться:\n\n${text}`,
-  forgetWhich: (text: string) => `\n\nУрок, который будет забыт навсегда:\n\n${text}`,
+  forgetElsewhere: (n: number) => `\n\nОн удалится и ещё в ${n} проекте(ах).`,
+  forgetSure: 'Удалить?',
+  forgetWhich: (text: string) => `\n\nУрок, который будет забыт навсегда (тот же текст снова добавить нельзя):\n\n${text}`,
   suggestDismissed: 'Эта ошибка больше не предлагается на этом компьютере.',
   lessonShareHead: 'Урок для формы каталога. Перечитайте его: он уйдёт в открытый доступ как есть.',
   lessonShareFoot: (form: string) => `Вставьте его в форму урока и отправьте сами: ${form}`,
@@ -305,7 +307,7 @@ export const ru: Partial<Texts> = {
   rulesOrderBad: (n: number) => `Порядок не изменён: нужны все номера от 1 до ${n}, каждый один раз.`,
   rulesOrderNone: 'Нет правил для всех проектов, которые можно упорядочить.',
   ruleForgottenLater: 'В системном промпте уже открытых чатов правило остаётся до нового чата или /compact.',
-  cgLessonsForgotten: (n: number) => (n ? 'Урок удалён здесь, а со следующей синхронизацией — и на других компьютерах.' : 'Урока с таким pos нет.'),
+  cgLessonsForgotten: (n: number) => (n > 1 ? `Урок удалён в ${n} местах: здесь, а со следующей синхронизацией и на других компьютерах.` : n ? 'Урок удалён здесь, а со следующей синхронизацией — и на других компьютерах.' : 'Урока с таким pos нет.'),
   healthLessons: (count: number, shown: number, chars: number, stopped: number, on: boolean) =>
     on
       ? `Уроки: в этом проекте ${count}; показаны с сообщением ${shown} раз (~${Math.round(chars / 3.5)} токенов всего), команд остановлено ${stopped}`
