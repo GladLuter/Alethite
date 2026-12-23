@@ -176,6 +176,8 @@ def _restart(conn, machine, n):
             conn.execute('INSERT INTO outbox(line) VALUES(?)', (json.dumps({'type': 'forget_open', 'key': list(k)}, ensure_ascii=False),))
         else:
             memdb.forget_key(conn, *k)
+    for row in conn.execute('SELECT conv, hash, at FROM dropped').fetchall():
+        conn.execute('INSERT INTO outbox(line) VALUES(?)', (memdb.drop_line(*row),))
     conn.execute("DELETE FROM meta WHERE key = 'share_plain'")
     conn.execute("UPDATE meta SET value = 'old' WHERE key = 'restart_share'")
 
@@ -571,6 +573,8 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         if own:  # forgotten when the mark of this batch was lost, so that forget did not take it out of the share
                             conn.execute("INSERT OR REPLACE INTO meta VALUES('restart_share', '1')")
                         continue
+                    if memdb.is_dropped(conn, conv, h, o['pos']):
+                        continue
                     row = conn.execute('SELECT id FROM keys WHERE conv = ? AND cls = ? AND hash = ? AND n = ?', (conv, cls, h, k)).fetchone()
                     if row:
                         if own:  # ours, and in our batches already
@@ -630,6 +634,9 @@ def _import(conn, path, peer, gen, n, own, key, model, digest, report):
                         memdb.forget_key(conn, conv, cls, h, k, push=False)
                     else:  # an open generation, or a forget_open: whoever can write to the share could have written it, so it takes only what came from there
                         memdb.forget_from(conn, peer, cls, h)
+                    counts['forgets'] += 1
+                elif kind == 'drop' and gen.cipher:  # an open generation: whoever can write to the share could have written it
+                    memdb.drop(conn, o['conv'], o['hash'], int(o['at']))
                     counts['forgets'] += 1
                 # another type is of a later format: left for the version that knows it
             except (ValueError, KeyError, TypeError) as e:

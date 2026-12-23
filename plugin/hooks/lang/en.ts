@@ -300,8 +300,6 @@ export const en = {
   suggestSent: 'Sent to the agent of this chat. It saves the lesson with lesson_save.',
   suggestNotSent: (why: string) => `It was not sent: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nThe error that will not be offered again:\n\n${text}`,
-  forgetElsewhere: (n: number) => `\n\nIt goes from ${n} other project(s) too.`,
-  forgetSure: 'Forget it?',
   forgetWhich: (text: string) => `\n\nThe lesson that will be forgotten for good:\n\n${text}`,
   suggestDismissed: 'This error is not offered again on this computer.',
   lessonShareHead: 'The lesson for the catalog form. Read it once more: it goes public as it is.',

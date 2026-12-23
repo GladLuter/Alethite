@@ -532,11 +532,11 @@ def _index_dir(a):
 def _forget(a):
     import encrypt
     conn = memdb.connect(a.db)
+    if a.here:  # a lesson of a project, deleted in that project only (/al-lessons forget)
+        return {'forgotten': memdb.drop_lesson(conn, a.conv, a.pos)}
     found = memdb.forget_preview(conn, a.conv, a.pos)
     convs = found.pop('convs')
     if a.dry_run:
-        if a.conv.startswith('lessons-'):  # a catalog lesson has one text in every project that added it
-            found['projects'] = len(convs - {a.conv})
         return found
     out = {'forgotten': memdb.forget(conn, a.conv, a.pos)}
     if not out['forgotten']:
@@ -1075,6 +1075,7 @@ def _parser():
     s.add_argument('--conv', required=True)
     s.add_argument('--pos', type=int, required=True)
     s.add_argument('--dry-run', action='store_true')  # list the texts, delete nothing
+    s.add_argument('--here', action='store_true')  # a lesson of one project: the same text stays elsewhere and can be saved again
     s = add('agents-status', _agents_status)
     s.add_argument('--cwd', required=True)
     s = add('agents-check', _agents_check)

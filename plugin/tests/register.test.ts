@@ -1597,26 +1597,21 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
     'pos=1792000000000 [2026-10-20] Action: gh api in a loop | Symptom: HTTP 429 | Cause: 120 requests an hour | Trigger: gh api /repos',
   )
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 1792000000000' })).text).toBe(T.cgLessonsForgotten(1))
-  expect(ofCg(m, 'forget').map(r => r.argv).find(a => !a.includes('--dry-run'))).toEqual(['forget', '--conv=lessons-abc', '--pos=1792000000000'])
+  expect(ofCg(m, 'forget').map(r => r.argv)).toEqual([['forget', '--conv=lessons-abc', '--pos=1792000000000', '--here']])
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'forget 5' })).text).toBe(T.cgLessonsForgotten(0))
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
-test('/al-lessons forget: a lesson other projects hold too is asked about, even typed, and the answer names the count', async ($, on) => {
-  const q = answering(on, T.ruleAskNo)
-  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
-  const run = () => ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })
-  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
-  expect((await run()).text).toBe(T.cmdDeclined)
-  expect(q.at(-1)).toContain(T.forgetElsewhere(1))
-  expect(ofCg(m, 'forget').map(r => r.argv.includes('--dry-run'))).toEqual([true])
-})
-
-test('/al-lessons forget: the answer names the count over 1', async ($, on) => {
-  answering(on, T.cgForgetYes)
-  await started($, on, a => (a[0] === 'lessons' ? listed([lesson]) : a[0] === 'forget' ? ran(a.includes('--dry-run') ? '{"texts":["x"],"copies":1,"projects":1}' : '{"forgotten":2}') : ran('{}')))
-  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: '' })
-  expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: `forget ${lesson.pos}` })).text).toBe(T.cgLessonsForgotten(2))
+test('/al-lessons forget: the question shows every text at that place; only a rule for all projects goes everywhere', async ($, on) => {
+  const q = answering(on, T.cmdAskYes)
+  const twin = { ...lesson, id: 77, text: 'Action: a second text at the same place' }
+  const rule8 = { ...lesson, id: 8, conv: RULES_CONV, pos: 5, global: true }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([lesson, twin, rule8]) : a[0] === 'forget' ? ran('{"forgotten":2}') : ran('{}')))
+  const forget = (pos: number) => ($ as any).command.run({ origin: { kind: 'sdk' }, command: 'al-lessons', args: `forget ${pos}` })
+  await forget(lesson.pos)
+  expect(q.at(-1)).toContain('a second text at the same place')
+  await forget(5)
+  expect(ofCg(m, 'forget').map(r => r.argv.includes('--here'))).toEqual([true, false])
 })
 
 test('/al-lessons forget: a rule for all projects says it stays in chats already open, a lesson of the project does not', async ($, on) => {

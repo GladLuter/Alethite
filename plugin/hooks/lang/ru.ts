@@ -298,8 +298,6 @@ export const ru: Partial<Texts> = {
   suggestSent: 'Отправлено агенту этого чата. Урок он сохранит через lesson_save.',
   suggestNotSent: (why: string) => `Не отправлено: ${why}.`,
   suggestNoWhich: (text: string) => `\n\nОшибка, которая больше не будет предлагаться:\n\n${text}`,
-  forgetElsewhere: (n: number) => `\n\nОн удалится и ещё в ${n} проекте(ах).`,
-  forgetSure: 'Удалить?',
   forgetWhich: (text: string) => `\n\nУрок, который будет забыт навсегда (тот же текст снова добавить нельзя):\n\n${text}`,
   suggestDismissed: 'Эта ошибка больше не предлагается на этом компьютере.',
   lessonShareHead: 'Урок для формы каталога. Перечитайте его: он уйдёт в открытый доступ как есть.',

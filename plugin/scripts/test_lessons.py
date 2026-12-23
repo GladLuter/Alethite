@@ -226,14 +226,14 @@ class LessonsTest(unittest.TestCase):
             with mock.patch('lessons.match', match), mock.patch('memdb.connect'), mock.patch('cg.project_keys'), mock.patch('cg._aliases'):
                 self.assertEqual(bool(cg._lessons_match(args).get('down')), down)
 
-    def test_the_dry_run_of_forget_counts_the_other_projects_that_hold_the_lesson(self):
+    def test_a_lesson_deleted_in_one_project_stays_in_the_others_and_can_be_saved_again(self):
         fields = dict(action='a', symptom='b', cause='c', fix='d', trigger=None)
         one = lessons.save(self.conn, 'c:/one', fields)
         lessons.save(self.conn, 'c:/two', fields)
-        import cg
-        args = argparse.Namespace(db=os.path.join(self.dir, 'index.db'), conv=one['conv'], pos=one['pos'], dry_run=True)
-        with mock.patch('memdb.connect', return_value=self.conn):
-            self.assertEqual(cg._forget(args)['projects'], 1)
+        self.assertEqual(memdb.drop_lesson(self.conn, one['conv'], one['pos']), 1)
+        self.assertEqual([l['conv'] for l in lessons.listing(self.conn, ['c:/one', 'c:/two'])], [lessons.conv_of('c:/two')])
+        again = lessons.save(self.conn, 'c:/one', fields)
+        self.assertTrue(again['new'] and not memdb.is_dropped(self.conn, again['conv'], memdb.text_hash(again['text']), again['pos']))
 
     def test_a_lesson_goes_to_the_other_computer_and_forget_deletes_it_there(self):
         share = os.path.join(self.dir, 'share')
@@ -252,6 +252,28 @@ class LessonsTest(unittest.TestCase):
             cgsync.sync(self.conn, share, 'HOMEPC', digest=lambda m: None, **SHARE)
             cgsync.sync(other, share, 'NOTEBOOK', digest=lambda m: None, **SHARE)
         self.assertEqual(lessons.listing(other, [A]), [])
+
+    def test_a_delete_in_one_project_reaches_the_other_computer_and_a_fresh_index_and_nothing_brings_it_back(self):
+        share = os.path.join(self.dir, 'share')
+        os.makedirs(share)
+        other, fresh = (connect(os.path.join(self.dir, n)) for n in ('other.db', 'fresh.db'))
+        self.addCleanup(other.close)
+        self.addCleanup(fresh.close)
+        mine = lessons.save(self.conn, A, RATE)
+        lessons.save(self.conn, B, RATE)
+        lessons.save(other, A, RATE)  # saved there too, under its own pos
+        projects = lambda conn: [l['conv'] for l in lessons.listing(conn, [A, B])]
+        with sealing():
+            run = lambda conn, name: self.assertEqual(cgsync.sync(conn, share, name, digest=lambda m: None, **SHARE)['errors'], [])
+            run(self.conn, 'HOMEPC')
+            run(other, 'NOTEBOOK')
+            self.assertEqual(memdb.drop_lesson(self.conn, mine['conv'], mine['pos'], now=time.time() + 1), 1)
+            run(self.conn, 'HOMEPC')
+            run(other, 'NOTEBOOK')
+            run(self.conn, 'HOMEPC')  # NOTEBOOK's own batch holds its copy: not taken back
+            run(fresh, 'HOMEPC')  # an index made anew reads its own folder
+            for conn in (self.conn, other, fresh):
+                self.assertEqual(projects(conn), [lessons.conv_of(B)])
 
     def test_a_lesson_read_back_from_this_computers_own_folder_is_not_from_another(self):
         out = lessons.save(self.conn, A, RATE)

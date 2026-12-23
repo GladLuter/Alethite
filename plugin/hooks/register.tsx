@@ -2405,12 +2405,11 @@ export const register: Register = (on, options) => {
     const pos = nums ? null : forgetArg(e.args)
     if (pos === undefined) return { text: T.cgLessonsUsage }
     // what goes for good is shown in the question, not only its number
-    const gone = pos === null ? undefined : (await lessonsOr($, python, lessonList)).find(l => l.pos === pos)
-    // a text other projects hold too goes from them with it, and cannot be added again: the question says so, even to a typed command
-    const elsewhere = gone ? await runCg($, python, ['forget', `--conv=${gone.conv}`, `--pos=${gone.pos}`, '--dry-run']).then(r => Number(r.projects ?? 0), () => 0) : 0
-    const about = gone ? T.forgetWhich(fenced(shownPreview(gone.text))) + (elsewhere ? T.forgetElsewhere(elsewhere) : '') : ''
+    const known = pos === null ? [] : await lessonsOr($, python, lessonList)
+    const gone = known.find(l => l.pos === pos)
+    // every text at that place is shown: a copy from an older version's folder can hold two
+    const about = gone ? T.forgetWhich(known.filter(l => l.conv === gone.conv && l.pos === pos).map(l => fenced(shownPreview(l.text))).join('\n')) : ''
     if ((nums?.length || pos !== null) && !(await ownerTyped($, e, about))) return { text: T.cmdDeclined } // the order of the rules; a forget here and on the other computers
-    if (elsewhere && typedByOwner(e.origin) && (await $.ui.ask(`${about.trim()}\n\n${T.forgetSure}`, [T.cgForgetYes, T.ruleAskNo]).catch(() => undefined)) !== T.cgForgetYes) return { text: T.cmdDeclined }
     try {
       lessonList = await lessonsOf($, python)
       await noteRules($, lessonList)
@@ -2428,7 +2427,7 @@ export const register: Register = (on, options) => {
       }
       const lesson = lessonList.find(l => l.pos === pos)
       const wasInForce = !!lesson?.global && (await usable($, [lesson])).length > 0 // a held foreign rule never reached a chat
-      const done = lesson ? await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`]) : undefined
+      const done = lesson ? await runCg($, python, ['forget', `--conv=${lesson.conv}`, `--pos=${pos}`, ...(lesson.global ? [] : ['--here'])]) : undefined
       const n = done ? (done.forgotten as number) : 0
       if (n && wasInForce) await rulesChanged($) // before the re-read: a failed read must not leave the other windows on the forgotten rule
       lessonList = await lessonsOf($, python)

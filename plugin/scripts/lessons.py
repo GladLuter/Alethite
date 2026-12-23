@@ -110,7 +110,8 @@ def save(conn, project, fields, now=None):
             return found
         # milliseconds, not a counter: two computers that each save a lesson must not give two different lessons one pos (forget takes a pos)
         last = conn.execute('SELECT max(c.pos) FROM keys k JOIN chunks c ON c.rowid = k.id WHERE k.conv = ?', (conv,)).fetchone()[0] or 0
-        pos = max(int(stamp.timestamp() * 1000), last + 1)
+        gone = conn.execute('SELECT max(at) FROM dropped WHERE conv = ?', (conv,)).fetchone()[0] or 0
+        pos = max(int(stamp.timestamp() * 1000), last + 1, gone + 1)  # past every drop, or the other computer would take it for the deleted one
         conn.execute('INSERT INTO convs VALUES(?, ?, ?, ?) ON CONFLICT(conv) DO UPDATE SET last_ts = max(last_ts, excluded.last_ts)', (conv, '', ts, ts))
         conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
         n = conn.execute('SELECT count(*) FROM keys WHERE conv = ? AND cls = ? AND hash = ?', (conv, KIND, h)).fetchone()[0]
