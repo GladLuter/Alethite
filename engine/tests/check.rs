@@ -669,3 +669,28 @@ fn the_speed_text_is_new_each_time() {
         "Ollama's cache would count it as read already"
     );
 }
+
+#[test]
+fn unloading_stops_after_the_first_that_fails() {
+    let tools = vec!["completion", "tools"];
+    let m = ollama(
+        &[
+            ("a:2b", "2B", tools.clone(), 400.0, 45.0),
+            ("b:4b", "4B", tools, 400.0, 45.0),
+        ],
+        false,
+    );
+    m.route_fn("/api/generate", |b| {
+        if b.get("keep_alive").is_some() {
+            return (500, "{}".into());
+        }
+        (200, json!({"prompt_eval_count": 2000, "prompt_eval_duration": 5_000_000_000u64, "eval_count": 64, "eval_duration": 1_000_000_000u64}).to_string())
+    });
+    run_check(&m.url);
+    let unloads = m
+        .requests()
+        .iter()
+        .filter(|r| r.body.get("keep_alive").is_some())
+        .count();
+    assert_eq!(unloads, 1);
+}

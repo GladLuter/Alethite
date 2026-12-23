@@ -120,18 +120,19 @@ pub fn measure(base: &str, name: &str, d: &Deadline) -> Result<Speed, String> {
     })
 }
 
-/// Ask Ollama to drop the model from memory; errors are ignored.
-pub fn unload(base: &str, name: &str, d: &Deadline) {
+/// Ask Ollama to drop the model from memory; false when it did not answer well.
+pub fn unload(base: &str, name: &str, d: &Deadline) -> bool {
     // What is left of the budget, but at least 2 s so a slow unload still gets a fair try.
     let t = d
         .left()
         .clamp(Duration::from_secs(2), Duration::from_secs(10));
-    let _ = call(
+    call(
         base,
         "/api/generate",
         Some(json!({"model": name, "keep_alive": 0})),
         t,
-    );
+    )
+    .is_ok()
 }
 
 /// True when this model sits fully in video memory.

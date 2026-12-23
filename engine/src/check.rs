@@ -70,8 +70,11 @@ fn check_ollama(base: &str, d: &Deadline) -> OllamaReport {
         }
         rep.models.push(m);
     }
+    // an Ollama that died gives 2 s to each unload: many of them would outlast cg.py, and the whole report would be lost
     for n in loaded {
-        ollama::unload(base, &n, d);
+        if !ollama::unload(base, &n, d) {
+            break;
+        }
     }
     rep.stopped_early = stopped;
     rep
