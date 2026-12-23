@@ -351,6 +351,13 @@ class MaintainTest(unittest.TestCase):
             args.fn(args)
         self.assertEqual(spawn.call_args[0][0][-3:], ['--projects', self.projects, 'maintain'])
 
+    def test_old_background_run_folders_go_with_the_job(self):  # they hold commands and output in clear
+        old = os.path.join(os.path.dirname(self.db), 'bg', 's-old')
+        os.makedirs(old)
+        os.utime(old, (0, 0))
+        self.run_job()
+        self.assertFalse(os.path.exists(old))
+
     def test_on_battery_the_vectors_wait_the_rest_runs(self):
         out = self.run_job(battery=True)
         self.assertEqual((out['embed'], out['sync']['pushed']), ({'skipped': 'battery'}, 2))

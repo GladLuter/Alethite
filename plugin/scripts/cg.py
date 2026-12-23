@@ -322,6 +322,10 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
                 out['errors'].append({'where': 'cleanup', 'error': '%s: %s' % (r['errors'][0]['path'], r['errors'][0]['error'])})
         except Exception as e:
             fault('cleanup', e)
+    if os.name == 'nt':  # the folders of background runs hold commands and output in clear: a start prunes them, and no start may come
+        import bg
+        with contextlib.suppress(OSError):
+            bg._prune(os.path.dirname(a.db))
     try:  # the words of what the index, the sync or a merge forgot or masked go out of the file
         memdb.optimize_fts(conn)
         memdb.vacuum_forgotten(conn)  # once, for what an older version forgot
