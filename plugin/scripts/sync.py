@@ -790,11 +790,22 @@ def _read(path, limit=FACT_BYTES):
     return data
 
 
-def _facts(folder):
+def _facts(folder, vanished=None):
+    """The fact files in `folder`. One that goes between the listing and the look at it is left out alone and joins the set `vanished`."""
     try:
-        return sorted(n for n in os.listdir(folder) if n.endswith('.md') and n.lower() != 'memory.md' and _real(os.path.join(folder, n), False))
+        names = os.listdir(folder)
     except FileNotFoundError:
         return []
+    out = []
+    for n in names:
+        if n.endswith('.md') and n.lower() != 'memory.md':
+            try:
+                if _real(os.path.join(folder, n), False):
+                    out.append(n)
+            except FileNotFoundError:
+                if vanished is not None:
+                    vanished.add(n)
+    return sorted(out)
 
 
 def _memory_at(gen, machine, name):
@@ -983,7 +994,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
     mine, new = read(gens[machine], machine), {}
     if mine is not None:
         # a copy from another computer is not ours to push: it would come back to where it came from
-        ours = [n for n in _facts(memory_dir) if n not in taken and not any(n[:-3].endswith('--' + p) for p in peers)]
+        vanished = set()  # no deletion, whatever it was: the next sync looks again
+        ours = [n for n in _facts(memory_dir, vanished) if n not in taken and not any(n[:-3].endswith('--' + p) for p in peers)]
         many = len(ours)
         if many > FACTS_MAX:  # no computer reads a file of more
             ours = sorted(ours, key=lambda n: os.stat(os.path.join(memory_dir, n)).st_mtime, reverse=True)[:FACTS_MAX]
@@ -991,7 +1003,8 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
         # a new index tells of no deletion, and what is in the share may be the last copy
         k = 'shared:' + key
         was = json.loads(memdb.meta(conn, k) or '{}')
-        gone = (set(was['names']) if was.get('place') == place else set()) - set(ours)
+        before = set(was['names']) if was.get('place') == place else set()
+        gone = before - set(ours) - vanished
         rest = [n for n in mine if n not in gone and n not in ours]  # only in the share
         gone |= set(rest[max(FACTS_MAX - len(ours), 0):])
         for name in ours:
@@ -1004,7 +1017,7 @@ def sync_memory(conn, sync_dir, machine, peers, memory_dir, key, gens, secret, e
                 new[name] = data
         if new or gone & set(mine):
             _write_facts(gens[machine], machine, key, secret, new, gone)
-        now = {'place': place, 'names': sorted(ours), 'over': many > FACTS_MAX}
+        now = {'place': place, 'names': sorted({*ours, *(before & vanished)}), 'over': many > FACTS_MAX}
         if now['over'] and not was.get('over'):  # once, not at every sync
             errors.append({'where': 'memory', 'machine': machine, 'error': t('facts_over', dir=memory_dir, n=many, most=FACTS_MAX)})
         if now != was:

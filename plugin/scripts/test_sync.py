@@ -887,6 +887,24 @@ class SyncTest(unittest.TestCase):
         self.b.sync()
         self.assertIn('stays.md', os.listdir(self.b.memory))  # what the other computer has taken in stays there
 
+    def test_a_fact_file_that_goes_between_the_listing_and_the_look_takes_no_fact_out_of_the_share(self):
+        for name in ('a.md', 'b.md', 'c.md'):
+            self.a.fact(name, 'v1')
+        self.a.sync()
+        real = cgsync._real
+
+        def look(path, want_dir):
+            if os.path.basename(path) == 'b.md' and os.path.dirname(path) == self.a.memory:
+                raise FileNotFoundError(2, 'gone', path)
+            return real(path, want_dir)
+
+        with mock.patch.object(cgsync, '_real', look):
+            self.assertEqual(self.a.sync()['errors'], [])
+        self.assertEqual(sorted(self.a.shared_facts()), ['a.md', 'b.md', 'c.md'])
+        os.remove(os.path.join(self.a.memory, 'b.md'))
+        self.a.sync()
+        self.assertEqual(sorted(self.a.shared_facts()), ['a.md', 'c.md'])  # deleted for good, it goes out of the share
+
     def test_facts_that_are_only_in_the_share_are_not_taken_for_deleted(self):
         self.a.fact('kept.md', 'v1')
         self.a.sync()
