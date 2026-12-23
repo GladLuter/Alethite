@@ -2,6 +2,7 @@
 fetching alethite-engine.exe, and running it. Only cg.py calls this; the engine is the one process that talks to a model."""
 import base64
 import collections
+import contextlib
 import datetime
 import functools
 import glob
@@ -11,6 +12,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -225,6 +227,22 @@ def _put(tmp, dest):
         pass
 
 
+def _sweep(bin_dir, keep):
+    """After a good download: the engines of other versions (folders named by a sum) and the cut downloads go; nothing else in bin does."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(bin_dir):
+            folder = os.path.join(bin_dir, name)
+            if not re.fullmatch('[0-9a-f]{64}', name) or not os.path.isdir(folder):
+                continue
+            if name != keep:
+                shutil.rmtree(folder, ignore_errors=True)  # a running exe stays, the next download tries again
+                continue
+            for part in os.listdir(folder):
+                if part.endswith('.part'):
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(folder, part))
+
+
 def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None):
     """Downloads engine.json's url into home/bin/<sha256>/, up to 50 MB (and before the monotonic `deadline`), checks the sum, renames atomically.
     Any failure: no partial file, ValueError."""
@@ -254,6 +272,7 @@ def fetch_engine(plugin_dir, home, urlopen=urllib.request.urlopen, deadline=None
         if h.hexdigest() != sha:
             raise ValueError(t('agents_fetch_sum'))
         _put(tmp, dest)
+        _sweep(os.path.join(home, 'bin'), sha)
         return dest
     except Exception as e:
         if tmp:

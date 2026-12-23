@@ -851,6 +851,18 @@ class FetchTest(Base):
         self.assertEqual(path, os.path.join(self.home, 'bin', hashlib.sha256(data).hexdigest(), agents.EXE))
         self.assertEqual(agents.engine_path(plug, self.home), path)
 
+    def test_old_engines_and_cut_downloads_go_after_a_good_download(self):
+        data = b'MZ' + b'o' * 1000
+        plug = self.plugin(data)
+        bin_dir = os.path.join(self.home, 'bin')
+        for name in ('a' * 64 + '/' + agents.EXE, hashlib.sha256(data).hexdigest() + '/x.part', 'mine/keep.txt'):
+            path = os.path.join(bin_dir, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w').close()
+        agents.fetch_engine(plug, self.home, self.opener(data))
+        self.assertEqual(sorted(os.listdir(bin_dir)), sorted(['mine', hashlib.sha256(data).hexdigest()]))
+        self.assertEqual(sorted(self.leftovers()), sorted([agents.EXE, 'keep.txt']))
+
     def test_a_downloaded_engine_changed_on_disk_is_not_run(self):
         data = b'MZ' + b'y' * 1000
         plug = self.plugin(data)
