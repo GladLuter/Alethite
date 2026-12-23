@@ -1,10 +1,15 @@
 import { expect, test } from 'claude-code/testing'
-import { baseTrouble, CARD_COLORS, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth } from '../hooks/band'
+import { baseTrouble, CARD_COLORS, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, cardAlt, cardSvg, COLD, columns, delayTimes, desktopWidth, fitRow, lineTokens, money, newerLimits, termWidth, tokensWidth, when } from '../hooks/band'
 import { setLanguage, T } from '../hooks/text'
 
 setLanguage('ru')
 
 const now = 10_000_000_000
+test('when: a week ahead is told apart from today by its date', () => {
+  const day = (days: number) => when(new Date(now + days * 86_400_000).toISOString(), now).replace(/ *\d\d:\d\d.*/, '')
+  expect(day(7)).toMatch(/\d/)
+  expect(day(2)).not.toMatch(/\d/)
+})
 const snap = (over = {}) => ({ id: 'id', model: 'claude-opus-5-5', now, tokens: 120_000, at: now - 37 * 60_000, cost: null as number | null,
   limits: [{ kind: 'five_hour', percentUsed: 37, resetsAt: new Date(now + 3_600_000).toISOString() }, { kind: 'seven_day', percentUsed: 12 }], ...over })
 const status = (over = {}) => ({ convs: 1539, size_mb: 99.05, vectors: { with_vectors: 19557, total: 19557, failed: 0 },

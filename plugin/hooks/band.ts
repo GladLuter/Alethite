@@ -24,7 +24,10 @@ export const when = (iso: string, now: number) => {
   const d = new Date(iso)
   if (Number.isNaN(+d)) return '?'
   const time = d.toLocaleTimeString(T.locale, { hour: '2-digit', minute: '2-digit' })
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString(T.locale, { weekday: 'short' })} ${time}`
+  if (d.toDateString() === new Date(now).toDateString()) return time
+  // 6 days or more away the weekday alone can be today's own: the date too
+  const far = Math.abs(+d - now) >= 6 * 86_400_000
+  return `${d.toLocaleDateString(T.locale, { weekday: 'short', ...(far && { day: 'numeric', month: 'short' }) })} ${time}`
 }
 
 const cacheText = (s: Snap) => {
