@@ -411,6 +411,14 @@ class LeftOutTest(Base):
         repo(os.path.join(self.home, 'inner'))
         self.assertEqual(self.new(os.path.join(self.home, 'inner')), {'ok': False, 'error': texts.t('sandbox_own_folder')})
 
+    def test_files_behind_a_junction_are_named(self):
+        repo(self.project, **{'lib/m.py': 'm', 'lib/n.py': 'n'})
+        other = os.path.join(self.tmp, 'other')
+        shutil.move(os.path.join(self.project, 'lib'), other)
+        _winapi.CreateJunction(other, os.path.join(self.project, 'lib'))
+        out = self.made()
+        self.assertEqual((out['files'], out.get('note')), (1, texts.t('sandbox_links', names='lib')))
+
     def test_submodules_and_nested_repositories_are_named(self):
         repo(self.project)
         repo(os.path.join(self.project, 'nested'))

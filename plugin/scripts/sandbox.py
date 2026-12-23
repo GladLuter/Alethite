@@ -137,6 +137,15 @@ def _plain(top, name, seen):
     return st if stat.S_ISREG(st.st_mode) else None
 
 
+def _link_on(top, name, seen):
+    """The first part of `name` that `_plain` found to be a link or junction, as a path of the project, or None."""
+    path, parts = _long(top), name.split('/')
+    for i, part in enumerate(parts):
+        path = os.path.join(path, part)
+        if path in seen and _is_link(seen[path]):
+            return '/'.join(parts[:i + 1])
+
+
 def _private(home):
     """The folders of the mod's own data, which no copy holds: its home (settings and index) and the index folder when it is another."""
     folders = [home, crypto.HOME_DIR]
@@ -163,10 +172,11 @@ def _outside(top, away):
 
 
 def _files(top, away):
-    """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out)."""
+    """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out,
+    the links and junctions that are not followed)."""
     # shortcut: a submodule and a nested repository are listed as a folder and only named; list them by their own git when one is tested
     out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, away))
-    seen, files, left = {}, [], []
+    seen, files, left, links = {}, [], [], {}
     names = dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0')))
     folders = {n[:i] for n in names for i, c in enumerate(n) if c == '/'}  # a tracked file that is a folder now lists what is in it
     for name in names:
@@ -174,10 +184,14 @@ def _files(top, away):
         if st:
             files.append((name, st.st_size))
             continue
+        link = _link_on(top, name.rstrip('/'), seen)
+        if link:
+            links[link] = None
+            continue
         folder = seen.get(os.path.join(_long(top), *name.rstrip('/').split('/')))
-        if folder and stat.S_ISDIR(folder.st_mode) and not _is_link(folder) and name not in folders:
+        if folder and stat.S_ISDIR(folder.st_mode) and name not in folders:
             left.append(name.rstrip('/'))
-    return files, left
+    return files, left, list(links)
 
 
 def _state(top, away):
@@ -548,7 +562,7 @@ def _build(root, top, packages, run, home, plugin_dir):
         for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
             _delete(os.path.join(repo, name))
         state = _state(top, away)
-        files, left = _files(top, away)  # listed right beside the state, so both speak of the same files
+        files, left, links = _files(top, away)  # listed right beside the state, so both speak of the same files
         count, notes = _copy_project(top, repo, files)
         if _state(top, away) == state:
             break
@@ -556,6 +570,8 @@ def _build(root, top, packages, run, home, plugin_dir):
         notes.append(t('sandbox_changed'))
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
+    if links:
+        notes.append(t('sandbox_links', names=', '.join(links)))
     held = _inside(top, list(filter(os.path.isdir, private)))
     if held:
         notes.append(t('sandbox_own_left', names=', '.join(dict.fromkeys(held))))
