@@ -143,7 +143,8 @@ def build_handoff(projects, session_id, today, memory_dir=None, level='off', cle
         # by pos: the order of the conversation; the parts of one message share its pos and keep their own order (a stable sort)
         return t('handoff_stopped') + '\n' + t('handoff_old_yes') + '\n' + '\n\n'.join(s for _, s in sorted(items, key=lambda i: i[0]))
 
-    fixed = [(r['pos'], t('handoff_owner') + _clip(compress(redact(r['text']), level), 1500)) for r in owner[-4:]]
+    own = 'full' if level == 'ultra' else level  # the owner's words keep their punctuation: "Yes, but don't push" needs its commas
+    fixed = [(r['pos'], t('handoff_owner') + _clip(compress(redact(r['text']), own), 1500)) for r in owner[-4:]]
     if turns and (not owner or turns[-1][0] > owner[-1]['pos']):
         pos, parts = turns.pop()
         s = compress(redact('\n\n'.join(parts)), level)  # the tail is kept: the probe lost the decisive last paragraph by clipping the head only

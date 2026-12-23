@@ -42,7 +42,7 @@ class CompressTest(unittest.TestCase):
 
     def test_ultra_drops_punctuation_and_capitals_of_plain_words_only(self):
         out = compress('Кэш, API и GitHub: работает? «Модель» — да. M a.txt', 'ultra')
-        self.assertEqual(out, 'кэш API GitHub работает? «Модель» да M a.txt')  # the word the search matched keeps its case too
+        self.assertEqual(out, 'кэш API GitHub работает? «Модель» да. M a.txt')  # the word the search matched keeps its case too
 
     def test_code_paths_links_numbers_names_and_flags_go_through_as_they_are(self):
         keep = ['`cg.py index --rebuild`', 'C:\\Users\\Ann\\x.py', '~/.claude/projects', 'https://example.com/a_b?c=1', '42', 'snake_case',
@@ -67,7 +67,7 @@ class CompressTest(unittest.TestCase):
         self.assertEqual(compress('- пункт списка\n- второй', 'ultra'), 'пункт списка\nвторой')
 
     def test_abbreviations_of_and_who_keep_the_sense(self):  # the review of PR 1
-        for text, want in [('at 9 AM', '9 AM'), ('Mode: ON', 'mode ON'), ('12 of 12 tests passed; 3 of 40 failed', '12 of 12 tests passed 3 of 40 failed'),
+        for text, want in [('at 9 AM', '9 AM'), ('Mode: ON', 'mode ON'), ('12 of 12 tests passed; 3 of 40 failed', '12 of 12 tests passed; 3 of 40 failed'),
                            ('who deleted the file?', 'who deleted file?')]:
             self.assertEqual(compress(text, 'ultra'), want, text)
         self.assertEqual(compress('И это всё', 'ultra'), 'всё')  # a one-letter word in capitals is no abbreviation
@@ -83,7 +83,7 @@ class CompressTest(unittest.TestCase):
                            ('…the file` then run `git log --grep in the repo`', '…the file` then run `git log --grep in the repo`'),
                            ('``git commit -m the`` is it', '``git commit -m the``'), ('``a the b`` then the `c the d`', '``a the b`` then `c the d`'),
                            ('range 10 – 20, ratio 3 : 4', 'range 10 – 20, ratio 3 : 4'), ('100 – 120 мс', '100 – 120 мс'), ('кэш – это память', 'кэш память'),
-                           ('Сказал Ивану и Ольге Петровой. Модель другая', 'сказал Ивану Ольге Петровой модель другая'),
+                           ('Сказал Ивану и Ольге Петровой. Модель другая', 'сказал Ивану Ольге Петровой. модель другая'),
                            ('In the Counter and Dockerfile of branch Release', 'counter Dockerfile of branch Release'),
                            ('- Пункт про Release\n1. Второй', 'пункт про Release\n1. второй'), ('см `cg.py` Release', 'см `cg.py` Release'),
                            ('…Петров сказал', '…Петров сказал'), ('if a and b:', 'if a and b'), ('если a > b', 'если a > b'), ('а и б сидели', 'а и б сидели'),
@@ -94,6 +94,20 @@ class CompressTest(unittest.TestCase):
             for level in ('lite', 'full'):
                 self.assertEqual(compress(text, level), text)
         self.assertEqual(compress('odd ` the line\nand the next', 'full'), 'odd ` the line\nnext')  # the line alone
+
+    def test_ultra_never_joins_a_negation_to_the_order_after_it(self):  # «No, delete it» is not «no delete it»
+        for no, order in (('No', 'delete the archive'), ('Never', 'push'), ('Нет', 'удаляй архив'), ('Не', 'надо'), ('Ні', 'видаляй архів'), ('Без', 'тестів')):
+            for sep in (', ', '. ', '.\n', ',\n', '! ', '; '):
+                out = compress(no + sep + order + '.', 'ultra')
+                self.assertIn(no.lower() + sep.rstrip(' \n'), out.lower(), (no, sep, out))
+                self.assertEqual(compress(out, 'ultra'), out)
+        for level in ('full', 'ultra'):  # the mark of a sentence stays where its last word goes
+            for text in ('Do not push it. Release the tag.', 'Я не выкатывал это. Отметил релиз.', 'Я не викочував це. Позначив реліз.'):
+                out = compress(text, level)
+                self.assertRegex(out, r'\w\. \w', (level, out))
+                self.assertEqual(compress(out, level), out)
+        for text in ('3.5 1.2.3 cg.py v2.1.303 C:\\a.b\\c.d', 'see `x`. then', 'see `x`! then'):
+            self.assertEqual(compress(text, 'ultra'), text)
 
     def test_long_runs_stay_linear(self):  # each of these took 7-17 s
         for text, level in [('`a ' * 20001, 'ultra'), ('``a ' * 20001, 'ultra'), ('a ` b\n' * 20000, 'ultra'), ('` ' * 20000 + 'x', 'ultra'), ('x' + ' ' * 40000 + 'x', 'lite'), ('**a ' * 20000, 'lite'), ('**a ' * 20000, 'ultra')]:

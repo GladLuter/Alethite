@@ -246,7 +246,7 @@ The plugin compresses what it puts into the model's context itself: the results 
   - `off`: no compression.
   - `lite`: spaces and markup.
   - `full`: plus function words.
-  - `ultra`: plus punctuation and the capital letter that opens a line or a sentence (the default).
+  - `ultra`: plus punctuation and the capital letter that opens a line or a sentence (the default). The marks that end a sentence and the comma after a negation stay, so "No, delete it" keeps its sense. Your own words are compressed as `full` at most.
 - **To see what a level does** on any text:
   ```powershell
   python C:\_git\Alethite\plugin\scripts\cg.py compress --level ultra --file note.txt

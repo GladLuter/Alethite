@@ -351,6 +351,10 @@ class HandoffTest(unittest.TestCase):
         self.assertIn('claude --resume S', t)
         self.assertLess(len(t), len(self.build()))
 
+    def test_the_owners_words_keep_their_commas_at_ultra(self):
+        self.write('P/S.jsonl', [u("Yes, but don't push, release it"), a([text('done')], mid='m1')])
+        self.assertIn("Yes, but don't push, release", self.build(None, 'ultra'))
+
     def test_unknown_session(self):
         for lang, word in (('ru', 'не найдена'), ('uk', 'не знайдено'), ('en', 'not found')):
             use_lang(self, lang)

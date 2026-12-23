@@ -132,7 +132,8 @@ EXACT = ('tool', 'error', 'lesson')  # a command, an error message and a lesson 
 def _squeeze(items, field, level):
     """`items` with `field` compressed at `level` (stage 3): what the model reads of the memory. A tool call is a command, an error is the
     trace it is found by, a lesson its own words: as they are. In every kind a tag or a mark of ours is broken (`defused`)."""
-    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], level))}) for i in items]
+    own = 'full' if level == 'ultra' else level  # the owner's words keep their punctuation
+    return [dict(i, **{field: defused(i[field] if i.get('kind') in EXACT else compress(i[field], own if i.get('kind') == 'owner' else level))}) for i in items]
 
 
 def _expand(a):
