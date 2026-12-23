@@ -1703,6 +1703,13 @@ class MoveTest(unittest.TestCase):
             self.move()
         self.assertEqual(str(e.exception), t('index_dir_locked_after', dir=self.target))
         self.assertEqual(self.fields()['indexDir'], self.target)
+        self.move(where=Where(self.new_db(), None, False, None))  # a run with --db: the index at home may be the one in use, and is not offered
+        self.assertEqual(self.ui.asked, [])
+        where = resolve(self.home, self.free)  # the repeat asks, as that text says, though no line names the old copy
+        self.assertEqual(self.move(where=where, ui=FakeUI([False]))['notes'], [t('index_dir_here', dir=self.target), t('index_old_kept', dir=self.home)])
+        self.assertEqual((self.ui.asked, self.old_copy(self.new_db())), ([t('dlg_delete_old_index', dir=self.home)], self.home))
+        self.assertEqual(self.move(where=where)['notes'], [t('index_dir_here', dir=self.target)])
+        self.assertEqual((len(self.ui.asked), os.path.exists(self.src), self.old_copy(self.new_db())), (1, False, None))
 
     def test_a_locked_index_on_the_here_path_is_busy_because_nothing_moved(self):
         self.full_home()

@@ -591,6 +591,11 @@ def _switch(out, where, target, key, ui, drive_type, free):
         if os.path.isfile(src):
             with contextlib.closing(memdb.connect(src)) as conn:
                 old = _old_copies(memdb.meta(conn, 'old_copy'))
+                # a move that was killed or found the index locked right after the switch wrote no line for the copy it left at home. Not for a run
+                # with --db (nothing is `configured`): there the index at home is the one in use
+                if where.configured and not at_home and _left(crypto.HOME_DIR) and not any(_same_folder(d, crypto.HOME_DIR) for d in old):
+                    old.append(crypto.HOME_DIR)
+                    _set_old(conn, old)
         out['done'] = True  # after the read: a locked index there is a "busy" that changed nothing, and it is true
         out['here'] = True  # the reply does not announce a move
         notes.append(t('index_dir_here', dir=folder))
