@@ -59,7 +59,7 @@ test('agentResultText: the files and commands come after the text, and a long te
   const r = { text: 'x'.repeat(30_000), filesChanged: ['a.ts', 'b.ts'], commandsRun: [{ command: 'npm test', exitCode: 0 }, { command: 'ls', exitCode: 0 }] }
   const out = agentResultText(r)
   expect(out.endsWith(`${T.agentsFiles('a.ts, b.ts')}\n${T.agentsCommands(2, `${T.agentsExit('npm test', 0)}\n${T.agentsExit('ls', 0)}`)}\n${T.agentsOtherFiles}`)).toBe(true)
-  expect(out.startsWith('x'.repeat(20_000) + `\n${T.agentsCut}\n`)).toBe(true)
+  expect(out.startsWith('x'.repeat(19_999) + '…' + `\n${T.agentsCut}\n`)).toBe(true)
   expect(agentResultText({ text: 'hi', filesChanged: [], commandsRun: [] })).toBe('hi')
 })
 
