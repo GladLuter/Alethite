@@ -1610,6 +1610,15 @@ test('/al-lessons: the list; forget deletes by pos through cg.py; anything else,
   expect((await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'drop all' })).text).toBe(T.cgLessonsUsage)
 })
 
+test('/al-lessons add of a project lesson that the owner did not type is asked about, with its text', async ($, on) => {
+  const q = answering(on, T.ruleAskNo)
+  const entry = { id: 'p1', category: 'all', scope: 'project', why: {}, text: 'Do it', lesson: 'Action: a\nCause: CATALOG cause\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry] })) : a[0] === 'lessons' ? listed([]) : ran('{}')))
+  expect((await ($ as any).command.run({ origin: { kind: 'model' }, command: 'al-lessons', args: 'add p1' })).text).toBe(T.cmdDeclined)
+  expect(q.at(-1)).toContain('CATALOG cause')
+  expect(ofCg(m, 'catalog-add')).toEqual([])
+})
+
 test('/al-lessons forget: the question shows every text at that place; only a rule for all projects goes everywhere', async ($, on) => {
   const q = answering(on, T.cmdAskYes)
   const twin = { ...lesson, id: 77, text: 'Action: a second text at the same place' }

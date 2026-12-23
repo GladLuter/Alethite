@@ -1277,14 +1277,15 @@ const afterSave = async ($: EngineInterface, python: string, old: Lesson[], isNe
 }
 
 // As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
-const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, origin: unknown, ref: number | string) => {
+const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, e: { command: string; args: string; origin?: unknown }, ref: number | string) => {
   let entry: CatalogEntry | undefined
   if (typeof ref === 'number') {
     entry = c.catalogShown.get(await $.session.id())?.[ref - 1]
     if (!entry) return { text: T.catalogShowAgain, lessons }
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
-  if (isRule && !typedByOwner(origin)) {
+  if (entry && !isRule && !(await ownerTyped($, e, `\n\n${fenced(shownPreview(entry.lesson))}`))) return { text: T.cmdDeclined, lessons } // saved after a Yes, as any lesson of a project
+  if (isRule && !typedByOwner(e.origin)) {
     if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
@@ -2394,7 +2395,7 @@ export const register: Register = (on, options) => {
           return typeof why === 'string' ? { text: why } : why
         }
         const before = lessonList
-        const added = await addFromCatalog($, c, before, isLessonsOn, e.origin, cat.ref)
+        const added = await addFromCatalog($, c, before, isLessonsOn, e, cat.ref)
         if (added.lessons !== before) lessonList = added.lessons // a re-read: the timer's newer list, read while the question was open, stays
         return { text: added.text }
       } catch (err) {
