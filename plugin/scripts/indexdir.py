@@ -520,9 +520,10 @@ def _old_copies(value):
 
 
 def _left(folder):
-    """Whether an index file, the index or its backup, still lies in the folder of an old copy."""
+    """Whether an index file, the index or its backup, still lies, or may lie, in the folder of an old copy: a folder that is not there now
+    (a disk that is not connected) counts."""
     import encrypt
-    return any(os.path.isfile(p) for p in encrypt._files(os.path.join(folder, 'index.db')))
+    return not os.path.isdir(folder) or any(os.path.isfile(p) for p in encrypt._files(os.path.join(folder, 'index.db')))
 
 
 def _set_old(conn, folders):

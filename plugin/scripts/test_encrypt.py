@@ -1122,14 +1122,15 @@ class EncryptTest(unittest.TestCase):
         a, cur = self.a, os.path.dirname(self.a.db)
         old = self.old_copies(a, sealed=secrets.token_bytes(32), plain=None)
         note = t('note_old_copy_open', dir=old['plain'], cur=cur)
+        away = t('note_old_copy_away', dir=os.path.join(self.root, 'gone'), cur=cur)  # its disk may be unplugged, with the text in clear on it
         res = self.on(a)
-        self.assertEqual((res['done'], res['notes']), (False, [note]))
+        self.assertEqual((res['done'], res['notes']), (False, [note, away]))
         self.assertEqual(encrypt.status(a.db, old.values())['notes'], [note])
         path = os.path.join(old['plain'], 'index.db')
         os.rename(path, os.path.join(old['plain'], 'index.before-stage2.db'))  # the backup alone holds the text too
-        self.assertEqual(self.on(a)['notes'], [note])
+        self.assertEqual(self.on(a)['notes'], [note, away])
         os.remove(os.path.join(old['plain'], 'index.before-stage2.db'))
-        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([], []))
+        self.assertEqual((self.on(a)['notes'], encrypt.status(a.db, old.values())['notes']), ([away], []))
 
     def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it
         a = self.a

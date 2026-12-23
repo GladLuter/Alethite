@@ -393,7 +393,9 @@ def _encrypt(action, db, sync_dir, cipher, machine, ui, key, index_cipher, **kw)
             _share(conn, sync_dir, machine, key, cipher, ui, notes, **kw)
     if _size(db):
         with contextlib.closing(memdb.connect(db)) as conn:
-            notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'plain')]
+            noted = _noted(conn)
+        notes += [t('note_old_copy_open', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, noted, 'plain')]
+        notes += [t('note_old_copy_away', dir=d, cur=os.path.dirname(db)) for d in noted if os.path.isabs(d) and not os.path.isdir(d)]
     return _result(action, notes)
 
 

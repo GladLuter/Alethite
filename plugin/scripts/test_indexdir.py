@@ -236,7 +236,7 @@ class StatusTest(unittest.TestCase):
         os.remove(os.path.join(gone, 'index.db'))
         os.rename(os.path.join(backup, 'index.db'), os.path.join(backup, 'index.before-stage2.db'))  # its backup holds the text too
         self.meta(old_copy='\n'.join((gone, backup, 'X:\\away')))
-        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=backup)])
+        self.assertEqual(indexdir.status(self.conn, None)['notes'], [t('index_old_copy', dir=backup), t('index_old_copy', dir='X:\\away')])  # a disk that is not connected may still hold it
 
     def meta(self, **kv):
         self.conn.executemany('INSERT INTO meta VALUES(?, ?)', kv.items())

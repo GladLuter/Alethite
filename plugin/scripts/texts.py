@@ -184,6 +184,7 @@ EN = {
     'note_old_copy_encrypted': 'an old copy of the index in {dir} is still encrypted, and only the recovery code opens it now. If the index folder {cur} is away one day, the mod would find that copy in its place and could not read it. To delete the copy, run /al-index-dir {cur} and answer Yes',
     'note_cut_copy': 'a copy of the index that is not encrypted lies beside it: {path}. If no /al-encrypt is running now, it was left by one that was cut off. Repeat the command to delete it',
     'note_old_copy_open': 'an old copy of the index in {dir} is not encrypted, and all its text can be read without a key. To delete the copy, run /al-index-dir {cur} and answer Yes',
+    'note_old_copy_away': 'the folder {dir} cannot be reached now, and an old copy of the index that is not encrypted may still lie there. If it lies on a disk that is not connected, connect the disk and repeat /al-encrypt on. If you deleted that folder yourself, make an empty folder with that name and run /al-index-dir {cur}',
 
     # indexdir.py: where the index is
     'index_settings_unreadable': 'the settings file cannot be read, so it is not known where the index is: {path} ({e}). Fix the file and repeat',
@@ -503,6 +504,7 @@ RU = {
     'note_old_copy_encrypted': 'старая копия индекса в {dir} осталась зашифрованной, и открыть её теперь можно только кодом восстановления. Если папка индекса {cur} когда-нибудь окажется недоступна, мод найдёт вместо неё эту копию и не сможет её прочитать. Чтобы удалить копию, выполните /al-index-dir {cur} и ответьте «Да»',
     'note_cut_copy': 'рядом с индексом лежит его незашифрованная копия: {path}. Если /al-encrypt сейчас не работает, она осталась от прерванной команды. Повторите команду, чтобы удалить копию',
     'note_old_copy_open': 'старая копия индекса в {dir} не зашифрована, и весь её текст читается без ключа. Чтобы удалить копию, выполните /al-index-dir {cur} и ответьте «Да»',
+    'note_old_copy_away': 'папка {dir} сейчас недоступна, и в ней всё ещё может лежать незашифрованная старая копия индекса. Если она лежит на отключённом диске, подключите диск и повторите /al-encrypt on. Если вы удалили эту папку сами, создайте пустую папку с этим именем и выполните /al-index-dir {cur}',
 
     'index_settings_unreadable': 'файл настроек не читается, поэтому неизвестно, где индекс: {path} ({e}). Исправьте файл и повторите',
     'index_settings_fallback': 'файл настроек {path} не читается ({e}), работаю с индексом в {home}. Если индекс лежит в другой папке, всё, что сохранится до тех пор, останется в {home} и в него не попадёт. Исправьте файл, чтобы снова пользоваться папкой индекса',
@@ -820,6 +822,7 @@ UK = {
     'note_old_copy_encrypted': 'стара копія індексу в {dir} лишилася зашифрованою, і відкрити її тепер можна лише кодом відновлення. Якщо тека індексу {cur} колись буде недоступна, мод знайде замість неї цю копію і не зможе її прочитати. Щоб видалити копію, виконайте /al-index-dir {cur} і відповідайте «Так»',
     'note_cut_copy': 'поруч з індексом лежить його незашифрована копія: {path}. Якщо /al-encrypt зараз не працює, вона лишилася від перерваної команди. Повторіть команду, щоб видалити копію',
     'note_old_copy_open': 'стара копія індексу в {dir} не зашифрована, і весь її текст читається без ключа. Щоб видалити копію, виконайте /al-index-dir {cur} і відповідайте «Так»',
+    'note_old_copy_away': 'тека {dir} зараз недоступна, і в ній усе ще може лежати незашифрована стара копія індексу. Якщо вона лежить на від\'єднаному диску, під\'єднайте диск і повторіть /al-encrypt on. Якщо ви видалили цю теку самі, створіть порожню теку з цією назвою і виконайте /al-index-dir {cur}',
 
     'index_settings_unreadable': 'файл налаштувань не читається, тому невідомо, де індекс: {path} ({e}). Виправте файл і повторіть',
     'index_settings_fallback': 'файл налаштувань {path} не читається ({e}), працюю з індексом у {home}. Якщо індекс лежить в іншій теці, усе, що збережеться доти, лишиться в {home} і в нього не потрапить. Виправте файл, щоб знову користуватися текою індексу',
