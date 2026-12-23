@@ -864,9 +864,10 @@ class PlaceTest(Base):
         root = os.path.join(self.place, out['copy'][:-7])
         self.assertTrue(os.path.isfile(os.path.join(root, 'repo', 'a.txt')), out)
         self.assertEqual(self.run_in(out['copy'])['stdout'], 'ran')
-        rights = subprocess.run(['icacls', root], capture_output=True, check=True).stdout.decode('oem', errors='replace')
-        self.assertNotIn('(I)', rights)
-        self.assertEqual(rights.count('(OI)(CI)(F)'), 3, rights)
+        for folder in (self.place, root):  # the records lie in the first
+            rights = subprocess.run(['icacls', folder], capture_output=True, check=True).stdout.decode('oem', errors='replace')
+            self.assertNotIn('(I)', rights)
+            self.assertEqual(rights.count('(OI)(CI)(F)'), 3, rights)
         self.setting('')
         self.assertIn('ask', self.gated())  # no yes was given for this project
 
@@ -887,6 +888,8 @@ class PlaceTest(Base):
         write(theirs, 'mine')
         self.assertEqual(self.gated()['ok'], False)
         self.assertEqual(read(theirs), 'mine')
+        rights = subprocess.run(['icacls', self.place], capture_output=True, check=True).stdout.decode('oem', errors='replace')
+        self.assertIn('(I)', rights)  # nor the rights of a folder that holds something already
 
     def test_scenarios_move_to_a_new_place_and_health_names_both(self):
         first = self.made()

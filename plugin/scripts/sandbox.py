@@ -665,6 +665,8 @@ def _new(project, packages, home, plugin_dir, take, allow):
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
     if configured:
+        if not os.listdir(base):  # the records and locks lie in it as they are; a folder that holds something else keeps its rights
+            _lock_down(base)
         places = os.path.join(home, PLACES)
         crypto.atomic_write(places, json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'))
     with bg._qlock(base):
