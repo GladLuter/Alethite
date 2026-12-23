@@ -267,7 +267,7 @@ The index (with its backup `index.before-stage2.db`, if there is one) and everyt
 **The ciphers.** The index and the sync folder are encrypted each in its own way, and each computer chooses them itself:
 - The index, key `indexCipher`:
   - `sqlcipher` (the default): SQLCipher, needs the `sqlcipher3` package.
-  - `efs`: the file encryption of Windows itself. It needs Windows Pro (or Enterprise, Education) and an NTFS drive. There is no package to install. The whole plugin folder `%USERPROFILE%\.claude\alethite` goes under EFS, and the index folder too if it is another one: the index, its journal, the backups, the handoffs, `settings.json`, `forgotten.json`.
+  - `efs`: the file encryption of Windows itself. It needs Windows Pro (or Enterprise, Education) and an NTFS drive. There is no package to install. The whole plugin folder `%USERPROFILE%\.claude\alethite` goes under EFS, and the index folder too if it is another one: the index, its journal, the backups, the handoffs, the logs of background runs (`bg`), `settings.json`, `forgotten.json`.
 - The sync folder, key `shareCipher`:
   - `sqlcipher` (the default): SQLCipher, needs the `sqlcipher3` package.
   - `cryptography`: AES-GCM, built into Windows (`bcrypt.dll`). The `cryptography` package is no longer needed.
@@ -332,6 +332,7 @@ The background job and the `recall` and `lesson_save` tools use the new folder o
 What else to know:
 - **What moves:** `index.db`, its backup `index.before-stage2.db` (if there is one), the `handoffs` folder and the background job's `job.xml`. An encrypted index moves encrypted. An index under EFS stays under EFS: the target folder is encrypted before the copy.
 - **What stays on C:** the `settings.json` file (it holds the encryption key and the new `indexDir` line) and Claude Code's conversations, `%USERPROFILE%\.claude\projects`.
+- **What stays in the old folder:** `bg`, the commands and logs of the background runs so far. The mod does not look into it any more: delete it by hand once no background run is going. New runs get a `bg` beside the index in its new place.
 - **A refusal.** The command changes nothing and names the reason if:
   - the folder is not on a local fixed disk (network paths, network disks and removable disks do not fit) or lies inside OneDrive
   - the folder already holds another `index.db`, and the command does not write over a foreign index

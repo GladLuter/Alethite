@@ -1316,10 +1316,13 @@ class EncryptTest(unittest.TestCase):
         home, folder = self.apart(a)
         folder, backup, handoff, lock = self.efs_files(a)
         job = os.path.join(folder, 'job.xml')
-        with open(job, 'w', encoding='utf-8') as f:
-            f.write('<Task/>')
+        log = os.path.join(folder, 'bg', 'S1-1', '1', 'log.txt')  # of a background run
+        os.makedirs(os.path.dirname(log))
+        for path in (job, log):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('<Task/>')
         self.assertTrue(self.efs(a)['done'])
-        paths = (home, crypto.settings_path(a.db), folder, a.db, backup, os.path.dirname(handoff), handoff, job)
+        paths = (home, crypto.settings_path(a.db), folder, a.db, backup, os.path.dirname(handoff), handoff, job, log)
         self.assertEqual([crypto.efs_on(p) for p in paths], [True] * len(paths))
         self.assertTrue(self.off(a)['done'])
         self.assertEqual([crypto.efs_on(p) for p in paths], [False] * len(paths))

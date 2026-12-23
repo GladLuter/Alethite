@@ -226,13 +226,13 @@ def _efs_probed(db, index_cipher):
 
 def _own_only(folder):
     """EFS takes everything that lies in a folder, so an index folder that is not the mod's own one may hold only what the mod makes in it: the
-    index files and their copies, journals and locks (index.*), `handoffs` and job.xml. Else it is told, and nothing is changed."""
+    index files and their copies, journals and locks (index.*), `handoffs`, `bg` (the background runs) and job.xml. Else it is told, and nothing is changed."""
     try:
         names = [n.lower() for n in os.listdir(folder)]
     except OSError as e:
         _unlistable(e)  # a folder that is not there yet holds nothing
         return
-    if any(not (n.startswith('index.') or n in ('handoffs', 'job.xml')) for n in names):
+    if any(not (n.startswith('index.') or n in ('handoffs', 'bg', 'job.xml')) for n in names):
         raise ValueError(t('efs_foreign_files', dir=folder))
 
 
