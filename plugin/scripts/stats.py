@@ -44,7 +44,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     # what the audit charges to the results of recall and recall_more: their tokens in the context of every later request
     tools = [c for c in R['categories'] if c['category'] in MOD_CATEGORIES]
     lean = savings.lean_stats(projects, since, until, gone, time.time() if now is None else now, cache_path)
-    return {'since': since, 'until': until, 'days_with_calls': meta['days_with_calls'], 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
+    return {'since': cc_token_audit.local_day(since), 'until': until and cc_token_audit.local_day(until), 'days_with_calls': meta['days_with_calls'], 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
             'lean_ref_tokens': lean['ref_tokens'], 'lean_ref_since': lean['ref_since'], 'cost_main': cost, 'owner_msgs': n, 'usd_per_owner_msg': cost / n if n else None,
             'usd_per_owner_msg_all': cost_all / n if n else None,
             'rewrite_share': rw['total']['share_of_all_cost'], 'idle60_share': rw['by_cause']['idle >= 60 min']['share_of_all_cost'],
@@ -62,7 +62,7 @@ def _mem_event(path, o, ours):
     m = o.get('message')
     blocks = m.get('content') if isinstance(m, dict) else None
     blocks = [{'type': 'text', 'text': blocks}] if isinstance(blocks, str) else blocks if isinstance(blocks, list) else []
-    day, uid = str(o.get('timestamp') or '')[:10], o.get('uuid')
+    day, uid = str(o.get('timestamp') or '')[:19], o.get('uuid')  # the time: the period may begin in the middle of a UTC date
     out = []
     for b in (b for b in blocks if isinstance(b, dict)):
         if o.get('type') == 'assistant' and b.get('type') == 'tool_use' and b.get('name') in MOD_TOOLS:
@@ -88,7 +88,8 @@ def memory_load(since, until=None):
                 if uid[0] in seen:
                     continue
                 seen.add(uid[0])
-            if day >= since and (until is None or day < until):
+            # a snapshot of 0.14 has the date alone: then the dates are compared
+            if day[:len(since)] >= since[:len(day)] and (until is None or day[:len(until)] < until[:len(day)]):
                 out['recall_calls' if kind == 'r' else 'handoffs'] += 1
                 out['recall_chars' if kind == 'r' else 'handoff_chars'] += chars
 

@@ -832,13 +832,19 @@ const statsRig = async ($: any, on: any, answer: (a: string[]) => unknown = () =
   return { vault, m, stats, today }
 }
 
+// the start of the owner's day `back` days before `day`, as a full UTC time
+const dayStart = (day: string, back: number) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return new Date(y!, m! - 1, d! - back).toISOString().slice(0, 19)
+}
+
 test('/al-stats: cg.py gets the period, the computer, the limits and the size of the memory rule; the figures are in the reply', async ($, on) => {
   const { m, stats, today } = await statsRig($, on)
   const { text } = await stats()
   const { argv, timeoutMs } = ofCg(m, 'stats')[0]!
   expect(argv.slice(0, 1)).toEqual(['stats'])
   expect(today()).toMatch(/^\d{4}-\d\d-\d\d$/)
-  expect(Date.parse(today()) - Date.parse(flag(argv, '--since'))).toBe(7 * 86_400_000) // the default is a week
+  expect(flag(argv, '--since')).toBe(dayStart(today(), 6)) // the default is a week: today and the six days before, from the owner's midnight
   expect(argv).not.toContain('--until')
   expect([flag(argv, '--host'), flag(argv, '--limits'), flag(argv, '--rule-chars'), timeoutMs]).toEqual(['PC-1', JSON.stringify(usage.rateLimits), String(T.memoryRule.length + T.leanRule.length), 600_000])
   expect(text).toContain('| метрика | база | сейчас |')
@@ -848,7 +854,7 @@ test('/al-stats: cg.py gets the period, the computer, the limits and the size of
 test('/al-stats 30: the period is as long as asked', async ($, on) => {
   const { m, stats, today } = await statsRig($, on)
   await stats(' 30 ')
-  expect(Date.parse(today()) - Date.parse(flag(ofCg(m, 'stats')[0]!.argv, '--since'))).toBe(30 * 86_400_000)
+  expect(flag(ofCg(m, 'stats')[0]!.argv, '--since')).toBe(dayStart(today(), 29))
 })
 
 test('/al-stats: no sense in the days: say so, run nothing', async ($, on) => {

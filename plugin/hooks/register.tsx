@@ -859,7 +859,11 @@ const runStats = async ($: EngineInterface, python: string, days: number, compre
   const [now, host, usage, files] = await Promise.all([$.clock.now(), $.env.get('COMPUTERNAME'), $.session.usage(), memoryFiles($)])
   if (!host) throw new Error(T.noHost)
   const today = calendarDay(now)
-  const since = new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10)
+  // the start of the owner's day, as a full UTC time: today and the days before it, `days` in all
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - (days - 1))
+  const since = start.toISOString().slice(0, 19)
   const limits = usage.rateLimits.map(({ kind, percentUsed }) => ({ kind, percentUsed }))
   const args = ['stats', '--since', since, '--host', host, '--today', today, '--limits', JSON.stringify(limits), '--rule-chars', String(T.memoryRule.length + T.leanRule.length)]
   args.push('--memory-tokens', String(autoMemTokens(files)), '--compression', compression) // what the memory takes of every request (stage 3)

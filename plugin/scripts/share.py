@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import re
+from cc_token_audit import local_day
 from stats import _int, _pct, _usd, _usd3
 from transcripts import HANDOFF_BLOCK, HANDOFF_MARK, MOD_TOOL_PREFIXES, _blocks, lp
 
@@ -30,14 +31,14 @@ def _first_day(path):
                 tool = o.get('type') == 'assistant' and b.get('type') == 'tool_use' and str(b.get('name')).startswith(MOD_TOOL_PREFIXES)
                 handoff = o.get('type') == 'user' and b.get('type') == 'text' and isinstance(b.get('text'), str) and HANDOFF_BLOCK.match(b['text'].lstrip())
                 if (tool or handoff) and str(o.get('timestamp') or '')[:10]:
-                    return str(o['timestamp'])[:10]
+                    return local_day(str(o['timestamp']))
     return None
 
 
 def install_day(projects, saved=()):
     """The first day the mod worked on this computer: its earliest tool call or handoff in the transcripts and in the saved chains of removed
     chats (cleanup.saved_chains). The birth time of the mod's files is not used: Linux has none, and a moved folder gets a new one on Windows."""
-    days = [d for s in saved or () for _, d, _ in s.get('mem') or () if d]
+    days = [local_day(d) for s in saved or () for _, d, _ in s.get('mem') or () if d]
     for d, _, fs in os.walk(lp(projects)):
         for f in fs:
             if f.endswith('.jsonl'):

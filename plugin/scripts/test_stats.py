@@ -288,6 +288,12 @@ class StatsTest(unittest.TestCase):
             metrics(self.projects, self.conn, '2026-10-01', errors=errors)
         self.assertEqual(len(errors), n)
 
+    def test_the_days_are_the_owners_given_as_a_full_utc_time(self):
+        self.write('P/D.jsonl', [call('d1', '2026-11-03T05:59:59.000Z', IN_1M), call('d2', '2026-11-03T06:00:00.000Z', IN_1M)])
+        m = metrics(self.projects, self.conn, '2026-11-03T06:00:00')
+        self.assertEqual(m['main_calls'], 1)
+        self.assertEqual(m['since'], cc_token_audit.local_day('2026-11-03T06:00:00'))
+
     def test_mod_tools_of_both_names_are_counted(self):
         tool = lambda i, name: {'type': 'tool_use', 'id': i, 'name': name, 'input': {'query': 'кэш'}}
         result = lambda i: dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [

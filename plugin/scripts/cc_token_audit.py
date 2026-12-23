@@ -2,6 +2,7 @@
 """Where tokens and API-equivalent dollars go in Claude Code sessions, from local transcripts (the part of the token audit the mod runs).
 
 Python 3.8+, stdlib only. Counts and token/char numbers only, never message text."""
+import calendar
 import json
 import os
 import re
@@ -66,6 +67,19 @@ def price(model, pt):
 def num(d, k):
     v = d.get(k) if isinstance(d, dict) else None
     return v if isinstance(v, (int, float)) else 0
+
+
+def local_day(ts):
+    """The owner's date of an ISO UTC time; what cannot be read as one (a date alone) gives its first 10 characters."""
+    try:
+        return time.strftime('%Y-%m-%d', time.localtime(calendar.timegm(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))))
+    except (ValueError, OverflowError, OSError):
+        return ts[:10]
+
+
+def utc_start(day):
+    """The start of the owner's day 'YYYY-MM-DD' as a UTC time."""
+    return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.mktime(time.strptime(day, '%Y-%m-%d'))))
 
 
 def minutes(a, b):
@@ -210,8 +224,8 @@ def run_chain(ev, ch, kind, A, since, until=None):
         think = min(num(u.get('output_tokens_details'), 'thinking_tokens'), out)
         vis = out - think
         pt = inp + cci + cr
-        day = c['ts'][:10]
-        counted = (not since or day >= since) and (not until or day < until) and not (A['once'] and c.get('dup'))
+        at = c['ts'][:19]  # `since` and `until` are a date or a full UTC time, each compared at its own length
+        counted = (not since or at[:len(since)] >= since) and (not until or at[:len(until)] < until) and not (A['once'] and c.get('dup'))
         if isinstance(u.get('iterations'), list) and len(u['iterations']) > 1:
             A['odd']['calls_with_multiple_iterations (usage = last iteration only)'] += 1
         added = Counter()
@@ -275,7 +289,7 @@ def run_chain(ev, ch, kind, A, since, until=None):
             continue
         total = sum(costs.values())
         A['calls'] += 1
-        A['days'].add(day)
+        A['days'].add(local_day(c['ts']))
         A['cost'] += total
         for k, v in costs.items():
             A['cat'][k][1] += v
@@ -363,7 +377,7 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
         parts = re.split(r'[\\/]', p[len(root):].strip('\\/'))
         kind = 'subagent' if 'subagents' in parts[:-1] else 'main'
         try:
-            if since and time.strftime('%Y-%m-%d', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p))) < since:
+            if since and time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p)))[:len(since)] < since:
                 ctx['files_skipped_before_since'] += 1
                 continue
             ev, ch = (kept[p]['ev'], Counter(kept[p]['ch'])) if p in kept else read_chain(p, ctx, visit)

@@ -342,7 +342,7 @@ def lean_stats(projects, since, until, gone, now, cache_path=None):
     on_disk, disk, ref = _disk(projects, paths, cache, now)
     cache_path and _save_cache(cache_path, cache, set(paths.values()) | set(disk))
     recs = _records(set(on_disk) | set(gone or ()), on_disk, disk, paths, gone)
-    mine = [r for r in recs if isinstance(r['ts'], str) and r['ts'][:10] >= since and (until is None or r['ts'][:10] < until)]
+    mine = [r for r in recs if isinstance(r['ts'], str) and r['ts'][:len(since)] >= since and (until is None or r['ts'][:len(until)] < until)]
     lean = [r for r in mine if r['type'].startswith('alethite:')]
     a = ref['agent']
     return {'agents': len(mine), 'lean': len(lean), 'usd': sum(lean_usd(r, ref['workflow' if r['workflow'] else 'agent']) for r in lean),
