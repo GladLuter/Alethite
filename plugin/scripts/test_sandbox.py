@@ -352,6 +352,15 @@ class LeftOutTest(Base):
         self.long_file(os.path.join(self.root(out), 'scenarios'), *deep, 'h' * 60)
         self.assertTrue(self.made()['ok'])
 
+    def test_very_deep_folders_left_behind_do_not_break_the_next_new(self):
+        repo(self.project)
+        self.addCleanup(sandbox._delete, self.base)
+        deep = sandbox._long(os.path.join(self.root(self.made()), 'tmp'))
+        for _ in range(1100):
+            deep = os.path.join(deep, 'd')
+            os.mkdir(deep)
+        self.assertTrue(self.made()['ok'])
+
     def test_a_file_that_cannot_be_copied_is_counted_and_named(self):
         repo(self.project, **{'b.txt': 'b', 'c.txt': 'c'})
         real = shutil.copyfile

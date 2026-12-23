@@ -160,36 +160,42 @@ def _long(path):
 
 
 def _delete(path):
-    """Removes a file or tree; a link or junction goes itself and what it points at stays. Read-only files go too."""
-    _delete_one(_long(path))
-
-
-def _delete_one(p):
-    try:
-        attributes = os.lstat(p).st_file_attributes
-    except FileNotFoundError:
-        return
-    link, folder = attributes & 0x400, attributes & 0x10
-    if folder and not link:
-        with os.scandir(p) as it:
-            inside = [e.path for e in it]
-        for e in inside:
-            _delete_one(e)
-    remove = os.rmdir if folder else os.remove
-    try:
-        remove(p)
-    except PermissionError:  # read-only: cleared on `p` itself, never on what a link points at (chmod may reach it)
-        ctypes.windll.kernel32.SetFileAttributesW(p, 0x80)  # FILE_ATTRIBUTE_NORMAL
-        remove(p)
+    """Removes a file or tree; a link or junction goes itself and what it points at stays. Read-only files go too. With a list, not
+    by recursion: a program can nest more folders than Python can call."""
+    todo = [(_long(path), False)]
+    while todo:
+        p, emptied = todo.pop()
+        try:
+            attributes = os.lstat(p).st_file_attributes
+        except FileNotFoundError:
+            continue
+        link, folder = attributes & 0x400, attributes & 0x10
+        if folder and not link and not emptied:
+            with os.scandir(p) as it:
+                inside = [(e.path, False) for e in it]
+            todo.append((p, True))
+            todo.extend(inside)
+            continue
+        remove = os.rmdir if folder else os.remove
+        try:
+            remove(p)
+        except PermissionError:  # read-only: cleared on `p` itself, never on what a link points at (chmod may reach it)
+            ctypes.windll.kernel32.SetFileAttributesW(p, 0x80)  # FILE_ATTRIBUTE_NORMAL
+            remove(p)
 
 
 def _size(path):
-    total = 0
-    with os.scandir(path) as it:
-        for e in it:
-            st = e.stat(follow_symlinks=False)
-            if not _is_link(st):
-                total += _size(e.path) if stat.S_ISDIR(st.st_mode) else st.st_size
+    total, folders = 0, [path]
+    while folders:
+        with os.scandir(folders.pop()) as it:
+            for e in it:
+                st = e.stat(follow_symlinks=False)
+                if _is_link(st):
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    folders.append(e.path)
+                else:
+                    total += st.st_size
     return total
 
 
