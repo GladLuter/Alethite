@@ -735,6 +735,28 @@ class EncryptTest(unittest.TestCase):
         self.assertTrue(self.on(a)['done'])  # the repeat exports again, with the forget
         self.assertEqual((crypto.is_encrypted(a.db), forgotten()), (True, 1))
 
+    def test_a_writer_killed_in_a_long_write_stops_the_swap(self):  # its pages are in the file, page 1 is not: the journal tells it
+        a = self.a
+        before, real_link = self.counts(a.conn), os.link
+        writer = ("import os, sqlite3, sys\n"
+                  "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                  "c.execute('PRAGMA cache_size = 1')\n"
+                  "c.execute('BEGIN')\n"
+                  "c.execute('CREATE TABLE half(x)')\n"
+                  "c.executemany('INSERT INTO half VALUES(?)', [('y' * 4000,)] * 100)\n"
+                  "os._exit(0)\n")
+
+        def link(src, dst):  # right after the export a chat starts a long write and is killed
+            real_link(src, dst)
+            subprocess.run([sys.executable, '-c', writer, src], check=True)
+
+        with mock.patch('os.link', link), self.assertRaises(ValueError) as cm:
+            self.on(a)
+        self.assertEqual(str(cm.exception), t('encrypt_busy'))
+        self.assertEqual((crypto.is_encrypted(a.db), self.counts(a.conn)), (False, before))  # the read rolls the write back
+        self.assertEqual(a.conn.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+        self.assertTrue(self.on(a)['done'])
+
     def test_on_works_on_a_disk_without_hard_links(self):  # exFAT
         a, plain = self.a, self.a.db + '.plain'
         no_links = mock.patch('os.link', side_effect=OSError(0, 'Incorrect function', None, 1))

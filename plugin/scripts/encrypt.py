@@ -116,10 +116,11 @@ def _stamp(path):
 
 def _replace(new, path, stamp):
     """Windows will not replace a file another process has open: wait up to 10 s for it, then say it is busy. A chat takes none of our locks,
-    so a commit may land in `path` after the copy was made (`stamp` is its start then): the copy lacks it, and the repeat copies again."""
+    so a commit may land in `path` after the copy was made (`stamp` is its start then): the copy lacks it, and the repeat copies again.
+    A journal beside `path` is a write that has not ended, or whose process was killed: SQLite would play it back into the new file."""
     for _ in range(100):
         try:
-            if _stamp(path) != stamp:
+            if _stamp(path) != stamp or os.path.exists(path + '-journal'):
                 raise ValueError(t('encrypt_busy'))
             # shortcut: a commit between this compare and the replace (microseconds) still goes; only a lock held across the replace would stop it
             return os.replace(new, path)
