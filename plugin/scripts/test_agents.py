@@ -479,6 +479,18 @@ class RunTest(Base):
         agents.save_check(self.home, rep('a/a:free', 5))
         self.assertEqual(pick(), 'a/a:free')  # a better one does replace
 
+    def test_a_kept_pick_is_recommended_with_its_reason(self):
+        def rep(model, right):
+            return {'openrouter': {'free': [{'id': 'a/a:free'}, {'id': 'b/b:free'}], 'tested': [{'model': model, 'score': right, 'of': 6}], 'skipped': [], 'recommend': {'scout': model, 'coder': model}}}
+
+        first = rep('a/a:free', 6)
+        agents.save_check(self.home, first)
+        line = texts.t('agents_report_or_kept', model='a/a:free')
+        self.assertNotIn(line, agents._report_text(first))
+        worse = rep('b/b:free', 4)
+        agents.save_check(self.home, worse)
+        self.assertEqual(agents._report_text(worse).split('\n').count(line), 1)
+
     def test_a_score_on_another_set_of_tasks_compares_with_none(self):
         def rep(suite, model, right):
             tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5}] if model else []

@@ -422,6 +422,7 @@ def _keep_better(home, orr, suite):
                 if same:
                     kept[model] = scores[model]
     orr['recommend'] = rec
+    orr['kept'] = sorted(kept)  # for the report: it lists today's models only
     return list(kept.values())
 
 
@@ -719,6 +720,7 @@ def _report_text(rep, off=False, or_off=False):
     if orr is not None:
         lines.append(t('agents_report_or', n=len(orr.get('free') or []), today=orr.get('today', 0)))
         lines.extend(_suite_text(orr))
+        lines.extend(t('agents_report_or_kept', model=m) for m in orr.get('kept') or [])
         if orr.get('error'):
             lines.append(t('agents_report_or_error', e=orr['error']))
     rec = recommendations(rep)
