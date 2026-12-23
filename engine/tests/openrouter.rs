@@ -458,7 +458,7 @@ fn best_model_wins_by_correct_answers_then_by_speed() {
         "{o}"
     );
     assert_eq!(o["tested"][2]["score"], 0, "{o}");
-    assert_eq!(v["suite"], 2, "{v}");
+    assert_eq!(v["suite"], 3, "{v}");
     assert_eq!(
         o["tested"][0]["levels"],
         json!({"easy": [2, 2], "medium": [2, 2], "hard": [2, 2]}),
