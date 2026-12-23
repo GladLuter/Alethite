@@ -225,6 +225,10 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(self.leaks(cause='ask a@b.org'), ['email'])
         self.assertEqual(self.leaks(cause='key [скрыто] expired'), ['hidden'])
 
+    def test_the_name_of_the_other_computer_is_a_leak(self):
+        self.conn.execute("INSERT INTO peers(machine) VALUES('LAPTOP-QX41')")
+        self.assertEqual(suggest.leaks(self.conn, 'it happens only on LAPTOP-QX41', home='C:\\Users\\zed'), ['machine'])
+
     def test_cli_gives_no_block_when_it_leaks_and_says_when_there_is_no_such_lesson(self):
         clean, dirty = self.lesson(), self.lesson(cause='on DESK-7 only')
         self.conn.close()

@@ -227,7 +227,8 @@ def leaks(conn, text, home=None):
     if any(len(n) >= 4 and has_phrase(tw, n) for n in names):
         found.append('project')
     machine = memdb.meta(conn, 'machine') or os.environ.get('COMPUTERNAME')
-    if machine and has_phrase(tw, machine):
+    machines = [machine, *(m for (m,) in conn.execute('SELECT machine FROM peers'))]  # the owner's other computers too
+    if any(m and has_phrase(tw, m) for m in machines):
         found.append('machine')
     user = os.path.basename(os.path.normpath(home or os.path.expanduser('~')))
     if len(user) >= 3 and has_phrase(tw, user):
