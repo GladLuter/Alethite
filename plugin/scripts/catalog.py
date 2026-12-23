@@ -9,6 +9,7 @@ import re
 import sys
 
 import lessons
+from redact import redact
 
 PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'lessons.json')
 CATEGORIES = ('all', 'python', 'js', 'rust', 'ml', 'windows', 'git', 'docs')
@@ -71,6 +72,8 @@ def _check(e, seen):
             return '%s: one line of at most %d characters' % (k, lessons.FIELD_CHARS)
         if not v.isascii():  # the model reads English; and Python and TS count the length the same only for ASCII
             return '%s: not ASCII' % k
+    if redact(lessons.text_of(e)) != lessons.text_of(e):  # a record of the catalog is the text that is kept
+        return 'saving would mask part of its text'
     if e['scope'] == 'all' and any(e.get(k) for k in ('action', 'symptom', 'cause', 'trigger')):
         return 'a rule keeps only fix'
     if e.get('trigger') is not None and len(e['trigger']) < lessons.TRIGGER_MIN:
@@ -114,8 +117,9 @@ def find(entries, rid):
 COUNT_KINDS = ('error', 'owner')
 # a forked or resumed chat holds a copy of the old lines: the records of one time and text are one, the first one's chat
 _FIRST = "GROUP BY ts, text, CASE WHEN ts = '' THEN rowid END"
+# A record that names the catalog record's id is talk about the catalog, not the problem (an id often holds its own signal).
 _MATCH = ("SELECT DISTINCT COALESCE(NULLIF(c.parent, ''), m.conv), p.project FROM "
-          "(SELECT DISTINCT conv FROM (SELECT conv, MIN(rowid) FROM chunks WHERE chunks MATCH :q AND kind IN %s " + _FIRST + ")) m "
+          "(SELECT DISTINCT conv FROM (SELECT conv, MIN(rowid) FROM chunks WHERE chunks MATCH :q AND kind IN %s AND instr(lower(text), :id) = 0 " + _FIRST + ")) m "
           "LEFT JOIN convs c ON c.conv = m.conv "
           "LEFT JOIN conv_projects p ON p.conv = COALESCE(NULLIF(c.parent, ''), m.conv)") % (COUNT_KINDS,)
 
@@ -128,7 +132,7 @@ def match_query(signals):
 def matched(conn, entries):
     """{id: set of conversations}: the main chats (a subagent counts as its main chat) whose records hold one of the record's signals.
     Mechanical: words of the index, no model, no network, nothing written."""
-    return {e['id']: {row[0] for row in conn.execute(_MATCH, {'q': match_query(e['signals'])})} for e in entries}
+    return {e['id']: {row[0] for row in conn.execute(_MATCH, {'q': match_query(e['signals']), 'id': e['id']})} for e in entries}
 
 
 def _projects(conn, convs):
@@ -150,7 +154,7 @@ def match(conn, entries, sets=None):
 
 FUZZY_MIN = 0.55  # cosine of embeddinggemma at 256 numbers; a guess until it is measured on a real index
 FUZZY_BLOCK = 50000  # vectors read at a time: a large index must not sit in memory at once
-_FUZZY_ROWS = ("SELECT v.vec, COALESCE(NULLIF(c.parent, ''), v.conv) FROM vecs v JOIN chunks ch ON ch.rowid = v.chunk "
+_FUZZY_ROWS = ("SELECT v.vec, COALESCE(NULLIF(c.parent, ''), v.conv), ch.text FROM vecs v JOIN chunks ch ON ch.rowid = v.chunk "
                "LEFT JOIN convs c ON c.conv = v.conv WHERE ch.kind IN %s AND length(v.vec) = :n "
                "AND ch.rowid IN (SELECT MIN(rowid) FROM chunks WHERE kind IN %s " + _FIRST + ")") % (COUNT_KINDS, COUNT_KINDS)
 
@@ -187,7 +191,8 @@ def fuzzy(conn, entries, model, exact, embed_fn=None, timeout=10):
             m = np.frombuffer(b''.join(r[0] for r in rows), dtype='float32').reshape(len(rows), vectors.DIMS)
             best = (m @ qs.T).reshape(len(rows), len(entries), n).max(axis=2)  # a record's score: its closest text
             for i, j in zip(*np.nonzero(best >= FUZZY_MIN)):
-                found[j].add(rows[i][1])
+                if entries[j]['id'] not in rows[i][2].lower():
+                    found[j].add(rows[i][1])
     except Exception as e:
         return None, str(e) or type(e).__name__
     out = {}

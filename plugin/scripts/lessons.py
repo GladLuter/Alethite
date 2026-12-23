@@ -86,6 +86,11 @@ def saved_text(fields):
     return redact(text_of(_clean(fields)))
 
 
+def forgotten(conn, fields):
+    """Whether save would refuse these fields as forgotten."""
+    return conn.execute('SELECT 1 FROM forgotten WHERE cls = ? AND hash = ?', (KIND, memdb.text_hash(saved_text(fields)))).fetchone() is not None
+
+
 def find(conn, project, fields):
     """The lesson of `project` that save would find for these fields (new: False), or None; nothing is written."""
     return _found(conn, conv_of(project), saved_text(fields))

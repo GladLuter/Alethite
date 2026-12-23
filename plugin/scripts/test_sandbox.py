@@ -826,6 +826,11 @@ class ToolTest(unittest.TestCase):
             write(os.path.join(d, 'scenarios', 'notes.txt'), 'x')
             self.assertEqual(t(), (1, 'ok a_good\nBROKEN b_bad: обещание нарушено\n1 ok, 1 broken\n'))
             self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
+            write(os.path.join(d, 'scenarios', 'd_node.mjs'), 'x')
+            write(os.path.join(d, 'scenarios', 'e_node.js'), 'x')
+            said = 'NOT RUN %s: node --preserve-symlinks --preserve-symlinks-main scenarios/%s\n'
+            self.assertEqual(t('_node'), (0, said % ('d_node', 'd_node.mjs') + said % ('e_node', 'e_node.js') + '0 ok, 0 broken, 2 not run\n'))
+            self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
             write(os.path.join(d, 'scenarios', 'c_slow.py'), 'import time\ntime.sleep(30)\n')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -1026,6 +1031,14 @@ class PlaceTest(Base):
         self.made()
         self.assertEqual(read(os.path.join(other, pid, 'scenarios', 'sub', 's.py')), 'keep')
         self.assertEqual(sandbox.stats(self.home)['places'], [other, self.base, self.place])
+
+    def test_the_list_of_places_is_written_only_when_it_changes(self):
+        self.setting(self.place)
+        self.made()
+        repo(self.project + '2')
+        with mock.patch.object(sandbox.crypto, 'atomic_write', wraps=sandbox.crypto.atomic_write) as written:
+            self.made(self.project + '2')
+        self.assertEqual([c.args[0] for c in written.call_args_list if c.args[0].endswith(sandbox.PLACES)], [])
 
 
 def remove_all(home):

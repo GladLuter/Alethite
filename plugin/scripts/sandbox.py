@@ -22,6 +22,7 @@ import agents
 import bg
 import crypto
 import handoff
+import memdb
 from texts import t
 
 IDLE = 15 * 60  # seconds a run keeps its sandbox after its last command; longer than the longest command (600 s), so a running one counts
@@ -698,7 +699,12 @@ def _new(project, packages, home, plugin_dir, take, allow):
         if not os.listdir(base):  # the records and locks lie in it as they are; a folder that holds something else keeps its rights
             _lock_down(base)
         places = os.path.join(home, PLACES)
-        crypto.atomic_write(places, json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'))
+        with contextlib.closing(memdb.lock(places, 'write', 60)):  # several `new` at once: one temp name, one writer
+            data, old = json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'), None
+            with contextlib.suppress(OSError), open(places, 'rb') as f:
+                old = f.read()
+            if old != data:
+                crypto.atomic_write(places, data)
     with bg._qlock(base):
         record = _record(base, pid)
         if _busy(base, pid, record, take):

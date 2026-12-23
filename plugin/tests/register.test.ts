@@ -1936,6 +1936,11 @@ test('/al-lessons add of a synced rule declined here accepts it, then it is adde
   expect(store.get(`rulesSeen:${rule.pos}`)).toBe(true)
   expect(await add()).toBe(T.catalogKnown('x', rule.pos))
 })
+test('/al-lessons add -x hands the id to cg.py in one argument, so it is not read as a flag', async ($, on) => {
+  const { m } = await declinedRig($, on)
+  await ($ as any).command.run({ origin: { kind: 'composer' }, command: 'al-lessons', args: 'add -x' })
+  expect(ofCg(m, 'catalog-add')[0]!.argv).toContain('--id=-x')
+})
 test('lesson_save scope all of a synced rule declined here accepts it after Yes (review 0.14 final R1 #2)', async ($, on) => {
   answering(on, T.ruleAskYes)
   const { store } = await declinedRig($, on)

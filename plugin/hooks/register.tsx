@@ -1287,7 +1287,7 @@ const showCatalog = async ($: EngineInterface, c: LessonsCtx, category: string |
 const catalogWhy = async ($: EngineInterface, c: LessonsCtx, ref: number | string) => {
   const id = typeof ref === 'number' ? c.catalogShown.get(await $.session.id())?.[ref - 1]?.id : ref
   if (!id) return T.catalogShowAgain
-  const r = await runCg($, c.python, ['catalog-why', '--id', id, '--model', c.embedModel])
+  const r = await runCg($, c.python, ['catalog-why', `--id=${id}`, `--model=${c.embedModel}`])
   return await ownerText($, shows => formatWhy(id, r.hits as WhyHit[], r.state as string, !shows))
 }
 
@@ -1327,7 +1327,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
     if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
-  const r = await runCg($, c.python, ['catalog-add', '--id', id, '--cwd', await $.session.root(), '--model', c.embedModel])
+  const r = await runCg($, c.python, ['catalog-add', `--id=${id}`, `--cwd=${await $.session.root()}`, `--model=${c.embedModel}`])
   const { list, stale } = await afterSave($, c.python, lessons, Boolean(r.new) && r.scope === 'all')
   lessons = list
   if (!r.new && !(await acceptHeld($, list, String(r.text)))) return { text: T.catalogKnown(id, r.pos as number), lessons }

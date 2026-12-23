@@ -190,6 +190,19 @@ class CatalogMatchTest(IndexCase):
         self.record('c3', 'error', "'charmap' codec can't encode", parent='c2')
         self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 2, 'projects': 2})
 
+    def test_a_record_that_names_the_id_is_talk_about_the_catalog_not_the_problem(self):
+        self.record('c1', 'owner', "add utf8-out: 'charmap' codec can't encode")
+        self.record('c2', 'error', "the catalog has no lesson 'UTF8-Out' ('charmap' codec can't encode)")
+        self.assertEqual(self.counts([LESSON])['utf8-out'], {'convs': 0, 'projects': 0})
+
+    def test_shipped_signals_are_no_plain_words_and_no_tool_arguments(self):
+        signals = {s for e in catalog.load() for s in e['signals']}
+        self.assertFalse(signals & {'--dry-run', 'docs/plans/', 'git stash list', 'run_in_background', 'subagent_type'})
+
+    def test_a_record_that_saving_would_mask_is_refused(self):
+        for bad in (dict(RULE, fix='Run it with token=abc123def456ghi789'), dict(LESSON, cause='password=hunter2hunter2')):
+            self.assertIn('mask', catalog._check(bad, set()) or '')
+
     def test_a_saved_lesson_and_the_mods_own_tool_calls_do_not_count(self):
         self.record('lessons-1', 'lesson', "Symptom: 'charmap' codec can't encode")
         self.record('c1', 'tool', "mcp__alethite__recall {\"query\": \"'charmap' codec can't encode\"}")
@@ -343,6 +356,38 @@ class CatalogAddTest(unittest.TestCase):
         self.assertEqual((out['new'], out['id'], out['text']), (False, old['id'], old['text']))
         self.assertEqual(len(self.listed()), 1)
 
+    def test_a_rule_saved_by_words_is_known_to_the_catalog(self):
+        e = catalog.find(catalog.load(), 'verify-before-report')
+        conn = memdb.connect(self.db)
+        old = lessons.save(conn, lessons.GLOBAL, {'action': 'a', 'symptom': 's', 'cause': 'c', 'fix': e['fix']})
+        conn.close()
+        out = self.add('verify-before-report')
+        self.assertEqual((out['new'], out['pos'], out['text']), (False, old['pos'], old['text']))
+        self.assertEqual(len(self.listed()), 1)
+
+    def test_a_renamed_project_gets_no_second_copy(self):
+        with open(os.path.join(os.path.dirname(self.db), 'settings.json'), 'w') as f:
+            json.dump({'projectAliases': {'C:\\a': ['C:\\old']}}, f)
+        e = catalog.find(catalog.load(), 'gh-release-after-ci')
+        conn = memdb.connect(self.db)
+        old = lessons.save(conn, project_key('C:\\old'), {k: e.get(k) for k in lessons.FIELDS})
+        conn.close()
+        out = self.add('gh-release-after-ci')
+        self.assertEqual((out['new'], out['pos']), (False, old['pos']))
+        cg = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cg.py')
+        flags = ['--%s=%s' % (k, e[k]) for k in lessons.FIELDS if e.get(k)]
+        said = json.loads(subprocess.run([sys.executable, cg, '--db', self.db, 'lesson-save', '--cwd', 'C:\\a', '--model', 'nosuch', *flags], capture_output=True).stdout)
+        self.assertEqual((said['new'], said['pos']), (False, old['pos']))
+        self.assertEqual(len(self.listed()), 1)
+
+    def test_a_project_lesson_dropped_in_one_project_is_added_again_there(self):
+        out = self.add('gh-release-after-ci')
+        conn = memdb.connect(self.db)
+        memdb.drop_lesson(conn, out['conv'], out['pos'])
+        conn.close()
+        again = self.add('gh-release-after-ci')
+        self.assertEqual((again['new'], again['text']), (True, out['text']))
+
     def test_a_project_lesson_goes_to_the_project_of_the_chat_as_the_catalog_says_it(self):
         e = catalog.find(catalog.load(), 'gh-release-after-ci')
         out = self.add('gh-release-after-ci')
@@ -359,12 +404,21 @@ class CatalogAddTest(unittest.TestCase):
         self.assertEqual(entries['gh-release-after-ci']['lesson'], entries['gh-release-after-ci']['text'])
         self.assertEqual(sorted(l['text'] for l in self.listed()), sorted(entries[rid]['lesson'] for rid in ('verify-before-report', 'gh-release-after-ci')))
 
-    def test_a_forgotten_record_is_not_saved_again_and_an_unknown_id_says_where_to_look(self):
-        out = self.add('docs-out-of-repo')
-        conn = memdb.connect(self.db)
-        memdb.forget(conn, out['conv'], out['pos'])
-        conn.close()
-        self.assertIn('forget', self.add('docs-out-of-repo')['error'])
+    def test_a_forgotten_record_is_added_again_in_other_bytes(self):
+        for rid in ('docs-out-of-repo', 'gh-release-after-ci'):
+            texts_ = []
+            for n in (1, 2, 3):
+                out = self.add(rid)
+                self.assertTrue(out['new'], (rid, n, out))
+                self.assertFalse(self.add(rid)['new'])  # the variant is found again
+                texts_.append(out['text'])
+                conn = memdb.connect(self.db)
+                memdb.forget(conn, out['conv'], out['pos'])
+                conn.close()
+            self.assertEqual(len(set(texts_)), 3)
+            self.assertIn('(added again 3)', texts_[2])
+
+    def test_an_unknown_id_says_where_to_look(self):
         self.assertIn("'nosuch-lesson': /al-lessons catalog", self.add('nosuch-lesson')['error'])
         self.assertIn('/al-lessons catalog', self.add('nosuch-lesson', 'uk')['error'])
 
