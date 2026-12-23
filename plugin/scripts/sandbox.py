@@ -126,7 +126,7 @@ def _take_scenarios(old, pid, root):
     """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
     source = os.path.join(old, pid, 'scenarios')
     record = _record(old, pid)
-    if not _ours(record) or not _kept(os.path.join(old, pid)) or _running(old, pid, record):
+    if not _our_record(record) or not _kept(os.path.join(old, pid)) or _running(old, pid, record):
         return
     folders = ['']
     while folders:
@@ -485,7 +485,7 @@ def _record(base, pid):
         return {}
 
 
-def _ours(record):
+def _our_record(record):
     """A record of the mod. A file of the owner may have such a name too: a cloud key is downloaded under one."""
     return 'run' in record and bool(record.get('project'))
 
@@ -497,7 +497,7 @@ def _foreign(path):
             record = json.load(f)
     except (OSError, ValueError):
         return False
-    return not (isinstance(record, dict) and _ours(record))
+    return not (isinstance(record, dict) and _our_record(record))
 
 
 def _write(base, pid, record):
@@ -571,7 +571,7 @@ def _remove(base, pid, home, plugin_dir):
     root = os.path.join(base, pid)
     # the profile is the project's, whatever the place: a sandbox of it elsewhere still needs it
     elsewhere = [_record(p, pid) for p in _places(home) if os.path.normcase(p) != os.path.normcase(base)]
-    if any(_ours(r) and not r.get('bare') for r in elsewhere) or _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
+    if any(_our_record(r) and not r.get('bare') for r in elsewhere) or _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root + '.python')
         for name in os.listdir(base):
             if name.startswith(pid + '.') and name.endswith('.lock'):
@@ -623,7 +623,7 @@ def _victims(base, own, most):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not _ours(record) or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not _our_record(record) or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
@@ -885,7 +885,7 @@ def clear(home, plugin_dir):
             continue
         for pid in [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]:
             root, record = os.path.join(base, pid), _record(base, pid)
-            if not _ours(record):
+            if not _our_record(record):
                 continue
             try:
                 if _running(base, pid, record):
@@ -920,7 +920,7 @@ def stats(home):
         except OSError:
             continue
         pids = [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]
-        records = [r for r in (_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))) if _ours(r)]
+        records = [r for r in (_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))) if _our_record(r)]
         if records:
             found.append((base, records))
     today = base_dir(home)
