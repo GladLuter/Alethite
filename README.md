@@ -191,7 +191,7 @@ Full walkthrough: [INSTALL.md](INSTALL.md).
 
 ## 🪶 Lean agent types
 
-Alethite ships seven agent types (`scout`, `researcher`, `reviewer`, `coder`, `resident`, `browser`, `tester`) that start with only the tools they need. They start with 5-11k tokens, against about 64k for the built-in `general-purpose` on the author's computer. The main chat is told to pick them. `tester` attacks a copy of your project in a Windows sandbox without network and proves each finding with a command. The sandbox is not a virtual machine, and Git Bash and Rust builds do not run in it. Types, tools and details are in [INSTALL.md](INSTALL.md#lean-agent-types).
+Alethite ships seven agent types (`scout`, `researcher`, `reviewer`, `coder`, `resident`, `browser`, `tester`) that start with only the tools they need. Except `tester`, which was not measured, they start with 5-11k tokens, against about 64k for the built-in `general-purpose` on the author's computer. The main chat is told to pick them. `tester` attacks a copy of your project in a Windows sandbox without network and proves each finding with a command. The sandbox is not a virtual machine, and Git Bash and Rust builds do not run in it. Types, tools and details are in [INSTALL.md](INSTALL.md#lean-agent-types).
 
 ## 🤖 Cheap agents
 

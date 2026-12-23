@@ -833,6 +833,38 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(out.getvalue(), 'BROKEN c_slow: over 1 s\n0 ok, 1 broken\n')
 
 
+class ForeignTest(Base):
+    """Files of the owner in the sandbox folder that are only named like ours (a Google Cloud key is downloaded under such a name)."""
+
+    def setUp(self):
+        super().setUp()
+        repo(self.project)
+
+    def foreign(self, name='my-project-1a2b3c4d5e6f', record={'type': 'service_account', 'project_id': 'my-project'}):
+        write(os.path.join(self.base, name + '.json'), json.dumps(record))
+        write(os.path.join(self.base, name, 'scenarios', 'notes.txt'), 'mine')
+        return name
+
+    def mine(self, name):
+        return os.path.isfile(os.path.join(self.base, name + '.json')) and os.path.isfile(os.path.join(self.base, name, 'scenarios', 'notes.txt'))
+
+    def test_a_file_that_is_only_named_like_a_record_is_left_alone(self):
+        names = [self.foreign(), self.foreign('list-1a2b3c4d5e6f', []), self.foreign('other-1a2b3c4d5e6f', {'project': self.project})]
+        self.made()  # its look for old sandboxes
+        self.assertEqual(sandbox.stats(self.home)['count'], 1)
+        self.clock += 31 * 86400
+        self.made()
+        self.assertEqual(sandbox.clear(self.home, PLUGIN)['removed'], 1)
+        self.assertEqual([n for n in names if not self.mine(n)], [])
+
+    def test_new_does_not_take_a_foreign_file_as_its_record(self):
+        name = self.foreign(sandbox._pid(self.project))
+        path = os.path.join(self.base, name)
+        self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_not_ours', path=path)})
+        self.assertTrue(self.mine(name))
+        self.assertEqual(read(path + '.json'), json.dumps({'type': 'service_account', 'project_id': 'my-project'}))
+
+
 class PlaceTest(Base):
     def setUp(self):
         super().setUp()
@@ -857,6 +889,20 @@ class PlaceTest(Base):
         self.made(self.project + '2')  # removes the first one; the answer stays
         self.assertFalse(os.path.exists(os.path.join(self.base, out['copy'][:-7])))
         self.assertIn('copy', self.gated())
+
+    def test_the_yes_for_a_clone_counts_for_its_worktrees(self):
+        tree = os.path.join(self.tmp, 'tree')
+        git(self.project, 'worktree', 'add', '-q', tree)
+        self.assertIn('copy', self.gated(tree, allow=True))
+        self.assertIn('ask', self.gated())  # not the other way round
+        self.gated(allow=True)
+        other = os.path.join(self.tmp, 'other-tree')
+        git(self.project, 'worktree', 'add', '-q', other)
+        self.assertIn('copy', self.gated(other))
+        # a folder that only points at the clone is no worktree of it
+        forged = os.path.join(self.tmp, 'forged')
+        write(os.path.join(forged, '.git'), 'gitdir: %s\n' % os.path.join(self.project, '.git').replace('\\', '/'))
+        self.assertIn('ask', self.gated(forged))
 
     def test_a_folder_of_the_settings_is_used_without_a_question(self):
         self.setting('"%s"' % self.place)
@@ -893,7 +939,8 @@ class PlaceTest(Base):
         record = sandbox._record(self.base, busy)
         sandbox._write(self.base, busy, dict(record, running=['aaaaaa']))
         with sandbox._holding(sandbox._lock_path(self.base, busy, 'aaaaaa')):
-            self.assertEqual(sandbox.clear(self.home, PLUGIN), {'ok': True, 'removed': 2, 'kept': [os.path.join(self.base, busy)]})
+            self.assertEqual(sandbox.clear(self.home, PLUGIN),
+                             {'ok': True, 'removed': 2, 'kept': [{'path': os.path.join(self.base, busy), 'why': texts.t('sandbox_running')}]})
         self.assertFalse(os.path.exists(os.path.join(self.base, first)))
         self.assertEqual(sorted(os.listdir(self.place)), ['mine.txt', 'queue.lock'])
         self.assertEqual(sandbox.clear(self.home, PLUGIN)['removed'], 1)
@@ -907,6 +954,54 @@ class PlaceTest(Base):
         self.assertEqual(read(theirs), 'mine')
         rights = subprocess.run(['icacls', self.place], capture_output=True, check=True).stdout.decode('oem', errors='replace')
         self.assertIn('(I)', rights)  # nor the rights of a folder that holds something already
+
+    def test_clear_goes_on_after_an_open_file_and_takes_the_empty_place(self):
+        repo(self.project + '2')
+        roots = sorted(self.root(self.made(p)) for p in (self.project, self.project + '2'))
+        write(sandbox._lock_path(self.base, os.path.basename(roots[1]), 'aaaaaa'), '')  # a killed command left it
+        with open(os.path.join(roots[0], 't.py')):
+            out = sandbox.clear(self.home, PLUGIN)
+        self.assertEqual((out['removed'], [k['path'] for k in out['kept']]), (1, [roots[0]]), out)
+        self.assertIn('WinError 32', out['kept'][0]['why'])
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: None):
+            self.assertEqual(sandbox.clear(self.home, PLUGIN)['kept'], [{'path': roots[0], 'why': texts.t('sandbox_no_engine')}])
+        self.assertEqual(sandbox.clear(self.home, PLUGIN), {'ok': True, 'removed': 1, 'kept': []})
+        self.assertFalse(os.path.exists(self.base))
+        self.setting(self.place)
+        self.made()
+        sandbox.clear(self.home, PLUGIN)
+        self.assertEqual(os.listdir(self.place), [])  # the owner's own folder stays
+
+    def test_old_sandboxes_of_an_earlier_place_go_by_age_too(self):
+        old = self.root(self.made())
+        repo(self.project + '2')
+        self.setting(self.place)
+        self.clock += 31 * 86400
+        self.made(self.project + '2')
+        self.assertFalse(os.path.exists(old))
+
+    def test_the_old_copy_of_a_project_in_use_goes_without_its_profile(self):
+        old = self.root(self.made())  # one profile per project, whatever the place
+        self.setting(self.place)
+        self.clock += 31 * 86400
+        self.made()
+        repo(self.project + '2')
+        os.remove(self.log)
+        self.made(self.project + '2')
+        self.assertFalse(os.path.exists(old))
+        self.assertNotIn(['sandbox-drop', {'work': old}], self.calls())
+
+    def test_no_copy_holds_the_sandboxes_of_an_earlier_place(self):
+        self.home = os.path.join(self.tmp, 'claude', 'alethite')
+        self.base = self.home + '-sandbox'
+        claude = os.path.join(self.tmp, 'claude')  # a `~/.claude` kept in git
+        repo(claude)
+        os.makedirs(self.home)
+        self.made()
+        self.setting(self.place)
+        out = self.made(claude)
+        self.assertEqual(os.listdir(os.path.join(self.place, out['copy'][:-7], 'repo')), ['a.txt'])
+        self.assertEqual((out['files'], sandbox.state(claude, self.home)['state']), (1, out['state']))
 
     def test_scenarios_move_to_a_new_place_and_health_names_both(self):
         first = self.made()

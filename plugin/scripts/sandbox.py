@@ -125,7 +125,8 @@ def _places(home):
 def _take_scenarios(old, pid, root):
     """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
     source = os.path.join(old, pid, 'scenarios')
-    if not _kept(os.path.join(old, pid)) or _running(old, pid, _record(old, pid)):
+    record = _record(old, pid)
+    if not _ours(record) or not _kept(os.path.join(old, pid)) or _running(old, pid, record):
         return
     folders = ['']
     while folders:
@@ -458,6 +459,18 @@ def _main_clone(top):
     return os.path.dirname(common) if os.path.basename(common).lower() == '.git' else top
 
 
+def _allowed(base, top):
+    """Whether the owner said yes for this project, or for the clone it is a worktree of: one question per project."""
+    if _record(base, _pid(top)).get('allowed'):
+        return True
+    main = _main_clone(top)
+    if main == top or not _record(base, _pid(main)).get('allowed'):
+        return False
+    # the clone itself must list it: any folder can hold a `.git` file that points at an allowed project
+    listed = _git(main, 'worktree', 'list', '--porcelain').decode('utf-8', errors='surrogateescape').splitlines()
+    return any(os.path.normcase(os.path.realpath(line[9:])) == os.path.normcase(top) for line in listed if line.startswith('worktree '))
+
+
 def _kept(root):
     """Whether the sandbox holds scenarios: a real folder with something in it."""
     folder = os.path.join(root, 'scenarios')
@@ -470,6 +483,21 @@ def _record(base, pid):
         return r if isinstance(r, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _ours(record):
+    """A record of the mod. A file of the owner may have such a name too: a cloud key is downloaded under one."""
+    return 'run' in record and bool(record.get('project'))
+
+
+def _foreign(path):
+    """Whether the file can be read and is no record of the mod. One that cannot be read may be ours, half written."""
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return not (isinstance(record, dict) and _ours(record))
 
 
 def _write(base, pid, record):
@@ -541,7 +569,9 @@ def _remove(base, pid, home, plugin_dir):
     if not re.fullmatch(ID, pid):
         return
     root = os.path.join(base, pid)
-    if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
+    # the profile is the project's, whatever the place: a sandbox of it elsewhere still needs it
+    elsewhere = [_record(p, pid) for p in _places(home) if os.path.normcase(p) != os.path.normcase(base)]
+    if any(_ours(r) and not r.get('bare') for r in elsewhere) or _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root + '.python')
         for name in os.listdir(base):
             if name.startswith(pid + '.') and name.endswith('.lock'):
@@ -584,8 +614,8 @@ def _busy(base, pid, record, take):
     return take != '%s-%s' % (pid, record.get('run'))
 
 
-def _victims(base, own):
-    """Up to MAX_REMOVED sandboxes to remove, marked as being removed. Called under the lock. A record that cannot be read is no reason."""
+def _victims(base, own, most):
+    """Up to `most` sandboxes of this place to remove, marked as being removed. Called under the lock. A record that cannot be read is no reason."""
     old = []
     found = (re.fullmatch('(%s)(\\.json)?' % ID, n) for n in os.listdir(base))
     for pid in {m.group(1) for m in found if m} - {own}:
@@ -593,21 +623,21 @@ def _victims(base, own):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not project or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not _ours(record) or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
                 old.append((record.get('tried', 0), pid, record))
     victims = []
-    for _, pid, record in sorted(old, key=lambda v: v[:2])[:MAX_REMOVED]:  # the longest not tried first
+    for _, pid, record in sorted(old, key=lambda v: v[:2])[:most]:  # the longest not tried first
         _write(base, pid, dict(record, run=None, removing=_now()))
-        victims.append(pid)
+        victims.append((base, pid))
     return victims
 
 
-def _sweep(base, victims, home, plugin_dir):
+def _sweep(victims, home, plugin_dir):
     """Removes the marked ones outside the lock. One that stays is unmarked and waits for a later `new`."""
-    for pid in victims:
+    for base, pid in victims:
         with contextlib.suppress(Exception):  # another project's leftovers must not stop this run
             _remove(base, pid, home, plugin_dir)
         with contextlib.suppress(Exception), bg._qlock(base):
@@ -648,7 +678,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
     private = _private(home)
     if any(_within(top, f) for f in private):
         raise _No(t('sandbox_own_folder'))
-    if sum(size for _, size in _files(top, [base, *private])[0]) > MAX_PROJECT:
+    if sum(size for _, size in _files(top, [*_places(home), *private])[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
@@ -657,10 +687,10 @@ def _new(project, packages, home, plugin_dir, take, allow):
             raise _No(t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % manifest))
         raise _No(t('sandbox_no_engine'))
     pid = _pid(top)
-    if allow is False and not configured and not _record(base, pid).get('allowed'):
+    if allow is False and not configured and not _allowed(base, top):
         return {'ok': True, 'ask': base, 'project': top}
     root = os.path.join(base, pid)
-    if os.path.lexists(root) and not os.path.lexists(root + '.json'):  # not made by us: never touched
+    if os.path.lexists(root) and not os.path.lexists(root + '.json') or _foreign(root + '.json'):  # not made by us: never touched
         raise _No(t('sandbox_not_ours', path=root))
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
@@ -677,9 +707,14 @@ def _new(project, packages, home, plugin_dir, take, allow):
                                 allowed=bool(record.get('allowed') or allow and not configured)))
         victims = []
         with contextlib.suppress(Exception):
-            victims = _victims(base, pid)
+            victims = _victims(base, pid, MAX_REMOVED)
+    for other in _places(home)[1:]:  # an earlier `sandboxDir`: its sandboxes age too
+        with contextlib.suppress(Exception):
+            if os.path.isdir(other):
+                with bg._qlock(other):
+                    victims += _victims(other, pid, MAX_REMOVED - len(victims))
     try:
-        _sweep(base, victims, home, plugin_dir)
+        _sweep(victims, home, plugin_dir)
         return _build(os.path.join(base, pid), top, packages, run, home, plugin_dir)
     except BaseException:
         _touch(base, pid, run, free=True)
@@ -758,7 +793,7 @@ def _build(root, top, packages, run, home, plugin_dir):
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     repo = os.path.join(root, 'repo')
     private = _private(home)
-    away = [base, *private]
+    away = [*_places(home), *private]
     for _ in range(2):  # the project may be edited meanwhile: once more, then say so
         for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
             _delete(os.path.join(repo, name))
@@ -828,7 +863,7 @@ def state(project, home, copy=None):
 
 def _state_of(project, home, copy):
     base = base_dir(home)
-    out = {'ok': True, 'state': _state(_top(project), [base, *_private(home)])}
+    out = {'ok': True, 'state': _state(_top(project), [*_places(home), *_private(home)])}
     m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     if m:
         record = _record(base, m.group(1))
@@ -839,18 +874,40 @@ def _state_of(project, home, copy):
 
 def clear(home, plugin_dir):
     """Before the mod is removed: every sandbox of every place goes with its Windows profile, its scenarios and its record.
-    {'removed': how many, 'kept': the folders that stay: a command runs in them, or the engine could not drop the profile}"""
+    {'removed': how many, 'kept': [{'path', 'why'}] of what stays}. A place left empty goes too, unless it is the owner's own folder."""
     removed, kept = 0, []
     for base in _places(home):
-        with contextlib.suppress(FileNotFoundError):
-            for pid in [n[:-5] for n in os.listdir(base) if re.fullmatch(ID + r'\.json', n)]:
-                root = os.path.join(base, pid)
-                if _running(base, pid, _record(base, pid)) or not _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
-                    kept.append(root)
+        try:
+            names = os.listdir(base)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            kept.append({'path': base, 'why': str(e)})
+            continue
+        for pid in [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]:
+            root, record = os.path.join(base, pid), _record(base, pid)
+            if not _ours(record):
+                continue
+            try:
+                if _running(base, pid, record):
+                    why = t('sandbox_running')
+                else:
+                    answer = _engine(plugin_dir, home, 'sandbox-drop', {'work': root})
+                    why = None if answer.get('ok') else str(answer.get('error'))
+                if why is None:
+                    locks = [os.path.join(base, n) for n in names if n.startswith(pid + '.') and n.endswith('.lock')]
+                    for path in (*locks, root + '.python', root, root + '.json'):  # the record last: a later run finds the rest by it
+                        _delete(path)
+                    removed += 1
                     continue
-                for path in (root + '.python', root, root + '.json'):
-                    _delete(path)
-                removed += 1
+            except OSError as e:
+                why = str(e)
+            kept.append({'path': root, 'why': why})
+        with contextlib.suppress(OSError):
+            if all(n == 'queue.lock' for n in os.listdir(base)):
+                _delete(os.path.join(base, 'queue.lock'))
+                if os.path.normcase(base) == os.path.normcase(_default_dir(home)):
+                    os.rmdir(base)
     return {'ok': True, 'removed': removed, 'kept': kept}
 
 
@@ -864,7 +921,7 @@ def stats(home):
         except OSError:
             continue
         pids = [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]
-        records = [_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))]
+        records = [r for r in (_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))) if _ours(r)]
         if records:
             found.append((base, records))
     today = base_dir(home)

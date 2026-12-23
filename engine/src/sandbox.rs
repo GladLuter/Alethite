@@ -230,19 +230,23 @@ fn granted(p: &Path, sid: PSID) -> Result<bool, String> {
 }
 
 /// Runs `take` on `p` and everything below that carries a grant to `sid`. Links are not followed (`icacls /T` follows
-/// them, round and round when one leads up).
+/// them, round and round when one leads up). With a list, not by recursion: a program can nest more folders than the
+/// stack holds.
 fn ungrant(p: &Path, sid: PSID, take: &impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
-    if granted(p, sid)? {
-        take(p)?;
-    }
-    if !plain_dir(p) {
-        return Ok(());
-    }
-    let bad = |e: std::io::Error| format!("cannot list {}: {e}", p.display());
-    for e in std::fs::read_dir(p).map_err(bad)? {
-        let e = e.map_err(bad)?;
-        if e.metadata().map_err(bad)?.file_attributes() & REPARSE_POINT == 0 {
-            ungrant(&e.path(), sid, take)?;
+    let mut todo = vec![p.to_path_buf()];
+    while let Some(p) = todo.pop() {
+        if granted(&p, sid)? {
+            take(&p)?;
+        }
+        if !plain_dir(&p) {
+            continue;
+        }
+        let bad = |e: std::io::Error| format!("cannot list {}: {e}", p.display());
+        for e in std::fs::read_dir(&p).map_err(bad)? {
+            let e = e.map_err(bad)?;
+            if e.metadata().map_err(bad)?.file_attributes() & REPARSE_POINT == 0 {
+                todo.push(e.path());
+            }
         }
     }
     Ok(())
@@ -1197,6 +1201,21 @@ mod tests {
         assert!(text(&v, "stdout").contains("kiwi"), "{v}");
         let (code, out) = marked(&a, &format!("type {}", secret.display()));
         assert!(code != 0 && !out.contains("kiwi"), "{code} {out}");
+    }
+
+    #[test]
+    fn deep_folders_left_in_scenarios_do_not_stop_the_next_grant() {
+        let (_t, work) = sandbox("sb-deep");
+        let mut deep = work.join("scenarios");
+        for _ in 0..1500 {
+            deep.push("d");
+            std::fs::create_dir(&deep).unwrap();
+        }
+        assert_eq!(give(&work, &WRITE), json!({"ok": true}));
+        while deep != work {
+            std::fs::remove_dir(&deep).unwrap();
+            deep.pop();
+        }
     }
 
     #[test]

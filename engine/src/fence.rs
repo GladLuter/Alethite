@@ -764,6 +764,7 @@ pub fn write_atomic(
         .strip_prefix(root)
         .map_err(|_| no("not a path inside the project"))?;
     let tmp = real.with_file_name(temp_name());
+    let was = real.exists();
     let bad = |e: std::io::Error| format!("cannot write: {e}");
     let f = std::fs::OpenOptions::new()
         .write(true)
@@ -778,11 +779,17 @@ pub fn write_atomic(
         drop(f);
         put(&tmp, &real).map_err(bad)
     })();
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done?;
+    done.map_err(|e| failed(&tmp, &real, was, e))?;
     Ok(inside.to_string_lossy().replace('\\', "/"))
+}
+
+/// Removes the temp file of a write that failed, unless the target was there and is gone: then it may be the only copy.
+fn failed(tmp: &Path, real: &Path, was: bool, why: String) -> String {
+    if was && !real.exists() {
+        return format!("{why}; the new text is in {}", tmp.display());
+    }
+    let _ = std::fs::remove_file(tmp);
+    why
 }
 
 /// The temp file takes the target's place. An existing file is replaced so that it keeps its attributes (hidden) and its
@@ -849,6 +856,22 @@ mod tests {
     /// A write that walks for the imports itself, as the first write of a run does.
     fn write_atomic(root: &Path, rel: &str, content: &[u8]) -> Result<String, String> {
         super::write_atomic(root, rel, content, &Imports::default())
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_temp_file_when_it_may_be_the_only_copy() {
+        let d = crate::testutil::tmp("only-copy");
+        let (tmp, real) = (d.0.join("new.tmp"), d.0.join("a.txt"));
+        std::fs::write(&tmp, "new").unwrap();
+        let said = failed(&tmp, &real, true, "cannot write".into());
+        assert!(tmp.exists() && said.contains("new.tmp"), "{said}");
+        std::fs::write(&real, "old").unwrap();
+        assert_eq!(failed(&tmp, &real, true, "no".into()), "no");
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, "new").unwrap();
+        std::fs::remove_file(&real).unwrap();
+        failed(&tmp, &real, false, "no".into()); // a new file that could not be made
+        assert!(!tmp.exists());
     }
 
     #[test]
