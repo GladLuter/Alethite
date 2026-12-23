@@ -837,6 +837,23 @@ def _state_of(project, home, copy):
     return out
 
 
+def clear(home, plugin_dir):
+    """Before the mod is removed: every sandbox of every place goes with its Windows profile, its scenarios and its record.
+    {'removed': how many, 'kept': the folders that stay: a command runs in them, or the engine could not drop the profile}"""
+    removed, kept = 0, []
+    for base in _places(home):
+        with contextlib.suppress(FileNotFoundError):
+            for pid in [n[:-5] for n in os.listdir(base) if re.fullmatch(ID + r'\.json', n)]:
+                root = os.path.join(base, pid)
+                if _running(base, pid, _record(base, pid)) or not _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
+                    kept.append(root)
+                    continue
+                for path in (root + '.python', root, root + '.json'):
+                    _delete(path)
+                removed += 1
+    return {'ok': True, 'removed': removed, 'kept': kept}
+
+
 def stats(home):
     """How many sandboxes there are and their size at the last `new` of each, for /al-health; `places`, today's folder and the earlier
     ones, while an earlier one still holds a sandbox."""

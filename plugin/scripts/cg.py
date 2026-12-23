@@ -20,7 +20,7 @@ from compress import LEVELS, compress
 from transcripts import defused, find_session, last_usage, project_key, project_keys, claude_dir
 
 
-INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state', 'lesson-width')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
+INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'agent-age', 'review-hint', 'settings-fill', 'bg-start', 'bg-alive', 'bg-resume', 'bg-queue', 'maintain-detached', 'agents-status', 'agents-check', 'agents-write', 'agents-run', 'agents-key', 'agents-external', 'agents-set', 'catalog-match', 'catalog-why', 'sandbox-new', 'sandbox-run', 'sandbox-state', 'sandbox-clear', 'lesson-width')  # no merge waits for these and they still answer when the index cannot be used (savings reads the index only when it can)
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
@@ -872,6 +872,11 @@ def _sandbox_state(a):  # {"project", "copy"?} on stdin
     return sandbox.state(task.get('project'), _agents_home(a), task.get('copy'))
 
 
+def _sandbox_clear(a):  # by hand, from a console: INSTALL.md, "Removing Alethite"
+    import sandbox
+    return sandbox.clear(_agents_home(a), _plugin_dir())
+
+
 def _agents_key(a):
     import agents, dialogs
     key = dialogs.WindowsUI().ask_code(texts.t('agents_key_prompt'))
@@ -1087,6 +1092,7 @@ def _parser():
     add('sandbox-new', _sandbox_new)
     add('sandbox-run', _sandbox_run)
     add('sandbox-state', _sandbox_state)
+    add('sandbox-clear', _sandbox_clear)
     s = add('agents-external', _agents_external)
     s.add_argument('--cwd', required=True)
     g = s.add_mutually_exclusive_group(required=True)
