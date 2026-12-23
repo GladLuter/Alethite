@@ -298,6 +298,29 @@ class CopyTest(Base):
         self.assertTrue(os.path.isdir(roots[0]))
         self.assertTrue(self.new(self.project + '0')['ok'])  # its own project is not held by the failed removal
 
+    def test_scenarios_outlive_the_removal_of_their_sandbox(self):
+        roots = self.old_ones(1)
+        write(os.path.join(roots[0], 'scenarios', 's.py'), 'keep')
+        self.made()
+        self.assertEqual(os.listdir(roots[0]), ['scenarios'])
+        self.assertEqual(read(os.path.join(roots[0], 'scenarios', 's.py')), 'keep')
+        self.assertTrue(os.path.isfile(roots[0] + '.json'))
+        self.clock += 31 * 86400
+        os.remove(self.log)
+        self.made()  # what is left is not removed again
+        self.assertNotIn(['sandbox-drop', {'work': roots[0]}], self.calls())
+        self.made(self.project + '0')
+        self.assertEqual(read(os.path.join(roots[0], 'scenarios', 's.py')), 'keep')
+
+    def test_a_worktree_names_the_scenarios_of_its_main_clone(self):
+        repo(self.project)
+        tree = os.path.join(self.tmp, 'tree')
+        git(self.project, 'worktree', 'add', '-q', tree)
+        scenarios = os.path.join(self.root(self.made()), 'scenarios')
+        self.assertIsNone(self.made(tree).get('note'))
+        write(os.path.join(scenarios, 's.py'), 'x')
+        self.assertEqual(self.made(tree)['note'], texts.t('sandbox_main_scenarios', path=scenarios))
+
     def test_only_a_12_hex_folder_is_cleaned(self):
         repo(self.project)
         write(os.path.join(self.base, 'mine', 'keep.txt'), 'x')

@@ -310,6 +310,21 @@ def _python(root, packages):
 
 # ---- the records and the engine
 
+def _pid(top):
+    return hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+
+
+def _main_clone(top):
+    """The folder of the clone whose worktree `top` is; `top` itself for a clone."""
+    common = os.path.realpath(os.path.join(top, _git(top, 'rev-parse', '--git-common-dir').decode('utf-8').strip()))
+    return os.path.dirname(common) if os.path.basename(common).lower() == '.git' else top
+
+
+def _kept(root):
+    """Whether the sandbox holds scenarios: a real folder with something in it."""
+    folder = os.path.join(root, 'scenarios')
+    return os.path.isdir(folder) and not _is_link(os.lstat(folder)) and bool(os.listdir(folder))
+
 def _record(base, pid):
     try:
         with open(os.path.join(base, pid + '.json'), encoding='utf-8') as f:
@@ -345,14 +360,21 @@ def _engine(plugin_dir, home, command, task, seconds=120):
 
 
 def _remove(base, pid, home, plugin_dir):
-    """The sandbox `pid` with its profile and record. It stays whole for a later try when the engine cannot drop the profile."""
+    """The sandbox `pid` with its profile and record; scenarios, when there are any, stay with their record. It stays whole for a later
+    try when the engine cannot drop the profile."""
     if not re.fullmatch(ID, pid):
         return
     root = os.path.join(base, pid)
     if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
-        _delete(root)
         _delete(root + '.python')
-        _delete(root + '.json')
+        if _kept(root):
+            for name in os.listdir(root):
+                if name != 'scenarios':
+                    _delete(os.path.join(root, name))
+            _write(base, pid, dict(_record(base, pid), run=None, bare=True, bytes=_size(_long(root))))
+        else:
+            _delete(root)
+            _delete(root + '.json')
 
 
 def _removing(record):
@@ -386,7 +408,7 @@ def _victims(base, own):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not project or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not project or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
@@ -442,14 +464,14 @@ def _new(project, packages, home, plugin_dir, take):
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
         raise _No(t('sandbox_no_engine'))
-    pid = hashlib.sha256(os.path.normcase(top).encode('utf-8', errors='surrogatepass')).hexdigest()[:12]
+    pid = _pid(top)
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
     with bg._qlock(base):
         record = _record(base, pid)
         if _busy(base, pid, record, take):
             raise _No(t('sandbox_busy'))
-        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}))
+        _write(base, pid, dict(record, project=top, run=run, used=_now(), free=False, removing=0, running={}, bare=False))
         victims = []
         with contextlib.suppress(Exception):
             victims = _victims(base, pid)
@@ -537,6 +559,10 @@ def _build(root, top, packages, run, home, plugin_dir):
     held = _inside(top, list(filter(os.path.isdir, private)))
     if held:
         notes.append(t('sandbox_own_left', names=', '.join(dict.fromkeys(held))))
+    main = _main_clone(top)
+    theirs = os.path.join(base, _pid(main))
+    if main != top and _kept(theirs):
+        notes.append(t('sandbox_main_scenarios', path=os.path.join(theirs, 'scenarios')))
     if note:
         notes.insert(0, note)
     base, pid = os.path.split(root)
