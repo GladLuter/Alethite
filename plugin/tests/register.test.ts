@@ -4934,6 +4934,13 @@ test('a cold cache and show: the next owner message carries the note of what is 
   expect(contexts[1]).toEqual([])
 })
 
+test('two owner messages sent one right after the other: only one carries the chain notes', async ($, on) => {
+  const { m, state } = await chainRig($, on, [jb(1, { name: 'b', report: 'now' }), jb(2, RUNNING)], { at: COLD })
+  await m.clock.advance(30_000)
+  await Promise.all([typed($, 'first'), typed($, 'second')])
+  expect(state.contexts.flat()).toHaveLength(1)
+})
+
 test('a dropped owner message leaves the chain notes for the next one', async ($, on) => {
   const { m, state, store } = await chainRig($, on, [jb(1, { name: 'b', report: 'now' }), jb(2, RUNNING)], { at: COLD })
   await m.clock.advance(30_000)

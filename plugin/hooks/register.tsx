@@ -2463,6 +2463,7 @@ export const register: Register = (on, options) => {
     }
   })
 
+  const riding = new Set<string>() // `chain#id` of the finished runs on a message under way: one sent right behind it does not carry them too
   // The lessons that fit the owner's message go to the model beside it, in the hidden context, not the system prompt: the prompt cache
   // stays whole. Only the owner's own words; nothing when the project has no lessons (no Python then), when none is close enough, or
   // when the chat was shown it already. A failure costs the owner nothing but a line in /al-health.
@@ -2477,7 +2478,7 @@ export const register: Register = (on, options) => {
     // the review hint rides the owner's next message once; a failure here costs nothing but the hint
     const blocks: string[] = []
     let hint: [id: string, edits: number] | undefined
-    let chainSaid: [key: string, ids: number[]] | undefined // the owner's next message carries the results of a chain that are ready (cold cache, "show")
+    let chainSaid: [key: string, ids: number[], rides: string[]] | undefined // the owner's next message carries the results of a chain that are ready (cold cache, "show")
     // a dropped prompt never reached the model: the hint comes back for the next one
     const pass = async () => {
       try {
@@ -2499,6 +2500,8 @@ export const register: Register = (on, options) => {
       } catch (err) {
         if (hint) (reviewDue.set(hint[0], hint[1]), reviewSaid.delete(hint[0]))
         throw err
+      } finally {
+        chainSaid?.[2].forEach(r => riding.delete(r)) // told by now, or free for the next message
       }
     }
     // a prompt the mod submits itself carries no hidden context: it never reached the model (0 of 71 by the logs); the hint and the lessons wait for the owner's next message
@@ -2518,11 +2521,13 @@ export const register: Register = (on, options) => {
         const key = `bg:${await $.session.id()}`
         const rec = (await $.store.get(key)) as BgChain | undefined
         if (isChain(rec)) {
-          const jobs = readyAll(await readQueue($, rec.chain), rec.delivered, isAliveOf(rec.chain))
+          const [q, now] = [await readQueue($, rec.chain), await $.clock.now()]
+          const rideOf = (j: { id: number }) => `${rec.chain}#${j.id}`
+          const jobs = readyAll(q, rec.delivered, isAliveOf(rec.chain)).filter(j => !riding.has(rideOf(j)))
           if (jobs.length) {
-            const now = await $.clock.now()
+            chainSaid = [key, jobs.map(j => j.id), jobs.map(rideOf)]
+            chainSaid[2].forEach(r => riding.add(r))
             blocks.push([START, jobs.map(j => jobNote(j, now)).join(' '), END].join('\n'))
-            chainSaid = [key, jobs.map(j => j.id)]
           }
         }
       } catch {}
