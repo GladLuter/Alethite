@@ -1483,7 +1483,10 @@ mod tests {
             &serde_json::json!({"pattern": "*"}),
             1000,
         );
-        assert_eq!(listed, "Docker/compose.yml\nconfig.json");
+        assert!(
+            listed.ends_with("answer]\nDocker/compose.yml\nconfig.json"),
+            "{listed}"
+        );
     }
 
     #[test]

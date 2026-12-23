@@ -1383,6 +1383,7 @@ pub fn skip_dir(name: &str, siblings: &[String]) -> bool {
 
 /// Matching files under the root as forward-slash relative paths; secrets, `skip_dir` folders and links are
 /// skipped silently. The cap counts matches only. Stops at the cap or the deadline and says why in `stop`.
+#[allow(clippy::too_many_arguments)]
 fn walk(
     dir: &Path,
     root: &Path,
@@ -1391,6 +1392,7 @@ fn walk(
     max: usize,
     stop: &mut Option<&'static str>,
     hit: &impl Fn(&str) -> bool,
+    hidden: &mut usize,
 ) {
     let Some((entries, names)) = read_entries(dir) else {
         return;
@@ -1412,6 +1414,8 @@ fn walk(
         if fence::is_secret_entry(name, t.is_dir())
             || p.strip_prefix(root).is_ok_and(fence::is_docker_config)
         {
+            // the repository's own folder is no news to anyone
+            *hidden += usize::from(!name.eq_ignore_ascii_case(".git"));
             continue;
         }
         if t.is_dir() {
@@ -1421,7 +1425,7 @@ fn walk(
                     .file_name()
                     .is_some_and(|d| d.eq_ignore_ascii_case(".claude"));
             if !copies && !skip_dir(name, &names) {
-                walk(&p, root, out, dl, max, stop, hit);
+                walk(&p, root, out, dl, max, stop, hit, hidden);
             }
         } else if t.is_file() {
             if let Ok(r) = p.strip_prefix(root) {
@@ -1483,7 +1487,7 @@ fn patterns(root: &Path, glob: &str) -> Result<Vec<(glob::Pattern, bool)>, Strin
         .collect()
 }
 
-fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static str>), String> {
+fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, String), String> {
     let pats = glob.map(|g| patterns(&ctx.root, g)).transpose()?;
     // Windows file names ignore case: `*.CS` finds `a.cs`.
     let opts = glob::MatchOptions {
@@ -1505,7 +1509,7 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
             })
         })
     };
-    let (mut all, mut stop) = (Vec::new(), None);
+    let (mut all, mut stop, mut hidden) = (Vec::new(), None, 0);
     walk(
         &ctx.root,
         &ctx.root,
@@ -1514,9 +1518,18 @@ fn files(ctx: &Ctx, glob: Option<&str>) -> Result<(Vec<String>, Option<&'static 
         ctx.max_entries,
         &mut stop,
         &hit,
+        &mut hidden,
     );
     all.sort();
-    Ok((all, stop))
+    Ok((all, note(stop) + &hidden_note(hidden)))
+}
+
+/// Without it the model reports "not found" about what it was not shown.
+fn hidden_note(n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    format!("[hidden by their names, neither listed nor searched: {n} files or folders; say so in your answer]\n")
 }
 
 fn note(stop: Option<&str>) -> String {
@@ -1526,26 +1539,26 @@ fn note(stop: Option<&str>) -> String {
 }
 
 fn list_files(ctx: &Ctx, pattern: &str) -> Result<String, String> {
-    let (f, stop) = files(ctx, Some(pattern))?;
+    let (f, notes) = files(ctx, Some(pattern))?;
     let none = if f.is_empty() {
         "No file matches this pattern."
     } else {
         ""
     };
-    Ok(note(stop) + none + &f.join("\n"))
+    Ok(notes + none + &f.join("\n"))
 }
 
 fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> {
     let re = regex::Regex::new(pattern).map_err(|e| format!("bad regex: {e}"))?;
-    let (list, mut stop) = files(ctx, glob)?;
+    let (list, mut head) = files(ctx, glob)?;
     if list.is_empty() {
-        return Ok(note(stop) + "No file matches this pattern.");
+        return Ok(head + "No file matches this pattern.");
     }
     let mut hits = Vec::new();
     let (mut searched, mut big, mut full) = (0usize, Vec::new(), false);
     'f: for f in list {
         if ctx.deadline.expired() {
-            stop = Some("time limit");
+            head.insert_str(0, &note(Some("time limit")));
             break;
         }
         // Opened through the fence, so a link swapped in after the walk is refused; big files are skipped.
@@ -1583,7 +1596,6 @@ fn grep(ctx: &Ctx, pattern: &str, glob: Option<&str>) -> Result<String, String> 
         }
     }
     // the notes go first: `cut` keeps the start
-    let mut head = note(stop);
     if full {
         head += "[stopped at 200 matches, there may be more]\n";
     }
@@ -2032,14 +2044,8 @@ mod tests {
             .map(String::from)
             .collect();
         r.sort();
-        assert_eq!(
-            r,
-            [
-                "AppSettings/Program.cs",
-                "secrets.example.yaml",
-                "src/Program.cs"
-            ]
-        );
+        assert_eq!(r[..3], ["AppSettings/Program.cs", "[hidden by their names, neither listed nor searched: 8 files or folders; say so in your answer]", "secrets.example.yaml"]);
+        assert_eq!(r[3..], ["src/Program.cs"]);
     }
     #[test]
     fn a_print_sees_watched_files_change_and_nothing_else() {
