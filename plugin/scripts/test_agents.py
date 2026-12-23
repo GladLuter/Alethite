@@ -432,12 +432,12 @@ class RunTest(Base):
                                                           ('t/c:free', 'not finished: the check time is spent'), ('t/d:free', 'not finished: the daily limit is spent'),
                                                           ('t/e:free', 'not tested: the task project could not be written'), ('t/f:free', 'something new'))]
         agents.save_check(self.home, {'openrouter': {'tested': [], 'skipped': skipped, 'recommend': {'scout': 'p/q:free', 'coder': ''}}})
-        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['t/a:free', 't/b:free', 't/c:free', 't/d:free'])
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['t/a:free', 't/b:free', 't/d:free', 't/c:free'])  # one the time ran out on goes last
         agents.save_check(self.home, {'hardware': {}, 'openrouter': {'ok': False, 'error': 'no network'}})  # the catalog did not open
         agents.save_check(self.home, {'hardware': {}})  # OpenRouter off
         last = agents.last_check(self.home)
-        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
-        self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
+        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/d:free', 't/c:free'], {'scout': 'p/q:free', 'coder': ''}))
+        self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/d:free', 't/c:free'])
 
     def test_a_refused_key_keeps_the_queue_and_the_picks(self):
         agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],

@@ -396,7 +396,9 @@ def save_check(home, rep, today=None, engine=''):
             if isinstance(m.get('tasks'), list):
                 kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
             tested.append(kept)
-    untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    later = [(str(s.get('reason', '')), s.get('model')) for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    # a model the check's time ran out on waits behind the others: tested first it would use up the next check too
+    untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith('not finished: the check time'))]
     tested += _keep_better(home, orr) if orr else []
     picks = recommendations(rep)
     if not orr.get('tested') and not orr.get('skipped'):
