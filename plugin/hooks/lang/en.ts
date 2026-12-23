@@ -507,7 +507,7 @@ export const en = {
   agentCoder: 'coder (it can change project files)',
   agentAskCommands: (list: string) => `\n\nCommands it may run, one a line (a line break inside a command shows as ⏎):\n${list}`,
   agentAskCoderRisk: '\n\nA command here runs project code (tests, build scripts) that the coder can change, so it can run any code the coder writes.',
-  agentAskPaid: (model: string) => `\n\nThe price of the OpenRouter model ${model} is not known to be zero: a run on it may cost money.`,
+  agentAskPaid: (model: string) => `\n\nThe OpenRouter model ${model} is paid or its price is not known: a run on it may cost money.`,
   agentAskPriceUnknown: '\n\nThe price is not known right now: a run on OpenRouter may cost money.',
   askLength: (n: number) => `(${n} characters)`,
   askTooLong: (field: string, n: number, max: number) => `Alethite: ${field} is ${n} characters, more than the ${max} the owner's question shows in full; nothing was done. Make it shorter (put the details in a file).`,
