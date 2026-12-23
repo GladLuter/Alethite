@@ -160,7 +160,7 @@ def _read(settings):
             if i == 10:
                 raise
             time.sleep(0.1)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: damaged into thousands of brackets
             s = None
             break
     if not isinstance(s, dict):

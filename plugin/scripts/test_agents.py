@@ -427,14 +427,14 @@ class RunTest(Base):
         self.assertEqual(asked('http://8.8.8.8:11434'), 'http://8.8.8.8:11434')
 
     def test_check_keeps_its_date_and_picks_and_the_next_one_starts_with_them(self):
-        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], [])
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a:free'])  # the models of the settings
         last = agents.last_check(self.home)
         self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
         self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
-        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
+        self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}], 'untested': ['e/f:free', 'g/h:free', 'c/d:free']})  # the busy one last
         # 50 a day does not cover two sets: the untested queue first, the picks after, no repeats
-        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['c/d:free', 'e/f:free', 'g/h:free', 'a/b:free'])
-        self.assertEqual(agents.prefer(self.home), ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])  # with room for two, the picks first
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a:free', 'e/f:free', 'g/h:free', 'c/d:free', 'a/b:free'])
+        self.assertEqual(agents.prefer(self.home), ['a/b:free', 'e/f:free', 'g/h:free', 'c/d:free'])  # with room for two, the picks first
 
     def test_models_left_for_time_or_the_daily_limit_wait_too_and_a_check_that_found_nothing_keeps_the_queue(self):
         skipped = [{'model': m, 'reason': r} for m, r in (('t/a:free', 'not tested: the check time is spent'), ('t/b:free', 'not tested: the daily limit is spent'),
@@ -453,6 +453,78 @@ class RunTest(Base):
         agents.save_check(self.home, {'openrouter': orr})
         self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['m/a:free', 'm/b:free'])
         self.assertIn(texts.t('agents_report_or_minute', n=1, names='m/a:free'), agents._report_text({'openrouter': orr}))
+
+    def test_a_check_that_measured_nothing_keeps_the_picks_and_queues_its_own_first(self):
+        free = [{'id': 'p/q:free'}]
+        agents.save_check(self.home, {'openrouter': {'free': free, 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
+                                                     'skipped': [{'model': 't/old:free', 'reason': 'not tested: the request budget is spent'},
+                                                                 {'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
+        for why in ('not tested: the task project could not be written', 'chat failed: connection reset'):  # nothing measured, the catalog lost since
+            agents.save_check(self.home, {'openrouter': {'free': [], 'tested': [], 'skipped': [{'model': 'z/z:free', 'reason': why}], 'recommend': {}}})
+            last = agents.last_check(self.home)
+            self.assertEqual((last['recommend']['openrouter']['scout'], last['openrouter']['untested']), ('p/q:free', ['t/old:free', 't/a:free']))
+        agents.save_check(self.home, {'openrouter': {'tested': [], 'skipped': [{'model': 't/a:free', 'reason': 'not tested: the daily limit is spent'},
+                                                                               {'model': 't/new:free', 'reason': 'not tested: the daily limit is spent'}]}})
+        last = agents.last_check(self.home)
+        self.assertEqual((last['recommend']['openrouter']['scout'], last['openrouter']['untested']), ('p/q:free', ['t/a:free', 't/new:free', 't/old:free']))
+
+    def test_a_check_where_every_model_scores_nothing_keeps_the_picks(self):
+        old = {'date': '2026-12-01', 'recommend': {'openrouter': {'scout': 'p/s:free', 'coder': 'p/c:free'}}, 'openrouter': {'tested': [], 'untested': ['u/1:free']}}
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w', encoding='utf-8') as f:
+            json.dump(old, f)
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': m, 'score': 0, 'of': 6} for m in ('p/s:free', 'u/1:free')], 'skipped': [], 'recommend': {}}})
+        last = agents.last_check(self.home)
+        self.assertEqual((last['recommend']['openrouter'], last['openrouter']['untested']), (old['recommend']['openrouter'], ['u/1:free']))
+
+    def test_a_pick_the_check_did_not_reach_stays_while_others_were_tested(self):
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w', encoding='utf-8') as f:
+            json.dump({'date': '2026-12-01', 'recommend': {'openrouter': {'scout': 'p/s:free', 'coder': 'p/c:free'}}}, f)
+        for why in ('not tested: the request budget is spent', 'not finished: the check time is spent', 'busy (429)'):
+            agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'p/s:free', 'score': 4, 'of': 6}], 'recommend': {'scout': 'p/s:free'},
+                                                         'skipped': [{'model': 'p/c:free', 'reason': why}]}})
+            self.assertEqual(agents.last_check(self.home)['recommend']['openrouter'], {'scout': 'p/s:free', 'coder': 'p/c:free'}, why)
+
+    def test_a_result_that_cannot_be_saved_is_said_in_the_report(self):
+        path = os.path.join(self.home, agents.CHECK_FILE)
+        self.assertNotIn('agents-check', agents.check(self.cwd, self.cfg(), self.home, self.tmp)['report'])
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o666)
+        rep = agents.check(self.cwd, self.cfg(), self.home, self.tmp)
+        self.assertIn(texts.t('agents_report_not_saved', e='')[:20], rep['report'])
+        self.assertIn('agents-check.json', rep['report'])
+
+    def test_a_busy_model_waits_behind_the_others(self):
+        skipped = [{'model': 'b/b:free', 'reason': 'busy (429)'}, {'model': 'n/n:free', 'reason': 'not tested: the request budget is spent'}]
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'p/q:free', 'score': 1, 'of': 6}], 'skipped': skipped}})
+        self.assertEqual(agents.last_check(self.home)['openrouter']['untested'], ['n/n:free', 'b/b:free'])
+
+    def test_a_check_file_with_a_bom_or_nested_too_deep(self):
+        path = os.path.join(self.home, agents.CHECK_FILE)
+        with open(path, 'w', encoding='utf-8-sig') as f:
+            json.dump({'date': '2026-12-01', 'recommend': {'openrouter': {'scout': 'p/q:free'}}}, f)
+        self.assertEqual(agents.prefer(self.home), ['p/q:free'])
+        deep = '[' * 100000 + ']' * 100000
+        for name in (agents.CHECK_FILE, 'agents-usage.json', 'engine.json', 'settings.json'):
+            with open(os.path.join(self.home, name), 'w') as f:
+                f.write(deep)
+        self.assertIsNone(agents.last_check(self.home))
+        self.assertEqual(agents.usage_today(self.home), 0)
+        self.assertEqual(agents._meta(self.home), {})
+        with self.assertRaises(crypto.SettingsBroken):
+            crypto._read(os.path.join(self.home, 'settings.json'))
+
+    def test_a_lone_surrogate_in_a_hand_edited_pick_never_fails_the_check(self):
+        with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
+            f.write('{"date":"2026-12-01","recommend":{"openrouter":{"scout":"a\\ud800"}},"openrouter":{"untested":["b\\ud800"]},"ollama":{"tested":[{"model":"c\\ud800","safe":false}]}}')
+        agents.save_check(self.home, {'hardware': {}})
+        self.assertEqual(agents.last_check(self.home)['date'], agents.datetime.date.today().isoformat())
+
+    def test_the_models_of_the_settings_are_tested_first(self):
+        agents.save_check(self.home, {'openrouter': {'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
+                                                     'skipped': [{'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
+        self.settings(settings_with(openrouter={'on': True, 'scout': 's/s:free', 'coder': 'c/c:free'}))
+        prefer = agents.check(self.cwd, dict(self.cfg(), openrouter=dict(self.cfg()['openrouter'], daily=1000)), self.home, self.tmp)['_task']['openrouter']['prefer']
+        self.assertEqual(prefer[:4], ['s/s:free', 'c/c:free', 'p/q:free', 't/a:free'])
 
     def test_a_refused_key_keeps_the_queue_and_the_picks(self):
         agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],

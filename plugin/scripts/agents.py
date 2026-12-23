@@ -167,7 +167,7 @@ def _meta(plugin_dir):
         with open(os.path.join(plugin_dir, 'engine.json'), encoding='utf-8-sig') as f:
             m = json.load(f)
         return m if isinstance(m, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: damaged into thousands of brackets
         return {}
 
 
@@ -306,18 +306,18 @@ def usage_today(home):
         with open(os.path.join(home, 'agents-usage.json'), encoding='utf-8') as f:
             n = json.load(f)[datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')]['openrouter']
         return n if isinstance(n, int) and not isinstance(n, bool) else 0
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return 0
 
 
 def last_check(home):
     """What the last check left in CHECK_FILE ({date, recommend, openrouter: {tested, untested}}), or None when there is none or it is broken."""
     try:
-        with open(os.path.join(home, CHECK_FILE), encoding='utf-8') as f:
+        with open(os.path.join(home, CHECK_FILE), encoding='utf-8-sig') as f:  # Windows editors save it with a BOM
             d = json.load(f)
         datetime.date.fromisoformat(d['date'])
         return d
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
@@ -402,7 +402,7 @@ def _rank(entry):
 
 def _keep_better(home, orr, suite):
     """A pick of the last check that this one did not test stays while it is still free and scored better than the new one, or there is no
-    new one. A score on another set of tasks than `suite` compares with none. `orr`'s recommendation is changed in place; the kept scores
+    new one. One the check did not reach (budget, time, limit, busy) needs no score to stay where there is no new one. A score on another set of tasks than `suite` compares with none. `orr`'s recommendation is changed in place; the kept scores
     are returned, for the check after this one."""
     old = last_check(home) or {}
     picks, _ = _last_openrouter(home)
@@ -414,12 +414,13 @@ def _keep_better(home, orr, suite):
     free -= {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('chat HTTP 4')}
     rec = dict(orr.get('recommend') or {})
     kept, same = {}, old.get('suite') == suite
+    unreached = {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))}
     for role, model in picks.items():
-        if isinstance(model, str) and model in free and model not in tested and model in scores:
+        if isinstance(model, str) and model not in tested and (model in free and model in scores or model in unreached):
             new = tested.get(rec.get(role))
-            if new is None or same and _rank(scores[model]) < _rank(new):
+            if new is None or same and model in scores and _rank(scores[model]) < _rank(new):
                 rec[role] = model
-                if same:
+                if same and model in scores:
                     kept[model] = scores[model]
     orr['recommend'] = rec
     orr['kept'] = sorted(kept)  # for the report: it lists today's models only
@@ -427,7 +428,8 @@ def _keep_better(home, orr, suite):
 
 
 def save_check(home, rep, today=None, engine=''):
-    """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
+    """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check:
+    None, or why the file could not be written."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
     tested = []
     for m in orr.get('tested') or []:
@@ -438,14 +440,17 @@ def save_check(home, rep, today=None, engine=''):
                 kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
             tested.append(kept)
     later = [(str(s.get('reason', '')), s.get('model')) for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
-    # a model the check's time ran out on waits behind the others: tested first it would use up the next check too
-    untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith('not finished: the check time'))]
+    # a model the check's time ran out on, or a busy one, waits behind the others: tested first it would use up the next check too
+    untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith(('busy', 'not finished: the check time')))]
     tested += _keep_better(home, orr, rep.get('suite')) if orr else []
     picks = recommendations(rep)
-    if not orr.get('tested') and not orr.get('skipped'):
-        # OpenRouter off, its catalog did not open, or it refused the key: this check found nothing, so the queue and picks of the last one stay
-        was, untested = _last_openrouter(home)
-        picks['openrouter'] = was or picks['openrouter']
+    if not any(isinstance(m, dict) and m.get('score') for m in orr.get('tested') or []):
+        # nothing was measured (off, no catalog, a refused key, no task project, every model busy or all answers refused, which the engine
+        # grades as wrong): the picks of the last check stay, and its queue waits behind what this one left
+        was, old = _last_openrouter(home)
+        refused = {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('chat HTTP 4')}
+        picks['openrouter'] = {**picks['openrouter'], **{r: m for r, m in was.items() if m not in refused}}
+        untested = list(dict.fromkeys([*untested, *(m for m in old if isinstance(m, str))]))
     safe = _ollama_safe(last_check(home) or {})
     for m in (rep.get('ollama') or {}).get('models') or []:
         # a trial that was not made or gave no answer does not clear what an earlier one found
@@ -456,24 +461,25 @@ def save_check(home, rep, today=None, engine=''):
            **({'suite': rep['suite']} if 'suite' in rep else {}), 'engine': engine, 'busy': busy,
            'ollama': {'tested': [{'model': k, 'safe': v} for k, v in safe.items()]}}
     try:
-        crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec, ensure_ascii=False).encode('utf-8'))
-    except OSError:
-        pass
+        crypto.atomic_write(os.path.join(home, CHECK_FILE), json.dumps(rec).encode('utf-8'))  # ASCII: a lone surrogate of a hand edit is written as its escape
+    except OSError as e:
+        return str(e)
 
 
-def prefer(home, budget=None):
-    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
+def prefer(home, budget=None, current=()):
+    """The models the next check tests first: `current` (those the settings name) and the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
     A `budget` of requests that does not cover two task sets (a 50-a-day limit) puts the untested before the picks, so such checks go through
     the whole free list over the days; `_keep_better` keeps a pick that was not tested again. A pick with no score on the current
     task set goes first all the same: `_keep_better` would have nothing to keep it by."""
     picks, rest = _last_openrouter(home)
-    order = [*picks.values(), *rest]
+    first = [*current, *picks.values()]
+    order = [*first, *rest]
     if budget is not None and budget < 2 * SET_REQUESTS:
         d = last_check(home) or {}
         orr = d.get('openrouter')
         tested = orr.get('tested') if isinstance(orr, dict) and d.get('suite') == SUITE else None
         scored = [m.get('model') for m in (tested if isinstance(tested, list) else []) if isinstance(m, dict)]
-        order = [*(m for m in picks.values() if m not in scored), *rest, *picks.values()]
+        order = [*(m for m in first if m not in scored), *rest, *first]
     out = []
     for m in order:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
@@ -811,7 +817,7 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
         # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
-        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget)}
+        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget, [cfg['openrouter'][r] for r in ROLES])}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         url = cfg['ollama']['url']
         job['ollama'] = {'url': url if is_external('ollama', url, '') else pin(url)}  # the address a run will use
@@ -819,8 +825,10 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
-    save_check(home, rep, engine=engine_version(plugin_dir, engine_path(plugin_dir, home)))  # the reminder counts from here, whatever the check found
+    failed = save_check(home, rep, engine=engine_version(plugin_dir, engine_path(plugin_dir, home)))  # the reminder counts from here, whatever the check found
     rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])  # after the save: it may keep a better pick
+    if failed:
+        rep['report'] += '\n' + t('agents_report_not_saved', e=failed)
     rep['recommend'] = recommendations(rep)
     return rep
 
