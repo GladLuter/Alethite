@@ -359,12 +359,21 @@ class CatalogAddTest(unittest.TestCase):
         self.assertEqual(entries['gh-release-after-ci']['lesson'], entries['gh-release-after-ci']['text'])
         self.assertEqual(sorted(l['text'] for l in self.listed()), sorted(entries[rid]['lesson'] for rid in ('verify-before-report', 'gh-release-after-ci')))
 
-    def test_a_forgotten_record_is_not_saved_again_and_an_unknown_id_says_where_to_look(self):
-        out = self.add('docs-out-of-repo')
-        conn = memdb.connect(self.db)
-        memdb.forget(conn, out['conv'], out['pos'])
-        conn.close()
-        self.assertIn('forget', self.add('docs-out-of-repo')['error'])
+    def test_a_forgotten_record_is_added_again_in_other_bytes(self):
+        for rid in ('docs-out-of-repo', 'gh-release-after-ci'):
+            texts_ = []
+            for n in (1, 2, 3):
+                out = self.add(rid)
+                self.assertTrue(out['new'], (rid, n, out))
+                self.assertFalse(self.add(rid)['new'])  # the variant is found again
+                texts_.append(out['text'])
+                conn = memdb.connect(self.db)
+                memdb.forget(conn, out['conv'], out['pos'])
+                conn.close()
+            self.assertEqual(len(set(texts_)), 3)
+            self.assertIn('(added again 3)', texts_[2])
+
+    def test_an_unknown_id_says_where_to_look(self):
         self.assertIn("'nosuch-lesson': /al-lessons catalog", self.add('nosuch-lesson')['error'])
         self.assertIn('/al-lessons catalog', self.add('nosuch-lesson', 'uk')['error'])
 

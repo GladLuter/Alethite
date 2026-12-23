@@ -563,10 +563,18 @@ def _forget(a):
 
 # ---- lessons (stage 4): the model saves one with lesson_save; the mod lists them and asks which fit the owner's message
 
+def _in_project(conn, a, fields):
+    """The same lesson under the project's folder or an old one of it (projectAliases), or None: a renamed project gets no second copy."""
+    return next(filter(None, (lessons.find(conn, k, fields) for k in project_keys(a.cwd, _aliases(a)))), None)
+
+
 def _lesson_save(a):
     conn = memdb.connect(a.db)
     fields = {k: getattr(a, k) for k in lessons.FIELDS}
-    out = lessons.save(conn, lessons.GLOBAL if a.scope == 'all' else project_key(a.cwd), fields)
+    if a.scope == 'all':
+        out = lessons.save(conn, lessons.GLOBAL, fields)
+    else:
+        out = _in_project(conn, a, fields) or lessons.save(conn, project_key(a.cwd), fields)
     out['vector'] = lessons.embed_one(conn, out['id'], a.model) if out['new'] else 'ok'
     return out
 
@@ -699,9 +707,17 @@ def _catalog_add(a):
         raise ValueError(texts.t('catalog_unknown', id=a.id))
     fields = _catalog_fields(e)
     conn = memdb.connect(a.db)
-    project = lessons.GLOBAL if e['scope'] == 'all' else project_key(a.cwd)
-    # shortcut: a rule a 0.14 dev build saved with its page caption as the symptom counts as this one; drop after 0.15 (dev builds only)
-    out = (e['scope'] == 'all' and lessons.find(conn, project, dict(fields, symptom=e['why']['en']))) or lessons.save(conn, project, fields)
+    rule, out = e['scope'] == 'all', None
+    if rule:  # the chat reads the fix alone: a rule with it, saved by words or by an earlier caption, is this one
+        out = next(({**{k: l[k] for k in ('id', 'conv', 'pos', 'text')}, 'new': False}
+                    for l in lessons.listing(conn, [lessons.GLOBAL]) if l['fix'] == e['fix']), None)
+    if not out:
+        # a forgotten text is barred for good on every computer: the owner asking again gets other bytes, the same ones everywhere
+        n, action = 1, fields['action']
+        while lessons.forgotten(conn, fields):
+            n += 1
+            fields['action'] = '%s (added again %d)' % (action[:lessons.FIELD_CHARS - 30], n)  # cut first: _clean would cut the number off
+        out = lessons.save(conn, lessons.GLOBAL, fields) if rule else _in_project(conn, a, fields) or lessons.save(conn, project_key(a.cwd), fields)
     out['vector'] = lessons.embed_one(conn, out['id'], a.model) if out['new'] else 'ok'
     return {**out, 'scope': e['scope'], 'fix': e.get('fix')}
 
