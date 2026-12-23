@@ -1027,6 +1027,14 @@ class PlaceTest(Base):
         self.assertEqual(read(os.path.join(other, pid, 'scenarios', 'sub', 's.py')), 'keep')
         self.assertEqual(sandbox.stats(self.home)['places'], [other, self.base, self.place])
 
+    def test_the_list_of_places_is_written_only_when_it_changes(self):
+        self.setting(self.place)
+        self.made()
+        repo(self.project + '2')
+        with mock.patch.object(sandbox.crypto, 'atomic_write', wraps=sandbox.crypto.atomic_write) as written:
+            self.made(self.project + '2')
+        self.assertEqual([c.args[0] for c in written.call_args_list if c.args[0].endswith(sandbox.PLACES)], [])
+
 
 def remove_all(home):
     base = sandbox.base_dir(home)
