@@ -125,7 +125,8 @@ def _places(home):
 def _take_scenarios(old, pid, root):
     """Moves the project's scenarios from the sandbox of an earlier place: copy, then delete. Links stay where they are."""
     source = os.path.join(old, pid, 'scenarios')
-    if not _kept(os.path.join(old, pid)) or _running(old, pid, _record(old, pid)):
+    record = _record(old, pid)
+    if not _ours(record) or not _kept(os.path.join(old, pid)) or _running(old, pid, record):
         return
     folders = ['']
     while folders:
@@ -472,6 +473,21 @@ def _record(base, pid):
         return {}
 
 
+def _ours(record):
+    """A record of the mod. A file of the owner may have such a name too: a cloud key is downloaded under one."""
+    return 'run' in record and bool(record.get('project'))
+
+
+def _foreign(path):
+    """Whether the file can be read and is no record of the mod. One that cannot be read may be ours, half written."""
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return not (isinstance(record, dict) and _ours(record))
+
+
 def _write(base, pid, record):
     crypto.atomic_write(os.path.join(base, pid + '.json'), json.dumps(record).encode('utf-8'))
 
@@ -593,7 +609,7 @@ def _victims(base, own):
             record = _record(base, pid)
             project, idle = record.get('project'), _now() - record.get('used', 0)
             # a project on a drive that is away cannot be seen: nothing says it is gone
-            if not project or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
+            if not _ours(record) or record.get('bare') or _removing(record) or not os.path.isdir(os.path.splitdrive(project)[0] + os.sep):
                 continue
             gone = not os.path.isdir(project) and os.path.isdir(os.path.dirname(project))
             if idle > MONTH or gone and idle > DAY:
@@ -660,7 +676,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
     if allow is False and not configured and not _record(base, pid).get('allowed'):
         return {'ok': True, 'ask': base, 'project': top}
     root = os.path.join(base, pid)
-    if os.path.lexists(root) and not os.path.lexists(root + '.json'):  # not made by us: never touched
+    if os.path.lexists(root) and not os.path.lexists(root + '.json') or _foreign(root + '.json'):  # not made by us: never touched
         raise _No(t('sandbox_not_ours', path=root))
     run = os.urandom(3).hex()
     os.makedirs(base, exist_ok=True)
@@ -844,8 +860,10 @@ def clear(home, plugin_dir):
     for base in _places(home):
         with contextlib.suppress(FileNotFoundError):
             for pid in [n[:-5] for n in os.listdir(base) if re.fullmatch(ID + r'\.json', n)]:
-                root = os.path.join(base, pid)
-                if _running(base, pid, _record(base, pid)) or not _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
+                root, record = os.path.join(base, pid), _record(base, pid)
+                if not _ours(record):
+                    continue
+                if _running(base, pid, record) or not _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
                     kept.append(root)
                     continue
                 for path in (root + '.python', root, root + '.json'):
@@ -864,7 +882,7 @@ def stats(home):
         except OSError:
             continue
         pids = [n[:-5] for n in names if re.fullmatch(ID + r'\.json', n)]
-        records = [_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))]
+        records = [r for r in (_record(base, p) for p in pids if os.path.isdir(os.path.join(base, p))) if _ours(r)]
         if records:
             found.append((base, records))
     today = base_dir(home)

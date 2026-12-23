@@ -833,6 +833,38 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(out.getvalue(), 'BROKEN c_slow: over 1 s\n0 ok, 1 broken\n')
 
 
+class ForeignTest(Base):
+    """Files of the owner in the sandbox folder that are only named like ours (a Google Cloud key is downloaded under such a name)."""
+
+    def setUp(self):
+        super().setUp()
+        repo(self.project)
+
+    def foreign(self, name='my-project-1a2b3c4d5e6f', record={'type': 'service_account', 'project_id': 'my-project'}):
+        write(os.path.join(self.base, name + '.json'), json.dumps(record))
+        write(os.path.join(self.base, name, 'scenarios', 'notes.txt'), 'mine')
+        return name
+
+    def mine(self, name):
+        return os.path.isfile(os.path.join(self.base, name + '.json')) and os.path.isfile(os.path.join(self.base, name, 'scenarios', 'notes.txt'))
+
+    def test_a_file_that_is_only_named_like_a_record_is_left_alone(self):
+        names = [self.foreign(), self.foreign('list-1a2b3c4d5e6f', []), self.foreign('other-1a2b3c4d5e6f', {'project': self.project})]
+        self.made()  # its look for old sandboxes
+        self.assertEqual(sandbox.stats(self.home)['count'], 1)
+        self.clock += 31 * 86400
+        self.made()
+        self.assertEqual(sandbox.clear(self.home, PLUGIN)['removed'], 1)
+        self.assertEqual([n for n in names if not self.mine(n)], [])
+
+    def test_new_does_not_take_a_foreign_file_as_its_record(self):
+        name = self.foreign(sandbox._pid(self.project))
+        path = os.path.join(self.base, name)
+        self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_not_ours', path=path)})
+        self.assertTrue(self.mine(name))
+        self.assertEqual(read(path + '.json'), json.dumps({'type': 'service_account', 'project_id': 'my-project'}))
+
+
 class PlaceTest(Base):
     def setUp(self):
         super().setUp()
