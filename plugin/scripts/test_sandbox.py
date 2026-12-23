@@ -882,6 +882,23 @@ class PlaceTest(Base):
         self.setting(self.base)  # today's place is fine
         self.assertIn('copy', self.gated())
 
+    def test_clear_takes_the_sandboxes_of_every_place_and_leaves_a_running_one(self):
+        first = self.made()['copy'][:-7]
+        write(os.path.join(self.base, first, 'scenarios', 's.py'), 'keep')
+        repo(self.project + '2')
+        busy = self.made(self.project + '2')['copy'][:-7]
+        self.setting(self.place)
+        self.made()
+        write(os.path.join(self.place, 'mine.txt'), 'mine')
+        record = sandbox._record(self.base, busy)
+        sandbox._write(self.base, busy, dict(record, running=['aaaaaa']))
+        with sandbox._holding(sandbox._lock_path(self.base, busy, 'aaaaaa')):
+            self.assertEqual(sandbox.clear(self.home, PLUGIN), {'ok': True, 'removed': 2, 'kept': [os.path.join(self.base, busy)]})
+        self.assertFalse(os.path.exists(os.path.join(self.base, first)))
+        self.assertEqual(sorted(os.listdir(self.place)), ['mine.txt', 'queue.lock'])
+        self.assertEqual(sandbox.clear(self.home, PLUGIN)['removed'], 1)
+        self.assertEqual(sandbox.stats(self.home)['count'], 0)
+
     def test_a_folder_of_the_same_name_without_our_record_is_left_alone(self):
         self.setting(self.place)
         theirs = os.path.join(self.place, sandbox._pid(self.project), 'repo', 'mine.txt')
