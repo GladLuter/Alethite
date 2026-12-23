@@ -2,7 +2,8 @@
 
 python t.py read <file> [first [last]] | find <regex> <file or folder> | write <file> (the text on stdin) | scenarios [part of a name]
 
-A scenario is scenarios/<area>_<name>.py: run from the root of the sandbox, exit 0 means the promise holds."""
+A scenario is scenarios/<area>_<name>.py: run from the root of the sandbox, exit 0 means the promise holds. A .js, .mjs or .cjs one is
+only listed, with the command that runs it."""
 import os
 import re
 import subprocess
@@ -31,12 +32,16 @@ def files(top):
 def scenarios(part, root, seconds=60):
     """Runs those whose name holds `part`; 1 when one is broken."""
     folder = os.path.join(root, 'scenarios')
-    names = sorted(n for n in os.listdir(folder) if n.endswith('.py') and part in n[:-3]) if os.path.isdir(folder) else []
+    names = sorted(n for n in os.listdir(folder) if n.endswith(('.py', '.js', '.mjs', '.cjs')) and part in os.path.splitext(n)[0]) if os.path.isdir(folder) else []
     if not names:
         print('no scenarios')
         return 0
-    broken = 0
+    broken = node = 0
     for name in names:
+        if not name.endswith('.py'):  # node runs in the sandbox only as the first program, so this one cannot start it
+            node += 1
+            print('NOT RUN %s: node --preserve-symlinks --preserve-symlinks-main scenarios/%s' % (os.path.splitext(name)[0], name), flush=True)
+            continue
         with tempfile.TemporaryFile() as out:  # not a pipe: a process the scenario leaves behind would hold it open past the limit
             try:
                 code = subprocess.run([sys.executable, os.path.join('scenarios', name)], cwd=root, stdin=subprocess.DEVNULL, stdout=out,
@@ -48,7 +53,7 @@ def scenarios(part, root, seconds=60):
                 code, why = 1, 'over %d s' % seconds
         broken += code != 0
         print('BROKEN %s: %s' % (name[:-3], why) if code else 'ok %s' % name[:-3], flush=True)
-    print('%d ok, %d broken' % (len(names) - broken, broken))
+    print('%d ok, %d broken' % (len(names) - node - broken, broken) + (', %d not run' % node if node else ''))
     return 1 if broken else 0
 
 

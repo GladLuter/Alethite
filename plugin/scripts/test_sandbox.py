@@ -826,6 +826,11 @@ class ToolTest(unittest.TestCase):
             write(os.path.join(d, 'scenarios', 'notes.txt'), 'x')
             self.assertEqual(t(), (1, 'ok a_good\nBROKEN b_bad: обещание нарушено\n1 ok, 1 broken\n'))
             self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
+            write(os.path.join(d, 'scenarios', 'd_node.mjs'), 'x')
+            write(os.path.join(d, 'scenarios', 'e_node.js'), 'x')
+            said = 'NOT RUN %s: node --preserve-symlinks --preserve-symlinks-main scenarios/%s\n'
+            self.assertEqual(t('_node'), (0, said % ('d_node', 'd_node.mjs') + said % ('e_node', 'e_node.js') + '0 ok, 0 broken, 2 not run\n'))
+            self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
             write(os.path.join(d, 'scenarios', 'c_slow.py'), 'import time\ntime.sleep(30)\n')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
