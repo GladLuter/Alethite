@@ -10,8 +10,9 @@ import { T } from './text'
 export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; now: number; limits: Snap['limits']; isWorking: boolean; ttl?: number }) => {
   if (i.isWorking) return 'wait'
   const isSpent = i.limits.some(l => l.percentUsed >= 100)
-  if (i.at !== null && i.now - i.at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
-  if (i.ifCold === 'show' || i.at === null) return 'show' // no time known: a chat is not cleared on a guess
+  const at = i.at !== null && i.at > i.now + 60_000 ? null : i.at // a time ahead of the clock (it was set back) is no time, as for the band
+  if (at !== null && i.now - at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
+  if (i.ifCold === 'show' || at === null) return 'show' // no time known: a chat is not cleared on a guess
   if (!isSpent) return 'newWorker'
   const [afterReset] = delayTimes(i.limits, i.now)
   return afterReset === undefined ? 'show' : { afterReset }

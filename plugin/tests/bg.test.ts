@@ -19,6 +19,7 @@ test('finishAction: busy waits, warm wakes, cold follows ifCold', () => {
   expect(ask({ at: now - 59 * 60_000, ifCold: 'new_worker' })).toBe('newWorker')
   expect(ask({ at: null, ifCold: 'new_worker' })).toBe('show') // no time known: a chat is not cleared on a guess
   expect(ask({ at: null, ifCold: 'new_worker', limits: full })).toBe('show')
+  expect(ask({ at: now + 4 * 3_600_000 })).toBe('show') // the clock was set back: not warm
   expect(ask({ at: now - 58 * 60_000 })).toBe('wake')
   expect(ask({ at: now - 58 * 60_000 - 1 })).toBe('show')
   expect(ask({ ifCold: 'new_worker' })).toBe('wake')
