@@ -48,7 +48,7 @@ EN = {
     'stats_weekly': 'weekly limit (snapshot)',
     'stats_title': '# Measurement {today}, {host}',
     'stats_period': 'Period: {since} to {until}. Owner messages: {owner}, calls in main sessions: {calls}, cost of main sessions: {cost} (API prices).',
-    'stats_columns': '| metric | the author's chats before 2026-10-13 | now |',
+    'stats_columns': '| metric | the author\'s chats before 2026-10-13 | now |',
     'stats_limits': 'Limits at the time of measuring: ',
     'stats_rule': 'The mod rules in every request: {rule} tokens × {calls} calls = {total} tokens for the period.',
     'stats_lean': 'Subagents in the period: {total}, of them lean (alethite:*): {lean} ({share}). Saved against a general-purpose start of {ref} tokens (median since {since}): {usd}.',
