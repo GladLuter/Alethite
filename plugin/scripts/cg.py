@@ -793,7 +793,7 @@ def _agents_status(a):
     return {'engine': {'path': path, 'source': 'none' if not path else 'local' if path == agents.local_engine(plug) else 'bin', 'version': agents._meta(plug).get('version', '')},
             'ollama': cfg['ollama'],
             'openrouter': {**cfg['openrouter'], 'hasKey': bool(key), 'today': agents.usage_today(home),
-                           'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home) for r in agents.ROLES}},
+                           'paid': {r: bool(cfg['openrouter'][r]) and not agents.is_free(cfg['openrouter'][r], home, cfg['recheckDays']) for r in agents.ROLES}},
             'external': agents.allowed(project, cfg), 'roles': {'scout': role('scout'), 'coder': role('coder')}, 'maxMinutes': cfg['maxMinutes'],
             'recheck': agents.recheck(cfg, home), 'unsafe': agents.unsafe(home)}
 

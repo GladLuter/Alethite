@@ -697,6 +697,17 @@ class CommandsTest(Base):
         code, out = self.cg('agents-status', '--cwd', self.cwd)
         self.assertEqual(out[-1]['recheck']['due'], False)
 
+    def test_a_model_free_once_is_not_free_for_ever(self):
+        rep = {'openrouter': {'tested': [{'model': 'vendor/zero', 'score': 4}], 'recommend': {'scout': 'vendor/zero', 'coder': ''}}}
+        today = agents.datetime.date.today()
+        agents.save_check(self.home, rep, today=today - agents.datetime.timedelta(days=7))
+        self.assertTrue(agents.is_free('vendor/zero', self.home, 7))
+        self.assertTrue(agents.is_free('vendor/zero', self.home, 0))  # no reminder: 7 days
+        self.assertFalse(agents.is_free('vendor/zero', self.home, 3))
+        self.assertTrue(agents.is_free('vendor/x:free', self.home, 3))
+        agents.save_check(self.home, {'openrouter': {'ok': False, 'error': 'no network'}})  # it kept the picks, saw no prices
+        self.assertFalse(agents.is_free('vendor/zero', self.home, 7))
+
     def test_status_says_which_openrouter_model_is_paid(self):  # the consent question of cheap_agent says it
         def paid(scout, coder):
             self.settings(settings_with(openrouter={'on': True, 'scout': scout, 'coder': coder}))

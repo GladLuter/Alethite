@@ -505,7 +505,7 @@ export const uk: Partial<Texts> = {
   agentCoder: 'кодера (він може змінювати файли проєкту)',
   agentAskCommands: (list: string) => `\n\nКоманди, які він може запускати, по одній у рядку (перенесення рядка всередині команди показано як ⏎):\n${list}`,
   agentAskCoderRisk: '\n\nКоманда запускає код проєкту (тести, скрипти збірки), який кодер може змінювати, тож через неї виконається будь-який написаний ним код.',
-  agentAskPaid: (model: string) => `\n\nМодель OpenRouter ${model} платна: запуск на ній коштує грошей.`,
+  agentAskPaid: (model: string) => `\n\nЦіна моделі OpenRouter ${model} невідома: запуск на ній може коштувати грошей.`,
   agentAskPriceUnknown: '\n\nЦіна зараз невідома: запуск на OpenRouter може коштувати грошей.',
   askLength: (n: number) => `(${n} симв.)`,
   askTooLong: (field: string, n: number, max: number) => `Alethite: у ${field} ${n} символів, більше за ${max}, які питання власникові показує повністю; нічого не зроблено. Скороти (подробиці поклади у файл).`,
