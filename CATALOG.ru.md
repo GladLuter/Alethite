@@ -102,12 +102,12 @@
 - **Добавить:** `/al-lessons add heredoc-backslashes`
 - **Или попросите агента:** «Сохрани урок для этого проекта: Action: Wrote a file with Windows paths through a bash heredoc | Symptom: Backslashes in the paths were lost or changed in the written file | Cause: An unquoted heredoc delimiter lets the shell treat backslashes as escapes | Fix: Quote the delimiter (<<'EOF') or write the file with the Write tool» (lesson_save)
 
-### heredoc-too-long · урок проекта · ≈97 токенов, когда к месту
+### heredoc-too-long · урок проекта · ≈103 токена, когда к месту
 
 - **Без него:** Команда с большим файлом внутри падает в Windows с ошибкой о слишком длинной строке.
-- **Текст:** `Action: Passed a large file body to a command through a heredoc or one long argument | Symptom: The command failed with: Argument list too long, or: The command line is too long | Cause: Windows limits one command line to about 32 thousand characters | Fix: Write the content to a file with the Write tool and pass the file path instead`
+- **Текст:** `Action: Passed a large file body to a command through a heredoc or one long argument | Symptom: The command failed with: Argument list too long, or: The command line is too long | Cause: Windows limits one command line to about 32 thousand characters, and cmd.exe to 8191 | Fix: Write the content to a file with the Write tool and pass the file path instead`
 - **Добавить:** `/al-lessons add heredoc-too-long`
-- **Или попросите агента:** «Сохрани урок для этого проекта: Action: Passed a large file body to a command through a heredoc or one long argument | Symptom: The command failed with: Argument list too long, or: The command line is too long | Cause: Windows limits one command line to about 32 thousand characters | Fix: Write the content to a file with the Write tool and pass the file path instead» (lesson_save)
+- **Или попросите агента:** «Сохрани урок для этого проекта: Action: Passed a large file body to a command through a heredoc or one long argument | Symptom: The command failed with: Argument list too long, or: The command line is too long | Cause: Windows limits one command line to about 32 thousand characters, and cmd.exe to 8191 | Fix: Write the content to a file with the Write tool and pass the file path instead» (lesson_save)
 
 ## Git и GitHub
 
