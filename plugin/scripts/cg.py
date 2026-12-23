@@ -595,7 +595,8 @@ def _lessons_suggest(a):
     import suggest
     conn = memdb.connect(a.db)
     keys = None if a.all else project_keys(a.cwd, _aliases(a))
-    listed = lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
+    listed = [l for l in lessons.listing(conn, None if a.all else [*keys, lessons.GLOBAL])
+              if not (l['open'] or l['global'] and l['from']) or l['id'] in a.accepted]  # a rule held or declined here covers nothing
     return {'groups': suggest.groups(conn, keys, catalog.load(), listed, limit=a.limit, examples=not a.all, aliases=_aliases(a)), 'all': a.all}
 
 
@@ -1008,6 +1009,7 @@ def _parser():
     scope.add_argument('--cwd', default=os.getcwd())
     scope.add_argument('--all', action='store_true')
     s.add_argument('--limit', type=int, default=10)
+    s.add_argument('--accepted', type=int, action='append', default=[])  # the ids held back that the owner said Yes to
     add('lessons-suggest-no', _lessons_suggest_no).add_argument('--key', required=True)
     s = add('lessons-share', _lessons_share)
     s.add_argument('--pos', type=int, required=True)

@@ -1192,6 +1192,7 @@ type LessonsCtx = {
   embedModel: string
   catalogShown: Map<string, CatalogEntry[]>
   suggestShown: Map<string, { groups: SuggestGroup[]; all: boolean }>
+  accepted?: number[] // the lessons held back until Yes that the owner said Yes to: they cover an error in suggest
 }
 
 // The ready lessons with how often their signals came up in this computer's chats (cg.py catalog-match): no index still gives the list.
@@ -1265,7 +1266,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
 const suggestCmd = async ($: EngineInterface, c: LessonsCtx, e: { command: string; args: string; origin?: unknown }, s: NonNullable<ReturnType<typeof suggestArg>>) => {
   const id = await $.session.id()
   if (s.verb === 'suggest') {
-    const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()])])
+    const r = await runCg($, c.python, ['lessons-suggest', ...(s.all ? ['--all'] : ['--cwd', await $.session.root()]), ...(c.accepted ?? []).map(id => `--accepted=${id}`)])
     const groups = r.groups as SuggestGroup[]
     c.suggestShown.set(id, { groups, all: s.all })
     return await ownerText($, shows => formatSuggest(groups, s.all, !shows))
@@ -2273,7 +2274,8 @@ export const register: Register = (on, options) => {
     if (sug === null) return { text: T.cgLessonsUsage }
     if (sug) {
       try {
-        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown }, e, sug)
+        const accepted = (await usable($, await lessonsOr($, python, lessonList))).filter(needsYes).map(l => l.id)
+        const said = await suggestCmd($, { python, embedModel, catalogShown, suggestShown, accepted }, e, sug)
         return typeof said === 'string' ? { text: said } : said
       } catch (err) {
         return await failedCmd($, 'al-lessons', err)

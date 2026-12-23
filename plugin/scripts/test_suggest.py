@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import shutil
@@ -5,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import catalog
+import cg
 import lessons
 import memdb
 import suggest
@@ -168,6 +171,19 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(len(self.groups()), 1)
         lessons.save(self.conn, lessons.GLOBAL, {'action': 'Print', 'symptom': "'Charmap' codec can't encode character", 'cause': 'cp1251', 'fix': 'Set PYTHONUTF8=1'})
         self.assertEqual(self.groups(), [])
+
+    def test_a_rule_held_or_declined_here_does_not_hide_its_error(self):
+        for c in ('c1', 'c2', 'c3'):
+            self.error(c, 1)
+        saved = lessons.save(self.conn, lessons.GLOBAL, {'action': 'Print', 'symptom': "'Charmap' codec can't encode character", 'cause': 'cp1251', 'fix': 'Set PYTHONUTF8=1'})
+        self.conn.execute("UPDATE keys SET origin = 'OTHER' WHERE id = ?", (saved['id'],))  # a rule of the other computer
+        self.conn.commit()
+        def run(*accepted):
+            args = argparse.Namespace(db=self.db, all=True, cwd=None, aliases=None, limit=10, accepted=list(accepted))
+            with mock.patch('memdb.connect', return_value=self.conn):
+                return cg._lessons_suggest(args)['groups']
+        self.assertEqual(len(run()), 1)
+        self.assertEqual(run(saved['id']), [])  # accepted here: it covers
 
     def test_a_catalog_record_that_covers_it_is_offered_until_it_is_added(self):
         for c in ('c1', 'c2', 'c3'):
