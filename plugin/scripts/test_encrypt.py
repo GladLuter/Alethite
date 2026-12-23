@@ -780,7 +780,7 @@ class EncryptTest(unittest.TestCase):
             stale = f.read()
         ui = FakeUI([True, False])  # the code is saved; the older copy stays
         res = self.on(a, ui)
-        self.assertEqual((res['done'], res['notes']), (False, [t('note_plain_kept', path=plain)]))
+        self.assertEqual((res['done'], res['notes']), (False, [t('note_plain_kept', path=plain), t('note_file_plain', path=a.db)]))
         self.assertEqual((ui.asked[1:], crypto.is_encrypted(a.db)), ([t('dlg_delete_plain', path=plain)], False))  # asked before, not converted
         with open(plain, 'rb') as f:
             self.assertEqual(f.read(), stale)
@@ -1113,6 +1113,14 @@ class EncryptTest(unittest.TestCase):
         res = self.off(a)
         self.assertEqual((res['done'], res['notes']), (True, [t('note_old_copy_encrypted', dir=old['sealed'], cur=os.path.dirname(a.db))]))
         self.assertFalse(crypto.is_encrypted(a.db))
+
+    def test_off_names_the_open_copy_an_on_left_and_says_to_delete_it_by_hand(self):  # `on` would make a new key to delete one file
+        a = self.a
+        plain = a.db + '.plain'
+        self.assertEqual(self.on(a, FakeUI([True, False, True]))['notes'], [t('note_plain_kept', path=plain)])
+        res = self.off(a)
+        self.assertEqual((res['done'], res['notes']), (True, [t('note_plain_left', path=plain)]))
+        self.assertEqual(encrypt.status(a.db)['notes'], [t('note_plain_left', path=plain)])
 
     def test_off_keeps_the_old_share_when_told_to(self):  # the owner kept the open data at `on`: `off` deletes nothing of it either
         a = self.a

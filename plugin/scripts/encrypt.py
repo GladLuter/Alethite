@@ -207,6 +207,7 @@ def _encrypt_file(path, key, ui, notes):
             if os.path.samefile(plain, path):
                 os.remove(plain)  # the link of a replace that failed: the same file, no data goes with it
             elif not _drop_plain(plain, ui, notes):
+                notes.append(t('note_file_plain', path=path))
                 return
         _convert(path, None, key, keep=plain)
     if os.path.exists(plain):
@@ -539,7 +540,7 @@ def off(db):
     it stops here until a `join` with the recovery code, and nothing of ours goes out open (the other computers keep reading what we sealed).
     What an `on` left unfinished there is no more to finish. An old copy of the index that stays encrypted is named: the key that opens it goes."""
     settings, key = _key(db)
-    notes = []
+    notes = _plain_left(db)
     for path in _files(db):
         _remove(path + '.cg-new')  # of a run that died: a plain copy of the encrypted index
         if crypto.is_encrypted(path):
@@ -551,8 +552,13 @@ def off(db):
     if _size(db):  # no index, nothing to clear; one is not made for it (with the key gone it would be an open one for nothing)
         with contextlib.closing(memdb.connect(db)) as conn:
             _flag(conn, None)
-            notes = [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'sqlcipher')]
+            notes += [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(db, _noted(conn), 'sqlcipher')]
     return dict(_result('off', notes), done=True)
+
+
+def _plain_left(db):
+    """The open copies an `on` left beside the index, for whom encryption is off: `on` only to delete them would make a new key."""
+    return [t('note_plain_left', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
 
 
 def status(db, old=()):
@@ -571,7 +577,8 @@ def status(db, old=()):
         notes.append(t('key_missing'))
     if state == 'plain' and key == 'ok':
         notes.append(t('note_index_plain'))
-    notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')]
+    on = key != 'missing' or state == 'sqlcipher'
+    notes += [t('note_plain_kept', path=p + '.plain') for p in _files(db) if os.path.exists(p + '.plain')] if on else _plain_left(db)
     if state == 'sqlcipher':  # an `off` that was killed: the state would say "on" beside the whole index in the clear
         notes += [t('note_cut_copy', path=p + '.cg-new') for p in _files(db) if _state(p + '.cg-new') == 'plain']
     home = os.path.dirname(crypto.settings_path(db))
@@ -581,7 +588,6 @@ def status(db, old=()):
         folder = os.path.join(os.path.dirname(db), 'handoffs')
         if os.path.isdir(folder) and not all(map(crypto.efs_on, [folder, *indexdir._handoffs_in(os.path.dirname(db))])):
             notes.append(t('note_efs_unfinished', dir=folder))
-    on = key != 'missing' or state == 'sqlcipher'
     if on and state in ('sqlcipher', 'efs'):
         if not os.path.exists(os.path.join(home, indexdir.MARK)):  # the index there is an old copy, not one that waits to be merged
             old = dict.fromkeys([home, *old])

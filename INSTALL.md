@@ -337,7 +337,7 @@ What else to know:
   - the folder is not on a local fixed disk (network paths, network disks and removable disks do not fit) or lies inside OneDrive
   - the folder already holds another `index.db`, and the command does not write over a foreign index
   - the target disk lacks space (it needs the size of the index files plus 200 MB)
-  - an `index.db.plain` lies beside the index, so finish `/al-encrypt on` first
+  - an `index.db.plain` lies beside the index: delete it first, with Yes to its question in `/al-encrypt on`, or by hand if encryption is off
   - the index is under EFS and the target drive cannot encrypt files (it needs NTFS): choose a folder on an NTFS drive, or turn the encryption off first (`/al-encrypt off`)
   - what was saved on C: while the folder was away is not merged yet (see below).
 - **If the folder or the `index.db` in it is gone** (the disk was unplugged, the folder deleted), the plugin says so in a toast, once per session, and in a `/al-health` line: "the index in D:\Alethite is not available, working with …". It works with the index on C: and leaves `indexDir` alone.
