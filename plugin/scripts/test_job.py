@@ -448,6 +448,14 @@ class MaintainTest(unittest.TestCase):
             st = cg._status(args)
         self.assertEqual((st['sync']['notes'], st['encryption']['key'], st['encryption']['notes']), ([], 'unreadable', [t('key_unreadable')]))
 
+    def test_the_task_can_be_taken_off_while_the_index_cannot_be_used(self):
+        home = os.path.join(self.dir, 'home')
+        with mock.patch.object(crypto, 'HOME_DIR', home), mock.patch.object(crypto, 'OLD_HOME_DIR', home + '-old'), mock.patch.object(crypto, 'move_home', lambda **kw: []), \
+                mock.patch.object(cg.indexdir, 'resolve', side_effect=ValueError('broken settings')), mock.patch.object(job, 'remove', return_value={'installed': False}) as remove, \
+                mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None):
+            cg.main(['job', 'remove'])
+        remove.assert_called_once()
+
     def test_main_runs_without_streams_as_pythonw_starts_it(self):
         with mock.patch.object(sys, 'stdout', None), mock.patch.object(sys, 'stderr', None), mock.patch.object(sys, 'stdin', None), Scheduler().patched():
             self.assertEqual(cg.main(['--db', self.db, 'job', 'status']), 0)

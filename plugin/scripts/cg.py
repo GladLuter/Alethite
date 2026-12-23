@@ -24,6 +24,10 @@ INDEX_FREE = ('last-turn', 'compress', 'handoff', 'handoff-sent', 'savings', 'ag
 SHORT = (*INDEX_FREE, 'lessons-match', 'lessons-suggest', 'lessons-suggest-no')  # the runs that do not merge, nor open the index again to keep forgets (lessons-match reads it and writes no forget)
 
 
+def _index_free(a):
+    return a.cmd in INDEX_FREE or a.cmd == 'job' and a.action == 'remove'  # taking the task off needs no index
+
+
 def _short(a):
     """A run of SHORT, or the index of one chat after a turn (roadmap 25): a merge of the temporary index takes seconds, it waits for the
     session start and a full index."""
@@ -1145,7 +1149,7 @@ def main(argv):
                 a.where = indexdir.resolve()
             except (ValueError, OSError) as e:
                 problem = str(e)
-                if a.cmd not in INDEX_FREE:
+                if not _index_free(a):
                     raise
             else:
                 a.db = a.where.db
@@ -1165,7 +1169,7 @@ def main(argv):
         merged = pending and indexdir.merge_back(a.where, crypto.load_key(crypto.settings_path(a.db)) if enc else None)
         if pending and not os.path.exists(pending):  # merged and deleted just now: the command is not to see it as still to merge
             a.where = a.where._replace(merge_from=None)
-        if a.where and (a.where.fallback or a.where.settings_error) and a.cmd not in INDEX_FREE:  # before anything is read from a transcript
+        if a.where and (a.where.fallback or a.where.settings_error) and not _index_free(a):  # before anything is read from a transcript
             indexdir.apply_forgets(a.db)
         elif a.where and a.where.configured and not _short(a):
             # forgets made on C: while the settings were unreadable; never on the per-prompt path, and a busy index takes them on the next run
