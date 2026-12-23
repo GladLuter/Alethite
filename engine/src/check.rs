@@ -306,9 +306,15 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     } else {
         None
     };
-    let budget = cfg
-        .budget
-        .unwrap_or_else(|| FREE_DAILY.saturating_sub(today() + DAILY_RESERVE));
+    // cg.py alone knows what the day has left
+    let key = match cfg.budget {
+        None if key.is_some() => {
+            error = Some("no request budget was sent".into());
+            None
+        }
+        _ => key,
+    };
+    let budget = cfg.budget.unwrap_or(0);
     let mut rep = json!({"ok": true, "free": [], "budget": budget, "tasks": crate::suite::TASKS.len(),
         "worst": crate::suite::worst_requests(), "tested": [], "skipped": [], "recommend": {}});
     if let Some(key) = key {

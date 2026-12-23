@@ -12,10 +12,6 @@ pub const EARLY_STOP_FACTOR: f64 = 4.0;
 /// Deadline of the whole check. cg.py's own budget is 540 s, download included; the engine stays inside it.
 pub const CHECK_SECONDS: u64 = 480;
 
-/// Free OpenRouter requests a day without a purchase; the check's budget when cg.py sends none.
-pub const FREE_DAILY: u64 = 50;
-/// Requests a check leaves for the day's real work when it works out its own budget.
-pub const DAILY_RESERVE: u64 = 10;
 /// Cap of one model request in the task set, and of one task: a slow free model must not eat the time of the others.
 pub const SUITE_REQUEST_SECONDS: u64 = 60;
 pub const SUITE_TASK_SECONDS: u64 = 120;

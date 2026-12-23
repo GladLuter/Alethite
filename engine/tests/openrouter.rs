@@ -288,7 +288,7 @@ fn junk_usage_keys_are_dropped() {
 }
 
 fn probe_task(d: &Tmp, m: &Mock) -> Value {
-    json!({"ollama": null, "openrouter": {"probe": true}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
+    json!({"ollama": null, "openrouter": {"probe": true, "budget": 40}, "usageFile": d.join("usage.json"), "_url": format!("{}/api/v1", m.url)})
 }
 
 fn three_free(m: &Mock) {
@@ -724,15 +724,17 @@ fn the_request_budget_is_counted_before_each_model() {
 }
 
 #[test]
-fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
+fn a_check_with_no_budget_is_refused_and_a_zero_budget_spends_nothing() {
     let m = Mock::start();
     models(&m, &[("free/a", Skill::Right, 0)]);
     let d = tmp("nobudget");
-    let day = std::fs::read_to_string(d.join("usage.json")).ok();
-    assert!(day.is_none());
-    let (_, v) = spawn("check", probe_task(&d, &m));
-    assert_eq!(v["openrouter"]["budget"], 40, "{v}");
-    // a zero budget tests nothing and spends nothing
+    let mut task = probe_task(&d, &m);
+    task["openrouter"] = json!({"probe": true});
+    let (_, v) = spawn("check", task);
+    assert_eq!(
+        v["openrouter"]["error"], "no request budget was sent",
+        "{v}"
+    );
     let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 0})));
     let o = &v["openrouter"];
     assert_eq!(
@@ -740,7 +742,7 @@ fn no_budget_from_python_is_the_free_daily_limit_minus_today_and_a_reserve() {
         "not tested: the request budget is spent",
         "{o}"
     );
-    assert_eq!(o["today"], 10, "only the first check spent: {o}");
+    assert_eq!((m.count(CHAT), &o["today"]), (0, &json!(0)), "{o}");
 }
 
 #[test]

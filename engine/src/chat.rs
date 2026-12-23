@@ -272,7 +272,10 @@ fn send(
 fn reset_ms(r: &ureq::Response) -> Option<u64> {
     let at: u64 = r.header("X-RateLimit-Reset")?.trim().parse().ok()?;
     let now = r.header("Date").and_then(http_date_ms).unwrap_or_else(|| {
-        std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis() as u64
     });
     Some(at.saturating_sub(now))
 }

@@ -437,7 +437,7 @@ fn slow_openrouter_cannot_starve_ollama() {
     });
     let d = tmp("starve");
     // OpenRouter may take at most 5/16 of the budget when Ollama is checked too, so Ollama still has plenty
-    let task = json!({"ollama": {"url": m.url}, "openrouter": {"probe": true}, "usageFile": d.join("u.json")});
+    let task = json!({"ollama": {"url": m.url}, "openrouter": {"probe": true, "budget": 40}, "usageFile": d.join("u.json")});
     let url = format!("{}/api/v1", or.url);
     let out = engine(
         "check",
