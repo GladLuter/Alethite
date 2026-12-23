@@ -291,8 +291,9 @@ class HandoffTest(unittest.TestCase):
     def test_git_timeout_is_one_short_line(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['git', '-C', 'C:\\x', 'status'], 10)):
+        with mock.patch.object(handoff.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['git', '-C', 'C:\\x', 'status'], 10)) as run:
             t = self.build()
+        self.assertEqual(run.call_count, 1)  # a hung git is not asked again: the mod waits 120 s for the whole handoff
         self.assertEqual(t.count('(git: git не ответил за 10 с)'), 1)  # once for every folder, not a command line per folder
         self.assertNotIn('-C', t)
 

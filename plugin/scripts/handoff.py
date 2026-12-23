@@ -112,6 +112,8 @@ def _repos(dirs):
                 blocks.append('\n'.join(['### ' + root, *_status(root)[:30], t('handoff_commits'), *_show(root, 'log', '--oneline', '-5')]))
         elif 'not a git repository' not in out[0] and '(git: %s)' % out[0] not in blocks:
             blocks.append('(git: %s)' % out[0])
+        if blocks and t('handoff_git_timeout', s=_GIT_SECONDS) in blocks[-1] + ''.join(out):
+            break  # every further folder would wait as long
     return blocks
 
 
