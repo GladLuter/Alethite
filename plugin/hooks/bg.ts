@@ -11,7 +11,7 @@ export const finishAction = (i: { ifCold: BgJob['if_cold']; at: number | null; n
   if (i.isWorking) return 'wait'
   const isSpent = i.limits.some(l => l.percentUsed >= 100)
   if (i.at !== null && i.now - i.at <= (i.ttl ?? CACHE_MS) - 120_000 && !isSpent) return 'wake'
-  if (i.ifCold === 'show') return 'show'
+  if (i.ifCold === 'show' || i.at === null) return 'show' // no time known: a chat is not cleared on a guess
   if (!isSpent) return 'newWorker'
   const [afterReset] = delayTimes(i.limits, i.now)
   return afterReset === undefined ? 'show' : { afterReset }

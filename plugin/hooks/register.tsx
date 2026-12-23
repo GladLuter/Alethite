@@ -440,7 +440,8 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
-    const action = finishAction({ ifCold, at: cachedAt(turn as { at: number | null; model?: string } | undefined, model), ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
+    const prev = turn as { at: number | null; model?: string; ttl?: number } | undefined
+    const action = finishAction({ ifCold, at: cachedAt(latestOf(id, prev), model), ttl: ttlOf.get(id) ?? prev?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
     // a New worker now would leave the wait that is set behind, under the old chat's id: shown instead, the worker of the wait carries it
@@ -766,6 +767,10 @@ const ttlOf = new Map<string, number>()
 const cachedAt = (last: { at: number | null; model?: string } | undefined, model: string) =>
   last?.at != null && last.model && !sameModel(last.model, model) ? 0 : (last?.at ?? null)
 
+// The latest request of the chat known: the turn's end wrote one, and a turn stopped later leaves its requests in `stepAt` only.
+const latestOf = (id: string, rec: { at: number | null; model?: string } | undefined) =>
+  stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
@@ -783,7 +788,7 @@ const refresh = async ($: EngineInterface, python: string) => {
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
   // the latest request, the turn's own while it is still running: its time is when the engine read the limits, and it refreshed the cache of its model
-  const last = stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+  const last = latestOf(id, rec)
   let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt, ...(last.at ? { at: last.at } : {}) }))
   try {
     const kept = ((await $.store.get('limits')) as typeof limits | undefined) ?? []

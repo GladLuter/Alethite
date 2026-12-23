@@ -4514,6 +4514,16 @@ const finRig = async ($: any, on: any, o: { at?: number | null; draft?: string; 
 }
 const bgSent = (log: string[]) => log.filter(l => l.startsWith('submit'))
 
+test('a finished run after a stopped turn: the cache is as old as the last request, the agent is woken', async ($, on) => {
+  stepHook(on)
+  const { m, log } = await finRig($, on, { at: COLD })
+  for await (const _ of stepOf($)) void _ // then Esc: the turn ends without usage, turn:id stays 2 h old
+  await m.clock.advance(30_000)
+  await until(() => bgSent(log).length === 1)
+  expect(log).not.toContain('/clear')
+  ids.now = 'after-step' // stepAt is module-wide
+})
+
 // cleanup after a New worker (task 6): only a launch that went through asks cg.py to start it
 for (const key of ['send', 'pick']) {
   test(`New worker, ${key}: maintain-detached is asked once`, async ($, on) => {
