@@ -55,13 +55,11 @@ INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|ba
 
 
 def price(model, pt):
-    for sub, pr in PRICES:
-        if sub in model:
-            known = not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
-            if not known:
-                sub, pr = next(r for r in PRICES if r[0].startswith(sub.split('-')[0]))
-            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), known
-    return SON5, False
+    sub = next((s for s, _ in PRICES if s in model), None)
+    known = bool(sub) and not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
+    if not known:  # a guess: the newest one of the family the name holds
+        sub = next((s for s, _ in PRICES if s.split('-')[0] in model), 'sonnet-5')
+    return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else dict(PRICES)[sub]), known
 
 
 def num(d, k):
@@ -225,7 +223,7 @@ def run_chain(ev, ch, kind, A, since, until=None):
         vis = out - think
         pt = inp + cci + cr
         at = c['ts'][:19]  # `since` and `until` are a date or a full UTC time, each compared at its own length
-        counted = (not since or at[:len(since)] >= since) and (not until or at[:len(until)] < until) and not (A['once'] and c.get('dup'))
+        counted = (not since or at[:len(since)] >= since) and (not until or at[:len(until)] < until) and not c.get('dup')
         if isinstance(u.get('iterations'), list) and len(u['iterations']) > 1:
             A['odd']['calls_with_multiple_iterations (usage = last iteration only)'] += 1
         added = Counter()
@@ -357,17 +355,17 @@ def missing(projects, saved):
     return [s for s in saved or () if not os.path.exists(_rel_path(root, s))]
 
 
-def analyze(projects, since=None, until=None, visit=None, saved=None, once=False):
+def analyze(projects, since=None, until=None, visit=None, saved=None):
     """visit(path, obj) is called for every parsed line of every transcript read (not for files older than `since`).
     `saved` are the chains of removed chats whose file is gone (the caller picks them with `missing`): they go through the same loop,
-    in order of path among the files, without reading. `once`: a call copied into a resumed or forked chat counts in the first chain only."""
+    in order of path among the files, without reading. A call copied into a resumed or forked chat counts in the first chain only."""
     root = lp(projects)
     if not os.path.isdir(root):
         raise FileNotFoundError('projects dir not found: ' + str(projects))
     kept = {_rel_path(root, s): s for s in saved or ()}
     files = sorted([os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith('.jsonl')] + list(kept))
     A = {'days': set(), 'calls': 0, 'cost': 0.0, 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
-         'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(), 'once': once,
+         'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(),
          'rw': {c: {'main': [0, 0.0], 'subagent': [0, 0.0], 'gaps': []} for c in REWRITE_CAUSES},
          'g': defaultdict(lambda: {'chains': 0, 'calls': 0, 'cost_usd': 0.0, 'prompt_tokens': 0, 'cache_read_tokens': 0,
                                    'output_tokens': 0, 'cost_by_category': Counter()})}
@@ -383,8 +381,8 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
             ev, ch = (kept[p]['ev'], Counter(kept[p]['ch'])) if p in kept else read_chain(p, ctx, visit)
             for e in ev:
                 if e[0] == 'c':
-                    e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history; counted in both chains
-                    A['odd']['message_ids_also_seen_in_another_chain (counted in both)'] += e[1]['dup']
+                    e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history
+                    A['odd']['message_ids_also_seen_in_another_chain'] += e[1]['dup']
                     seen_ids.add(e[1]['id'])
             run_chain(ev, ch, kind, A, since, until)
         except FileNotFoundError:  # removed while the measure ran: the clean-up, or Claude Code itself

@@ -1326,7 +1326,7 @@ const OWNER_SLASH: Record<string, string> = {
   'agents-set': '/al-agents',
   'bg-resume': '/al-bg resume',
 }
-const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agents-run': 'cheap_agent', 'bg-start': 'background_run', 'bg-queue': 'background_queue' }
+const OWNER_TOOL: Record<string, string> = { 'lesson-save': 'lesson_save', 'agents-run': 'cheap_agent', 'bg-start': 'background_run', 'bg-queue': 'background_queue', 'sandbox-new': 'sandbox' }
 
 const BUTTON_COLOR = 'ide' // theme key, blue, follows the theme
 const NOTE_MAX = 2000 // a worker_later note the owner reads whole before it is set

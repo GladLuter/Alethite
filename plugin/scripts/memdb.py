@@ -701,6 +701,13 @@ def _error(path, e):
     return {'path': path, 'error': '%s: %s' % (type(e).__name__, e)}
 
 
+def parent_of(folder):
+    """The session a transcript in `folder` (the part below projects) belongs to: a subagent file lies under
+    <session id>\\subagents\\ (nested workflow agents deeper). A main transcript has none: ''."""
+    rel = folder.split(os.sep)
+    return rel[rel.index('subagents') - 1] if 'subagents' in rel else ''
+
+
 def update(conn, projects, rebuild=False, home=None):
     """Index what is new in the transcripts under `projects`; with `rebuild`, re-read every file found there from the start.
     Project keys are made against `home` (this computer's home folder by default).
@@ -714,9 +721,7 @@ def update(conn, projects, rebuild=False, home=None):
         errors.append(_error(e.filename, e))
 
     for dp, _, names in os.walk(top, onerror=walk_error):
-        rel = dp[len(top):].split(os.sep)
-        # a subagent file lies under <session id>\subagents\ (nested workflow agents deeper), the session id is its parent
-        parent = rel[rel.index('subagents') - 1] if 'subagents' in rel else ''
+        parent = parent_of(dp[len(top):])
         for n in names:
             if n.endswith('.jsonl'):
                 path, conv = os.path.join(dp, n), n[:-len('.jsonl')]

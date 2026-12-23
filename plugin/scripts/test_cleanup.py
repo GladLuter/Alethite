@@ -428,6 +428,17 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.run_cleanup()['waiting'], 1)
         self.assertTrue(os.path.exists(self.path(A)))
 
+    def test_a_cut_last_line_is_named_as_damaged(self):  # the index stops before it, so the chat is never read to its end
+        self.ready()
+        path = os.path.join(self.projects, 'P', A, 'subagents', 'agent-1.jsonl')
+        with open(path, 'a') as f:
+            f.write('{"type":"assistant","mess')
+        memdb.update(self.conn, self.projects)
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['waiting'], out['damaged'], out['errors']), (0, 1, [self.path(A)], []))
+        self.assertEqual(self.run_cleanup(synced=False)['damaged'], [])
+        self.assertEqual(cleanup.run(self.conn, self.projects, True, self.handoffs)['damaged'], [])  # still warm: the line may be on its way
+
     def test_a_chat_with_a_damaged_line_stays_and_the_status_says_why(self):  # the index skipped the line: its words are nowhere else
         for name in ('P/%s.jsonl' % A, 'P/%s/subagents/agent-1.jsonl' % A):
             with self.subTest(name):
@@ -514,6 +525,77 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.run_cleanup()['removed'], 1)
         memdb.update(self.conn, self.projects, rebuild=True)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM chunks WHERE chunks MATCH ? AND conv = ?', ('ёжик', A)).fetchone()[0], 1)
+
+    OWNER = 'never touch the billing module'
+    SLASH = '<command-name>/review</command-name>\n<command-args>%s</command-args>' % OWNER
+
+    def as_0_14(self):
+        """A handed off to B, but A and its subagent were read by a parser that passed over what follows a slash command: both `files` rows
+        say read to the end."""
+        real = memdb.read_records
+
+        def old(path, offset):
+            recs, end = real(path, offset)
+            return [r for r in recs if self.OWNER not in r['text']], end
+
+        self.chat_a()
+        self.write('P/%s.jsonl' % A, [user(self.SLASH, MIN10)], 'a')
+        self.write('P/%s/subagents/agent-1.jsonl' % A, [user(self.SLASH + ' from the helper', MIN10)], 'a')
+        self.write('P/%s.jsonl' % B, [user(block(A), HOUR2), call('b1', HOUR2, cc=60586, inp=2)])
+        os.makedirs(self.handoffs)
+        open(os.path.join(self.handoffs, A + '.md'), 'w').close()
+        cleanup.mark_sent(self.handoffs, A)
+        with mock.patch('memdb.read_records', old):
+            memdb.update(self.conn, self.projects)
+        self.assertEqual(self.owners(), [])
+
+    def owners(self):
+        return sorted(self.conn.execute('SELECT c.conv, v.parent FROM chunks c JOIN convs v ON v.conv = c.conv WHERE c.text LIKE ?',
+                                        ('%' + self.OWNER + '%',)).fetchall())
+
+    def test_what_0_14_passed_over_is_read_before_the_chat_goes(self):
+        self.as_0_14()
+        self.assertEqual(self.run_cleanup(synced=False)['waiting'], 1)
+        self.assertEqual(self.owners(), [])  # a chat that waits for something else is not read again
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['waiting'], out['damaged'], out['errors']), (0, 1, [], []))
+        self.assertTrue(os.path.exists(self.path(A)))
+        self.assertEqual(self.owners(), [(A, ''), ('agent-1', A)])
+        out = self.run_cleanup()
+        self.assertEqual((out['removed'], out['errors']), (1, []))
+        self.assertEqual(self.owners(), [(A, ''), ('agent-1', A)])
+
+    def test_the_read_before_the_removal_brings_back_nothing_forgotten(self):
+        self.ready()
+        self.write('P/%s.jsonl' % A, [user(self.SLASH, MIN10)], 'a')
+        cleanup.mark_sent(self.handoffs, A, self.path(A))
+        memdb.update(self.conn, self.projects)
+        pos = self.conn.execute('SELECT pos FROM chunks WHERE text LIKE ?', ('%' + self.OWNER + '%',)).fetchone()[0]
+        self.assertEqual(memdb.forget(self.conn, A, pos), 1)
+        self.assertEqual(self.run_cleanup()['removed'], 1)
+        self.assertEqual(self.owners(), [])
+
+    def test_a_kill_between_the_two_steps_of_the_read_loses_nothing(self):
+        for alive in (0, 1):  # killed at the main transcript, then at the subagent
+            with self.subTest(alive):
+                self.setUp()
+                self.as_0_14()
+                real, left = memdb._file, [alive]
+
+                def killed(*a):
+                    if not left[0]:
+                        raise KeyboardInterrupt
+                    left[0] -= 1
+                    return real(*a)
+
+                with mock.patch('memdb._file', killed), self.assertRaises(KeyboardInterrupt):
+                    self.run_cleanup()
+                out = self.run_cleanup()  # no update ran in between: a file has no row, the chat waits
+                self.assertEqual((out['removed'], out['waiting'], out['errors']), (0, 1, []))
+                self.assertTrue(os.path.exists(self.path(A)))
+                memdb.update(self.conn, self.projects)
+                self.assertEqual(self.run_cleanup()['removed'] + self.run_cleanup()['removed'], 1)  # a file the kill did not reach waits once more
+                self.assertEqual(self.owners(), [(A, ''), ('agent-1', A)])
 
     def test_preview_counts_without_conditions(self):
         self.ready()

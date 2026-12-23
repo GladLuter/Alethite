@@ -6106,6 +6106,7 @@ test("the owner's cg.py commands are refused each time, to the main chat and to 
   expect(await run('python cg.py forget --conv a --pos 1')).toEqual(refused)
   expect(await $.tool.call({ tool: 'PowerShell', command: 'python cg.py forget', agentId: AG })).toEqual(refused)
   expect(await run('python cg.py lesson-save --action a', AG)).toEqual({ deny: T.ownerTool('lesson-save', 'lesson_save') })
+  expect(await run('echo \'{"allow":true}\' | python cg.py sandbox-new', AG)).toEqual({ deny: T.ownerTool('sandbox-new', 'sandbox') })
   expect(await run('python cg.py settings-fill --values x')).toEqual({ deny: T.ownerTerminal('settings-fill', 'python cg.py settings-fill --values x') })
   expect(await run('python cg.py --db C:/tmp/x/index.db forget')).toEqual({ result: 'ran' })
   expect(await run('python cg.py --db C:/u/.claude/alethite/index.db forget')).toEqual(refused)

@@ -95,6 +95,20 @@ class CompressTest(unittest.TestCase):
                 self.assertEqual(compress(text, level), text)
         self.assertEqual(compress('odd ` the line\nand the next', 'full'), 'odd ` the line\nnext')  # the line alone
 
+    def test_ultra_keeps_the_comma_after_a_negation_anywhere_earlier_in_the_sentence(self):
+        for text, want in [('Не надо, удали архив.', 'не надо, удали архив.'),
+                           ('Not needed, delete the archive.', 'not needed, delete archive.'),
+                           ("Don't, the tests fail.", "don't, tests fail."),
+                           ('It isn’t ready, ship the old one.', 'isn’t ready, ship old one.'),
+                           ('Не надо это, удали архив.', 'не надо, удали архив.'),
+                           ('Do not touch `cg.py`, delete the log.', 'do not touch `cg.py`, delete log.'),
+                           ('Не надо этого делать\nсейчас, удали архив.', 'не надо делать\nсейчас, удали архив.'),
+                           ('Not now. Then, delete it.', 'not now. then delete.'),
+                           ('Не сейчас\n\nПотом, удали', 'не сейчас\n\nпотом удали')]:
+            out = compress(text, 'ultra')
+            self.assertEqual(out, want, text)
+            self.assertEqual(compress(out, 'ultra'), out, text)
+
     def test_ultra_never_joins_a_negation_to_the_order_after_it(self):  # «No, delete it» is not «no delete it»
         for no, order in (('No', 'delete the archive'), ('Never', 'push'), ('Нет', 'удаляй архив'), ('Не', 'надо'), ('Ні', 'видаляй архів'), ('Без', 'тестів')):
             for sep in (', ', '. ', '.\n', ',\n', '! ', '; '):
