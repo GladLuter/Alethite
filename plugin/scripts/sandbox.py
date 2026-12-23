@@ -396,6 +396,8 @@ def _copy_trees(dest, packages, copy):
         found = _found(package)
         if not found:
             raise _No(t('sandbox_no_package', name=package))
+        if all(e.name.lower().endswith(('.dist-info', '.libs')) for e in found):  # pip's name, not the one the code is imported by
+            raise _No(t('sandbox_import_name', name=package))
         for e in found:
             if not os.path.exists(os.path.join(packed, e.name)):  # two packages may share a folder
                 (tree if e.is_dir() else copy)(e.path, os.path.join(packed, e.name))

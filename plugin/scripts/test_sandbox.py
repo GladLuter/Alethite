@@ -515,6 +515,11 @@ class PythonTest(Base):
         self.assertIn('absent', out['note'])
         self.assertTrue(os.path.isfile(os.path.join(tree, 'python.exe')))
 
+    def test_a_package_named_as_pip_names_it_is_not_taken_without_its_code(self):
+        write(os.path.join(self.python, 'Lib', 'site-packages', 'PyYAML-6.dist-info', 'METADATA'), 'x')
+        out = self.new(packages=['PyYAML'])
+        self.assertEqual(out, {'ok': False, 'error': texts.t('sandbox_import_name', name='PyYAML')})
+
     def test_a_package_of_one_file_is_found(self):
         packed = os.path.join(self.python, 'Lib', 'site-packages')
         for name in ('six.py', 'six-1.dist-info/METADATA', 'sixty.py', 'fast.cp311-win_amd64.pyd'):
