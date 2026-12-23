@@ -4576,6 +4576,12 @@ test('background_run: a second call queues behind the running one, the chain goe
   expect(m.store.get('bg:id')).toEqual({ chain: BG_DIR, delivered: [] })
 })
 
+test('background_run: a run added to a stopped queue is said to wait for the owner', async ($, on) => {
+  const start = { queued: true, stopped: true, position: 2, chain: BG_DIR, job: 2, log: `${BG_DIR}/log.txt`, pid: null }
+  await runRig($, on, new Map(), {}, undefined, { start })
+  expect(await bgCall($)).toEqual({ result: T.bgQueuedStopped('train', 2, `${BG_DIR}/log.txt`) })
+})
+
 test('background_run: a command of several lines is refused: only its first line would run', async ($, on) => {
   const { m } = await runRig($, on)
   expect(await bgCall($, { command: 'echo first\nexit 3' })).toEqual({ deny: T.bgOneLine })

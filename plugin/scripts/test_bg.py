@@ -288,6 +288,7 @@ class BgTest(unittest.TestCase):
             r = self.start('echo b', chain=d)
             launch.assert_not_called()
         self.assertEqual((r['queued'], r['job'], r['position'], r['pid']), (True, 2, 2, None))
+        self.assertIs(r['stopped'], True)
         self.assertEqual([j['state'] for j in self.q(d)['jobs']], ['waiting', 'waiting'])
         self.assertFalse(bg.alive(d))
 

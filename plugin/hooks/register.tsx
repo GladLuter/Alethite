@@ -2005,7 +2005,7 @@ export const register: Register = (on, options) => {
       const args = ['bg-start', `--session=${id}`, `--name=${name}`, `--cwd=${cwd}`, `--if-cold=${ifCold}`, `--command=${command}`, `--report=${report}`, ...(statusFile ? [`--status-file=${statusFile}`] : []), ...(minutes !== undefined ? [`--expected-minutes=${minutes}`] : []), ...join]
       const r = await runCg($, python, args, 60_000) // the wrapper may take 20 s to start and wait 15 s for its lock, besides Python's own start
       const now = await $.clock.now()
-      chainAlive.set(String(r.chain), true)
+      chainAlive.set(String(r.chain), !r.stopped)
       let notes = ''
       if (isChain(old) && r.chain !== old.chain) {
         // the old chain was over (it may have closed since we looked): what it never told goes in this answer, and a wait holding it must not tell it again
@@ -2017,7 +2017,7 @@ export const register: Register = (on, options) => {
       }
       if (!isChain(old) || r.chain !== old.chain) await $.store.set(`bg:${id}`, { chain: r.chain, delivered: [] })
       await guarded($, 'bg', () => watchBg($)) // the run has started: a failed first look is the next tick's to report
-      return (r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
+      return (r.stopped ? T.bgQueuedStopped(name, Number(r.position), String(r.log)) : r.queued ? T.bgQueued(name, Number(r.position), String(r.log)) : T.bgStarted(name, String(r.log))) + notes
     }, msg => msg)
   })
 

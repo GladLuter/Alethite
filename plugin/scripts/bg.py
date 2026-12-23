@@ -193,7 +193,8 @@ def start(base, session, name, command, cwd, status_file, if_cold, report='end',
                     _write(chain, q)
                     shutil.rmtree(j['dir'], ignore_errors=True)
                     raise
-                return {'queued': True, 'position': len(_waiting(q)), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
+                stopped = bool(q['auto_restarted']) and pid is None and not alive(chain)
+                return {'queued': True, 'stopped': stopped, 'position': len(_waiting(q)), 'chain': chain, 'job': j['id'], 'log': j['log'], 'pid': pid}
     _prune(base)
     now = datetime.datetime.now(datetime.timezone.utc)
     os.makedirs(os.path.join(base, 'bg'), exist_ok=True)

@@ -410,6 +410,7 @@ export const en = {
   bgFinishFailed: (name: string, why: string) => `Background process "${name}" ended, but Alethite could not pass it on (${why}). The result stays in the band row.`,
   bgNotLaunched: 'a New worker was not started',
   bgWakeSlow: 'no answer to the wake-up for 10 minutes yet; later background results in this window wait until it answers',
+  bgQueuedStopped: (name: string, place: number, log: string) => `Background process "${name}" is in the queue, place ${place}, but the queue is stopped: nothing in it will start by itself. Log: ${log}. Tell the owner that the play button above the box or /al-bg resume goes on.`,
   bgQueued: (name: string, place: number, log: string) => `Background process "${name}" is queued, place ${place}. Log: ${log}. Alethite will write when it ends: end your turn and do not poll the files.`,
   bgQueueDescription: 'The queue of background runs of this chat: action "list" shows the waiting ones with numbers, "order" puts them in the order of `order` (the numbers of the last list, each once), "remove" takes the waiting run number `n` out. The numbers belong to the last list shown; if the queue changed since, nothing is done and the fresh list comes back.',
   bgNoQueue: 'There is no background queue in this chat.',
