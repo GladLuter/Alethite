@@ -137,18 +137,35 @@ def _plain(top, name, seen):
     return st if stat.S_ISREG(st.st_mode) else None
 
 
-def _outside(top, base):
-    """The pathspec that leaves the sandboxes out when the project holds their folder (a home folder that is a repository)."""
-    base = os.path.realpath(base)
-    if not os.path.normcase(base).startswith(os.path.normcase(os.path.join(top, ''))):
-        return []
-    return ['--', '.', ':(exclude,literal,icase)' + os.path.relpath(base, top).replace('\\', '/')]
+def _private(home):
+    """The folders of the mod's own data, which no copy holds: its home (settings and index) and the index folder when it is another."""
+    folders = [home, crypto.HOME_DIR]
+    with contextlib.suppress(Exception):  # no settings file or a broken one names no folder
+        d = crypto._read(os.path.join(home, 'settings.json')).get('indexDir')
+        if isinstance(d, str) and d.strip():
+            folders.append(d)
+    return folders
 
 
-def _files(top, base):
+def _within(path, folder):
+    return os.path.normcase(os.path.join(os.path.realpath(path), '')).startswith(os.path.normcase(os.path.join(os.path.realpath(folder), '')))
+
+
+def _inside(top, folders):
+    """Those of `folders` that lie in the project (a home folder that is a repository), as its paths."""
+    return [os.path.relpath(os.path.realpath(f), top).replace('\\', '/') for f in folders if _within(f, top) and not _within(top, f)]
+
+
+def _outside(top, away):
+    """The pathspec that leaves `away` out."""
+    found = _inside(top, away)
+    return ['--', '.', *(':(exclude,literal,icase)' + f for f in found)] if found else []
+
+
+def _files(top, away):
     """([(name, size)] of the working tree without the ignored files, the names of the submodules and nested repositories left out)."""
     # shortcut: a submodule and a nested repository are listed as a folder and only named; list them by their own git when one is tested
-    out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, base))
+    out = _git(top, 'ls-files', '-co', '--exclude-standard', '-z', *_outside(top, away))
     seen, files, left = {}, [], []
     names = dict.fromkeys(filter(None, out.decode('utf-8', errors='surrogateescape').split('\0')))
     folders = {n[:i] for n in names for i, c in enumerate(n) if c == '/'}  # a tracked file that is a folder now lists what is in it
@@ -163,7 +180,7 @@ def _files(top, base):
     return files, left
 
 
-def _state(top, base):
+def _state(top, away):
     """'<commit>', or '<commit>+<hash>' of the files that differ from it: the same code gives the same word, staged or not."""
     # shortcut: after `git rm --cached`, or a staged change undone in the working tree, the same code gives another word: it only costs
     # one recheck, comparing each file with its blob in HEAD is not worth it
@@ -172,7 +189,7 @@ def _state(top, base):
     off, why = handoff._filters_off(top)
     if why is not None:
         raise _No(t('sandbox_no_git', e=why))
-    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all', *_outside(top, base))
+    out = _git(top, *off, 'status', '--porcelain', '-z', '--no-renames', '-uall', '--ignore-submodules=all', *_outside(top, away))
     if not out:
         return commit
     h, seen = hashlib.sha256(), {}
@@ -417,7 +434,10 @@ def _new(project, packages, home, plugin_dir, take):
     if 'windowsapps' in os.path.normcase(sys.base_prefix).split(os.sep):  # the Store's Python: its files cannot be copied to run
         raise _No(t('sandbox_store_python'))
     base = base_dir(home)
-    if sum(size for _, size in _files(top, base)[0]) > MAX_PROJECT:
+    private = _private(home)
+    if any(_within(top, f) for f in private):
+        raise _No(t('sandbox_own_folder'))
+    if sum(size for _, size in _files(top, [base, *private])[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
@@ -500,18 +520,23 @@ def _build(root, top, packages, run, home, plugin_dir):
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     base = os.path.dirname(root)
     repo = os.path.join(root, 'repo')
+    private = _private(home)
+    away = [base, *private]
     for _ in range(2):  # the project may be edited meanwhile: once more, then say so
         for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
             _delete(os.path.join(repo, name))
-        state = _state(top, base)
-        files, left = _files(top, base)  # listed right beside the state, so both speak of the same files
+        state = _state(top, away)
+        files, left = _files(top, away)  # listed right beside the state, so both speak of the same files
         count, notes = _copy_project(top, repo, files)
-        if _state(top, base) == state:
+        if _state(top, away) == state:
             break
     else:
         notes.append(t('sandbox_changed'))
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
+    held = _inside(top, list(filter(os.path.isdir, private)))
+    if held:
+        notes.append(t('sandbox_own_left', names=', '.join(dict.fromkeys(held))))
     if note:
         notes.insert(0, note)
     base, pid = os.path.split(root)
@@ -546,7 +571,7 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
 
 def state(project, home):
     """The state of the project as it is now, to set beside the `state` that `new` gave."""
-    return _refusals(lambda: {'ok': True, 'state': _state(_top(project), base_dir(home))})
+    return _refusals(lambda: {'ok': True, 'state': _state(_top(project), [base_dir(home), *_private(home)])})
 
 
 def stats(home):

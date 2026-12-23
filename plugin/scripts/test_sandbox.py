@@ -373,6 +373,21 @@ class LeftOutTest(Base):
         self.assertEqual((again['files'], again['state']), (1, out['state']))
         self.assertEqual(sandbox.state(self.project, self.home)['state'], out['state'])
 
+    def test_the_mods_own_folder_is_never_copied(self):
+        self.home = os.path.join(self.project, 'alethite')
+        self.base = self.home + '-sandbox'
+        far = os.path.join(self.project, 'far')
+        repo(self.project, **{'skills/s.md': 's'})
+        write(os.path.join(self.home, 'index.db'), 'PRIVATE')
+        write(os.path.join(self.home, 'settings.json'), json.dumps({'indexDir': far}))
+        write(os.path.join(far, 'index.db'), 'PRIVATE')
+        out = self.made(os.path.join(self.project, 'skills'))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root(out), 'repo'))), ['a.txt', 'skills'])
+        self.assertEqual(out['note'], texts.t('sandbox_own_left', names='alethite, far'))
+        self.assertEqual(sandbox.state(self.project, self.home)['state'], out['state'])
+        repo(os.path.join(self.home, 'inner'))
+        self.assertEqual(self.new(os.path.join(self.home, 'inner')), {'ok': False, 'error': texts.t('sandbox_own_folder')})
+
     def test_submodules_and_nested_repositories_are_named(self):
         repo(self.project)
         repo(os.path.join(self.project, 'nested'))
