@@ -253,11 +253,20 @@ fn send(
         Api::Ollama { .. } => from_ollama(&v["message"]),
     };
     let mut m = m.ok_or_else(|| Fail::Other("chat: no message in answer".into()))?;
-    if choice["finish_reason"] == "length" || v["done_reason"] == "length" {
+    let why = choice["finish_reason"].as_str().unwrap_or("");
+    let long = why == "length" || v["done_reason"] == "length";
+    if long || why == "content_filter" || why == "error" {
+        let note = if long {
+            "by the model's length limit".to_string()
+        } else {
+            format!("short: finish_reason {why}")
+        };
         let cut = m["content"]
             .as_str()
-            .filter(|t| !t.trim().is_empty() && m.get("tool_calls").is_none())
-            .map(|t| format!("{t}\n[the answer was cut by the model's length limit]"));
+            .filter(|t| !t.trim().is_empty())
+            // some servers send `[]` or `null` where there is no call
+            .filter(|_| m["tool_calls"].as_array().is_none_or(|c| c.is_empty()))
+            .map(|t| format!("{t}\n[the answer was cut {note}]"));
         if let Some(t) = cut {
             m["content"] = json!(t);
         }

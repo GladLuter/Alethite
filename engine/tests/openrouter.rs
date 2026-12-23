@@ -889,6 +889,18 @@ fn an_empty_cut_or_error_answer_is_no_success() {
             .starts_with("a, b and\n[the answer was cut"),
         "{cut}"
     );
+    for reason in ["length", "content_filter", "error"] {
+        for calls in [json!([]), Value::Null] {
+            let cut = answer(
+                json!({"choices": [{"finish_reason": reason, "message": {"role": "assistant", "content": "half an ans", "tool_calls": calls}}]}),
+            );
+            let text = cut["text"].as_str().unwrap_or("");
+            assert!(
+                text.starts_with("half an ans\n[the answer was cut"),
+                "{reason}: {cut}"
+            );
+        }
+    }
     let top = answer(json!({"error": {"message": "Rate limit exceeded: free-models-per-day"}}));
     assert!(
         top["error"].as_str().unwrap().contains("daily limit"),
