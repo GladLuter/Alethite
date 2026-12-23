@@ -357,10 +357,19 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
     folder already encrypted under a key this computer does not have, the new key is made only after the owner says Yes: the data there
     under the old key is then lost to every computer, ours included (our own generation under it is left unread, and goes after Yes like
     any older one). With a key, another computer under another key is refused, unless that key was given up so. `seconds`: how long to
-    push to the sync folder."""
+    push to the sync folder. A key in the settings that this Windows account cannot open counts as none once no index file is encrypted,
+    after a Yes: with the code lost too there is no other way on."""
     _can(db, index_cipher, cipher)
     with _efs_probed(db, index_cipher) as key_saved:
-        settings, key = _key(db)
+        lost = False
+        try:
+            settings, key = _key(db)
+        except crypto.SettingsBroken:
+            raise
+        except ValueError:
+            if any(crypto.is_encrypted(p) for p in _files(db)):
+                raise
+            settings, key, lost = crypto.settings_path(db), None, True
         machine = machine or sync.machine_name()
         sealed = {peer: gen for peer, gen in _shared(sync_dir).items() if gen.cipher}
 
@@ -380,12 +389,14 @@ def on(db, sync_dir, cipher, machine, ui, index_cipher='sqlcipher', model=MODEL,
             # a computer is encrypted already, this one too after a reinstall: its key is to be joined, unless nobody has it or its code any more
             # (`off` on every computer, or the key and the code both lost). Only the owner knows that, so a new key over it waits for Yes. The
             # question counts the folders and does not name them: the names are whatever anyone who can write the folder made
-            if sealed and not ui.confirm(t('dlg_new_key', n=len(sealed))):
+            if (sealed or lost) and not ui.confirm(t('dlg_new_key', n=len(sealed)) if sealed else t('dlg_lost_key')):
                 return _result('on', [t('new_key_declined')])
             key = secrets.token_bytes(32)
             ui.show_code(crypto.make_code(key))
             if not ui.confirm(t('dlg_code_saved')):
                 return _result('on', [t('code_not_saved')])
+            if lost:  # memdb makes no new index beside a key that cannot be opened
+                crypto.save_key(settings, None)
             if sealed:  # before the key: a run cut between the two asks again, one cut after it is not refused for them
                 with contextlib.closing(memdb.connect(db)) as conn:
                     sync.give_up(conn, {gen.fingerprint for gen in sealed.values()})

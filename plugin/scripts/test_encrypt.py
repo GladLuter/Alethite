@@ -308,6 +308,51 @@ class EncryptTest(unittest.TestCase):
     def test_lost_key_and_code_with_the_folder_deleted_by_hand(self):
         self.assertEqual(self.lost_key_and_code(True), ['gen-0001'])
 
+    def lost(self, c):
+        """The index of `c` is deleted, and its settings hold a key this Windows account cannot open: the settings as they are then."""
+        settings = crypto.settings_path(c.db)
+        with open(settings, encoding='utf-8') as f:
+            fields = {**json.load(f), 'encryptionKey': 'dpapi:AAAA', 'language': 'uk'}
+        self.write_settings(settings, fields)
+        c.close()
+        os.remove(c.db)
+        return settings, fields
+
+    def test_an_unreadable_key_with_the_code_lost_gives_way_to_a_new_key_after_yes(self):  # INSTALL: delete the encrypted index, then `on`
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        settings = crypto.settings_path(a.db)
+        self.write_settings(settings, {'encryptionKey': 'dpapi:AAAA'})
+        ui = FakeUI()
+        with self.assertRaises(ValueError) as cm:  # an index under the key is still there: the code is asked for
+            self.on(a, ui)
+        self.assertEqual((str(cm.exception), ui.asked, ui.shown), (t('key_unreadable'), [], []))
+        settings, fields = self.lost(a)
+        for answers, note in (([False], 'new_key_declined'), ([True, False], 'code_not_saved')):
+            self.assertEqual(self.on(a, FakeUI(answers))['notes'], [t(note)])
+            with open(settings, encoding='utf-8') as f:
+                self.assertEqual(json.load(f), fields)  # nothing was changed
+        ui = FakeUI()
+        self.assertTrue(self.on(a, ui)['done'])
+        self.assertEqual(ui.asked[:2], [t('dlg_new_key', n=1), t('dlg_code_saved')])
+        self.assertEqual(crypto.parse_code(ui.shown[0]), self.key(a))
+        self.assertTrue(crypto.is_encrypted(a.db))
+        a.index()
+        self.assertEqual(a.rows(), 2)
+
+    def test_an_unreadable_key_that_nothing_is_encrypted_under_is_asked_about_in_words_of_its_own(self):
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        settings, fields = self.lost(a)
+        shutil.rmtree(self.own(a))
+        no = FakeUI([False])
+        self.assertEqual(self.on(a, no)['notes'], [t('new_key_declined')])
+        self.assertEqual((no.asked, no.shown), ([t('dlg_lost_key')], []))
+        self.assertTrue(self.on(a)['done'])
+        self.write_settings(settings, ['broken'])  # a file that is no settings at all is still told, and not written over
+        with self.assertRaises(crypto.SettingsBroken):
+            self.on(a)
+
     def both_reinstalled(self):
         """HOMEPC and NOTEBOOK both reinstalled and the code lost: HOMEPC makes a new key after Yes. Its code, for NOTEBOOK to join."""
         a, b = self.a, self.b
