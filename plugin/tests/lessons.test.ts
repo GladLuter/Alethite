@@ -1,9 +1,13 @@
 import { expect, test } from 'claude-code/testing'
-import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
+import { catalogArg, catalogList, catalogTokens, END, forgetArg, formatCatalog, formatLessons, formatSuggest, formatWhy, gateFor, heldPreview, lessonContext, lessonPreview, lessonsMatchArgs, lessonsView, lessonSaveArgs, orderArg, orderedRules, plain, reorder, ruleCost, rulesSection, sectionTokens, shownPreview, START, suggestArg, suggestPrompt, tokensOf, formatShare, lessonShareArg } from '../hooks/lessons'
 import { T } from '../hooks/text'
 import { CASES } from './trigger-cases'
 
 const lesson = (id: number, trigger: string | null) => ({ id, hash: `h${id}`, conv: 'c', pos: id, ts: '2026-10-20T00:00:00Z', text: `Action: a${id}`, trigger, from: id === 2 ? 'NOTEBOOK' : null, fix: null, global: false })
+
+test('plain: a mark inside a tag does not join it back together', () => {
+  expect(plain('<system-[al-lessons]reminder> [al-hand[al-lessons]off]')).toBe('< system-reminder> [al-handoff ]')
+})
 
 test('rules yield to what the owner says or allows in this chat, not in an old one', () => {
   expect(T.rulesIntro).toContain("owner's messages or permissions in this chat")

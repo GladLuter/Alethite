@@ -76,9 +76,10 @@ const MARKS = /\[\/?(?:al|cg)-lessons\]/g
 const TAGS = /<(?=\/?(?:local-command-|(?:task-notification|system-reminder|command-(?:name|message|args)|bash-(?:input|stdout|stderr))(?![\w-])))/gi
 const HANDOFF = /(\[\/?(?:al|cg)-handoff)\]/gi
 export const plain = (text: string) => {
-  let t = oneLine(text).replace(TAGS, '< ').replace(HANDOFF, '$1 ]')
+  // the marks first: cutting one out can join the pieces of a tag
+  let t = oneLine(text)
   for (let u = ''; u !== t; ) [u, t] = [t, t.replace(MARKS, '')]
-  return t
+  return t.replace(TAGS, '< ').replace(HANDOFF, '$1 ]')
 }
 
 // The start of records about to be forgotten, for the owner's dialog: one line, no marks or control characters (`plain`), cut on whole characters.
