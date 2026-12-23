@@ -276,6 +276,8 @@ def _maintain_steps(a, conn, embed_fn, battery, digest):
         memdb.sweep_imports(conn, sync.machine_name())
         u = memdb.update(conn, a.projects)
         out['index'] = {'rows': u['rows'], 'errors': len(u['errors'])}
+        if u['errors']:  # the count alone is shown nowhere
+            out['errors'].append({'where': 'index', 'error': '%s: %s' % (u['errors'][0]['path'], u['errors'][0]['error'])})
     except Exception as e:
         fault('index', e)
     if broken:  # the default model would replace every vector of the owner's one
