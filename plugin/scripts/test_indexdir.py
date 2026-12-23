@@ -152,6 +152,19 @@ class ResolveTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))
         self.assertEqual(self.asked, [])
 
+    @unittest.skipUnless(os.name == 'nt', 'only Windows refuses to open a file that is being replaced')
+    def test_settings_that_are_being_replaced_are_waited_for_and_the_old_copy_is_not_taken_for_the_index(self):
+        import _winapi
+        self.touch(self.far_db)
+        self.touch(self.db)  # the old copy, kept with No
+        self.settings(indexDir=self.far)
+        handle = _winapi.CreateFile(os.path.join(self.home, 'settings.json'), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        with mock.patch('time.sleep') as sleep:  # it stays held: after a second the home index is all there is to go by
+            self.assertTrue(self.where().settings_error)
+        self.assertEqual(sleep.call_count, 10)
+        with mock.patch('time.sleep', side_effect=lambda s: _winapi.CloseHandle(handle)):
+            self.assertEqual(self.where(), Where(self.far_db, self.far, False, None))
+
     def test_settings_that_cannot_be_read_and_no_index_is_an_error_that_says_which_file(self):
         self.settings(raw='{ "indexDir": ')
         with self.assertRaises(ValueError) as e:

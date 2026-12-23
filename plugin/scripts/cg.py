@@ -486,6 +486,8 @@ def _encrypt(a):
     import dialogs, encrypt
     if a.action == 'status':
         return encrypt.status(a.db)  # from the files alone: no lock, no connection
+    if a.where:
+        indexdir.refuse_unread(a.where)
     if a.where and (a.where.fallback or a.where.merge_from):  # it would turn one of two indexes (and `off` would take the key from the other)
         raise ValueError(texts.t('encrypt_index_away', dir=a.where.configured, home=os.path.dirname(a.where.merge_from or a.where.db)))
     s, _ = _settings(crypto.settings_path(a.db))

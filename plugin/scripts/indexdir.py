@@ -501,12 +501,21 @@ def _drop_old(olds, db, ui, notes, same=None):
         _set_old(conn, [d for d in _old_copies(memdb.meta(conn, 'old_copy')) if d not in done])
 
 
+def refuse_unread(where):
+    """A ValueError while the settings cannot be read: the home index this run works with may be an old copy, so nothing that changes the
+    index as a whole (the move, `encrypt`) touches it, nor the key."""
+    if where.settings_error:
+        raise ValueError(t('index_settings_unreadable', path=os.path.join(os.path.dirname(where.db), 'settings.json'), e=where.settings_error))
+
+
 def refuse(where, target=None, drive_type=None):
-    """The refusals of `move` that change nothing and need no lock: not Windows, a merge not done, and (with a `target`) a folder that is no
-    local disk or lies in a cloud folder. A ValueError. cg.py asks before it waits for locks and before the folder window opens."""
+    """The refusals of `move` that change nothing and need no lock: not Windows, settings that cannot be read, a merge not done, and (with a
+    `target`) a folder that is no local disk or lies in a cloud folder. A ValueError. cg.py asks before it waits for locks and before the
+    folder window opens."""
     import encrypt
     if not encrypt.SUPPORTED:
         raise ValueError(t('index_dir_windows_only'))
+    refuse_unread(where)
     if where.merge_from:  # the records saved on C: while the folder was away are not in its index yet, and the old copy is that index
         raise ValueError(t('index_dir_merge_pending', dir=os.path.dirname(where.db), home=os.path.dirname(where.merge_from)))
     if target is None:

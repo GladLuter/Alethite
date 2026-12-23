@@ -149,13 +149,20 @@ class SettingsBroken(ValueError):
 
 def _read(settings):
     """The settings object, {} when there is no file. A file that cannot be read is never taken for one without a key, nor written over."""
-    try:
-        with open(settings, encoding='utf-8-sig') as f:  # Windows editors save it with a BOM
-            s = json.load(f)
-    except FileNotFoundError:
-        return {}
-    except ValueError:
-        s = None
+    for i in range(11):
+        try:
+            with open(settings, encoding='utf-8-sig') as f:  # Windows editors save it with a BOM
+                s = json.load(f)
+            break
+        except FileNotFoundError:
+            return {}
+        except PermissionError:  # Windows: the file is being replaced just now (`set_fields` does it too); another reason lasts longer than this second
+            if i == 10:
+                raise
+            time.sleep(0.1)
+        except ValueError:
+            s = None
+            break
     if not isinstance(s, dict):
         raise SettingsBroken(t('settings_broken', path=settings))
     return s

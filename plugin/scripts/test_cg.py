@@ -48,6 +48,11 @@ def claude_line(text, cwd='C:\\a'):
     return dict(type='assistant', timestamp=TS, cwd=cwd, message=m)
 
 
+def open_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
 def setUpModule():
     # cg.main without --db moves the old mod folder: no test of this module may reach the real ~/.claude/cacheguard or ~/.claude/alethite
     d = tempfile.TemporaryDirectory()
@@ -1452,6 +1457,19 @@ class CgTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(out['index_notice'], t('index_settings_fallback', path=path, e=t('settings_broken', path=path), home=home))
         self.assertEqual(out['index_dir']['notes'], [out['index_notice']])
+
+    def test_encrypt_and_index_dir_are_refused_while_the_settings_cannot_be_read(self):  # the old copy on C: would be taken for the index in use
+        far, home = self.forgotten_in_the_folder(old_copy=True)
+        os.rename(far + '-away', far)
+        path = self.break_settings(home)
+        before = {n: open_bytes(os.path.join(home, n)) for n in ('settings.json', 'index.db')}
+        e = t('settings_broken', path=path)
+        want = {'error': 'ValueError: ' + t('index_settings_unreadable', path=path, e=e), 'index_notice': t('index_settings_fallback', path=path, e=e, home=home)}
+        with mock.patch('dialogs.WindowsUI') as ui, mock.patch.object(indexdir, 'apply_forgets'):
+            for cmd in (('encrypt', 'on'), ('encrypt', 'join'), ('encrypt', 'off'), ('index-dir', '--path', os.path.join(self.tmp, 'third'))):
+                self.assertEqual(self.main_home(*cmd)[:2], (1, want), cmd)
+        self.assertEqual(ui.return_value.mock_calls, [])
+        self.assertEqual({n: open_bytes(os.path.join(home, n)) for n in before}, before)
 
     def test_a_pending_merge_of_plain_indexes_never_reads_the_key(self):  # a key that cannot be read stops no plain index, merges included
         far, home = self.temporary_index()
