@@ -113,10 +113,13 @@ def schtasks_exe():
 _RUN = subprocess.run  # the default `run` of the functions below
 
 
-def _schtasks(args, run):
+OWNER_TIMEOUT = 30  # the owner's own install or remove waits for a busy computer (the mod gives /al-job 60 s)
+
+
+def _schtasks(args, run, timeout=3):
     if run is _RUN and args[0] != '/Query' and 'unittest' in sys.modules:  # a test that gave no `run` of its own: it twice changed the owner's real task
         raise RuntimeError('a test reached the real Task Scheduler: give it run=')
-    r = run([schtasks_exe(), *args], capture_output=True, timeout=3)  # a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
+    r = run([schtasks_exe(), *args], capture_output=True, timeout=timeout)  # by default 3 s: a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
     out = (r.stdout or b'') + (r.stderr or b'')
     return r.returncode, out.decode('oem' if os.name == 'nt' else 'utf-8', errors='replace') if isinstance(out, bytes) else out  # schtasks speaks the OEM code page; the codec is Windows-only
 
@@ -129,7 +132,7 @@ def _arguments(projects):
     return '"%s"%s maintain' % (CG, ' --projects "%s"' % os.path.abspath(projects) if other else '')
 
 
-def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, now=datetime.datetime.now, supported=is_supported, projects=None):
+def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, now=datetime.datetime.now, supported=is_supported, projects=None, timeout=3):
     """Create or replace the task. The task file is kept beside the index, for the owner to look at."""
     if not supported():
         raise ValueError(t('job_windows_only'))
@@ -143,20 +146,20 @@ def install(folder, minutes=MINUTES, python=sys.executable, run=subprocess.run, 
     os.makedirs(folder, exist_ok=True)
     with open(path, 'w', encoding='utf-16') as f:  # schtasks /XML reads UTF-16
         f.write(task_xml(command, _arguments(projects), minutes, now().replace(microsecond=0) + datetime.timedelta(minutes=1), user))
-    code, out = _schtasks(['/Create', '/TN', TASK, '/XML', path, '/F'], run)
+    code, out = _schtasks(['/Create', '/TN', TASK, '/XML', path, '/F'], run, timeout)
     if code:
         raise RuntimeError(t('job_schtasks', e=' '.join(out.split())))
     return {'installed': True, 'minutes': minutes, 'command': command, 'file': path}
 
 
-def remove(run=subprocess.run, supported=is_supported, task=TASK, end=False):
+def remove(run=subprocess.run, supported=is_supported, task=TASK, end=False, timeout=3):
     if not supported():
         raise ValueError(t('job_windows_only'))
     if not own_home():
         raise ValueError(t('job_other_home'))
     if end:
         _schtasks(['/End', '/TN', task], run)  # a delete leaves a running instance up; with none running /End is refused, and that is fine
-    code, out = _schtasks(['/Delete', '/TN', task, '/F'], run)
+    code, out = _schtasks(['/Delete', '/TN', task, '/F'], run, timeout)
     if code and installed(run, supported, task):  # no such task is what was asked for, a refusal (Access is denied) is not
         raise RuntimeError(t('job_schtasks', e=' '.join(out.split())))
     return {'installed': False}
@@ -169,12 +172,6 @@ def installed(run=subprocess.run, supported=is_supported, task=TASK):
     code, out = _schtasks(['/Query', '/TN', task, '/XML'], run)  # the XML, not the list: that one speaks the language of Windows
     m = re.search(r'<Interval>P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?</Interval>', out) if code == 0 else None  # Windows may write PT1H or P1D
     return sum(int(n or 0) * k for n, k in zip(m.groups(), (1440, 60, 1))) if m else (MINUTES if code == 0 else 0)  # a task with no interval in its XML has the default one
-
-
-def target(run=subprocess.run, supported=is_supported, task=TASK):
-    """The cg.py the task runs (the path in its Arguments); None where there is no scheduler or no such task."""
-    m = re.match(r'"([^"]+)"', _arguments_in(_query(run, supported, task)) or '')
-    return m.group(1) if m else None
 
 
 def _query(run, supported, task):

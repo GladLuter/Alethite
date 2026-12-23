@@ -15,6 +15,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+from xml.sax.saxutils import escape
 import cc_token_audit
 import cg
 import crypto
@@ -1074,7 +1075,7 @@ class CgTest(unittest.TestCase):
         code, out, _ = self.main_home('--follow-job', 'status')  # before the command, like --lang
         self.assertEqual((code, 'home_notes' in out), (0, False), out)
         self.assertEqual([c[0] for c in s.calls], ['/Query', '/Query', '/Query', '/Create'])  # the old task, where it points, its interval, the new task
-        self.assertEqual(job.target(s, lambda: True), job.CG)
+        self.assertIn('<Arguments>"%s"' % escape(job.CG), s.tasks['Alethite'])
         self.assertIn('<Interval>PT45M</Interval>', s.tasks['Alethite'])
         self.assertTrue(os.path.isfile(os.path.join(home, 'job.xml')))
 

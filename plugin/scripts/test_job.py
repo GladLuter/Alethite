@@ -69,7 +69,7 @@ class Scheduler:
 
     def patched(self):
         """job._schtasks as it is, but asking this stub where it would have run schtasks: for a test of cg.main, which has no `run` to give."""
-        return mock.patch.object(job, '_schtasks', lambda args, run: SCHTASKS(args, self))
+        return mock.patch.object(job, '_schtasks', lambda args, run, timeout=3: SCHTASKS(args, self))
 
 
 class TaskTest(unittest.TestCase):
@@ -203,13 +203,13 @@ class TaskTest(unittest.TestCase):
         job.remove(s, lambda: True, task='CacheGuard')  # no end asked: the instance is left alone
         self.assertEqual(([c[0] for c in s.calls], s.running), (['/Delete'], {'CacheGuard'}))
 
-    def test_target_reads_script_path_from_task_xml(self):
-        script = 'C:\\Users\\A&B\\plugin\\scripts\\cg.py'  # the XML says &amp;
-        s = Scheduler({'Alethite': (30, script), 'CacheGuard': (30, 'C:\\old\\cg.py')})
-        self.assertEqual(job.target(s, lambda: True), script)
-        self.assertEqual(job.target(s, lambda: True, task='CacheGuard'), 'C:\\old\\cg.py')
-        self.assertIsNone(job.target(Scheduler(), lambda: True))  # no such task
-        self.assertIsNone(job.target(s, lambda: False))  # no scheduler
+    def test_the_owners_install_and_remove_wait_30_seconds_the_others_3(self):
+        s, waits = Scheduler(), []
+        run = lambda args, **kw: (waits.append(kw['timeout']), s(args, **kw))[1]
+        job.install(self.dir, run=run, supported=lambda: True, timeout=job.OWNER_TIMEOUT)
+        job.remove(run, lambda: True, timeout=job.OWNER_TIMEOUT)
+        job.installed(run, lambda: True)
+        self.assertEqual(waits, [30, 30, 3])
 
     def follow(self, s):
         return job.follow(self.dir, python=sys.executable, run=s, supported=lambda: True)
@@ -239,7 +239,6 @@ class TaskTest(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout=xml.encode('oem'), stderr=b'')
 
         with mock.patch.object(job, 'CG', script):
-            self.assertEqual(job.target(run, lambda: True), script)
             self.assertEqual(job.follow(self.dir, python=sys.executable, run=run, supported=lambda: True), [])
         self.assertNotIn('/Create', calls)
 

@@ -343,9 +343,9 @@ def _job(a):
     import job
     folder = os.path.dirname(a.db)
     if a.action == 'install':
-        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects)
+        return job.install(folder, job.MINUTES if a.minutes is None else a.minutes, projects=a.projects, timeout=job.OWNER_TIMEOUT)
     if a.action == 'remove':
-        return job.remove()
+        return job.remove(timeout=job.OWNER_TIMEOUT)
     with contextlib.closing(memdb.connect(a.db)) as conn:
         last = memdb.meta(conn, 'job_last')
     minutes = job.installed()
