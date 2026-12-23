@@ -455,7 +455,9 @@ fn test_model(
     d: &Deadline,
     usage: Option<&Usage>,
 ) -> (Outcome, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
     let start = std::time::Instant::now();
+    let waited = chat::WAITED_MS.load(Relaxed);
     let (mut correct, mut requests) = (Vec::<Option<bool>>::new(), 0u32);
     let mut outcome = None;
     for task in &crate::suite::TASKS {
@@ -510,6 +512,7 @@ fn test_model(
                 correct.push(Some((task.grade)("", root)))
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
+            Err(crate::run::Stop::Other(e)) if e == chat::RATE_WAIT => outcome = Some(Outcome::Late),
             Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
                 outcome = Some(
                     if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {
@@ -529,7 +532,10 @@ fn test_model(
     let outcome = outcome.unwrap_or(Outcome::Done(Tested {
         model: model.to_string(),
         correct,
-        seconds: start.elapsed().as_secs_f64(),
+        // the account's minute limit is not the model's speed
+        seconds: (start.elapsed().as_secs_f64()
+            - (chat::WAITED_MS.load(Relaxed) - waited) as f64 / 1000.0)
+            .max(0.0),
     }));
     (outcome, requests)
 }

@@ -904,7 +904,7 @@ fn an_empty_cut_or_error_answer_is_no_success() {
 }
 
 /// Five free models that all answer right, except where `bad` says otherwise.
-fn five_free(m: &Mock, bad: impl Fn(&str) -> Option<(u16, String)> + Send + 'static) {
+fn five_free(m: &Mock, mut bad: impl FnMut(&str) -> Option<(u16, String)> + Send + 'static) {
     let data: Vec<Value> = ["a", "b", "c", "d", "e"]
         .iter()
         .map(|n| model(&format!("v/{n}:free"), "0", 100, true))
@@ -955,4 +955,52 @@ fn a_failed_request_is_no_wrong_answer() {
     assert!(skipped(o, "v/a:free").starts_with("chat HTTP 404"), "{o}");
     assert!(skipped(o, "v/b:free").starts_with("chat HTTP 503"), "{o}");
     assert_eq!(skipped(o, "v/c:free"), "busy (429)", "{o}");
+}
+
+const PER_MIN: &str = r#"{"error":{"message":"Rate limit exceeded: free-models-per-min"}}"#;
+
+#[test]
+fn the_minute_limit_of_the_account_is_waited_out_in_a_check() {
+    let m = Mock::start();
+    let mut n = 0;
+    five_free(&m, move |_| {
+        n += 1;
+        (n % 30 == 7).then(|| (429, PER_MIN.into()))
+    });
+    m.reset_in(500);
+    let d = tmp("minute");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 500})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 5, "{o}");
+    assert!(o["tested"].as_array().unwrap().iter().all(|t| t["score"] == 6), "{o}");
+}
+
+#[test]
+fn the_minute_limit_is_no_try_of_a_run() {
+    let m = Mock::start();
+    let mut n = 0;
+    m.route_fn(CHAT, move |_| {
+        n += 1;
+        if n <= 5 {
+            (429, PER_MIN.into())
+        } else {
+            (200, say("done").to_string())
+        }
+    });
+    m.reset_in(200);
+    let d = tmp("minute-run");
+    let (_, v, _) = run(&m, &d, 30);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(m.count(CHAT), 6);
+}
+
+#[test]
+fn a_reset_far_away_is_the_daily_limit() {
+    let m = Mock::start();
+    m.route_fn(CHAT, |_| (429, "{}".into()));
+    m.reset_in(3_600_000);
+    let d = tmp("far");
+    let (_, v, _) = run(&m, &d, 30);
+    assert_eq!(v["error"], "OpenRouter daily limit of free requests is spent", "{v}");
+    assert_eq!(m.count(CHAT), 1);
 }
