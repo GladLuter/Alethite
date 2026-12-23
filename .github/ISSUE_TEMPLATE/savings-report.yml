@@ -29,7 +29,7 @@ body:
   - type: input
     id: usd
     attributes:
-      label: "$ per owner message (the \"now\" column)"
+      label: "$ per owner message, subagents included (the \"now\" column)"
       placeholder: "$1.47"
   - type: input
     id: rewrite
@@ -39,12 +39,12 @@ body:
   - type: input
     id: idle
     attributes:
-      label: Of them after a pause of 60 min or more
+      label: Cache rewrites after a pause of 60 min or more, share of all costs
       placeholder: "2.5%"
   - type: input
     id: context
     attributes:
-      label: Median context of a main session
+      label: Median context of a call in main chats
       placeholder: "180,000"
   - type: input
     id: subagents

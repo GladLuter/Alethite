@@ -46,6 +46,15 @@ class PricesTest(unittest.TestCase):
                 self.assertEqual(first(rows, model, sonnet5)[2], read)
                 self.assertEqual(next(p for k, p in audit if k in model), full)
 
+    def test_a_newer_version_of_a_known_model_is_not_priced_as_the_older_one_in_silence(self):
+        price = cc_token_audit.price
+        self.assertEqual(price('claude-opus-5-6', 1), ((4, 5, 8, .2, 20), True))
+        self.assertEqual(price('claude-sonnet-5-6', 1), ((2, 2.5, 4, .1, 10), True))
+        for model in ('claude-opus-5-7', 'claude-opus-5-7-20270101', 'claude-opus-5-7[1m]'):
+            self.assertEqual(price(model, 1), ((4, 5, 8, .2, 20), False), model)  # the newest opus we know
+        for model in ('claude-opus-5-5-20261001', 'claude-opus-5-5[1m]', 'claude-opus-5-20260101', 'claude-haiku-4-5'):
+            self.assertTrue(price(model, 1)[1], model)
+
 
 if __name__ == '__main__':
     unittest.main()

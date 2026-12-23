@@ -35,10 +35,10 @@ test('cache: bar of 6 by 10 minutes, tone by what is left, cold, unknown', () =>
   const unknown = at(null)
   expect([unknown.bar, unknown.text, unknown.dim]).toEqual([undefined, 'кэш ?', true])
 })
-test('line: stale lit warns the size and the price at the cold rate; no links, no savings; trouble adds base', () => {
+test('line: stale lit warns the size and the price, which stays the warm one while the cache is warm; no links, no savings; trouble adds base', () => {
   const t = lineTokens(snap(), info({ savings: savings({ worker: { usd: 0, links: 0, calls: 0, lean: { usd: 0, agents: 0 } } }), status: status({ encryption: { on: true, db: 'efs', key: 'missing' } }) }), true)
   expect(t.map(x => x.key)).toEqual(['cache', 'send', 'size', 'base'])
-  expect([t[1]?.tone, t[1]?.text, t[2]?.tone, t[2]?.dim, t[3]?.tone]).toEqual(['warning', 'сюда\u00a0≈\u00a0$0.96', 'warning', undefined, 'warning'])
+  expect([t[1]?.tone, t[1]?.text, t[2]?.tone, t[2]?.dim, t[3]?.tone]).toEqual(['warning', 'сюда\u00a0≈\u00a0$0.02', 'warning', undefined, 'warning'])
 })
 test('fitRow: the owner order, each step only while the row does not fit; base stays', () => {
   const t = lineTokens(snap(), info({ status: status({ index_problem: 'x' }) }), false)
@@ -140,9 +140,9 @@ test('columns: the values and lines, with the same send price the row shows', ()
   expect(texts(col(columns(snap({ cost: 3.2 }), info(), false, false, LV, null), 'chat')).slice(2)).toEqual(['120k', 'потрачено $3.20'])
   expect(texts(col(columns(snap({ tokens: null, cost: 0 }), info(), false, false, LV, null), 'chat'))).toEqual(['кэш ещё 23 мин', 'потрачено $0.00'])
 })
-test('columns: a stale chat warns the price at the cold rate, as the row does', () => {
+test('columns: a stale chat warns the price, which stays the warm one while the cache is warm, as the row does', () => {
   const chat = col(columns(snap(), info(), true, false, LV, null), 'chat')
-  expect([chat.value, chat.tone]).toEqual(['$0.96', 'warning'])
+  expect([chat.value, chat.tone]).toEqual(['$0.02', 'warning'])
   expect(lineTokens(snap(), info(), true).find(t => t.key === 'send')!.text).toBe(`сюда\u00a0≈\u00a0${chat.value}`)
 })
 test('columns: the cache line has the tone and the bar of the row: soon, cold, unknown', () => {
@@ -333,4 +333,22 @@ test('the crystal: one small svg under the Svg limit, and the shield is one char
 test('cache: a 5-minute one turns yellow in its last minute', () => {
   const at = (min: number) => lineTokens(snap({ at: now - min * 60_000, ttl: 300_000 }), null, false)[0]!
   expect([at(3.9).barTone, at(4).barTone, at(4.9).tone]).toEqual(['success', 'warning', 'warning'])
+})
+test('price: a newer version of a known model is priced as the newest one of its family and marked "?"', () => {
+  const send = (model: string) => lineTokens(snap({ model, tokens: 1_000_000 }), null, false)[1]!.short
+  expect(send('claude-opus-5-6')).toBe('≈\u00a0$0.20')
+  expect(send('claude-opus-5-7')).toBe('≈\u00a0$0.20?')
+  expect(send('claude-sonnet-5-6[1m]')).toBe('≈\u00a0$0.10')
+  expect(send('claude-foo-9')).toBe('≈\u00a0$0.20?')
+  expect(columns(snap({ model: 'claude-opus-5-7', tokens: 1_000_000 }), null, false, false, LV, null)[0]!.lines[0]!.text).toBe(T.coldPrice('$8.00?'))
+})
+test('a time later than now is unknown: the clock was set back', () => {
+  expect(lineTokens(snap({ at: now + 3 * 3_600_000 }), null, false)[0]!.text).toBe(T.bandCache.unknown)
+  expect(lineTokens(snap({ at: now + 1000 }), null, false)[0]!.text).toBe(T.bandMin(61))
+})
+test('newerLimits: a newer live reading wins over the stored one, after a change of account too', () => {
+  const r = (percentUsed: number, at?: number) => ({ kind: 'five_hour', percentUsed, resetsAt: new Date(now + 3_600_000).toISOString(), ...(at === undefined ? {} : { at }) })
+  expect(newerLimits([r(95, 1)], [r(5, 2)])).toEqual([r(5, 2)])
+  expect(newerLimits([r(5, 2)], [r(95, 1)])).toEqual([r(5, 2)]) // an idle chat's old reading does not come back
+  expect(newerLimits([r(95)], [r(5, 2)])).toEqual([r(95)]) // a stored one of 0.14 has no time
 })

@@ -2,6 +2,7 @@
 """Where tokens and API-equivalent dollars go in Claude Code sessions, from local transcripts (the part of the token audit the mod runs).
 
 Python 3.8+, stdlib only. Counts and token/char numbers only, never message text."""
+import calendar
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 
-from transcripts import lp
+from transcripts import MOD_TOOL_PREFIXES, lp
 
 CHARS_PER_TOKEN = 3.5  # estimate: used only to split the first prompt (baseline) and the growth between calls
 IMAGE_CHARS = 6000     # image blocks count as this many chars (base64 length is not used)
@@ -21,13 +22,14 @@ IMAGE_CHARS = 6000     # image blocks count as this many chars (base64 length is
 RESET_BELOW = 0.5
 # API-equivalent $ per MTok: (input, cache_write_5m, cache_write_1h, cache_read, output).
 # The models and their cache_write_1h and cache_read numbers are also in PRICES of plugin/hooks/guard.ts: change both (test_prices.py checks).
-# Matched as a substring of message.model, most specific first; anything else is priced as sonnet-5 and reported.
+# Matched as a substring of message.model, most specific first (the first row of a family is its newest model). A newer version of a listed
+# model is priced as that newest one, anything else as sonnet-5; both are reported.
 OPUS, SON5, SON4 = (5, 6.25, 10, .5, 25), (2, 2.5, 4, .2, 10), (3, 3.75, 6, .3, 15)
 FABLE52, FABLE51 = (8, 10, 16, .2, 40), (10, 12.5, 20, .25, 50)  # Mythos 5.2 / 5.1 cost the same
 PRICES = [
-    ('opus-5-5', (4, 5, 8, .2, 20)), ('opus-5', OPUS), ('opus-4-8', OPUS), ('opus-4-7', OPUS),
+    ('opus-5-6', (4, 5, 8, .2, 20)), ('opus-5-5', (4, 5, 8, .2, 20)), ('opus-5', OPUS), ('opus-4-8', OPUS), ('opus-4-7', OPUS),
     ('opus-4-6', OPUS), ('opus-4-5', OPUS),
-    ('sonnet-5-5', (2, 2.5, 4, .1, 10)), ('sonnet-5', SON5), ('sonnet-4-6', SON4), ('sonnet-4-5', SON4),
+    ('sonnet-5-6', (2, 2.5, 4, .1, 10)), ('sonnet-5-5', (2, 2.5, 4, .1, 10)), ('sonnet-5', SON5), ('sonnet-4-6', SON4), ('sonnet-4-5', SON4),
     ('haiku-5-5', (.1, .125, .2, .01, .5)), ('haiku-4-5', (1, 1.25, 2, .1, 5)),
     ('fable-5-2', FABLE52), ('mythos-5-2', FABLE52), ('fable-5-1', FABLE51), ('mythos-5-1', FABLE51),
     ('fable-5', (10, 12.5, 20, 1, 50)),
@@ -48,15 +50,6 @@ EXCLUDED = {
     'command_permissions': 'only an allowedTools list ([] in 98%), no text',
     'async_hook_response (exitCode 1)': 'non-blocking hook error: stdout and response empty, constant 100-char stderr, user-facing only',
 }
-KEPT_UNSURE = {
-    'async_hook_response (exitCode 0 or 2)': '14 with real stdout, 3 blocking errors whose stderr goes to the model',
-    'deferred_tools_record': 'non-empty entries hold full tool schemas found nowhere else, probably the only size trace of the prompt '
-                             'growth when deferred tools are loaded; 92% of entries are empty stubs',
-    'model': 'short model-identity text, not duplicated in the system prompt snapshot',
-    'session_context': 'text context (~780 chars) found nowhere else in the chain',
-    'prompt_snapshot': 'used for baseline:system_prompt (systemPrompt only; its tools field, avg 160k chars in about half the '
-                       'snapshots, is not counted)',
-}
 # user text that Claude Code injects without isMeta (task notifications, local command output, reminders, a command typed with ! and its output)
 INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|bash-(?:input|stdout|stderr)>)')
 
@@ -64,13 +57,29 @@ INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|ba
 def price(model, pt):
     for sub, pr in PRICES:
         if sub in model:
-            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), True
+            known = not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
+            if not known:
+                sub, pr = next(r for r in PRICES if r[0].startswith(sub.split('-')[0]))
+            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), known
     return SON5, False
 
 
 def num(d, k):
     v = d.get(k) if isinstance(d, dict) else None
     return v if isinstance(v, (int, float)) else 0
+
+
+def local_day(ts):
+    """The owner's date of an ISO UTC time; what cannot be read as one (a date alone) gives its first 10 characters."""
+    try:
+        return time.strftime('%Y-%m-%d', time.localtime(calendar.timegm(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))))
+    except (ValueError, OverflowError, OSError):
+        return ts[:10]
+
+
+def utc_start(day):
+    """The start of the owner's day 'YYYY-MM-DD' as a UTC time."""
+    return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.mktime(time.strptime(day, '%Y-%m-%d'))))
 
 
 def minutes(a, b):
@@ -93,6 +102,8 @@ def bookkeeping(a):
 
 def tool_cat(name):
     name = name or 'unknown'
+    if name in (s + n for s in MOD_TOOL_PREFIXES for n in ('recall', 'recall_more')):  # /al-stats tells what these two cost, not the whole server
+        return 'tool:' + name
     return 'tool:mcp:' + name.split('__')[1] if name.startswith('mcp__') and name.count('__') >= 2 else 'tool:' + name
 
 
@@ -190,7 +201,7 @@ def fit(parts, total):
 
 
 def run_chain(ev, ch, kind, A, since, until=None):
-    comp, base, pend, touched = {}, {}, Counter(), set()
+    comp, base, pend, touched = {}, {}, Counter(), False
     prev_pt = prev_vis = prev_model = prev_ts = None
     reset = False
     row = {'kind': kind, 'pts': [], 'baseline': None, 'fast': 0, 'compactions': 0,
@@ -213,8 +224,8 @@ def run_chain(ev, ch, kind, A, since, until=None):
         think = min(num(u.get('output_tokens_details'), 'thinking_tokens'), out)
         vis = out - think
         pt = inp + cci + cr
-        day = c['ts'][:10]
-        counted = (not since or day >= since) and (not until or day < until) and not (A['once'] and c.get('dup'))
+        at = c['ts'][:19]  # `since` and `until` are a date or a full UTC time, each compared at its own length
+        counted = (not since or at[:len(since)] >= since) and (not until or at[:len(until)] < until) and not (A['once'] and c.get('dup'))
         if isinstance(u.get('iterations'), list) and len(u['iterations']) > 1:
             A['odd']['calls_with_multiple_iterations (usage = last iteration only)'] += 1
         added = Counter()
@@ -254,7 +265,8 @@ def run_chain(ev, ch, kind, A, since, until=None):
             A['unpriced'][c['model']] += 1
         tt = {'input': inp * pr[0], 'cache_write_5m': cw5 * pr[1], 'cache_write_1h': cw1 * pr[2], 'cache_read': cr * pr[3],
               'output_thinking': think * pr[4], 'output_visible': vis * pr[4]}
-        tt = {k: v / 1e6 for k, v in tt.items()}
+        fast = 2 if u.get('speed') == 'fast' else 1  # fast mode is twice the price
+        tt = {k: v * fast / 1e6 for k, v in tt.items()}
         prompt_cost = tt['input'] + tt['cache_write_5m'] + tt['cache_write_1h'] + tt['cache_read']
         s = sum(comp.values())
         costs = {k: prompt_cost * v / s for k, v in comp.items()} if s > 0 else {'unattributed': prompt_cost}
@@ -277,11 +289,8 @@ def run_chain(ev, ch, kind, A, since, until=None):
             continue
         total = sum(costs.values())
         A['calls'] += 1
+        A['days'].add(local_day(c['ts']))
         A['cost'] += total
-        A['first'] = min(A['first'] or day, day) if day else A['first']
-        A['last'] = max(A['last'], day)
-        if c.get('dup'):
-            A['dup_cost'] += total
         for k, v in costs.items():
             A['cat'][k][1] += v
         for k, v in added.items():
@@ -291,17 +300,15 @@ def run_chain(ev, ch, kind, A, since, until=None):
         row['fast'] += u.get('speed') not in (None, 'standard')
         if first_call:
             row['baseline'] = pt
-        for key in (('kind', kind), ('model', c['model'])):
-            g = A['g'][key[0]][key[1]]
-            if key not in touched:
-                touched.add(key)
-                g['chains'] += 1
-            g['calls'] += 1
-            g['cost_usd'] += total
-            g['prompt_tokens'] += pt
-            g['cache_read_tokens'] += cr
-            g['output_tokens'] += out
-            g['cost_by_category'].update(costs)
+        g = A['g'][kind]
+        g['chains'] += not touched
+        touched = True
+        g['calls'] += 1
+        g['cost_usd'] += total
+        g['prompt_tokens'] += pt
+        g['cache_read_tokens'] += cr
+        g['output_tokens'] += out
+        g['cost_by_category'].update(costs)
     if row['pts']:
         A['rows'].append(row)
 
@@ -354,39 +361,39 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
     """visit(path, obj) is called for every parsed line of every transcript read (not for files older than `since`).
     `saved` are the chains of removed chats whose file is gone (the caller picks them with `missing`): they go through the same loop,
     in order of path among the files, without reading. `once`: a call copied into a resumed or forked chat counts in the first chain only."""
-    t0 = time.time()
     root = lp(projects)
     if not os.path.isdir(root):
         raise FileNotFoundError('projects dir not found: ' + str(projects))
     kept = {_rel_path(root, s): s for s in saved or ()}
     files = sorted([os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith('.jsonl')] + list(kept))
-    A = {'calls': 0, 'cost': 0.0, 'dup_cost': 0.0, 'first': '', 'last': '', 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
+    A = {'days': set(), 'calls': 0, 'cost': 0.0, 'rows': [], 'cat': defaultdict(lambda: [0.0, 0.0]),
          'ttype': Counter(), 'odd': Counter(), 'unpriced': Counter(), 'once': once,
          'rw': {c: {'main': [0, 0.0], 'subagent': [0, 0.0], 'gaps': []} for c in REWRITE_CAUSES},
-         'g': {k: defaultdict(lambda: {'chains': 0, 'calls': 0, 'cost_usd': 0.0, 'prompt_tokens': 0, 'cache_read_tokens': 0,
-                                      'output_tokens': 0, 'cost_by_category': Counter()})
-               for k in ('kind', 'model')}}
+         'g': defaultdict(lambda: {'chains': 0, 'calls': 0, 'cost_usd': 0.0, 'prompt_tokens': 0, 'cache_read_tokens': 0,
+                                   'output_tokens': 0, 'cost_by_category': Counter()})}
     ctx, seen_ids = Counter(), set()
     for p in files:
         # entries are never newer than the file mtime, so an older file cannot hold calls on/after --since
-        if since and time.strftime('%Y-%m-%d', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p))) < since:
-            ctx['files_skipped_before_since'] += 1
-            continue
         parts = re.split(r'[\\/]', p[len(root):].strip('\\/'))
         kind = 'subagent' if 'subagents' in parts[:-1] else 'main'
         try:
+            if since and time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(kept[p]['mtime'] if p in kept else os.path.getmtime(p)))[:len(since)] < since:
+                ctx['files_skipped_before_since'] += 1
+                continue
             ev, ch = (kept[p]['ev'], Counter(kept[p]['ch'])) if p in kept else read_chain(p, ctx, visit)
+            for e in ev:
+                if e[0] == 'c':
+                    e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history; counted in both chains
+                    A['odd']['message_ids_also_seen_in_another_chain (counted in both)'] += e[1]['dup']
+                    seen_ids.add(e[1]['id'])
+            run_chain(ev, ch, kind, A, since, until)
+        except FileNotFoundError:  # removed while the measure ran: the clean-up, or Claude Code itself
+            continue
         except Exception as e:  # a line of an unexpected shape too: one file must not stop the whole measure
             ctx['files_unreadable'] += 1
             print('  unreadable file (%s)' % type(e).__name__, file=sys.stderr)
             continue
         ctx['files_parsed'] += 1
-        for e in ev:
-            if e[0] == 'c':
-                e[1]['dup'] = e[1]['id'] in seen_ids  # resumed/forked sessions replay history; counted in both chains
-                A['odd']['message_ids_also_seen_in_another_chain (counted in both)'] += e[1]['dup']
-                seen_ids.add(e[1]['id'])
-        run_chain(ev, ch, kind, A, since, until)
     rows, total = A['rows'], A['cost']
     cats = sorted(({'category': k, 'tokens_added': v[0], 'cost_usd': v[1], 'share': v[1] / total if total else 0}
                    for k, v in A['cat'].items()), key=lambda d: -d['cost_usd'])
@@ -400,17 +407,11 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
     rw = A['rw']
 
     return {
-        'meta': {'date_from': A['first'], 'date_to': A['last'], 'since': since, 'cost_unit': 'API-equivalent USD',
-                 'chars_per_token_estimate': CHARS_PER_TOKEN, 'image_chars': IMAGE_CHARS,
-                 'prices_usd_per_mtok_(input,cw5m,cw1h,cache_read,output)': {s: list(p) for s, p in PRICES},
-                 'haiku_5_5_over_100k_prompt': list(HAIKU55_LONG),
-                 'files_parsed': ctx['files_parsed'], 'files_skipped_before_since': ctx['files_skipped_before_since'],
+        'meta': {'days_with_calls': len(A['days'] - {''}), 'files_parsed': ctx['files_parsed'], 'files_skipped_before_since': ctx['files_skipped_before_since'],
                  'files_unreadable': ctx['files_unreadable'], 'lines_skipped': ctx['lines_skipped'],
                  'compact_boundary_entries': ctx['compact_boundary_entries'], 'odd': dict(A['odd']),
-                 'cost_usd_of_calls_whose_message_id_is_in_an_earlier_chain': A['dup_cost'], 'reset_below': RESET_BELOW,
                  'attachments_excluded_as_bookkeeping': {k: {'entries': ctx['excluded:' + k], 'reason': v} for k, v in EXCLUDED.items()},
-                 'attachments_kept_unsure': KEPT_UNSURE,
-                 'unpriced_model_calls': dict(A['unpriced']), 'runtime_sec': round(time.time() - t0, 1)},
+                 'unpriced_model_calls': dict(A['unpriced'])},
         'totals': {'chains': len(rows), 'calls': A['calls'], 'cost_usd': total},
         'categories': cats,
         'cache_rewrites': {
@@ -419,7 +420,7 @@ def analyze(projects, since=None, until=None, visit=None, saved=None, once=False
                             [sum(w['subagent'][i] for w in rw.values()) for i in (0, 1)]),
             'by_cause': {c: rw_rec(rw[c]['main'], rw[c]['subagent'], rw[c]['gaps']) for c in REWRITE_CAUSES}},
         'cost_by_token_type': dict(A['ttype']),
-        'by_kind': grp_out(A['g']['kind'], total), 'by_model': grp_out(A['g']['model'], total),
+        'by_kind': grp_out(A['g'], total),
         'stats': {'all': stats(rows), 'main': stats([r for r in rows if r['kind'] == 'main']),
                   'subagent': stats([r for r in rows if r['kind'] == 'subagent'])},
     }

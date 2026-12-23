@@ -66,10 +66,13 @@ class ShareTest(unittest.TestCase):
         out = self.run_cg('--today', '2026-10-30')
         self.assertEqual((out['installed'], out['errors']), ('2026-10-10', []))
         b = out['block']
-        self.assertTrue(b.startswith('Alethite %s /al-stats share\nbefore: 2026-10-03 .. 2026-10-09 (7 days)\nafter:  2026-10-23 .. 2026-10-29 (7 days)' % share.version()))
+        self.assertTrue(b.startswith('Alethite %s /al-stats share\nbefore: 2026-10-03 .. 2026-10-09 (7 days, calls on 1 of them)\n'
+                                     'after:  2026-10-23 .. 2026-10-29 (7 days, calls on 1 of them)' % share.version()))
+        self.assertNotIn('older than 30 days', b)
         self.assertIn('| owner messages | 1 | 1 |', b)
         self.assertIn('| API calls of main chats | 1 | 2 |', b)
-        self.assertIn('| $ per owner message | $2.00 | $4.00 |', b)
+        self.assertIn('|---|---|---|\n| $ per owner message, subagents included | $2.00 | $4.00 |', b)
+        self.assertIn('| $ per owner message, main chats only | $2.00 | $4.00 |', b)
         self.assertIn('| $ per API call of main chats | $2.000 | $2.000 |', b)
         for leak in (SECRET, 'HOSTMARK', self.projects, 'C:\\'):
             self.assertNotIn(leak, b)
@@ -77,10 +80,21 @@ class ShareTest(unittest.TestCase):
     def test_nothing_before_the_install_reads_as_dashes(self):
         self.write('P/s.jsonl', [owner_line('after', '2026-10-25T10:00:00.000Z'), call('a1', '2026-10-25T10:00:01.000Z', IN_1M)])
         b = self.run_cg('--today', '2026-10-30', '--installed', '2026-10-20', '--days', '3')['block']
-        self.assertIn('before: 2026-10-17 .. 2026-10-19 (3 days)\nafter:  2026-10-27 .. 2026-10-29 (3 days)', b)
-        self.assertIn('| $ per owner message | — | — |', b)  # the after window holds no call either: no division by zero
+        self.assertIn('before: 2026-10-17 .. 2026-10-19 (3 days, calls on 0 of them)\nafter:  2026-10-27 .. 2026-10-29 (3 days, calls on 0 of them)', b)
+        self.assertIn('| $ per owner message, subagents included | — | — |', b)  # the after window holds no call either: no division by zero
         self.assertIn('| $ per API call of main chats | — | — |', b)
         self.assertTrue(b.endswith('No chats from before the install are left on this computer.'))
+
+    def test_a_window_that_begins_more_than_30_days_ago_says_chats_may_be_missing(self):
+        self.write('P/s.jsonl', [owner_line('after', '2026-10-25T10:00:00.000Z'), call('a1', '2026-10-25T10:00:01.000Z', IN_1M)])
+        self.assertIn('older than 30 days', self.run_cg('--today', '2026-10-30', '--installed', '2026-09-20')['block'])
+
+    def test_the_install_day_does_not_move_later_when_its_chat_is_deleted(self):
+        self.write('P/a.jsonl', [tool_call('m1', '2026-10-12T10:00:00.000Z', 'mcp__alethite__recall')])
+        self.write('P/b.jsonl', [tool_call('m2', '2026-10-20T10:00:00.000Z', 'mcp__alethite__recall')])
+        self.assertEqual(self.run_cg('--today', '2026-10-30')['installed'], '2026-10-12')
+        os.remove(os.path.join(self.projects, 'P', 'a.jsonl'))
+        self.assertEqual(self.run_cg('--today', '2026-10-30')['installed'], '2026-10-12')
 
     def test_no_install_found_or_too_soon_is_an_error_with_what_to_do(self):
         self.write('P/s.jsonl', [owner_line('hi', '2026-10-25T10:00:00.000Z')])

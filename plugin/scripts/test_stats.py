@@ -66,6 +66,8 @@ class StatsTest(unittest.TestCase):
         m = metrics(self.projects, self.conn, '2026-10-01')
         self.assertEqual(m['owner_msgs'], 2)
         self.assertAlmostEqual(m['usd_per_owner_msg'], m['cost_main'] / 2)
+        self.assertAlmostEqual(m['usd_per_owner_msg_all'], 6.5 / 2)  # the subagent's $2.00 too
+        self.assertIn('| $ на сообщение владельца, с субагентами | — | $3.25 |', note_markdown(m, 'PC', '2026-11-09', [], 0))
         self.assertAlmostEqual(m['cost_main'], 4.5)
         self.assertEqual((m['main_calls'], m['median_main_context'], m['since'], m['until']), (2, 1_000_000, '2026-10-01', None))
         self.assertAlmostEqual(m['rewrite_share'], 2.5 / 6.5)  # of all cost, the subagent's $2.00 included
@@ -249,6 +251,49 @@ class StatsTest(unittest.TestCase):
         self.assertIn('memory_index_tokens: 950', n)
         self.assertIn('recall_share: ', n)  # the summary note reads it
 
+    def test_the_other_tools_of_the_mod_are_not_charged_to_recall(self):
+        agent = {'type': 'tool_use', 'id': 'c1', 'name': 'mcp__alethite__cheap_agent', 'input': {}}
+        result = dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'c1', 'content': 'x' * 7000}]})
+        self.write('P/T.jsonl', [dict(call('t1', '2026-10-06T10:00:01.000Z', IN_1M), message={'id': 't1', 'model': 'claude-sonnet-5', 'role': 'assistant',
+                                                                                              'usage': IN_1M, 'content': [agent]}),
+                                 result, call('t2', '2026-10-06T10:00:03.000Z', dict(IN_1M, input_tokens=2_000_000))])
+        m = metrics(self.projects, self.conn, '2026-10-01')
+        self.assertEqual((m['recall_calls'], m['recall_cost'], m['recall_share']), (0, 0, 0))
+
+    def test_a_removed_file_or_an_odd_line_does_not_stop_the_measure(self):
+        self.write('P/Z.jsonl', [call('z1', '2026-10-05T10:00:01.000Z', IN_1M)])
+        self.write('P/Y.jsonl', [dict(call('y1', '2026-10-05T10:00:01.000Z', IN_1M), timestamp=5)])
+        real = os.path.getmtime
+
+        def gone(p):
+            if p.endswith('Z.jsonl'):
+                raise FileNotFoundError(p)
+            return real(p)
+
+        with mock.patch('cc_token_audit.os.path.getmtime', gone), contextlib.redirect_stderr(io.StringIO()):
+            R = cc_token_audit.analyze(self.projects, since='2026-10-01')
+        self.assertEqual((R['meta']['files_unreadable'], R['meta']['files_parsed']), (1, 2))  # the odd one is counted, the gone one is not
+        self.assertEqual(R['by_kind']['main']['calls'], 2)
+
+    def test_fast_mode_costs_twice_and_an_error_is_told_once(self):
+        self.write('P/F.jsonl', [call('f1', '2026-10-05T10:00:01.000Z', dict(IN_1M, speed='fast'))])
+        self.assertAlmostEqual(cc_token_audit.analyze(self.projects, since='2026-10-01')['totals']['cost_usd'], 4.5 + 2 + 4)
+        errors = []
+        with open(os.path.join(self.projects, 'P', 'X.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps(dict(call('x1', '2026-10-05T10:00:01.000Z', IN_1M), timestamp=5)) + chr(10))
+        with contextlib.redirect_stderr(io.StringIO()):
+            metrics(self.projects, self.conn, '2026-10-01', errors=errors)
+            n = len(errors)
+            metrics(self.projects, self.conn, '2026-10-01', errors=errors)
+        self.assertEqual(len(errors), n)
+
+    def test_the_days_are_the_owners_given_as_a_full_utc_time(self):
+        self.write('P/D.jsonl', [call('d1', '2026-11-03T05:59:59.000Z', IN_1M), call('d2', '2026-11-03T06:00:00.000Z', IN_1M)])
+        m = metrics(self.projects, self.conn, '2026-11-03T06:00:00')
+        self.assertEqual(m['main_calls'], 1)
+        self.assertEqual(m['since'], cc_token_audit.local_day('2026-11-03T06:00:00'))
+
     def test_mod_tools_of_both_names_are_counted(self):
         tool = lambda i, name: {'type': 'tool_use', 'id': i, 'name': name, 'input': {'query': 'кэш'}}
         result = lambda i: dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
@@ -259,10 +304,11 @@ class StatsTest(unittest.TestCase):
             result('r1'), result('r2')])
         real = cc_token_audit.analyze
 
-        def two_servers(*a, **k):  # the audit names a category after the server: both of the mod's add up, others do not
+        def two_servers(*a, **k):  # recall has a category of its own, under both names of the server; the rest of a server does not add up
             R = real(*a, **k)
-            R['categories'] = [{'category': 'tool:mcp:cacheguard', 'cost_usd': 0.5, 'share': 0.1}, {'category': 'tool:mcp:alethite', 'cost_usd': 0.25, 'share': 0.05},
-                               {'category': 'tool:mcp:other', 'cost_usd': 9, 'share': 0.9}]
+            R['categories'] = [{'category': 'tool:mcp__cacheguard__recall', 'cost_usd': 0.5, 'share': 0.1},
+                               {'category': 'tool:mcp__alethite__recall_more', 'cost_usd': 0.25, 'share': 0.05},
+                               {'category': 'tool:mcp:alethite', 'cost_usd': 9, 'share': 0.9}]
             return R
 
         with mock.patch('stats.cc_token_audit.analyze', two_servers):

@@ -82,7 +82,9 @@ export const tailLines = (text: string) => linesOf(text).map(l => l.trim()).filt
 // printed (a build, a scrape: anything its data held), so each tail line is a quote (`  > `), one line of at most 200 characters, under a line
 // that says it is data.
 const TAIL_CHARS = 200
+// The mark at its start tells cg.py (memdb.SENT_BY_MOD) that the owner did not write this.
 export const batchText = (jobs: BgJob[], tails: string[][], now: number) =>
+  '[al-bg] ' +
   jobs
     .map((j, i) => {
       const at = j.ended ? Date.parse(j.ended) : now

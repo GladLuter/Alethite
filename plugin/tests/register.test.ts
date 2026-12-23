@@ -112,7 +112,24 @@ test('after a restart the size comes from cg.py last-turn, asked once per chat',
   await ($ as any).command.run({ command: 'al-band', args: '' })
   expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
   expect(argvs.filter(a => a.includes('last-turn')).length).toBe(1)
-  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000 })
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, model: 'm' })
+})
+
+test('after /model the cache of the other model is cold; the same model, with or without a mark, and a record without one are warm', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const store = new Map<string, unknown>()
+  wire(on, statuses, () => ({ value: usage }), undefined, store)
+  await ($ as any).turn.complete(turn)
+  expect(store.get('turn:id')).toMatchObject({ model: 'claude-opus-5-5' })
+  const after = async (model: string) => {
+    chat.model = model
+    await ($ as any).command.run({ command: 'al-band', args: '' })
+    return statuses.at(-1)
+  }
+  expect(await after('claude-sonnet-5-5')).toBe(T.ctx('512k', T.cacheExpired))
+  expect(await after('claude-opus-5-5[1m]')).toBe(T.ctx('512k', T.cacheLeft(60)))
+  store.set('turn:id', { at: 10_000_000_000, tokens: 512_000 })
+  expect(await after('claude-sonnet-5-5')).toBe(T.ctx('512k', T.cacheLeft(60)))
 })
 
 test('the turn size is kept for the last 200 chats: the 201st pushes out the oldest by at', SLOW, async ($, on) => {
@@ -127,7 +144,7 @@ test('the turn size is kept for the last 200 chats: the 201st pushes out the old
   expect(turns.length).toBe(200)
   expect(store.has('turn:c1')).toBe(false)
   expect(store.get('turn:c2')).toEqual({ at: 2, tokens: 2 })
-  expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000 })
+  expect(store.get('turn:id')).toEqual({ at: 10_000_000_000, tokens: 512_000, model: 'claude-opus-5-5' })
 })
 
 test('over 200 chats: a chat in its first turn, with no size yet, keeps what it was allowed', SLOW, async ($, on) => {
@@ -815,23 +832,36 @@ const statsRig = async ($: any, on: any, answer: (a: string[]) => unknown = () =
   return { vault, m, stats, today }
 }
 
+// the start of the owner's day `back` days before `day`, as a full UTC time
+const dayStart = (day: string, back: number) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return new Date(y!, m! - 1, d! - back).toISOString().slice(0, 19)
+}
+
 test('/al-stats: cg.py gets the period, the computer, the limits and the size of the memory rule; the figures are in the reply', async ($, on) => {
   const { m, stats, today } = await statsRig($, on)
   const { text } = await stats()
   const { argv, timeoutMs } = ofCg(m, 'stats')[0]!
   expect(argv.slice(0, 1)).toEqual(['stats'])
   expect(today()).toMatch(/^\d{4}-\d\d-\d\d$/)
-  expect(Date.parse(today()) - Date.parse(flag(argv, '--since'))).toBe(7 * 86_400_000) // the default is a week
+  expect(flag(argv, '--since')).toBe(dayStart(today(), 6)) // the default is a week: today and the six days before, from the owner's midnight
   expect(argv).not.toContain('--until')
   expect([flag(argv, '--host'), flag(argv, '--limits'), flag(argv, '--rule-chars'), timeoutMs]).toEqual(['PC-1', JSON.stringify(usage.rateLimits), String(T.memoryRule.length + T.leanRule.length), 600_000])
   expect(text).toContain('| метрика | база | сейчас |')
   expect(text).not.toContain('host: PC-1') // the frontmatter is for the vault, not for the reply
 })
 
+test('/al-stats: the weekly limit is the newest reading of all chats, not only that of this chat', async ($, on) => {
+  const week = { kind: 'seven_day', percentUsed: 44, resetsAt: new Date(10_000_000_000 + 3_600_000).toISOString() }
+  const { m, stats } = await statsRig($, on, undefined, undefined, new Map<string, unknown>([['limits', [week]]]))
+  await stats()
+  expect(JSON.parse(flag(ofCg(m, 'stats')[0]!.argv, '--limits'))).toContainEqual({ kind: 'seven_day', percentUsed: 44 })
+})
+
 test('/al-stats 30: the period is as long as asked', async ($, on) => {
   const { m, stats, today } = await statsRig($, on)
   await stats(' 30 ')
-  expect(Date.parse(today()) - Date.parse(flag(ofCg(m, 'stats')[0]!.argv, '--since'))).toBe(30 * 86_400_000)
+  expect(flag(ofCg(m, 'stats')[0]!.argv, '--since')).toBe(dayStart(today(), 29))
 })
 
 test('/al-stats: no sense in the days: say so, run nothing', async ($, on) => {
@@ -5481,7 +5511,7 @@ test('after a restart a chat on a 5-minute cache does not show an hour', async (
   wire(on, statuses, noSize, () => ran(JSON.stringify({ tokens: 300_000, at, model: 'm', ttl: 300_000 })), store)
   await ($ as any).command.run({ command: 'al-band', args: '' })
   expect(statuses).toContain(T.ctx('300k', T.cacheExpired))
-  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000 })
+  expect(store.get('turn:id')).toEqual({ at: Date.parse(at), tokens: 300_000, ttl: 300_000, model: 'm' })
 })
 
 test('/al-agents: set verbs go to agents-set / agents-external, a long wait shows the cool warning, junk shows the usage', async ($, on) => {

@@ -13,6 +13,7 @@ from transcripts import HANDOFF_BLOCK, MOD_TOOL_PREFIXES, lp
 MOD_TOOLS = tuple(p + n for p in MOD_TOOL_PREFIXES for n in ('recall', 'recall_more'))
 MOD_CATEGORIES = {cc_token_audit.tool_cat(n) for n in MOD_TOOLS}
 
+# The author's numbers from 2026-10-13, counted before copies of forked chats were left out: part of a difference may come from the counting.
 BASELINE = {'usd_per_owner_msg': 5.20, 'rewrite_share': 0.417, 'idle60_share': 0.319, 'median_main_context': 428000}  # weekly limit: t('stats_weekly_base')
 
 
@@ -20,7 +21,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     """Figures for the API calls on/after `since` (and before `until`) in the transcripts under `projects`.
     What would make them wrong (unreadable transcripts, models without a price) is appended to the `errors` list, as the index reports its own."""
     errors = [] if errors is None else errors
-    errors += memdb.update(conn, projects)['errors']  # the owner count comes from the index
+    found = memdb.update(conn, projects)['errors']  # the owner count comes from the index
     load, visit, add = memory_load(since, until)
     kept = cc_token_audit.missing(projects, saved)  # once: the audit and the memory figures must agree on which chats are gone
     R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept, once=True)
@@ -28,10 +29,12 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
         add([*e, i] for e, i in zip_longest(s['mem'], s.get('ids') or ()))  # a snapshot of 0.14.0 has no ids
     meta = R['meta']
     if meta['files_unreadable']:
-        errors.append({'path': 'audit', 'error': 'files_unreadable: %d' % meta['files_unreadable']})
+        found.append({'path': 'audit', 'error': 'files_unreadable: %d' % meta['files_unreadable']})
     if meta['unpriced_model_calls']:
-        errors.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
+        found.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
+    errors += [e for e in found if e not in errors]  # share measures two windows into one list: an error is told once
     cost = R['by_kind'].get('main', {}).get('cost_usd', 0)
+    cost_all = R['totals']['cost_usd']  # the subagents too: the mod moves work to them, the main chats alone would look cheaper for that
     # the chats the audit read: on the disk now, or saved by cleanup before their removal (a conv is its transcript's name)
     convs = {f[:-len('.jsonl')] for _, _, fs in os.walk(lp(projects)) for f in fs if f.endswith('.jsonl')}
     convs |= {s['rel'].rsplit('/', 1)[-1][:-len('.jsonl')] for s in kept}
@@ -41,8 +44,9 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     # what the audit charges to the results of recall and recall_more: their tokens in the context of every later request
     tools = [c for c in R['categories'] if c['category'] in MOD_CATEGORIES]
     lean = savings.lean_stats(projects, since, until, gone, time.time() if now is None else now, cache_path)
-    return {'since': since, 'until': until, 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
+    return {'since': cc_token_audit.local_day(since), 'until': until and cc_token_audit.local_day(until), 'days_with_calls': meta['days_with_calls'], 'subagents': lean['agents'], 'lean_agents': lean['lean'], 'lean_usd': lean['usd'],
             'lean_ref_tokens': lean['ref_tokens'], 'lean_ref_since': lean['ref_since'], 'cost_main': cost, 'owner_msgs': n, 'usd_per_owner_msg': cost / n if n else None,
+            'usd_per_owner_msg_all': cost_all / n if n else None,
             'rewrite_share': rw['total']['share_of_all_cost'], 'idle60_share': rw['by_cause']['idle >= 60 min']['share_of_all_cost'],
             'median_main_context': main.get('prompt_total_median', 0), 'main_calls': main.get('calls', 0),
             'usd_per_main_call': cost / main['calls'] if main.get('calls') else None,
@@ -58,7 +62,7 @@ def _mem_event(path, o, ours):
     m = o.get('message')
     blocks = m.get('content') if isinstance(m, dict) else None
     blocks = [{'type': 'text', 'text': blocks}] if isinstance(blocks, str) else blocks if isinstance(blocks, list) else []
-    day, uid = str(o.get('timestamp') or '')[:10], o.get('uuid')
+    day, uid = str(o.get('timestamp') or '')[:19], o.get('uuid')  # the time: the period may begin in the middle of a UTC date
     out = []
     for b in (b for b in blocks if isinstance(b, dict)):
         if o.get('type') == 'assistant' and b.get('type') == 'tool_use' and b.get('name') in MOD_TOOLS:
@@ -84,7 +88,8 @@ def memory_load(since, until=None):
                 if uid[0] in seen:
                     continue
                 seen.add(uid[0])
-            if day >= since and (until is None or day < until):
+            # a snapshot of 0.14 has the date alone: then the dates are compared
+            if day and day[:len(since)] >= since[:len(day)] and (until is None or day[:len(until)] < until[:len(day)]):
                 out['recall_calls' if kind == 'r' else 'handoffs'] += 1
                 out['recall_chars' if kind == 'r' else 'handoff_chars'] += chars
 
@@ -123,7 +128,8 @@ def note_markdown(m, host, today, limits, rule_chars, memory_tokens=0, compressi
     front = {'host': host, 'date': today, **m, 'memory_index_tokens': memory_tokens, 'compression': compression}
     week = next((l['percentUsed'] for l in limits if l.get('kind') == 'seven_day'), None)
     b = BASELINE
-    rows = [(t('stats_usd'), _usd(b['usd_per_owner_msg']), _usd(m['usd_per_owner_msg'])),
+    rows = [(t('stats_usd_all'), '—', _usd(m['usd_per_owner_msg_all'])),
+            (t('stats_usd'), _usd(b['usd_per_owner_msg']), _usd(m['usd_per_owner_msg'])),
             (t('stats_usd_call'), '—', _usd3(m['usd_per_main_call'])),
             (t('stats_rewrite'), _pct(b['rewrite_share']), _pct(m['rewrite_share'])),
             (t('stats_idle'), _pct(b['idle60_share']), _pct(m['idle60_share'])),

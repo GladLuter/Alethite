@@ -237,14 +237,15 @@ def find_session(projects, session_id):
     return main, subs
 
 
-def last_usage(path):
-    """Prompt+output tokens of the last API call of a main transcript, or None. The window of 256 KB at the end doubles until it holds one."""
+def last_usage(path, until=None):
+    """Prompt+output tokens of the last API call of a main transcript (with `until`, an ISO time: the last one not after it), or None. The window
+    of 256 KB at the end doubles until it holds one."""
     with open(lp(path), 'rb') as f:
         f.seek(0, 2)
         size, window = f.tell(), _TAIL
         while True:
             f.seek(max(0, size - window))
-            best = _last_usage(f.read())
+            best = _last_usage(f.read(), until)
             if best or window >= size:
                 return best
             window *= 2
@@ -258,13 +259,14 @@ def _lifetime(u):
     return (300_000 if short > long else 3_600_000) if short + long else None
 
 
-def _last_usage(data):
+def _last_usage(data, until=None):
     best = ttl = None
     for raw in data.split(b'\n'):  # a line cut by the window is not valid JSON and is skipped
         o = _load(raw)
         m = o.get('message') if o and o.get('type') == 'assistant' else None
         u = m.get('usage') if isinstance(m, dict) and m.get('model') != '<synthetic>' else None
-        if isinstance(u, dict):
+        at = str(o.get('timestamp') or '') if isinstance(u, dict) else ''
+        if isinstance(u, dict) and not (until and at[:1].isdigit() and at > until):  # ISO times of one form compare as text
             ttl = _lifetime(u) or ttl
             best = {'tokens': sum(v for v in (u.get(k) for k in _USAGE) if isinstance(v, int)),
                     'at': o.get('timestamp') or '', 'model': m.get('model') or ''}

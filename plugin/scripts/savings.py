@@ -10,11 +10,12 @@ import crypto
 from cc_token_audit import minutes, price
 from transcripts import HANDOFF_BLOCK, INJECTED, _USAGE, _blocks, _load, find_session, last_usage, lp
 
-CACHE_VERSION = 3  # raise it when read_new, last_usage or agent_start return something else: old entries are then dropped
+CACHE_VERSION = 4  # raise it when read_new, last_usage or agent_start return something else: old entries are then dropped
+SAVE_EVERY = 20  # seconds: the first count of a big history is cut by the caller's time limit, what it has read must stay
 COLD_AFTER = 3600  # seconds: the cache of a chat that was silent this long is gone
 WINDOW, SPARE, RESUME = 14 * 86400, 20, (300, 3600)  # reference window (s), spare records, a pause (s, exclusive) after which a call resumes a cold cache
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-# shortcut: every cache write is priced as the 1h write (what Claude Code sends); a 5m write in the first call is split off when the usage names it
+# shortcut: a write of the new chat's first call with no named lifetime is priced as the 1h write (what Claude Code sends)
 
 
 def _call(o):
@@ -54,7 +55,7 @@ def old_of(path):
 
 
 def read_new(path):
-    """The handoff a transcript starts with: {old, ts, model, tokens, usage: [input, cw5m, cw1h, cache_read], tail: [[model, cold, n], ...]}, else None."""
+    """The handoff a transcript starts with: {old, ts, id (of its first call), model, tokens, usage: [input, cw5m, cw1h, cache_read], tail: [[model, cold, n], ...]}, else None."""
     old = ts = first = None
     seen, tail = set(), {}
     with open(lp(path), 'rb') as f:
@@ -80,31 +81,35 @@ def read_new(path):
             cc = _num(u, 'cache_creation_input_tokens')
             if first is None:
                 cc5 = min(cc, _num(u.get('cache_creation') if isinstance(u.get('cache_creation'), dict) else {}, 'ephemeral_5m_input_tokens'))
-                first = {'model': model, 'tokens': sum(_num(u, k) for k in _USAGE), 'usage': [_num(u, 'input_tokens'), cc5, cc - cc5, _num(u, 'cache_read_input_tokens')]}
+                first = {'id': c[0], 'model': model, 'tokens': sum(_num(u, k) for k in _USAGE), 'usage': [_num(u, 'input_tokens'), cc5, cc - cc5, _num(u, 'cache_read_input_tokens')]}
             else:
                 key = (model, cc > _num(u, 'cache_read_input_tokens'))
                 tail[key] = tail.get(key, 0) + 1
     return first and {'old': old, 'ts': ts, **first, 'tail': [[m, c, n] for (m, c), n in tail.items()]}
 
 
-def _cached(cache, path, fn):
-    """fn(path), kept in `cache` while the file keeps its size and mtime."""
+def _cached(cache, path, fn, *args):
+    """fn(path, *args), kept in `cache` while the file keeps its size and mtime."""
     st = os.stat(lp(path))
-    key = fn.__name__ + '|' + path  # a chat is read both as a new one and as an old one
+    key = '@'.join((fn.__name__, *args)) + '|' + path  # a chat is read both as a new one and as an old one
     e = cache.get(key)
     if not (isinstance(e, dict) and e.get('size') == st.st_size and e.get('mtime') == st.st_mtime_ns):
-        v = fn(path)
+        v = fn(path, *args)
         if v is None and fn is agent_start and _kind(path) is None:  # a .meta.json may come later and is no part of the signature: read again
             cache.pop(key, None)
             return None
         e = cache[key] = {'size': st.st_size, 'mtime': st.st_mtime_ns, 'value': v}
+        if isinstance(cache, _Cache) and time.monotonic() - cache.saved >= SAVE_EVERY:
+            cache.saved = time.monotonic()
+            _save_cache(cache.path, cache, {k.split('|', 1)[1] for k in cache if k != 'ref'})  # all of it: the walk is not over
     return e['value']
 
 
-def _read(paths, cache, gone, conv, fn):
+def _read(paths, cache, gone, conv, fn, *args):
     """fn of the transcript of `conv`; of a removed one, what cleanup.snapshot kept (`gone`)."""
     if conv in paths:
-        return _cached(cache, paths[conv], fn)
+        return _cached(cache, paths[conv], fn, *args)
+    # shortcut: of a removed chat only its very last call was kept, so calls made after the handoff count; keep the size at each handoff if that shows
     return (gone or {}).get(conv, {}).get(fn.__name__)
 
 
@@ -112,21 +117,24 @@ def link(paths, new, cache, gone=None):
     """{new, usd, first, old_tokens, new_tokens, calls} for the chat `new` if it starts with a handoff whose old transcript is here or kept in `gone`, else None."""
     try:
         r = _read(paths, cache, gone, new, read_new)
-        o = r and _read(paths, cache, gone, r['old'], last_usage)
+        o = r and _read(paths, cache, gone, r['old'], last_usage, r['ts'] if minutes(r['ts'], r['ts']) == 0 else '')  # the old chat as it was at the handoff, not after
     except OSError:  # a transcript removed or locked meanwhile counts as missing
         return None
     if not o:
         return None
     t_old, t_new = o['tokens'], r['tokens']
-    _, _, p_cw1, p_cr, _ = price(o['model'], t_old)[0]
+    # the old chat's own cache lifetime (ms): 5 minutes with an API key, a cloud provider or usage credits, its writes are cheaper then
+    ttl = o.get('ttl') or COLD_AFTER * 1000
+    write = 1 if ttl < COLD_AFTER * 1000 else 2  # the column of the price table
+    pr = price(o['model'], t_old)[0]
     # shortcut: tokens are the window size (prompt + output of the last call) on both sides; an unparsable time counts as warm, the cheaper read, so the saving is never overstated
-    cold = (minutes(o['at'], r['ts']) or 0) * 60 >= COLD_AFTER
+    cold = (minutes(o['at'], r['ts']) or 0) * 60 >= ttl / 1000
     p = price(r['model'], t_new)[0]
     (i, c5, c1, cr) = r['usage']
-    first = t_old * (p_cw1 if cold else p_cr) - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
+    first = t_old * pr[write if cold else 3] - (i * p[0] + c5 * p[1] + c1 * p[2] + cr * p[3])
     d = max(0, t_old - t_new)
-    tail = sum(n * d * price(m, t_old)[0][2 if c else 3] for m, c, n in r['tail'])
-    return {'new': new, 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
+    tail = sum(n * d * price(m, t_old)[0][write if c else 3] for m, c, n in r['tail'])
+    return {'new': new, 'id': r.get('id'), 'usd': (first + tail) / 1e6, 'first': first / 1e6, 'old_tokens': t_old, 'new_tokens': t_new,
             'calls': sum(n for _, _, n in r['tail'])}
 
 
@@ -298,15 +306,23 @@ def _lean(projects, paths, cache, gone):
     return of, set(recs)
 
 
+class _Cache(dict):
+    """The entries of the cache file, with the file and the time of the last save: `_cached` saves them now and then."""
+
+    def __init__(self, path, entries):
+        super().__init__(entries)
+        self.path, self.saved = path, time.monotonic()
+
+
 def _load_cache(cache_path):
     try:
         with open(cache_path, encoding='utf-8') as f:
             data = json.load(f)
         files = data['files'] if data['v'] == CACHE_VERSION else {}  # another version: the numbers may mean something else
         out = {k: e for k, e in files.items() if isinstance(k, str) and '|' in k and isinstance(e, dict) and {'size', 'mtime', 'value'} <= e.keys()}
-        return {**out, 'ref': data['ref']} if isinstance(data.get('ref'), dict) else out
+        return _Cache(cache_path, {**out, 'ref': data['ref']} if isinstance(data.get('ref'), dict) else out)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):  # an unreadable or foreign file reads as empty
-        return {}
+        return _Cache(cache_path, {}) if cache_path else {}
 
 
 def _save_cache(cache_path, cache, keep):
@@ -326,7 +342,7 @@ def lean_stats(projects, since, until, gone, now, cache_path=None):
     on_disk, disk, ref = _disk(projects, paths, cache, now)
     cache_path and _save_cache(cache_path, cache, set(paths.values()) | set(disk))
     recs = _records(set(on_disk) | set(gone or ()), on_disk, disk, paths, gone)
-    mine = [r for r in recs if isinstance(r['ts'], str) and r['ts'][:10] >= since and (until is None or r['ts'][:10] < until)]
+    mine = [r for r in recs if isinstance(r['ts'], str) and r['ts'][:len(since)] >= since and (until is None or r['ts'][:len(until)] < until)]
     lean = [r for r in mine if r['type'].startswith('alethite:')]
     a = ref['agent']
     return {'agents': len(mine), 'lean': len(lean), 'usd': sum(lean_usd(r, ref['workflow' if r['workflow'] else 'agent']) for r in lean),
@@ -350,8 +366,13 @@ def savings(projects, session, convs, cache_path, gone=None):
         for c in convs:
             if c not in links and (ln := link(paths, c, cache, gone)):
                 links[c] = ln
+        longest = {}  # a fork of a worker holds the same handoff and calls: of the chats with one first call only the longest counts
+        for ln in links.values():
+            key = ln['id'] or ln['new']
+            if key not in longest or ln['calls'] > longest[key]['calls']:
+                longest[key] = ln
         every = lean(set(convs) | seen | {cur})
-        project = {'usd': sum(ln['usd'] for ln in links.values()) + every['usd'], 'links': len(links), 'lean': every}
+        project = {'usd': sum(ln['usd'] for ln in longest.values()) + every['usd'], 'links': len(longest), 'lean': every}
     _save_cache(cache_path, cache, set(paths.values()) | agent_files)
     return {'last': chain and {'usd': chain[0]['first'], 'old_tokens': chain[0]['old_tokens'], 'new_tokens': chain[0]['new_tokens']} or None,
             'worker': {'usd': sum(ln['usd'] for ln in chain) + mine['usd'], 'lean': mine, 'links': len(chain), 'calls': sum(ln['calls'] for ln in chain)},

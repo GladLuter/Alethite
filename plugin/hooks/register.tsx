@@ -5,7 +5,7 @@ import type { AgentRun, BgChain, BgQueue, BgView, BgWaiting, Review, Savings, Sn
 import { cardAlt, cardSvg, columns, CRYSTAL_CELLS, CRYSTAL_SVG, SHIELD, delayTimes, money, newerLimits, desktopWidth, fitRow, lineTokens, termWidth, when } from './band'
 import { agentModel, agentQuestion, agentRefusalText, agentResultText, drain, agentRow, agentsArg, agentsStatusText, feed, hasRecommendation, recheckNote, writeQuestion } from './agents'
 import type { AgentsStatus } from './agents'
-import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, shouldDenyBackground, shouldStop, size, statusText } from './guard'
+import { CACHE_MS, isRealIndex, isStale, isUnresolved, lifetimeOf, ownerCommands, sameModel, shouldDenyBackground, shouldStop, size, statusText } from './guard'
 import { autoMemDir, autoMemTokens, compressionLevel, isMemoryFact } from './memory'
 import type { Compression } from './memory'
 import { flush, notePath, shareArg, summaryNote, summaryPath } from './notes'
@@ -434,13 +434,13 @@ const finishChain = async ($: EngineInterface, python: string, compression: stri
   if (chainDone(q, rec.delivered, isAliveOf(rec.chain))) return await chainTold($, key, []) // over and all told: the record goes
   const ready = readyBatches(q, rec.delivered, isAliveOf(rec.chain))
   const id = key.slice(3)
-  const [now, turn, s] = await Promise.all([$.clock.now(), $.store.get(`turn:${id}`), read($, snap)])
+  const [now, turn, s, model] = await Promise.all([$.clock.now(), $.store.get(`turn:${id}`), read($, snap), $.session.model()])
   for (const jobs of [...ready.now.map(j => [j]), ready.end]) {
     if (!jobs.length) continue
     const ids = jobs.map(j => j.id)
     const tag = `${rec.chain}#${ids.join(',')}`
     const ifCold = jobs.some(j => j.if_cold === 'new_worker' && !rec.shown?.includes(j.id)) ? 'new_worker' : 'show'
-    const action = finishAction({ ifCold, at: (turn as { at: number | null } | undefined)?.at ?? null, ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
+    const action = finishAction({ ifCold, at: cachedAt(turn as { at: number | null; model?: string } | undefined, model), ttl: (turn as { ttl?: number } | undefined)?.ttl, now, limits: s?.limits ?? [], isWorking })
     if (action === 'wait') return
     if (action === 'show') continue // the band row says it, the owner's next message carries the note
     // a New worker now would leave the wait that is set behind, under the old chat's id: shown instead, the worker of the wait carries it
@@ -758,19 +758,23 @@ const pruneTurnsNow = async ($: EngineInterface) => {
 const asked = new Set<string>()
 
 // The start of the latest request of the main chat's turn: the cache lifetime counts from it, not from the turn's end (a few seconds on).
-let stepAt: { id: string; turn: string; at: number } | undefined
+let stepAt: { id: string; turn: string; at: number; model: string } | undefined
 // By chat: the cache lifetime the latest main-chat request wrote; kept in `turn:<id>` for a reload.
 const ttlOf = new Map<string, number>()
+
+// When the cache `model` can read was last written; 0 (cold) when the last request was another model's. A record of 0.14 has no model.
+const cachedAt = (last: { at: number | null; model?: string } | undefined, model: string) =>
+  last?.at != null && last.model && !sameModel(last.model, model) ? 0 : (last?.at ?? null)
 
 // Measures the session once; the status line and the band both draw from the result.
 const refresh = async ($: EngineInterface, python: string) => {
   const [id, model, usage, now] = await Promise.all([$.session.id(), $.session.model(), $.session.usage(), $.clock.now()])
-  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number; made?: number } | undefined
+  let rec = (await $.store.get(`turn:${id}`)) as { at: number | null; tokens: number | null; ttl?: number; made?: number; model?: string } | undefined
   if (rec === undefined && !asked.has(id)) {
     asked.add(id)
     try {
       const last = await runCg($, python, ['last-turn', '--session', id], 30_000)
-      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined, ...(Date.parse(last.at as string) ? {} : { made: now }) } // `made`: what pruneTurns goes by while there is no `at`
+      rec = { at: Date.parse(last.at as string) || null, tokens: last.tokens as number | null, ttl: last.ttl as number | undefined, ...(last.model ? { model: last.model as string } : {}), ...(Date.parse(last.at as string) ? {} : { made: now }) } // `made`: what pruneTurns goes by while there is no `at`
       await $.store.set(`turn:${id}`, rec)
     } catch (err) {
       toast($, T.failed('last-turn', message(err)))
@@ -778,7 +782,9 @@ const refresh = async ($: EngineInterface, python: string) => {
     }
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
-  let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
+  // the latest request, the turn's own while it is still running: its time is when the engine read the limits, and it refreshed the cache of its model
+  const last = stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+  let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt, ...(last.at ? { at: last.at } : {}) }))
   try {
     const kept = ((await $.store.get('limits')) as typeof limits | undefined) ?? []
     const merged = newerLimits(kept, limits)
@@ -791,8 +797,7 @@ const refresh = async ($: EngineInterface, python: string) => {
     now,
     // a resumed chat has no live token count until its first reply, so fall back to the last one stored
     tokens: usage.context.tokens ?? rec?.tokens ?? null,
-    // the turn's request already refreshed the cache though the turn is still running
-    at: stepAt?.id === id ? Math.max(rec?.at ?? 0, stepAt.at) : rec?.at ?? null,
+    at: cachedAt(last, model),
     ttl: ttlOf.get(id) ?? rec?.ttl,
     cost: usage.cost?.usd ?? null,
     limits,
@@ -855,8 +860,14 @@ const runStats = async ($: EngineInterface, python: string, days: number, compre
   const [now, host, usage, files] = await Promise.all([$.clock.now(), $.env.get('COMPUTERNAME'), $.session.usage(), memoryFiles($)])
   if (!host) throw new Error(T.noHost)
   const today = calendarDay(now)
-  const since = new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10)
-  const limits = usage.rateLimits.map(({ kind, percentUsed }) => ({ kind, percentUsed }))
+  // the start of the owner's day, as a full UTC time: today and the days before it, `days` in all
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - (days - 1))
+  const since = start.toISOString().slice(0, 19)
+  // the band's reading, the newest of all chats: this chat's own is that of its last reply, and a new chat has none
+  await refresh($, python).catch(() => {})
+  const limits = ((await read($, snap))?.limits ?? usage.rateLimits).map(({ kind, percentUsed }) => ({ kind, percentUsed }))
   const args = ['stats', '--since', since, '--host', host, '--today', today, '--limits', JSON.stringify(limits), '--rule-chars', String(T.memoryRule.length + T.leanRule.length)]
   args.push('--memory-tokens', String(autoMemTokens(files)), '--compression', compression) // what the memory takes of every request (stage 3)
   const { note, errors } = (await runCg($, python, args, 600_000)) as { note: string; errors: IndexError[] }
@@ -1653,11 +1664,11 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    const at = e.agentId === undefined ? Promise.all([$.session.id(), $.clock.now()]).catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
+    const at = e.agentId === undefined ? Promise.all([$.session.id(), $.clock.now(), $.session.model()]).catch(() => undefined) : undefined // asked now, awaited after: the request does not wait for it
     const r = yield* next(e)
     const t = await at
     if (t !== undefined) {
-      stepAt = { id: t[0], turn: e.turnId, at: t[1] }
+      stepAt = { id: t[0], turn: e.turnId, at: t[1], model: t[2] }
       const ttl = r.usage ? lifetimeOf(r.usage) : undefined
       if (ttl !== undefined) ttlOf.set(t[0], ttl)
     }
@@ -1679,9 +1690,10 @@ export const register: Register = (on, options) => {
       await guarded($, 'turn.complete', async () => {
         // an armed picker never outlives a turn
         await disarm($)
-        const [id, now, usage] = await Promise.all([$.session.id(), $.clock.now(), $.session.usage()])
+        const [id, now, usage, model] = await Promise.all([$.session.id(), $.clock.now(), $.session.usage(), $.session.model()])
+        const step = stepAt?.turn === e.turnId ? stepAt : undefined
         const prev = (await $.store.get(`turn:${id}`)) as { at: number | null; ttl?: number } | undefined
-        await $.store.set(`turn:${id}`, { at: stepAt?.turn === e.turnId ? stepAt.at : now, tokens: usage.context.tokens ?? null, ttl: ttlOf.get(id) ?? prev?.ttl })
+        await $.store.set(`turn:${id}`, { at: step?.at ?? now, tokens: usage.context.tokens ?? null, ttl: ttlOf.get(id) ?? prev?.ttl, model: step?.model ?? model })
         await pruneTurns($)
         await refresh($, python)
         if (!prev?.at) void refreshInfo($, python) // the first reply of a chat (a new worker's): only now has its transcript a call for the savings to read

@@ -49,7 +49,7 @@ class SavingsTest(unittest.TestCase):
         self.write(sid, [call('o' + sid[:2], at, cr=tokens)])
 
     def new(self, sid, old, ts, first_cc=60586, tail=(), mark='al'):
-        self.write(sid, [user(block(old, mark), ts), call('f' + sid[:2], ts, cc=first_cc, inp=2), *tail])
+        self.write(sid, [user(block(old, mark), ts), call('f' + sid[:8], ts, cc=first_cc, inp=2), *tail])
 
     def run_savings(self, session, convs=None):
         return savings.savings(self.dir, session, convs, self.cache)
@@ -67,6 +67,52 @@ class SavingsTest(unittest.TestCase):
         r = self.run_savings(B)['last']
         self.assertAlmostEqual(r['usd'], OLD * 0.2e-6 - (60586 * 8e-6 + 2 * 4e-6), 6)
         self.assertLess(r['usd'], 0)
+
+    def test_a_removed_worker_kept_by_0_14_still_counts(self):
+        self.old(A)
+        self.new(B, A, HOUR2)
+        kept = savings.read_new(os.path.join(self.dir, 'p', B + '.jsonl'))
+        del kept['id']  # 0.14 kept no id of the first call
+        os.remove(os.path.join(self.dir, 'p', B + '.jsonl'))
+        r = savings.savings(self.dir, A, [A, B], self.cache, {B: {'read_new': kept}})
+        self.assertEqual(r['project']['links'], 1)
+
+    def test_the_old_chat_opened_again_after_the_handoff_changes_nothing(self):
+        self.old(A)
+        self.new(B, A, HOUR2, tail=[call('x', HOUR2, cr=70000)])
+        before = self.run_savings(B)
+        self.write(A, [call('oa', T, cr=OLD), call('again', '2026-11-10T10:00:00.000Z', cr=600000)])
+        self.assertEqual(self.run_savings(B), before)
+
+    def test_a_fork_of_a_worker_does_not_count_its_savings_twice(self):
+        self.old(A)
+        x, y = call('x', HOUR2, cr=70000), call('y', HOUR2, cr=70000)
+        start = [user(block(A), HOUR2), call('f', HOUR2, cc=60586, inp=2), x]
+        self.write(B, start)
+        alone = self.run_savings(B, [B])['project']
+        self.write(C, start + [y])
+        for session in (B, C):
+            with self.subTest(session=session):
+                p = self.run_savings(session, [B, C])['project']
+                self.assertEqual(p['links'], 1)
+                self.assertAlmostEqual(p['usd'], alone['usd'] + (OLD - 60588) * 0.2e-6, 6)  # the longer one
+
+    def test_a_5_minute_cache_is_cold_after_5_minutes_and_written_at_its_own_price(self):
+        c = call('oa', T, cc=OLD)
+        c['message']['usage']['cache_creation'] = {'ephemeral_5m_input_tokens': OLD}
+        self.write(A, [c])
+        self.new(B, A, MIN10, tail=[call('x', MIN10, cc=50000, cr=10000)])
+        w = self.run_savings(B)['worker']
+        first = OLD * 5e-6 - (60586 * 8e-6 + 2 * 4e-6)
+        self.assertAlmostEqual(w['usd'], first + (OLD - 60588) * 5e-6, 6)
+
+    def test_a_count_that_is_cut_off_keeps_what_it_has_read(self):
+        self.old(A)
+        self.new(B, A, HOUR2)
+        saved, clock = [], iter(range(0, 10**6, 30))
+        with mock.patch('savings.time.monotonic', lambda: next(clock)), mock.patch('savings._save_cache', lambda *a: saved.append(set(a[1]))):
+            self.run_savings(B, [B, A])
+        self.assertGreater(len(saved), 1)  # not only at the end
 
     def test_tail_counts_each_call_once(self):
         self.old(A)

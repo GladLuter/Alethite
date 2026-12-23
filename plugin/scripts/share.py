@@ -4,14 +4,16 @@ import datetime
 import json
 import os
 import re
+from cc_token_audit import local_day
 from stats import _int, _pct, _usd, _usd3
 from transcripts import HANDOFF_BLOCK, HANDOFF_MARK, MOD_TOOL_PREFIXES, _blocks, lp
 
 _HINT = re.compile('|'.join(map(re.escape, MOD_TOOL_PREFIXES)) + '|' + HANDOFF_MARK.pattern)  # a cheap look before json.loads: most lines hold neither
-ROWS = (('owner messages', 'owner_msgs', _int), ('API calls of main chats', 'main_calls', _int), ('$ per owner message', 'usd_per_owner_msg', _usd),
+ROWS = (('$ per owner message, subagents included', 'usd_per_owner_msg_all', _usd), ('owner messages', 'owner_msgs', _int),
+        ('API calls of main chats', 'main_calls', _int), ('$ per owner message, main chats only', 'usd_per_owner_msg', _usd),
         ('$ per API call of main chats', 'usd_per_main_call', _usd3),
-        ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('of them after a pause of 60 min or more', 'idle60_share', _pct),
-        ('median context of a main session', 'median_main_context', _int))
+        ('cache rewrites, share of all costs', 'rewrite_share', _pct), ('cache rewrites after a pause of 60 min or more, share of all costs', 'idle60_share', _pct),
+        ('median context of a call in main chats', 'median_main_context', _int))
 
 
 def _first_day(path):
@@ -29,14 +31,14 @@ def _first_day(path):
                 tool = o.get('type') == 'assistant' and b.get('type') == 'tool_use' and str(b.get('name')).startswith(MOD_TOOL_PREFIXES)
                 handoff = o.get('type') == 'user' and b.get('type') == 'text' and isinstance(b.get('text'), str) and HANDOFF_BLOCK.match(b['text'].lstrip())
                 if (tool or handoff) and str(o.get('timestamp') or '')[:10]:
-                    return str(o['timestamp'])[:10]
+                    return local_day(str(o['timestamp']))
     return None
 
 
 def install_day(projects, saved=()):
     """The first day the mod worked on this computer: its earliest tool call or handoff in the transcripts and in the saved chains of removed
     chats (cleanup.saved_chains). The birth time of the mod's files is not used: Linux has none, and a moved folder gets a new one on Windows."""
-    days = [d for s in saved or () for _, d, _ in s.get('mem') or () if d]
+    days = [local_day(d) for s in saved or () for _, d, _ in s.get('mem') or () if d]
     for d, _, fs in os.walk(lp(projects)):
         for f in fs:
             if f.endswith('.jsonl'):
@@ -62,15 +64,19 @@ def version():
         return json.load(f)['version']
 
 
-def _span(w):
-    return '%s .. %s (%d days)' % (w[0].isoformat(), (w[1] - datetime.timedelta(days=1)).isoformat(), (w[1] - w[0]).days)
+def _span(w, m):
+    return '%s .. %s (%d days, calls on %d of them)' % (w[0].isoformat(), (w[1] - datetime.timedelta(days=1)).isoformat(), (w[1] - w[0]).days,
+                                                        m['days_with_calls'])
 
 
-def block(ver, before_w, after_w, before, after):
+def block(ver, before_w, after_w, before, after, today):
     """The text for the form, in English whatever the mod's language: reports of different people read alike. `before` and `after` are
     stats.metrics results; only the numbers of ROWS are read from them."""
     empty = not before['main_calls']
     cell = lambda m, key, fmt: '—' if m[key] is None else fmt(m[key])
     rows = ['| %s | %s | %s |' % (label, '—' if empty else cell(before, key, fmt), cell(after, key, fmt)) for label, key, fmt in ROWS]
-    return '\n'.join(['Alethite %s /al-stats share' % ver, 'before: ' + _span(before_w), 'after:  ' + _span(after_w), '', '| | before | after |', '|---|---|---|', *rows]
-                     + (['', 'No chats from before the install are left on this computer.'] if empty else []))
+    notes = ['No chats from before the install are left on this computer.'] if empty else []
+    if before_w[0] < today - datetime.timedelta(days=30):  # Claude Code deletes a chat untouched for 30 days: what is left are the long ones
+        notes.insert(0, 'The "before" window begins more than 30 days ago: chats older than 30 days may be missing.')
+    return '\n'.join(['Alethite %s /al-stats share' % ver, 'before: ' + _span(before_w, before), 'after:  ' + _span(after_w, after), '',
+                      '| | before | after |', '|---|---|---|', *rows] + ([''] + notes if notes else []))

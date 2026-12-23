@@ -69,6 +69,7 @@ test('batchText: name, code and log of every job, at most 5 tail lines of each',
   const a = fin(1, { name: 'a', code: 3 })
   const b = fin(2, { name: 'b', state: 'lost', code: null })
   const t = batchText([a, b], [['1', '2', '3', '4', '5', '6'], []], now)
+  expect(t.startsWith('[al-bg] ')).toBe(true) // cg.py counts no such message as the owner's
   expect(t).toContain('«a»')
   expect(t).toContain('код 3')
   expect(t).toContain('C:/l.log')

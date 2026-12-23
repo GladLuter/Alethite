@@ -1418,6 +1418,17 @@ class MemdbTest(unittest.TestCase):
         got = expand(self.conn, 'S', pos, radius=50)
         self.assertEqual([r['origin'] for r in got], ['A' if r['text'].startswith('чужое') else None for r in got])  # whose each row is, for the mod's mark
 
+    def test_owner_count_leaves_out_what_the_mod_sent(self):  # the results of background runs go out as the owner's message
+        sent = ['[al-bg] Background process "a" finished: exit code 0, ended 10:00, ran 1 min.',
+                'Background process "a" finished: exit code 0, ended 10:00, ran 1 min.',  # the three texts of 0.14, without the mark
+                'Фоновый процесс «a» закончился: код 0, конец 10:00, шёл 1 мин.',
+                'Фоновий процес «a» завершився: код 0, кінець 10:00, тривав 1 хв.']
+        mine = ['раз', 'что пишет [al-bg] в начале?', 'Background process "a" hangs, why?']
+        self.write('P/S.jsonl', [owner_line(x, ts='2026-10-14T10:00:%02d.000Z' % i) for i, x in enumerate(sent + mine)])
+        self.update()
+        self.assertEqual(owner_count(self.conn, '2026-10-01'), len(mine))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM chunks WHERE kind = 'owner'").fetchone()[0], len(sent + mine))  # search has them all
+
     def test_owner_count_skips_other_computers(self):
         self.write('P/S.jsonl', [owner_line('раз'), owner_line('два'), owner_line('три')])
         self.update()

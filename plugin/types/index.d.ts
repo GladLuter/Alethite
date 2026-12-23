@@ -35,7 +35,7 @@ export type Snap = {
   at: number | null
   ttl?: number // the cache lifetime, ms; absent: not known
   cost: number | null // USD spent in this chat, when the engine says
-  limits: { kind: string; percentUsed: number; resetsAt?: string }[]
+  limits: { kind: string; percentUsed: number; resetsAt?: string; at?: number }[] // at: when the reading was taken, ms
 }
 
 // What `cg.py savings` answers; usd is what was saved (negative: it cost more). project is null when the index could not list the chats.

@@ -178,7 +178,7 @@ export const en = {
   statsSummary: 'Summary',
   summaryTitle: '# Measurement summary',
   summaryHint: 'Built by /al-stats from the notes of each computer; do not edit by hand.',
-  summaryColumns: ['date', 'computer', '$ per owner message', 'cache rewrites', 'of them after a pause ≥ 60 min', 'median context', 'owner messages', 'recall results'],
+  summaryColumns: ['date', 'computer', 'from', '$ per owner message, main chats', 'cache rewrites', 'rewrites after a pause ≥ 60 min, share of all costs', 'median context of a call', 'owner messages', 'recall results'],
 
   // lean agents: the rule the model reads in every prompt, to pick the cheap subagent types
   leanRule:

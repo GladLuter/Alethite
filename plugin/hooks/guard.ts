@@ -16,23 +16,39 @@ type Row = [model: string, write1h: number, read: number]
 
 const SONNET5: Row = ['sonnet-5', 4, 0.2] // also the price of an unknown model
 
-// USD per MTok, most specific first; the same models and numbers as cc_token_audit.py (scripts/test_prices.py checks), change both
+// USD per MTok, most specific first (the first row of a family is its newest model); the same models and numbers as cc_token_audit.py (scripts/test_prices.py checks), change both
 const PRICES: Row[] = [
-  ['opus-5-5', 8, 0.2], ['opus-5', 10, 0.5], ['opus-4-8', 10, 0.5], ['opus-4-7', 10, 0.5], ['opus-4-6', 10, 0.5], ['opus-4-5', 10, 0.5],
-  ['sonnet-5-5', 4, 0.1], SONNET5, ['sonnet-4-6', 6, 0.3], ['sonnet-4-5', 6, 0.3],
+  ['opus-5-6', 8, 0.2], ['opus-5-5', 8, 0.2], ['opus-5', 10, 0.5], ['opus-4-8', 10, 0.5], ['opus-4-7', 10, 0.5], ['opus-4-6', 10, 0.5], ['opus-4-5', 10, 0.5],
+  ['sonnet-5-6', 4, 0.1], ['sonnet-5-5', 4, 0.1], SONNET5, ['sonnet-4-6', 6, 0.3], ['sonnet-4-5', 6, 0.3],
   ['haiku-5-5', 0.2, 0.01], ['haiku-4-5', 2, 0.1],
   ['fable-5-2', 16, 0.2], ['mythos-5-2', 16, 0.2], ['fable-5-1', 20, 0.25], ['mythos-5-1', 20, 0.25], ['fable-5', 20, 1],
 ]
 const HAIKU55_LONG: Row = ['haiku-5-5', 1, 0.05] // haiku-5-5 with a context over 100k
 
-export const price = (model: string, tokens: number, isExpired: boolean, ttl = CACHE_MS) => {
+// The row of a model; isGuess: the model is not in the table (a newer version of a listed one gets the row of the newest one of its family).
+const rowOf = (model: string): { row: Row; isGuess: boolean } => {
   const id = model.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-  const [, write, read] = id.includes('haiku-5-5') && tokens > 100_000 ? HAIKU55_LONG : PRICES.find(([key]) => id.includes(key)) ?? SONNET5
+  const found = PRICES.find(([key]) => id.includes(key))
+  if (!found) return { row: SONNET5, isGuess: true }
+  const isNewer = /^-\d{1,2}(?![a-z0-9])/.test(id.slice(id.indexOf(found[0]) + found[0].length)) // one more version number (a date is longer)
+  return { row: isNewer ? PRICES.find(([key]) => key.startsWith(found[0].split('-')[0]!))! : found, isGuess: isNewer }
+}
+export const isGuessed = (model: string) => rowOf(model).isGuess
+
+export const price = (model: string, tokens: number, isExpired: boolean, ttl = CACHE_MS) => {
+  const { row } = rowOf(model)
+  const [, write, read] = row[0] === 'haiku-5-5' && tokens > 100_000 ? HAIKU55_LONG : row
   return (tokens / 1e6) * (isExpired ? write * (ttl < CACHE_MS ? 0.625 : 1) : read) // the table has the 1-hour write (2x input); 5 minutes is 1.25x
 }
 
+// A cache belongs to one model: the ids with no mark like [1m] and no date are compared.
+export const sameModel = (a: string, b: string) => {
+  const id = (m: string) => m.toLowerCase().replace(/\[[^\]]*\]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/-\d{8}$/, '')
+  return id(a) === id(b)
+}
+
 export const cacheState = (at: number | null, now: number, ttl = CACHE_MS) =>
-  at === null ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
+  at === null || at > now + 60_000 ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
 
 export const size = (tokens: number | null) => (tokens === null ? '?' : `${Math.round(tokens / 1000)}k`)
 // whole minutes the cache still lasts; the status line and the band both say it

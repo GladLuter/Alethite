@@ -703,6 +703,10 @@ def _day(s):  # argparse reports a ValueError from a type function as a bad argu
     return datetime.date.fromisoformat(s).isoformat()
 
 
+def _since(s):  # a date, or the start of the owner's day as a full UTC time
+    return datetime.datetime.strptime(s, '%Y-%m-%dT%H:%M:%S').isoformat() if 'T' in s else _day(s)
+
+
 def _savings_cache(a):  # one place, so /al-stats, /al-stats share and the savings line read one cache
     return os.path.join(_agents_home(a), 'savings-cache.json')
 
@@ -725,19 +729,26 @@ def _stats(a):
 
 def _stats_share(a):
     """/al-stats share: the same figures as /al-stats for `days` before the install day and the last `days` days, as one block for the form."""
-    import cleanup, share, stats, sync
+    import cc_token_audit, cleanup, share, stats, sync
     errors = []
     conn, gone = _stats_inputs(a)
     saved = cleanup.saved_chains(conn)
-    installed = a.installed or share.install_day(a.projects, saved)
+    installed = a.installed
+    if installed is None:  # the day found is kept: its chat is deleted one day, and the next earliest would be weeks later
+        kept = memdb.meta(conn, 'mod_install_day')
+        installed = min(filter(None, (kept, share.install_day(a.projects, saved))), default=None)
+        if installed != kept:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES('mod_install_day', ?)", (installed,))
     if installed is None:
         raise ValueError(texts.t('share_no_install'))
     before_w, after_w = share.windows(installed, a.today, a.days)
     if after_w is None:
         raise ValueError(texts.t('share_too_soon', day=installed))
-    m = [stats.metrics(a.projects, conn, w[0].isoformat(), w[1].isoformat(), errors, a.machine or sync.machine_name(), saved, gone, _savings_cache(a))
+    m = [stats.metrics(a.projects, conn, cc_token_audit.utc_start(w[0].isoformat()), cc_token_audit.utc_start(w[1].isoformat()), errors, a.machine or sync.machine_name(), saved, gone, _savings_cache(a))
          for w in (before_w, after_w)]
-    return {'block': share.block(share.version(), before_w, after_w, *m), 'installed': installed, 'errors': errors}
+    today = datetime.date.fromisoformat(a.today)
+    return {'block': share.block(share.version(), before_w, after_w, *m, today), 'installed': installed, 'errors': errors}
 
 def _bg_start(a):
     import bg
@@ -1086,8 +1097,8 @@ def _parser():
     s.add_argument('--minutes')  # checked by hand: argparse's own error would not name the range
     s.add_argument('--recheck')  # days between checks the mod reminds of, 0 to 365 (0: no reminder); checked by hand as --minutes
     s = add('stats', _stats)
-    s.add_argument('--since', type=_day, required=True)
-    s.add_argument('--until', type=_day)
+    s.add_argument('--since', type=_since, required=True)
+    s.add_argument('--until', type=_since)
     s.add_argument('--machine')  # as for sync, whose owner messages are counted. COMPUTERNAME by default
     s.add_argument('--host', required=True)
     s.add_argument('--today', type=_day, required=True)
