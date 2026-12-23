@@ -21,7 +21,7 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
     """Figures for the API calls on/after `since` (and before `until`) in the transcripts under `projects`.
     What would make them wrong (unreadable transcripts, models without a price) is appended to the `errors` list, as the index reports its own."""
     errors = [] if errors is None else errors
-    errors += memdb.update(conn, projects)['errors']  # the owner count comes from the index
+    found = memdb.update(conn, projects)['errors']  # the owner count comes from the index
     load, visit, add = memory_load(since, until)
     kept = cc_token_audit.missing(projects, saved)  # once: the audit and the memory figures must agree on which chats are gone
     R = cc_token_audit.analyze(projects, since, until=until, visit=visit, saved=kept, once=True)
@@ -29,9 +29,10 @@ def metrics(projects, conn, since, until=None, errors=None, machine=None, saved=
         add([*e, i] for e, i in zip_longest(s['mem'], s.get('ids') or ()))  # a snapshot of 0.14.0 has no ids
     meta = R['meta']
     if meta['files_unreadable']:
-        errors.append({'path': 'audit', 'error': 'files_unreadable: %d' % meta['files_unreadable']})
+        found.append({'path': 'audit', 'error': 'files_unreadable: %d' % meta['files_unreadable']})
     if meta['unpriced_model_calls']:
-        errors.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
+        found.append({'path': 'audit', 'error': 'unpriced_model_calls: ' + ', '.join('%s=%d' % kv for kv in meta['unpriced_model_calls'].items())})
+    errors += [e for e in found if e not in errors]  # share measures two windows into one list: an error is told once
     cost = R['by_kind'].get('main', {}).get('cost_usd', 0)
     cost_all = R['totals']['cost_usd']  # the subagents too: the mod moves work to them, the main chats alone would look cheaper for that
     # the chats the audit read: on the disk now, or saved by cleanup before their removal (a conv is its transcript's name)

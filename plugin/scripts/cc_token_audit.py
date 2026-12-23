@@ -260,7 +260,8 @@ def run_chain(ev, ch, kind, A, since, until=None):
             A['unpriced'][c['model']] += 1
         tt = {'input': inp * pr[0], 'cache_write_5m': cw5 * pr[1], 'cache_write_1h': cw1 * pr[2], 'cache_read': cr * pr[3],
               'output_thinking': think * pr[4], 'output_visible': vis * pr[4]}
-        tt = {k: v / 1e6 for k, v in tt.items()}
+        fast = 2 if u.get('speed') == 'fast' else 1  # fast mode is twice the price
+        tt = {k: v * fast / 1e6 for k, v in tt.items()}
         prompt_cost = tt['input'] + tt['cache_write_5m'] + tt['cache_write_1h'] + tt['cache_read']
         s = sum(comp.values())
         costs = {k: prompt_cost * v / s for k, v in comp.items()} if s > 0 else {'unattributed': prompt_cost}

@@ -276,6 +276,18 @@ class StatsTest(unittest.TestCase):
         self.assertEqual((R['meta']['files_unreadable'], R['meta']['files_parsed']), (1, 2))  # the odd one is counted, the gone one is not
         self.assertEqual(R['by_kind']['main']['calls'], 2)
 
+    def test_fast_mode_costs_twice_and_an_error_is_told_once(self):
+        self.write('P/F.jsonl', [call('f1', '2026-10-05T10:00:01.000Z', dict(IN_1M, speed='fast'))])
+        self.assertAlmostEqual(cc_token_audit.analyze(self.projects, since='2026-10-01')['totals']['cost_usd'], 4.5 + 2 + 4)
+        errors = []
+        with open(os.path.join(self.projects, 'P', 'X.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps(dict(call('x1', '2026-10-05T10:00:01.000Z', IN_1M), timestamp=5)) + chr(10))
+        with contextlib.redirect_stderr(io.StringIO()):
+            metrics(self.projects, self.conn, '2026-10-01', errors=errors)
+            n = len(errors)
+            metrics(self.projects, self.conn, '2026-10-01', errors=errors)
+        self.assertEqual(len(errors), n)
+
     def test_mod_tools_of_both_names_are_counted(self):
         tool = lambda i, name: {'type': 'tool_use', 'id': i, 'name': name, 'input': {'query': 'кэш'}}
         result = lambda i: dict(type='user', timestamp='2026-10-06T10:00:02.000Z', message={'role': 'user', 'content': [
