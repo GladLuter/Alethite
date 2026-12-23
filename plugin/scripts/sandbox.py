@@ -502,6 +502,9 @@ def _new(project, packages, home, plugin_dir, take):
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
+        if agents.engine_path(plugin_dir, home) == agents.local_engine(plugin_dir):  # a local build wins: a download would change nothing
+            manifest = os.path.normpath(os.path.join(plugin_dir, '..', 'engine', 'Cargo.toml'))
+            raise _No(t('sandbox_old_build', cmd='cargo build --release --locked --manifest-path "%s"' % manifest))
         raise _No(t('sandbox_no_engine'))
     pid = _pid(top)
     run = os.urandom(3).hex()

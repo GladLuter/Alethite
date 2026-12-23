@@ -4,6 +4,7 @@ import io
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -644,6 +645,16 @@ class BusyAndStateTest(Base):
         with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]):
             self.assertEqual(self.new(), {'ok': False, 'error': texts.t('sandbox_no_engine')})
         self.assertTrue(os.path.isfile(left))
+        with mock.patch.object(agents, '_spawn_cmd', lambda *a: [sys.executable, os.path.join(self.tmp, 'stub.py'), self.log]), \
+                mock.patch.object(agents, 'engine_path', lambda *a: agents.local_engine(PLUGIN)):
+            self.assertIn('cargo build --release', self.new()['error'])
+
+    def test_the_engine_of_a_release_is_the_one_of_the_sources(self):
+        root = os.path.dirname(PLUGIN)
+        version = re.search(r'^version = "(.+?)"', read(os.path.join(root, 'engine', 'Cargo.toml')), re.M).group(1)
+        if not subprocess.run(['git', '-C', root, 'tag', '-l', 'v' + version], capture_output=True).stdout.strip():
+            self.skipTest('%s is not released yet' % version)
+        self.assertEqual(json.loads(read(os.path.join(PLUGIN, 'engine.json')))['version'], version)
 
     def test_the_state_shows_a_later_edit_and_the_copy_does_not(self):
         out = self.made()
