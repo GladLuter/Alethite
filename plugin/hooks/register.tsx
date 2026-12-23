@@ -781,15 +781,15 @@ const refresh = async ($: EngineInterface, python: string) => {
     }
   }
   // the engine reports the windows of this chat's last reply only: a new chat has none until its first reply, and an idle chat's reading may be hours old, so keep the newer window of this chat's and the stored one
-  let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
+  // the latest request, the turn's own while it is still running: its time is when the engine read the limits, and it refreshed the cache of its model
+  const last = stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
+  let limits: Snap['limits'] = usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt, ...(last.at ? { at: last.at } : {}) }))
   try {
     const kept = ((await $.store.get('limits')) as typeof limits | undefined) ?? []
     const merged = newerLimits(kept, limits)
     if (JSON.stringify(merged) !== JSON.stringify(kept)) await $.store.set('limits', merged)
     limits = merged.filter(l => !(Date.parse(l.resetsAt ?? '') <= now))
   } catch {} // the reading matters more than its memory
-  // the latest request, the turn's own while it is still running: it refreshed the cache of its model
-  const last = stepAt?.id === id && stepAt.at > (rec?.at ?? 0) ? stepAt : { at: rec?.at ?? null, model: rec?.model }
   const fresh: Snap = {
     id,
     model,

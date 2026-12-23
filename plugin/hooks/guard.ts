@@ -48,7 +48,7 @@ export const sameModel = (a: string, b: string) => {
 }
 
 export const cacheState = (at: number | null, now: number, ttl = CACHE_MS) =>
-  at === null ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
+  at === null || at > now + 60_000 ? 'unknown' : now - at >= ttl ? 'expired' : 'warm'
 
 export const size = (tokens: number | null) => (tokens === null ? '?' : `${Math.round(tokens / 1000)}k`)
 // whole minutes the cache still lasts; the status line and the band both say it

@@ -61,10 +61,10 @@ const cacheToken = (s: Snap): Token => {
   return ttl - (s.now - s.at!) > (ttl < CACHE_MS ? 60_000 : ttl / 6) ? { key: 'cache', bar, barTone: 'success', text: T.bandMin(min), dim: true } : { key: 'cache', bar, barTone: 'warning', text: T.bandMin(min), tone: 'warning' }
 }
 
-// what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
+// what the next message here costs: at the cold rate once the cache expired
 // "?": the model is not in the price table, so the price is a guess
 const guessed = (s: Snap) => (isGuessed(s.model) ? '?' : '')
-const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now, s.ttl) === 'expired' || isStaleLit, s.ttl)) + guessed(s)
+const sendCost = (s: Snap, tokens: number) => usd(price(s.model, tokens, cacheState(s.at, s.now, s.ttl) === 'expired', s.ttl)) + guessed(s)
 
 const savedToken = (n: number): Token => {
   const m = money(n)
@@ -74,7 +74,7 @@ const savedToken = (n: number): Token => {
 export const lineTokens = (s: Snap, info: Info | null, isStaleLit: boolean): Token[] => {
   const warn = isStaleLit ? ('warning' as const) : undefined
   const worker = info?.savings?.worker
-  const cost = s.tokens === null ? '' : sendCost(s, s.tokens, isStaleLit)
+  const cost = s.tokens === null ? '' : sendCost(s, s.tokens)
   return [
     cacheToken(s),
     ...(s.tokens === null ? [] : [{ key: 'send' as const, text: T.sendHere(cost), short: `≈\u00a0${cost}`, tone: warn }]),
@@ -115,7 +115,7 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
   const label = isTerm ? T.colTerm : T.col
   const cache = cacheToken(s)
   const chat: Col = {
-    key: 'chat', label: label.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
+    key: 'chat', label: label.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens), tone: isStaleLit ? 'warning' : undefined,
     lines: [
       ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true, s.ttl)) + guessed(s)) }]),
       { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now, s.ttl)) / ((s.ttl ?? CACHE_MS) / 60_000) : undefined, meterTone: cache.barTone },
@@ -240,7 +240,7 @@ export const cardSvg = (cols: Col[]) => {
 // What the card says, as text: every label, value and line.
 export const cardAlt = (cols: Col[]) => cols.map(c => [`${c.label}: ${c.value}`, ...c.lines.map(l => l.text)].join(', ')).join('. ')
 
-// Per window kind the newer reading of the stored and the live one: a later reset is a newer window; the same reset (within a minute) keeps the higher share, since it never drops within a window; a tie keeps the stored one. Stored windows without a reset time are dropped.
+// Per window kind the newer reading of the stored and the live one. Readings that both have the time they were taken (`at`) go by it. Else a later reset is a newer window; the same reset (within a minute) keeps the higher share, since it never drops within a window; a tie keeps the stored one. Stored windows without a reset time are dropped.
 export const newerLimits = (kept: Snap['limits'], live: Snap['limits']) => {
   const ms = (l?: Snap['limits'][number]) => Date.parse(l?.resetsAt ?? '')
   const keptWins = (k: Snap['limits'][number], l: Snap['limits'][number]) => ms(k) > ms(l) + 60_000 || (Math.abs(ms(k) - ms(l)) <= 60_000 && k.percentUsed >= l.percentUsed)
@@ -248,7 +248,8 @@ export const newerLimits = (kept: Snap['limits'], live: Snap['limits']) => {
     const k = kept.find(x => x.kind === kind)
     const l = live.find(x => x.kind === kind)
     if (!l) return ms(k) >= 0 ? [k!] : []
-    return [k && keptWins(k, l) ? k : l]
+    const isKept = k && (k.at && l.at && k.at !== l.at ? k.at > l.at : keptWins(k, l))
+    return [isKept ? k : l]
   })
 }
 
