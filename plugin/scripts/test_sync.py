@@ -3575,6 +3575,56 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(run(self.a, 'forget', '--conv', 'SA', '--pos', str(pos))['forgotten'], 1)
 
 
+@unittest.skipUnless(shutil.which('git'), 'no git')
+class OneRepositoryTest(unittest.TestCase):
+    """HOMEPC opens one repository from its main folder and from a worktree beside it; Claude Code gives both one memory folder. NOTEBOOK
+    has no git here, so it keys the folder as 0.14 does."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.share = os.path.join(d.name, 'share')
+        os.makedirs(self.share)
+        self.a, self.b = [Computer(d.name, self.share, n) for n in ('HOMEPC', 'NOTEBOOK')]
+        for c in (self.a, self.b):
+            self.addCleanup(c.close)
+        self.a.home = os.path.join(os.path.realpath(d.name), 'home')
+        self.main = self.a.cwd = os.path.join(self.a.home, 'work', 'proj')
+        self.beside = self.main + '-next'
+        os.makedirs(self.main)
+        git = ['git', '-C', self.main, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+        for args in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'x'], ['worktree', 'add', '-q', self.beside]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        os.makedirs(os.path.join(self.main, 'web'))
+
+    def test_a_worktree_beside_the_repository_brings_nothing_back(self):
+        self.b.fact('deploy.md', 'deploy with script v1')
+        self.b.fact('old.md', 'use port 8080')
+        self.b.sync()
+        self.assertEqual(self.a.sync()['memory']['pulled'], 2)
+        for self.a.cwd in (os.path.join(self.main, 'web'), self.beside):
+            self.assertEqual(self.a.sync()['memory']['pushed'], 0)
+        self.assertEqual(self.a.shared_facts('~\\work\\proj-next'), {})
+        self.b.fact('deploy.md', 'deploy with script v2')
+        os.remove(os.path.join(self.b.memory, 'old.md'))
+        self.b.sync()
+        self.a.sync()
+        self.b.cwd += '-next'  # and a chat on NOTEBOOK in its own second folder
+        self.b.sync()
+        self.assertEqual(sorted(set(os.listdir(self.b.memory)) - {'MEMORY.md'}), ['deploy.md'])
+
+    def test_facts_taken_under_the_worktrees_own_key_are_not_sent_back_under_the_main_one(self):
+        self.b.cwd += '-next'  # NOTEBOOK shared them from its own worktree, as 0.14 keys it
+        self.b.fact('deploy.md', 'deploy with script v1')
+        self.b.sync()
+        self.a.cwd = self.beside
+        with mock.patch.object(cgsync, 'main_folder', lambda cwd: cwd):  # HOMEPC still on 0.14
+            self.assertEqual(self.a.sync()['memory']['pulled'], 1)
+        for self.a.cwd in (self.main, self.beside):
+            self.assertEqual(self.a.sync()['memory']['pushed'], 0)
+        self.assertEqual(self.a.shared_facts(), {})
+
+
 class ShareLinksTest(unittest.TestCase):
     """Whoever can write the share can plant a link in it: none is followed, none written through."""
 
