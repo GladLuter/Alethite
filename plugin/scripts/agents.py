@@ -444,9 +444,9 @@ def save_check(home, rep, today=None, engine=''):
     untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith(('busy', 'not finished: the check time')))]
     tested += _keep_better(home, orr, rep.get('suite')) if orr else []
     picks = recommendations(rep)
-    if not any(isinstance(m, dict) and m.get('score') for m in orr.get('tested') or []):
-        # nothing was measured (off, no catalog, a refused key, no task project, every model busy or all answers refused, which the engine
-        # grades as wrong): the picks of the last check stay, and its queue waits behind what this one left
+    if not orr.get('tested'):
+        # nothing was measured (off, no catalog, a refused key, the network gone, no task project, every model busy): the picks of the last
+        # check stay, and its queue waits behind what this one left
         was, old = _last_openrouter(home)
         refused = {s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and str(s.get('reason', '')).startswith('chat HTTP 4')}
         picks['openrouter'] = {**picks['openrouter'], **{r: m for r, m in was.items() if m not in refused}}

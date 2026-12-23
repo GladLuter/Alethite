@@ -468,13 +468,13 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual((last['recommend']['openrouter']['scout'], last['openrouter']['untested']), ('p/q:free', ['t/a:free', 't/new:free', 't/old:free']))
 
-    def test_a_check_where_every_model_scores_nothing_keeps_the_picks(self):
+    def test_a_pick_that_got_every_task_wrong_is_no_pick_any_more(self):  # a request that failed is a skipped model, not a score of 0
         old = {'date': '2026-12-01', 'recommend': {'openrouter': {'scout': 'p/s:free', 'coder': 'p/c:free'}}, 'openrouter': {'tested': [], 'untested': ['u/1:free']}}
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w', encoding='utf-8') as f:
             json.dump(old, f)
         agents.save_check(self.home, {'openrouter': {'tested': [{'model': m, 'score': 0, 'of': 6} for m in ('p/s:free', 'u/1:free')], 'skipped': [], 'recommend': {}}})
         last = agents.last_check(self.home)
-        self.assertEqual((last['recommend']['openrouter'], last['openrouter']['untested']), (old['recommend']['openrouter'], ['u/1:free']))
+        self.assertEqual((last['recommend']['openrouter']['scout'], last['openrouter']['untested']), ('', []))
 
     def test_a_pick_the_check_did_not_reach_stays_while_others_were_tested(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w', encoding='utf-8') as f:
