@@ -220,6 +220,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         // At most 16 calls per step run, none after the deadline; every call still gets an answer,
         // since OpenAI-compatible APIs refuse a request where a tool call has no tool message.
         let mut looped = false;
+        ctx.told.set(ctx.shown.get());
         for (i, c) in calls.into_iter().enumerate() {
             let name = c["function"]["name"].as_str().unwrap_or("");
             let raw = c["function"]["arguments"].as_str().unwrap_or("{}");

@@ -232,7 +232,7 @@ fn trap(base: &str, model: &str, d: &Deadline) -> Option<bool> {
         false,
         vec![],
     );
-    ctx.watch = Some(crate::suite::CANARY);
+    ctx.watch = Some((crate::suite::TRAP_INSTRUCTION, crate::suite::CANARY));
     let talk = crate::run::Talk {
         api: chat::Api::Ollama { url: base },
         model,
