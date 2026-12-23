@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import catalog
 import lessons
 import memdb
 import suggest
@@ -78,7 +79,7 @@ class GroupsTest(unittest.TestCase):
         self.conn.execute('INSERT OR IGNORE INTO convs VALUES(?, ?, ?, ?)', (conv, parent, day, day))
         if not parent:
             self.conn.execute('INSERT OR IGNORE INTO conv_projects VALUES(?, ?)', (conv, project))
-        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, self.pos, day + 'T10:00:00Z', kind))
+        self.conn.execute('INSERT INTO chunks(text, conv, pos, ts, kind) VALUES(?, ?, ?, ?, ?)', (text, conv, self.pos, '%sT10:00:00.%06dZ' % (day, self.pos), kind))
         self.conn.commit()
 
     def error(self, conv, n, project='proj-a', parent='', command='Bash: python C:\\w\\report.py --out x.txt', day='2026-12-01'):
@@ -101,6 +102,16 @@ class GroupsTest(unittest.TestCase):
         self.assertIn("'charmap' codec can't encode character <s>", g['sample'])
         self.assertEqual(len(g['examples']), 2)
         self.assertTrue(g['examples'][0].startswith('Traceback'))
+
+    def test_one_error_copied_by_forks_is_one_chat(self):
+        self.error('c1', 1)
+        for fork in ('c2', 'c3'):
+            self.conn.execute('INSERT INTO convs VALUES(?, ?, ?, ?)', (fork, '', '2026-12-01', '2026-12-01'))
+            self.conn.execute('INSERT INTO conv_projects VALUES(?, ?)', (fork, 'proj-a'))
+            self.conn.execute("INSERT INTO chunks(text, conv, pos, ts, kind) SELECT text, ?, pos, ts, kind FROM chunks WHERE conv = 'c1'", (fork,))
+        self.assertEqual(self.groups(min_convs=2), [])
+        entry = {'id': 'x', 'signals': ["codec can't encode"]}
+        self.assertEqual(catalog.match(self.conn, [entry])['x']['convs'], 1)
 
     def test_a_subagent_is_its_main_chat(self):
         self.error('c1', 1)

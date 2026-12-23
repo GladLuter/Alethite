@@ -163,8 +163,12 @@ def groups(conn, project, entries=(), listed=(), min_convs=MIN_CONVS, limit=LIMI
     projects = collections.defaultdict(set)
     for c, p in conn.execute('SELECT conv, project FROM conv_projects'):
         projects[c].add(p)
-    found = collections.defaultdict(list)
+    found, seen = collections.defaultdict(list), set()
     for conv, pos, ts, text in rows:
+        if (ts, text) in seen:  # a forked or resumed chat holds a copy of the old lines: it happened once
+            continue
+        if ts:
+            seen.add((ts, text))
         norm = normalize(text)
         found[key_of(norm)].append((parent.get(conv) or conv, conv, pos, ts or '', text, norm))
     turned_down = set(dismissed(conn))
