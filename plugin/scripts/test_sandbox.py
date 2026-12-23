@@ -977,6 +977,18 @@ class PlaceTest(Base):
         self.assertFalse(os.path.exists(old))
         self.assertNotIn(['sandbox-drop', {'work': old}], self.calls())
 
+    def test_no_copy_holds_the_sandboxes_of_an_earlier_place(self):
+        self.home = os.path.join(self.tmp, 'claude', 'alethite')
+        self.base = self.home + '-sandbox'
+        claude = os.path.join(self.tmp, 'claude')  # a `~/.claude` kept in git
+        repo(claude)
+        os.makedirs(self.home)
+        self.made()
+        self.setting(self.place)
+        out = self.made(claude)
+        self.assertEqual(os.listdir(os.path.join(self.place, out['copy'][:-7], 'repo')), ['a.txt'])
+        self.assertEqual((out['files'], sandbox.state(claude, self.home)['state']), (1, out['state']))
+
     def test_scenarios_move_to_a_new_place_and_health_names_both(self):
         first = self.made()
         pid = first['copy'][:-7]

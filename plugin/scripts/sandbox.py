@@ -666,7 +666,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
     private = _private(home)
     if any(_within(top, f) for f in private):
         raise _No(t('sandbox_own_folder'))
-    if sum(size for _, size in _files(top, [base, *private])[0]) > MAX_PROJECT:
+    if sum(size for _, size in _files(top, [*_places(home), *private])[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
     if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
@@ -781,7 +781,7 @@ def _build(root, top, packages, run, home, plugin_dir):
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     repo = os.path.join(root, 'repo')
     private = _private(home)
-    away = [base, *private]
+    away = [*_places(home), *private]
     for _ in range(2):  # the project may be edited meanwhile: once more, then say so
         for name in os.listdir(repo):  # the folder itself stays: it holds the container's right to write
             _delete(os.path.join(repo, name))
@@ -851,7 +851,7 @@ def state(project, home, copy=None):
 
 def _state_of(project, home, copy):
     base = base_dir(home)
-    out = {'ok': True, 'state': _state(_top(project), [base, *_private(home)])}
+    out = {'ok': True, 'state': _state(_top(project), [*_places(home), *_private(home)])}
     m = re.fullmatch(COPY, copy) if isinstance(copy, str) else None
     if m:
         record = _record(base, m.group(1))
