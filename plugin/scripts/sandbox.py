@@ -557,7 +557,9 @@ def _remove(base, pid, home, plugin_dir):
     if not re.fullmatch(ID, pid):
         return
     root = os.path.join(base, pid)
-    if _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
+    # the profile is the project's, whatever the place: a sandbox of it elsewhere still needs it
+    elsewhere = [_record(p, pid) for p in _places(home) if os.path.normcase(p) != os.path.normcase(base)]
+    if any(_ours(r) and not r.get('bare') for r in elsewhere) or _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
         _delete(root + '.python')
         for name in os.listdir(base):
             if name.startswith(pid + '.') and name.endswith('.lock'):
@@ -600,8 +602,8 @@ def _busy(base, pid, record, take):
     return take != '%s-%s' % (pid, record.get('run'))
 
 
-def _victims(base, own):
-    """Up to MAX_REMOVED sandboxes to remove, marked as being removed. Called under the lock. A record that cannot be read is no reason."""
+def _victims(base, own, most):
+    """Up to `most` sandboxes of this place to remove, marked as being removed. Called under the lock. A record that cannot be read is no reason."""
     old = []
     found = (re.fullmatch('(%s)(\\.json)?' % ID, n) for n in os.listdir(base))
     for pid in {m.group(1) for m in found if m} - {own}:
@@ -615,15 +617,15 @@ def _victims(base, own):
             if idle > MONTH or gone and idle > DAY:
                 old.append((record.get('tried', 0), pid, record))
     victims = []
-    for _, pid, record in sorted(old, key=lambda v: v[:2])[:MAX_REMOVED]:  # the longest not tried first
+    for _, pid, record in sorted(old, key=lambda v: v[:2])[:most]:  # the longest not tried first
         _write(base, pid, dict(record, run=None, removing=_now()))
-        victims.append(pid)
+        victims.append((base, pid))
     return victims
 
 
-def _sweep(base, victims, home, plugin_dir):
+def _sweep(victims, home, plugin_dir):
     """Removes the marked ones outside the lock. One that stays is unmarked and waits for a later `new`."""
-    for pid in victims:
+    for base, pid in victims:
         with contextlib.suppress(Exception):  # another project's leftovers must not stop this run
             _remove(base, pid, home, plugin_dir)
         with contextlib.suppress(Exception), bg._qlock(base):
@@ -693,9 +695,14 @@ def _new(project, packages, home, plugin_dir, take, allow):
                                 allowed=bool(record.get('allowed') or allow and not configured)))
         victims = []
         with contextlib.suppress(Exception):
-            victims = _victims(base, pid)
+            victims = _victims(base, pid, MAX_REMOVED)
+    for other in _places(home)[1:]:  # an earlier `sandboxDir`: its sandboxes age too
+        with contextlib.suppress(Exception):
+            if os.path.isdir(other):
+                with bg._qlock(other):
+                    victims += _victims(other, pid, MAX_REMOVED - len(victims))
     try:
-        _sweep(base, victims, home, plugin_dir)
+        _sweep(victims, home, plugin_dir)
         return _build(os.path.join(base, pid), top, packages, run, home, plugin_dir)
     except BaseException:
         _touch(base, pid, run, free=True)

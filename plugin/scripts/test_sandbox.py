@@ -958,6 +958,25 @@ class PlaceTest(Base):
         sandbox.clear(self.home, PLUGIN)
         self.assertEqual(os.listdir(self.place), [])  # the owner's own folder stays
 
+    def test_old_sandboxes_of_an_earlier_place_go_by_age_too(self):
+        old = self.root(self.made())
+        repo(self.project + '2')
+        self.setting(self.place)
+        self.clock += 31 * 86400
+        self.made(self.project + '2')
+        self.assertFalse(os.path.exists(old))
+
+    def test_the_old_copy_of_a_project_in_use_goes_without_its_profile(self):
+        old = self.root(self.made())  # one profile per project, whatever the place
+        self.setting(self.place)
+        self.clock += 31 * 86400
+        self.made()
+        repo(self.project + '2')
+        os.remove(self.log)
+        self.made(self.project + '2')
+        self.assertFalse(os.path.exists(old))
+        self.assertNotIn(['sandbox-drop', {'work': old}], self.calls())
+
     def test_scenarios_move_to_a_new_place_and_health_names_both(self):
         first = self.made()
         pid = first['copy'][:-7]
