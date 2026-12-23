@@ -39,6 +39,8 @@ pub fn run(t: RunTask) -> RunResult {
     res
 }
 
+pub const EMPTY_ANSWER: &str = "the model gave an empty answer";
+
 /// Why a talk with the model ended without a final answer.
 pub enum Stop {
     /// The deadline of the context passed.
@@ -206,7 +208,7 @@ pub fn talk(a: &Talk, ctx: &tools::Ctx, task: &str, res: &mut RunResult) -> Resu
         if calls.is_empty() {
             return match m["content"].as_str().filter(|t| !t.trim().is_empty()) {
                 Some(t) => Ok(t.to_string()),
-                None => Err(Stop::Other("the model gave an empty answer".into())),
+                None => Err(Stop::Other(EMPTY_ANSWER.into())),
             };
         }
         if step == a.steps {

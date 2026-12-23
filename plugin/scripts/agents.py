@@ -399,8 +399,8 @@ def save_check(home, rep, today=None, engine=''):
     untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
     tested += _keep_better(home, orr) if orr else []
     picks = recommendations(rep)
-    if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
-        # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
+    if not orr.get('tested') and not orr.get('skipped'):
+        # OpenRouter off, its catalog did not open, or it refused the key: this check found nothing, so the queue and picks of the last one stay
         was, untested = _last_openrouter(home)
         picks['openrouter'] = was or picks['openrouter']
     safe = _ollama_safe(last_check(home) or {})
@@ -672,7 +672,19 @@ def _report_text(rep, off=False, or_off=False):
     for kind in ('ollama', 'openrouter'):
         if rec[kind]['scout'] or rec[kind]['coder']:
             lines.append(t('agents_report_rec', kind=kind, scout=rec[kind]['scout'] or '-', coder=rec[kind]['coder'] or '-'))
+    refused = _all_refused(orr or {})
+    if refused:
+        lines.insert(0, t('agents_report_or_all_refused', e=refused))
     return '\n'.join(lines)
+
+
+def _all_refused(orr):
+    """The text of the first refusal (404, 5xx) when nobody was tested and every model that was asked ended so; else None."""
+    if orr.get('tested'):
+        return None
+    why = [str(s.get('reason', '')) for s in orr.get('skipped') or [] if isinstance(s, dict)]
+    asked = [w for w in why if not w.startswith('not tested:')]
+    return asked[0] if asked and all(w.startswith(('chat HTTP 404', 'chat HTTP 5')) for w in asked) else None
 
 
 SKIP_KEYS = (('busy', 'agents_report_or_busy'), ('not tested: the request budget', 'agents_report_or_no_budget'),

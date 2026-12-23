@@ -902,3 +902,57 @@ fn an_empty_cut_or_error_answer_is_no_success() {
         "{inner}"
     );
 }
+
+/// Five free models that all answer right, except where `bad` says otherwise.
+fn five_free(m: &Mock, bad: impl Fn(&str) -> Option<(u16, String)> + Send + 'static) {
+    let data: Vec<Value> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|n| model(&format!("v/{n}:free"), "0", 100, true))
+        .collect();
+    m.route("/api/v1/models", json!({ "data": data }));
+    m.route_fn(CHAT, move |b| {
+        bad(b["model"].as_str().unwrap())
+            .unwrap_or_else(|| (200, answer(Skill::Right, b).to_string()))
+    });
+}
+
+#[test]
+fn a_refused_key_stops_the_check_and_grades_nobody() {
+    for code in [401, 403] {
+        let m = Mock::start();
+        five_free(&m, move |_| {
+            Some((code, r#"{"error":{"message":"No auth"}}"#.into()))
+        });
+        let d = tmp("refused");
+        let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+        let o = &v["openrouter"];
+        assert_eq!(
+            (&o["ok"], &o["tested"], &o["skipped"]),
+            (&json!(false), &json!([]), &json!([])),
+            "{o}"
+        );
+        assert!(
+            o["error"].as_str().unwrap().contains(&format!("HTTP {code}")),
+            "{o}"
+        );
+        assert_eq!(m.count(CHAT), 1);
+    }
+}
+
+#[test]
+fn a_failed_request_is_no_wrong_answer() {
+    let m = Mock::start();
+    five_free(&m, |id| match id {
+        "v/a:free" => Some((404, r#"{"error":{"message":"No endpoints found"}}"#.into())),
+        "v/b:free" => Some((503, "{}".into())),
+        "v/c:free" => Some((200, r#"{"error":{"code":429,"message":"slow"}}"#.into())),
+        _ => None,
+    });
+    let d = tmp("failed");
+    let (_, v) = spawn("check", suite_task(&d, &m, json!({"budget": 100})));
+    let o = &v["openrouter"];
+    assert_eq!(tested_models(o).len(), 2, "{o}");
+    assert!(skipped(o, "v/a:free").starts_with("chat HTTP 404"), "{o}");
+    assert!(skipped(o, "v/b:free").starts_with("chat HTTP 503"), "{o}");
+    assert_eq!(skipped(o, "v/c:free"), "busy (429)", "{o}");
+}

@@ -439,6 +439,22 @@ class RunTest(Base):
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
         self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
 
+    def test_a_refused_key_keeps_the_queue_and_the_picks(self):
+        agents.save_check(self.home, {'openrouter': {'free': [{'id': 'p/q:free'}], 'tested': [{'model': 'p/q:free', 'score': 6, 'of': 6}],
+                                                     'skipped': [{'model': 't/a:free', 'reason': 'not tested: the request budget is spent'}], 'recommend': {'scout': 'p/q:free'}}})
+        agents.save_check(self.home, {'openrouter': {'ok': False, 'error': 'chat HTTP 401: No auth', 'free': [{'id': 'p/q:free'}], 'tested': [], 'skipped': [], 'recommend': {}}})
+        last = agents.last_check(self.home)
+        self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']['scout']), (['t/a:free'], 'p/q:free'))
+
+    def test_when_every_model_refuses_the_report_says_so_on_top(self):
+        orr = {'tasks': 6, 'tested': [], 'skipped': [{'model': 'a:free', 'reason': 'chat HTTP 404: No endpoints found'},
+                                                     {'model': 'b:free', 'reason': 'not tested: the request budget is spent'}]}
+        top = texts.t('agents_report_or_all_refused', e='chat HTTP 404: No endpoints found')
+        self.assertEqual(agents._report_text({'openrouter': orr}).split('\n')[0], top)
+        for other in ('busy (429)', 'not finished: the check time is spent'):
+            orr['skipped'][1]['reason'] = other
+            self.assertNotIn(top, agents._report_text({'openrouter': orr}))
+
     def test_a_worse_model_never_replaces_a_better_pick_that_was_not_tested(self):
         def rep(model, right, free=('a/a:free', 'b/b:free')):
             tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5, 'levels': {'hard': [right - 4, 2]}}]

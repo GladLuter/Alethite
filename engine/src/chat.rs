@@ -188,15 +188,19 @@ fn send(
         .into_iter()
         .find(|e| !e.is_null())
     {
+        let code = e["code"].as_u64().or_else(|| e["code"].as_str()?.parse().ok());
         let e = e.to_string();
         let low = e.to_lowercase();
-        return Err(Fail::Other(
-            if low.contains("per-day") || low.contains("daily") {
-                DAILY_LIMIT.into()
-            } else {
-                format!("chat: the answer is an error{}", error_text(&e, key))
-            },
-        ));
+        if low.contains("per-day") || low.contains("daily") {
+            return Err(Fail::Other(DAILY_LIMIT.into()));
+        }
+        if code == Some(429) {
+            return Err(Fail::Limited(e, None));
+        }
+        return Err(Fail::Other(format!(
+            "chat: the answer is an error{}",
+            error_text(&e, key)
+        )));
     }
     let m = match api {
         Api::OpenAi { .. } => choice["message"]

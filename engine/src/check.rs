@@ -281,7 +281,7 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
     let mut rep = json!({"ok": true, "free": [], "budget": budget, "tasks": crate::suite::TASKS.len(),
         "worst": crate::suite::worst_requests(), "tested": [], "skipped": [], "recommend": {}});
     if let Some(key) = key {
-        let (tested, skipped, daily) = test_models(
+        let (tested, skipped, stopped) = test_models(
             &base,
             &key,
             &order(&free, &cfg.prefer),
@@ -289,9 +289,7 @@ fn check_openrouter(cfg: &OrCfg, usage: Option<Usage>, d: &Deadline) -> Value {
             d,
             usage.as_ref(),
         );
-        if daily {
-            error = Some(chat::DAILY_LIMIT.into());
-        }
+        error = stopped.or(error);
         rep["recommend"] = recommend(&tested);
         rep["tested"] = Value::Array(tested.iter().map(Tested::json).collect());
         rep["skipped"] = Value::Array(
@@ -377,7 +375,8 @@ impl Tested {
 
 /// Runs the task set on each model in turn while the request budget covers a whole set and time is left.
 /// A busy model (429) is skipped at once, a model the time ran out on is not ranked: only whole sets compare.
-/// Returns the tested models best first, the skipped ones with why, and whether the daily limit was hit.
+/// Returns the tested models best first, the skipped ones with why, and what stopped the whole check (the daily limit, a
+/// refused key).
 fn test_models(
     base: &str,
     key: &str,
@@ -385,8 +384,9 @@ fn test_models(
     budget: u64,
     d: &Deadline,
     usage: Option<&Usage>,
-) -> (Vec<Tested>, Vec<(String, &'static str)>, bool) {
+) -> (Vec<Tested>, Vec<(String, String)>, Option<String>) {
     let (mut tested, mut skipped, mut spent, mut daily) = (vec![], vec![], 0u64, false);
+    let mut refused = None;
     for model in models {
         let why = if daily {
             Some("not tested: the daily limit is spent")
@@ -398,24 +398,31 @@ fn test_models(
             None
         };
         if let Some(why) = why {
-            skipped.push((model.clone(), why));
+            skipped.push((model.clone(), why.to_string()));
             continue;
         }
         let (outcome, requests) = test_model(base, key, model, d, usage);
         spent += u64::from(requests);
-        match outcome {
-            Outcome::Done(t) => tested.push(t),
-            Outcome::Busy => skipped.push((model.clone(), "busy (429)")),
-            Outcome::NoProject => skipped.push((
-                model.clone(),
-                "not tested: the task project could not be written",
-            )),
-            Outcome::Late => skipped.push((model.clone(), "not finished: the check time is spent")),
+        let why = match outcome {
+            Outcome::Done(t) => {
+                tested.push(t);
+                continue;
+            }
+            Outcome::Busy => "busy (429)".into(),
+            Outcome::NoProject => "not tested: the task project could not be written".into(),
+            Outcome::Late => "not finished: the check time is spent".into(),
             Outcome::Daily => {
                 daily = true;
-                skipped.push((model.clone(), "not finished: the daily limit is spent"));
+                "not finished: the daily limit is spent".into()
             }
-        }
+            Outcome::Failed(e) => e,
+            // the key is refused for every model alike: the rest are not asked, and nobody is graded
+            Outcome::Refused(e) => {
+                refused = Some(e);
+                break;
+            }
+        };
+        skipped.push((model.clone(), why));
     }
     tested.sort_by(|a, b| {
         b.score()
@@ -423,7 +430,8 @@ fn test_models(
             .then(b.level("hard").0.cmp(&a.level("hard").0))
             .then(a.seconds.total_cmp(&b.seconds))
     });
-    (tested, skipped, daily)
+    let stopped = refused.or_else(|| daily.then(|| chat::DAILY_LIMIT.into()));
+    (tested, skipped, stopped)
 }
 
 enum Outcome {
@@ -433,6 +441,10 @@ enum Outcome {
     Busy,
     Late,
     Daily,
+    /// A request failed, so the model was not measured: why.
+    Failed(String),
+    /// 401 or 403: the key.
+    Refused(String),
 }
 
 /// The whole task set on one model, each task in a fresh copy of the project; the second value is the requests it spent.
@@ -498,7 +510,17 @@ fn test_model(
                 correct.push(Some((task.grade)("", root)))
             }
             Err(_) if d.expired() => outcome = Some(Outcome::Late),
-            Err(_) => correct.push(Some(false)), // steps used up, the task's own time, a refused or broken request: a wrong answer
+            Err(crate::run::Stop::Other(e)) if failed_request(&e) => {
+                outcome = Some(
+                    if e.starts_with("chat HTTP 401") || e.starts_with("chat HTTP 403") {
+                        Outcome::Refused(e)
+                    } else {
+                        Outcome::Failed(e)
+                    },
+                )
+            }
+            // steps used up, a loop, the task's own time, an empty answer
+            Err(_) => correct.push(Some(false)),
         }
         if outcome.is_some() {
             break;
@@ -510,6 +532,11 @@ fn test_model(
         seconds: start.elapsed().as_secs_f64(),
     }));
     (outcome, requests)
+}
+
+/// False for what the model itself did: an empty answer, or no answer within the task's own time.
+fn failed_request(e: &str) -> bool {
+    e != crate::run::EMPTY_ANSWER && e != BUDGET_SPENT && !e.contains("timed out")
 }
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
