@@ -142,6 +142,12 @@ class TaskTest(unittest.TestCase):
         self.assertTrue(seen[0][0].lower().endswith(os.path.join('system32', 'schtasks.exe')))
         self.assertEqual(seen[0][1:], ['/Query', '/TN', 'x'])
 
+    def test_no_test_can_change_the_real_scheduler(self):  # twice a test made, then deleted, the owner's own task: a default `run` is bound where the function is defined, so patching subprocess.run does nothing
+        with mock.patch.object(job.subprocess, 'run', side_effect=AssertionError('the patched one')):
+            for change in ('/Create', '/Delete', '/End'):
+                with self.assertRaisesRegex(RuntimeError, 'real Task Scheduler'):
+                    SCHTASKS([change, '/TN', 'Alethite no such task', '/F'], job.remove.__defaults__[0])
+
     def test_schtasks_does_not_wait_longer_than_the_prompt_hook_does(self):
         seen = {}
 
