@@ -591,6 +591,15 @@ class MergeTest(unittest.TestCase):
         self.assertTrue(all(os.path.exists(p) for p in (self.src, self.mark)))
         self.free()
 
+    def test_an_encrypted_temporary_index_merges_into_one_that_efs_holds(self):  # `encrypt on` with EFS leaves the file open for ever: not the mix
+        key = secrets.token_bytes(32)
+        self.two(None, key)
+        with mock.patch.object(crypto, 'efs_on', lambda path: path == self.db):
+            self.assertEqual(self.merge(key), t('index_merged', dir=self.far, home=self.home, n=2))
+        d = self.index(self.db)
+        self.assertEqual(texts_of(d), ['alpha one', 'beta two', 'delta four', 'gamma three'])
+        self.assertFalse(crypto.is_encrypted(self.db) or os.path.exists(self.src))
+
     def test_the_failed_merge_text_names_both_folders_and_the_reason_in_every_language(self):
         for lang in texts.TABLES:
             with mock.patch.object(texts, 'lang', lang):

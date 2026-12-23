@@ -67,8 +67,25 @@ def _open(path, key):
     import sqlcipher3
     conn = sqlcipher3.connect(path, isolation_level=None, timeout=30)
     conn.execute('PRAGMA cipher_log_level = NONE')
-    conn.execute('PRAGMA temp_store = MEMORY')  # as in crypto.plain_db
+    conn.execute('PRAGMA temp_store = MEMORY')  # as in crypto.plain_db, both
+    conn.execute('PRAGMA secure_delete = ON')
     return conn
+
+
+def _state(path):
+    """How an index file lies on the disk: 'none', 'sqlcipher', 'efs' or 'plain'."""
+    return 'none' if not _size(path) else 'sqlcipher' if crypto.is_encrypted(path) else 'efs' if crypto.efs_on(path) else 'plain'
+
+
+def _old_copies(conn, db, state):
+    """The folders of the old copies of the index `db` (/al-index-dir, then No) whose index.db is in that `_state`."""
+    import indexdir
+    out = []
+    for d in indexdir._old_copies(memdb.meta(conn, 'old_copy')):
+        with contextlib.suppress(ValueError, OSError):  # one that cannot be looked at now is no reason for the command to fail
+            if not indexdir._same_folder(d, os.path.dirname(db)) and _state(os.path.join(d, 'index.db')) == state:
+                out.append(d)
+    return out
 
 
 def _counts(conn):
@@ -498,8 +515,9 @@ def off(db):
     """Encryption off: the index files open again (the encrypted ones are replaced, no copy is kept), EFS taken off the folders that hold it
     and what lies in them, the key gone from the settings. The sync folder is left as it is: sync goes only through an encrypted folder, so
     it stops here until a `join` with the recovery code, and nothing of ours goes out open (the other computers keep reading what we sealed).
-    What an `on` left unfinished there is no more to finish."""
+    What an `on` left unfinished there is no more to finish. An old copy of the index that stays encrypted is named: the key that opens it goes."""
     settings, key = _key(db)
+    notes = []
     for path in _files(db):
         _remove(path + '.cg-new')  # of a run that died: a plain copy of the encrypted index
         if crypto.is_encrypted(path):
@@ -511,7 +529,8 @@ def off(db):
     if _size(db):  # no index, nothing to clear; one is not made for it (with the key gone it would be an open one for nothing)
         with contextlib.closing(memdb.connect(db)) as conn:
             _flag(conn, None)
-    return _result('off', [])
+            notes = [t('note_old_copy_encrypted', dir=d, cur=os.path.dirname(db)) for d in _old_copies(conn, db, 'sqlcipher')]
+    return dict(_result('off', notes), done=True)
 
 
 def status(db):
@@ -523,7 +542,7 @@ def status(db):
     except (ValueError, OSError) as e:  # a key that cannot be opened, a settings file that is broken or cannot be opened; the text says which
         key = 'unreadable'
         notes.append(str(e))
-    state = 'none' if not _size(db) else 'sqlcipher' if crypto.is_encrypted(db) else 'efs' if crypto.efs_on(db) else 'plain'
+    state = _state(db)
     if state == 'sqlcipher' and key == 'missing':
         notes.append(t('key_missing'))
     if state == 'plain' and key == 'ok':

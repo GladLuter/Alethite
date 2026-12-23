@@ -174,6 +174,7 @@ EN = {
     'note_old_share_kept': 'the old data of this computer stays in the sync folder; repeat the command to delete it',
     'note_old_share_unread': 'the sync folder still holds older data of this computer that the index here could not read, so it may be the only whole copy, and it is not offered for deletion: {paths}. If you do not need it, delete it by hand',
     'note_index_plain': 'the key is set but the index is not encrypted yet: repeat encrypt on',
+    'note_old_copy_encrypted': 'an old copy of the index in {dir} is still encrypted, and only the recovery code opens it now. If the index folder {cur} is away one day, the mod would find that copy in its place and could not read it. To delete the copy, run /al-index-dir {cur} and answer Yes',
 
     # indexdir.py: where the index is
     'index_settings_unreadable': 'the settings file cannot be read, so it is not known where the index is: {path} ({e}). Fix the file and repeat',
@@ -463,6 +464,7 @@ RU = {
     'note_old_share_kept': 'старые данные этого компьютера остаются в папке синхронизации; повторите команду, чтобы их удалить',
     'note_old_share_unread': 'в папке синхронизации остались старые данные этого компьютера, которые индекс здесь не смог прочитать. Это может быть единственная полная копия, поэтому удалить её не предлагается: {paths}. Если она вам не нужна, удалите её вручную',
     'note_index_plain': 'ключ задан, а индекс ещё не зашифрован: повторите encrypt on',
+    'note_old_copy_encrypted': 'старая копия индекса в {dir} осталась зашифрованной, и открыть её теперь можно только кодом восстановления. Если папка индекса {cur} когда-нибудь окажется недоступна, мод найдёт вместо неё эту копию и не сможет её прочитать. Чтобы удалить копию, выполните /al-index-dir {cur} и ответьте «Да»',
 
     'index_settings_unreadable': 'файл настроек не читается, поэтому неизвестно, где индекс: {path} ({e}). Исправьте файл и повторите',
     'index_settings_fallback': 'файл настроек {path} не читается ({e}), работаю с индексом в {home}. Если индекс лежит в другой папке, всё, что сохранится до тех пор, останется в {home} и в него не попадёт. Исправьте файл, чтобы снова пользоваться папкой индекса',
@@ -750,6 +752,7 @@ UK = {
     'note_old_share_kept': "старі дані цього комп'ютера лишаються в теці синхронізації; повторіть команду, щоб їх видалити",
     'note_old_share_unread': "у папці синхронізації лишилися старі дані цього комп'ютера, які індекс тут не зміг прочитати. Це може бути єдина повна копія, тому видалити її не пропонується: {paths}. Якщо вона вам не потрібна, видаліть її вручну",
     'note_index_plain': 'ключ задано, а індекс ще не зашифрований: повторіть encrypt on',
+    'note_old_copy_encrypted': 'стара копія індексу в {dir} лишилася зашифрованою, і відкрити її тепер можна лише кодом відновлення. Якщо тека індексу {cur} колись буде недоступна, мод знайде замість неї цю копію і не зможе її прочитати. Щоб видалити копію, виконайте /al-index-dir {cur} і відповідайте «Так»',
 
     'index_settings_unreadable': 'файл налаштувань не читається, тому невідомо, де індекс: {path} ({e}). Виправте файл і повторіть',
     'index_settings_fallback': 'файл налаштувань {path} не читається ({e}), працюю з індексом у {home}. Якщо індекс лежить в іншій теці, усе, що збережеться доти, лишиться в {home} і в нього не потрапить. Виправте файл, щоб знову користуватися текою індексу',

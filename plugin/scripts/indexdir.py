@@ -131,15 +131,23 @@ def _connect(path, key):
     return encrypt._open(path, key)
 
 
+def mixed(db, src):
+    """Whether the temporary index `src` is encrypted and the index `db` is open: its text goes into no open file. One that EFS holds is not open."""
+    return crypto.is_encrypted(src) and not (crypto.is_encrypted(db) or crypto.efs_on(db))
+
+
 def absorb(db, src, key):
     """Merge the temporary index `src` into the index `db` in one transaction: its records, their vectors (of the same model), lessons, forgets
     and read marks that `db` lacks come over. What either side forgot is never brought back. {'records', 'vectors', 'forgets'}: what came over.
     A merge after which `db` does not hold everything of `src` (but what was forgotten) is undone (ValueError), as is any failure. Clears
     meta.merge_error of `db`: this try is the one that counts."""
+    import encrypt
     enc = crypto.is_encrypted(src)
-    if enc and not crypto.is_encrypted(db):
+    if enc and not key:
+        raise ValueError(t('key_missing'))
+    if mixed(db, src):
         raise ValueError(t('index_merge_mixed'))
-    conn = _connect(db, key)
+    conn = encrypt._open(db, None) if enc and not crypto.is_encrypted(db) else _connect(db, key)  # an open one too through SQLCipher, which reads `src`
     try:
         memdb._add_column(conn, 'keys', 'open', 'INTEGER NOT NULL DEFAULT 0')  # an index from before the hold: its own transaction, before the merge's
         memdb._add_column(conn, 'peers', 'created', 'TEXT')  # the same for one of 0.14

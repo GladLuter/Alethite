@@ -488,7 +488,9 @@ def _encrypt(a):
         return encrypt.status(a.db)  # from the files alone: no lock, no connection
     if a.where:
         indexdir.refuse_unread(a.where)
-    if a.where and (a.where.fallback or a.where.merge_from):  # it would turn one of two indexes (and `off` would take the key from the other)
+    # it would turn one of two indexes (and `off` would take the key from the other); but for the command the merge itself waits for (indexdir.absorb)
+    if a.where and (a.where.fallback or a.where.merge_from and not (
+            indexdir.mixed(a.where.db, a.where.merge_from) and a.action == ('on' if _key(a) else 'join'))):
         raise ValueError(texts.t('encrypt_index_away', dir=a.where.configured, home=os.path.dirname(a.where.merge_from or a.where.db)))
     s, _ = _settings(crypto.settings_path(a.db))
     sync_dir = _sync_dir(s) if a.sync_dir is None else a.sync_dir

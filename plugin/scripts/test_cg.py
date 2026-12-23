@@ -1518,6 +1518,40 @@ class CgTest(unittest.TestCase):
             self.assertEqual((code, out), (1, {'error': want}))
             self.assertEqual([os.path.exists(os.path.join(home, n)) for n in ('index.db', indexdir.MARK)], [True, True])
 
+    def mixed_indexes(self):
+        """The folder is back with an open index, and the temporary one on C: is encrypted under the key of the settings: (far, home, key)."""
+        far, home, settings = self.encrypted_temporary_index()
+        os.remove(os.path.join(far, 'index.db'))
+        key = crypto.load_key(settings)
+        crypto.set_fields(settings, {crypto.KEY_FIELD: None})
+        memdb.connect(os.path.join(far, 'index.db')).close()
+        return far, home, key
+
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_encrypt_on_goes_through_when_the_merge_waits_for_it(self):  # an `on` cut after the key, then the folder away for one run
+        far, home, key = self.mixed_indexes()
+        settings = os.path.join(home, 'settings.json')
+        crypto.save_key(settings, key)
+        with mock.patch('dialogs.WindowsUI', FakeUI):
+            code, out, _ = self.main_home('encrypt', 'off')
+            self.assertEqual((code, out['error']), (1, 'ValueError: ' + t('encrypt_index_away', dir=far, home=home)))
+            code, out, _ = self.main_home('encrypt', 'on')
+        self.assertEqual((code, out.get('done')), (0, True), out)
+        gc.collect()
+        code, out, _ = self.main_home('status')
+        self.assertEqual((code, out['rows'], out['index_notice']), (0, 2, t('index_merged', dir=far, home=home, n=2)))
+        self.assertEqual((crypto.is_encrypted(os.path.join(far, 'index.db')), os.path.exists(os.path.join(home, 'index.db'))), (True, False))
+
+    @unittest.skipUnless(os.name == 'nt', 'encryption is Windows only')
+    def test_encrypt_join_goes_through_when_the_merge_waits_for_its_key(self):  # `off` with an encrypted old copy left, which then stood in
+        far, home, key = self.mixed_indexes()
+        ran = {'action': 'join', 'done': True, 'notes': []}
+        with mock.patch('dialogs.WindowsUI', FakeUI), mock.patch('encrypt.join', return_value=ran), mock.patch('encrypt.on', side_effect=AssertionError):
+            code, out, _ = self.main_home('encrypt', 'on')  # a new key would never open the index on C:
+            self.assertEqual((code, out['error']), (1, 'ValueError: ' + t('encrypt_index_away', dir=far, home=home)))
+            code, out, _ = self.main_home('encrypt', 'join')
+        self.assertEqual((code, out['done'], out['index_notice']), (0, True, t('index_merge_failed', dir=far, home=home, e=t('key_missing'))))
+
     # index-dir: the move, as the mod runs it
 
     def move_ui(self, *answers, folder=None):

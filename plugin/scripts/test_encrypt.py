@@ -1034,6 +1034,26 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual((b.sync(key=key)['errors'], b.rows()), ([], 4))  # B still reads what A sealed
         self.assertEqual(encrypt.status(a.db), {'on': False, 'db': 'plain', 'key': 'missing', 'notes': []})
 
+    def old_copies(self, c, **keys):
+        """Old copies of the index of `c`, left by /al-index-dir and noted in it: {name: folder}, each with one record, open or under its key."""
+        out = {}
+        for name, key in keys.items():
+            out[name] = os.path.join(self.root, name)
+            os.makedirs(out[name])
+            path = os.path.join(out[name], 'index.db')
+            with contextlib.closing(crypto.open_db(path, key, page=crypto.INDEX_PAGE) if key else sqlite3.connect(path)) as conn:
+                conn.execute('CREATE TABLE x(y)')
+        c.conn.execute("INSERT OR REPLACE INTO meta VALUES('old_copy', ?)", ('\n'.join([*out.values(), os.path.join(self.root, 'gone')]),))
+        return out
+
+    def test_off_names_the_old_copies_that_stay_encrypted(self):  # one of them may stand in for the folder later, with no key to open it
+        a = self.a
+        self.assertTrue(self.on(a)['done'])
+        old = self.old_copies(a, sealed=self.key(a), plain=None)
+        res = self.off(a)
+        self.assertEqual((res['done'], res['notes']), (True, [t('note_old_copy_encrypted', dir=old['sealed'], cur=os.path.dirname(a.db))]))
+        self.assertFalse(crypto.is_encrypted(a.db))
+
     def test_off_keeps_the_old_share_when_told_to(self):  # the owner kept the open data at `on`: `off` deletes nothing of it either
         a = self.a
         self.open_history(a)
