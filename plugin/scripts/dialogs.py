@@ -92,7 +92,8 @@ def _by_key(entry, keycode, letter, event):
 
 def _window_show_code(tkinter, root, code):
     """The recovery code in a window: the explanation, the code in a field that can be selected but not changed, Copy and OK. Closing it (OK,
-    the cross, Escape) empties the clipboard if our code is still there. A clipboard failure is told in the window, which stays."""
+    the cross, Escape) empties the clipboard if our code is still there. A clipboard failure is told in the window, which stays; closing it
+    once more goes through whatever the clipboard does."""
     root.title(t('dlg_title'))
     root.attributes('-topmost', True)
     root.resizable(False, False)
@@ -104,11 +105,11 @@ def _window_show_code(tkinter, root, code):
     tkinter.Label(root, text=t('dlg_code_tail'), padx=12, pady=8, justify='left', wraplength=460).pack()
     status = tkinter.Label(root, text='', padx=12)
     status.pack()
-    seq = []
+    seq, told = [], []
 
     def copy(_=None):
         try:
-            seq[:] = [_clipboard_set(code)]
+            seq[:], told[:] = [_clipboard_set(code)], []
             status.config(text='')
         except OSError as e:  # the message holds the failed call and its error number only
             status.config(text=str(e))
@@ -118,8 +119,12 @@ def _window_show_code(tkinter, root, code):
         try:
             if seq:
                 _clipboard_clear(seq[0])
-        finally:
-            root.destroy()
+        except OSError as e:
+            if not told:
+                told.append(True)
+                status.config(text=t('dlg_clipboard_kept', e=e))
+                return
+        root.destroy()
 
     row = tkinter.Frame(root)
     row.pack(pady=8)

@@ -1870,6 +1870,22 @@ class DialogsTest(unittest.TestCase):
         self.code_window(fake, lambda copy, ok, root, status: ok())  # never copied: nothing to clear, the clipboard is not touched
         self.assertEqual(fake.opened, 0)
 
+    def test_a_clipboard_busy_at_the_close_is_told_and_a_second_close_goes_through(self):
+        for free in (True, False):  # by the second close
+            fake = FakeClipboard()
+
+            def play(copy, ok, root, status, fake=fake, free=free):
+                copy()
+                fake.fail_open = True
+                ok()
+                root.destroy.assert_not_called()
+                self.assertEqual(status.config.call_args[1]['text'], t('dlg_clipboard_kept', e='OpenClipboard failed: error 5'))
+                fake.fail_open = not free
+                ok()
+                root.destroy.assert_called_once_with()
+            self.code_window(fake, play)
+            self.assertEqual(fake.formats == {}, free)
+
     def test_the_cross_and_escape_close_the_same_way_as_ok(self):
         fake = FakeClipboard()
         tk, root = self.code_window(fake, lambda copy, ok, root, status: (copy(), root.protocol.call_args[0][1]()))
