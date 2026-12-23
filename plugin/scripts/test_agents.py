@@ -472,6 +472,20 @@ class RunTest(Base):
         agents.save_check(self.home, rep('a/a:free', 5))
         self.assertEqual(pick(), 'a/a:free')  # a better one does replace
 
+    def test_a_score_on_another_set_of_tasks_compares_with_none(self):
+        def rep(suite, model, right):
+            tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5}] if model else []
+            return {'suite': suite, 'openrouter': {'free': [{'id': 'a/a:free'}, {'id': 'b/b:free'}], 'tested': tested, 'skipped': [{'model': 'c', 'reason': 'busy (429)'}],
+                                                   'recommend': {'scout': model} if model else {}}}
+
+        last = lambda: agents.last_check(self.home)
+        agents.save_check(self.home, rep(2, 'a/a:free', 6))
+        agents.save_check(self.home, rep(3, None, 0))  # nobody new to take its place: the pick stays, its old score does not
+        self.assertEqual((last()['recommend']['openrouter']['scout'], last()['openrouter']['tested']), ('a/a:free', []))
+        agents.save_check(self.home, rep(2, 'a/a:free', 6))
+        agents.save_check(self.home, rep(3, 'b/b:free', 4))
+        self.assertEqual(last()['recommend']['openrouter']['scout'], 'b/b:free')
+
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
             f.write('{"date": "yesterday"}')

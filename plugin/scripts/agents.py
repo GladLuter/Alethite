@@ -364,9 +364,10 @@ def _rank(entry):
     return -(entry.get('score') or 0), -hard[0], entry.get('seconds') or 0
 
 
-def _keep_better(home, orr):
-    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one. `orr`'s
-    recommendation is changed in place; the kept scores are returned, for the check after this one."""
+def _keep_better(home, orr, suite):
+    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one, or there is no
+    new one. A score on another set of tasks than `suite` compares with none. `orr`'s recommendation is changed in place; the kept scores
+    are returned, for the check after this one."""
     old = last_check(home) or {}
     picks, _ = _last_openrouter(home)
     was = old.get('openrouter') if isinstance(old.get('openrouter'), dict) else {}
@@ -374,14 +375,15 @@ def _keep_better(home, orr):
     tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
     free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
     rec = dict(orr.get('recommend') or {})
-    kept = {}
+    kept, same = {}, old.get('suite') == suite
     for role, model in picks.items():
         if isinstance(model, str) and model in free and model not in tested and model in scores:
             new = tested.get(rec.get(role))
-            if new is None or _rank(scores[model]) < _rank(new):
-                rec[role], kept[model] = model, scores[model]
-    if kept:
-        orr['recommend'] = rec
+            if new is None or same and _rank(scores[model]) < _rank(new):
+                rec[role] = model
+                if same:
+                    kept[model] = scores[model]
+    orr['recommend'] = rec
     return list(kept.values())
 
 
@@ -399,7 +401,7 @@ def save_check(home, rep, today=None, engine=''):
     later = [(str(s.get('reason', '')), s.get('model')) for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
     # a model the check's time ran out on waits behind the others: tested first it would use up the next check too
     untested = [m for _, m in sorted(later, key=lambda x: x[0].startswith('not finished: the check time'))]
-    tested += _keep_better(home, orr) if orr else []
+    tested += _keep_better(home, orr, rep.get('suite')) if orr else []
     picks = recommendations(rep)
     if not orr.get('tested') and not orr.get('skipped'):
         # OpenRouter off, its catalog did not open, or it refused the key: this check found nothing, so the queue and picks of the last one stay
