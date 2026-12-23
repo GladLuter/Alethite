@@ -33,6 +33,7 @@ COOL_MINUTES = 55  # a wait longer than this and the main chat's cache has gone 
 SHORT_COOL_MINUTES = 5  # the same for a 5-minute cache (an API key, a cloud provider, usage credits)
 RECHECK_DAYS = 7  # agents.recheckDays by default: the free models and their load change, a check this old is worth repeating (0: no reminder)
 FREE_DAILY = 50  # agents.openrouter.daily by default: OpenRouter's free requests a day without a purchase (1000 after one)
+SET_REQUESTS = 25  # the most one model's task set takes (suite.rs worst_requests)
 RESERVE = 10  # requests a check leaves for the day's real work; a key used on other computers too can hit the limit sooner
 CHECK_FILE = 'agents-check.json'  # beside the settings: the date and the picks of the last check, read by the reminder and the next check
 Refusal = collections.namedtuple('Refusal', 'text_key value', defaults=(None,))  # value: what the text names as {value}
@@ -335,6 +336,34 @@ def engine_version(plugin_dir, path):
     return _str(_meta(plugin_dir).get('version'))
 
 
+def _rank(entry):
+    """A tested model as the engine orders them: most right, then most right hard ones, then the shortest time."""
+    levels = entry.get('levels') if isinstance(entry.get('levels'), dict) else {}
+    hard = levels.get('hard') or [0]
+    return -(entry.get('score') or 0), -hard[0], entry.get('seconds') or 0
+
+
+def _keep_better(home, orr):
+    """A pick of the last check that this one did not test stays while it is still free and scored better than the new one. `orr`'s
+    recommendation is changed in place; the kept scores are returned, for the check after this one."""
+    old = last_check(home) or {}
+    picks, _ = _last_openrouter(home)
+    was = old.get('openrouter') if isinstance(old.get('openrouter'), dict) else {}
+    scores = {m.get('model'): m for m in was.get('tested') or [] if isinstance(m, dict)}
+    tested = {m.get('model'): m for m in orr.get('tested') or [] if isinstance(m, dict)}
+    free = {m.get('id') for m in orr.get('free') or [] if isinstance(m, dict)}
+    rec = dict(orr.get('recommend') or {})
+    kept = {}
+    for role, model in picks.items():
+        if isinstance(model, str) and model in free and model not in tested and model in scores:
+            new = tested.get(rec.get(role))
+            if new is None or _rank(scores[model]) < _rank(new):
+                rec[role], kept[model] = model, scores[model]
+    if kept:
+        orr['recommend'] = rec
+    return list(kept.values())
+
+
 def save_check(home, rep, today=None, engine=''):
     """Keeps the date of this check, its picks and what OpenRouter's task set found, for the reminder and the next check. Never fails the check."""
     orr = rep.get('openrouter') if isinstance(rep.get('openrouter'), dict) else {}
@@ -347,6 +376,7 @@ def save_check(home, rep, today=None, engine=''):
                 kept['tasks'] = [{k: x.get(k) for k in ('id', 'ok', 'ran')} for x in m['tasks'] if isinstance(x, dict)]
             tested.append(kept)
     untested = [s.get('model') for s in orr.get('skipped') or [] if isinstance(s, dict) and _later(str(s.get('reason', '')))]
+    tested += _keep_better(home, orr) if orr else []
     picks = recommendations(rep)
     if not tested and not orr.get('skipped') and not any(picks['openrouter'].values()):
         # OpenRouter off, or its catalog did not open: this check found nothing, so the queue and picks of the last one stay
@@ -367,12 +397,13 @@ def save_check(home, rep, today=None, engine=''):
         pass
 
 
-def prefer(home):
-    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time,
-    so checks on a 50-a-day limit go through the whole free list over the days instead of testing the same first models again."""
+def prefer(home, budget=None):
+    """The models the next check tests first: the last picks (a recheck refreshes them), then those the budget, time or limit left untested last time.
+    A `budget` of requests that does not cover two task sets (a 50-a-day limit) puts the untested before the picks, so such checks go through
+    the whole free list over the days; `_keep_better` keeps a pick that was not tested again."""
     picks, rest = _last_openrouter(home)
     out = []
-    for m in [*picks.values(), *rest]:
+    for m in [*rest, *picks.values()] if budget is not None and budget < 2 * SET_REQUESTS else [*picks.values(), *rest]:
         if isinstance(m, str) and m and REC_MODEL.fullmatch(m) and m not in out:
             out.append(m)
     return out
@@ -686,16 +717,16 @@ def check(cwd, cfg, home, plugin_dir, urlopen=urllib.request.urlopen):
     if cfg['openrouter']['on']:  # off: the engine fetches nothing from openrouter.ai
         # the task set's requests are counted before it starts: the daily free limit minus this computer's count today minus what the day's work needs
         budget = max(0, cfg['openrouter']['daily'] - usage_today(home) - RESERVE)
-        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home)}
+        job['openrouter'] = {'probe': bool(key), 'budget': budget, 'prefer': prefer(home, budget)}
     if cfg['ollama']['on']:  # no key: the engine skips Ollama and loads no local model
         job['ollama'] = {'url': cfg['ollama']['url']}
     left = max(10, CHECK_SECONDS - (time.monotonic() - start))
     rep = _exec(cmd + ['check'], job, key if job.get('openrouter', {}).get('probe') else None, left, None, {'ALETHITE_CHECK_SECONDS': str(max(10, int(left - 30)))})
     if rep.get('ok') is False and 'hardware' not in rep:
         return rep
-    rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])
-    rep['recommend'] = recommendations(rep)
     save_check(home, rep, engine=engine_version(plugin_dir, engine_path(plugin_dir, home)))  # the reminder counts from here, whatever the check found
+    rep['report'] = _report_text(rep, not cfg['ollama']['on'], not cfg['openrouter']['on'])  # after the save: it may keep a better pick
+    rep['recommend'] = recommendations(rep)
     return rep
 
 

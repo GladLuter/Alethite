@@ -423,8 +423,9 @@ class RunTest(Base):
         self.assertEqual(last['date'], agents.datetime.date.today().isoformat())
         self.assertEqual(last['recommend']['openrouter'], {'scout': 'a/b:free', 'coder': 'a/b:free'})
         self.assertEqual(last['openrouter'], {'tested': [{'model': 'a/b:free', 'score': 3, 'of': 4, 'seconds': 12.4, 'tasks': []}], 'untested': ['c/d:free', 'e/f:free', 'g/h:free']})
-        # the last picks first (a recheck refreshes them), then what the budget or a 429 left untested, no repeats
-        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])
+        # 50 a day does not cover two sets: the untested queue first, the picks after, no repeats
+        self.assertEqual(agents.check(self.cwd, self.cfg(), self.home, self.tmp)['_task']['openrouter']['prefer'], ['c/d:free', 'e/f:free', 'g/h:free', 'a/b:free'])
+        self.assertEqual(agents.prefer(self.home), ['a/b:free', 'c/d:free', 'e/f:free', 'g/h:free'])  # with room for two, the picks first
 
     def test_models_left_for_time_or_the_daily_limit_wait_too_and_a_check_that_found_nothing_keeps_the_queue(self):
         skipped = [{'model': m, 'reason': r} for m, r in (('t/a:free', 'not tested: the check time is spent'), ('t/b:free', 'not tested: the daily limit is spent'),
@@ -437,6 +438,23 @@ class RunTest(Base):
         last = agents.last_check(self.home)
         self.assertEqual((last['openrouter']['untested'], last['recommend']['openrouter']), (['t/a:free', 't/b:free', 't/c:free', 't/d:free'], {'scout': 'p/q:free', 'coder': ''}))
         self.assertEqual(agents.prefer(self.home), ['p/q:free', 't/a:free', 't/b:free', 't/c:free', 't/d:free'])
+
+    def test_a_worse_model_never_replaces_a_better_pick_that_was_not_tested(self):
+        def rep(model, right, free=('a/a:free', 'b/b:free')):
+            tested = [{'model': model, 'score': right, 'of': 6, 'seconds': 5, 'levels': {'hard': [right - 4, 2]}}]
+            return {'openrouter': {'free': [{'id': m} for m in free], 'tested': tested, 'skipped': [], 'recommend': {'scout': model, 'coder': model}}}
+
+        pick = lambda: agents.last_check(self.home)['recommend']['openrouter']['scout']
+        agents.save_check(self.home, rep('a/a:free', 6))
+        worse = rep('b/b:free', 4)
+        agents.save_check(self.home, worse)
+        self.assertEqual((pick(), worse['openrouter']['recommend']['scout']), ('a/a:free', 'a/a:free'))  # the report says the same
+        agents.save_check(self.home, rep('b/b:free', 4))  # its score is kept for the check after
+        self.assertEqual(pick(), 'a/a:free')
+        agents.save_check(self.home, rep('b/b:free', 4, ('b/b:free',)))  # gone from the free list: the new one
+        self.assertEqual(pick(), 'b/b:free')
+        agents.save_check(self.home, rep('a/a:free', 5))
+        self.assertEqual(pick(), 'a/a:free')  # a better one does replace
 
     def test_a_broken_check_file_is_no_check(self):
         with open(os.path.join(self.home, agents.CHECK_FILE), 'w') as f:
