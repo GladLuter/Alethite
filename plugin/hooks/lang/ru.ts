@@ -349,7 +349,6 @@ export const ru: Partial<Texts> = {
         : 'Шифрование включено: индекс и то, что этот компьютер кладёт в папку синхронизации, зашифрованы.',
   encryptUnfinished: 'al-encrypt: не закончено. Команду можно безопасно повторить: она продолжит с того места, где остановилась.',
   encryptTimeout: (action: string) => `не закончилось за 10 минут и было остановлено. Каждый шаг можно безопасно повторить: запустите /al-encrypt ${action} ещё раз или посмотрите /al-encrypt status.`,
-  cgEncryptFailed: 'al-encrypt: не получилось, причина — в уведомлении.',
   healthEncryptionOn: (index: string, share: string) => `Шифрование: включено (индекс: ${index}, папка синхронизации: ${share})`,
   healthEncryptionOff: 'Шифрование: выключено',
 

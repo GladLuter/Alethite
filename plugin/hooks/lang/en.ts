@@ -351,7 +351,6 @@ export const en = {
         : 'Encryption is on: the index and what this computer puts in the sync folder are encrypted.',
   encryptUnfinished: 'al-encrypt: not finished. Repeating the command is safe: it goes on from where it stopped.',
   encryptTimeout: (action: string) => `did not finish in 10 minutes and was stopped. Every step is safe to repeat: run /al-encrypt ${action} again, or check /al-encrypt status.`,
-  cgEncryptFailed: 'al-encrypt: did not work, the reason is in the toast.',
   healthEncryptionOn: (index: string, share: string) => `Encryption: on (index: ${index}, sync folder: ${share})`,
   healthEncryptionOff: 'Encryption: off',
 
