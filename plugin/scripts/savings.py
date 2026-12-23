@@ -87,13 +87,13 @@ def read_new(path):
     return first and {'old': old, 'ts': ts, **first, 'tail': [[m, c, n] for (m, c), n in tail.items()]}
 
 
-def _cached(cache, path, fn):
-    """fn(path), kept in `cache` while the file keeps its size and mtime."""
+def _cached(cache, path, fn, *args):
+    """fn(path, *args), kept in `cache` while the file keeps its size and mtime."""
     st = os.stat(lp(path))
-    key = fn.__name__ + '|' + path  # a chat is read both as a new one and as an old one
+    key = '@'.join((fn.__name__, *args)) + '|' + path  # a chat is read both as a new one and as an old one
     e = cache.get(key)
     if not (isinstance(e, dict) and e.get('size') == st.st_size and e.get('mtime') == st.st_mtime_ns):
-        v = fn(path)
+        v = fn(path, *args)
         if v is None and fn is agent_start and _kind(path) is None:  # a .meta.json may come later and is no part of the signature: read again
             cache.pop(key, None)
             return None
@@ -101,10 +101,11 @@ def _cached(cache, path, fn):
     return e['value']
 
 
-def _read(paths, cache, gone, conv, fn):
+def _read(paths, cache, gone, conv, fn, *args):
     """fn of the transcript of `conv`; of a removed one, what cleanup.snapshot kept (`gone`)."""
     if conv in paths:
-        return _cached(cache, paths[conv], fn)
+        return _cached(cache, paths[conv], fn, *args)
+    # shortcut: of a removed chat only its very last call was kept, so calls made after the handoff count; keep the size at each handoff if that shows
     return (gone or {}).get(conv, {}).get(fn.__name__)
 
 
@@ -112,7 +113,7 @@ def link(paths, new, cache, gone=None):
     """{new, usd, first, old_tokens, new_tokens, calls} for the chat `new` if it starts with a handoff whose old transcript is here or kept in `gone`, else None."""
     try:
         r = _read(paths, cache, gone, new, read_new)
-        o = r and _read(paths, cache, gone, r['old'], last_usage)
+        o = r and _read(paths, cache, gone, r['old'], last_usage, r['ts'] if minutes(r['ts'], r['ts']) == 0 else '')  # the old chat as it was at the handoff, not after
     except OSError:  # a transcript removed or locked meanwhile counts as missing
         return None
     if not o:

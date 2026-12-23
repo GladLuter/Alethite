@@ -49,7 +49,7 @@ class SavingsTest(unittest.TestCase):
         self.write(sid, [call('o' + sid[:2], at, cr=tokens)])
 
     def new(self, sid, old, ts, first_cc=60586, tail=(), mark='al'):
-        self.write(sid, [user(block(old, mark), ts), call('f' + sid[:2], ts, cc=first_cc, inp=2), *tail])
+        self.write(sid, [user(block(old, mark), ts), call('f' + sid[:8], ts, cc=first_cc, inp=2), *tail])
 
     def run_savings(self, session, convs=None):
         return savings.savings(self.dir, session, convs, self.cache)
@@ -67,6 +67,13 @@ class SavingsTest(unittest.TestCase):
         r = self.run_savings(B)['last']
         self.assertAlmostEqual(r['usd'], OLD * 0.2e-6 - (60586 * 8e-6 + 2 * 4e-6), 6)
         self.assertLess(r['usd'], 0)
+
+    def test_the_old_chat_opened_again_after_the_handoff_changes_nothing(self):
+        self.old(A)
+        self.new(B, A, HOUR2, tail=[call('x', HOUR2, cr=70000)])
+        before = self.run_savings(B)
+        self.write(A, [call('oa', T, cr=OLD), call('again', '2026-11-10T10:00:00.000Z', cr=600000)])
+        self.assertEqual(self.run_savings(B), before)
 
     def test_tail_counts_each_call_once(self):
         self.old(A)
