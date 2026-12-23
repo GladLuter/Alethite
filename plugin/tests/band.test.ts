@@ -334,3 +334,11 @@ test('cache: a 5-minute one turns yellow in its last minute', () => {
   const at = (min: number) => lineTokens(snap({ at: now - min * 60_000, ttl: 300_000 }), null, false)[0]!
   expect([at(3.9).barTone, at(4).barTone, at(4.9).tone]).toEqual(['success', 'warning', 'warning'])
 })
+test('price: a newer version of a known model is priced as the newest one of its family and marked "?"', () => {
+  const send = (model: string) => lineTokens(snap({ model, tokens: 1_000_000 }), null, false)[1]!.short
+  expect(send('claude-opus-5-6')).toBe('≈\u00a0$0.20')
+  expect(send('claude-opus-5-7')).toBe('≈\u00a0$0.20?')
+  expect(send('claude-sonnet-5-6[1m]')).toBe('≈\u00a0$0.10')
+  expect(send('claude-foo-9')).toBe('≈\u00a0$0.20?')
+  expect(columns(snap({ model: 'claude-opus-5-7', tokens: 1_000_000 }), null, false, false, LV, null)[0]!.lines[0]!.text).toBe(T.coldPrice('$8.00?'))
+})

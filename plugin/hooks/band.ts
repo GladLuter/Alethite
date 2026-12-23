@@ -1,7 +1,7 @@
 // Pure side of the band: the one line, the Details columns and the desktop's card, the time for the delayed worker. No `$`, so the tests call it directly.
 import type { BgView, Info, Snap } from '../types'
 import { endMark, lastEnded, minutes, progressOf } from './bg'
-import { CACHE_MS, cacheState, minutesLeft, price, size } from './guard'
+import { CACHE_MS, cacheState, isGuessed, minutesLeft, price, size } from './guard'
 import { clip } from './lessons'
 import type { LessonsView } from './lessons'
 import { T } from './text'
@@ -62,7 +62,9 @@ const cacheToken = (s: Snap): Token => {
 }
 
 // what the next message here costs: at the cold rate once the cache expired or the chat sat idle (stale)
-const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now, s.ttl) === 'expired' || isStaleLit, s.ttl))
+// "?": the model is not in the price table, so the price is a guess
+const guessed = (s: Snap) => (isGuessed(s.model) ? '?' : '')
+const sendCost = (s: Snap, tokens: number, isStaleLit: boolean) => usd(price(s.model, tokens, cacheState(s.at, s.now, s.ttl) === 'expired' || isStaleLit, s.ttl)) + guessed(s)
 
 const savedToken = (n: number): Token => {
   const m = money(n)
@@ -115,7 +117,7 @@ export const columns = (s: Snap, info: Info | null, isStaleLit: boolean, isTerm:
   const chat: Col = {
     key: 'chat', label: label.chat, value: s.tokens === null ? '?' : sendCost(s, s.tokens, isStaleLit), tone: isStaleLit ? 'warning' : undefined,
     lines: [
-      ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true, s.ttl))) }]),
+      ...(s.tokens === null ? [] : [{ text: T.coldPrice(usd(price(s.model, s.tokens, true, s.ttl)) + guessed(s)) }]),
       { text: cacheText(s), tone: cache.tone, meter: cache.bar ? Math.max(0, minutesLeft(s.at, s.now, s.ttl)) / ((s.ttl ?? CACHE_MS) / 60_000) : undefined, meterTone: cache.barTone },
       ...lines([s.tokens === null ? '' : size(s.tokens), s.cost === null ? '' : T.spent(usd(s.cost))]),
     ],

@@ -21,13 +21,14 @@ IMAGE_CHARS = 6000     # image blocks count as this many chars (base64 length is
 RESET_BELOW = 0.5
 # API-equivalent $ per MTok: (input, cache_write_5m, cache_write_1h, cache_read, output).
 # The models and their cache_write_1h and cache_read numbers are also in PRICES of plugin/hooks/guard.ts: change both (test_prices.py checks).
-# Matched as a substring of message.model, most specific first; anything else is priced as sonnet-5 and reported.
+# Matched as a substring of message.model, most specific first (the first row of a family is its newest model). A newer version of a listed
+# model is priced as that newest one, anything else as sonnet-5; both are reported.
 OPUS, SON5, SON4 = (5, 6.25, 10, .5, 25), (2, 2.5, 4, .2, 10), (3, 3.75, 6, .3, 15)
 FABLE52, FABLE51 = (8, 10, 16, .2, 40), (10, 12.5, 20, .25, 50)  # Mythos 5.2 / 5.1 cost the same
 PRICES = [
-    ('opus-5-5', (4, 5, 8, .2, 20)), ('opus-5', OPUS), ('opus-4-8', OPUS), ('opus-4-7', OPUS),
+    ('opus-5-6', (4, 5, 8, .2, 20)), ('opus-5-5', (4, 5, 8, .2, 20)), ('opus-5', OPUS), ('opus-4-8', OPUS), ('opus-4-7', OPUS),
     ('opus-4-6', OPUS), ('opus-4-5', OPUS),
-    ('sonnet-5-5', (2, 2.5, 4, .1, 10)), ('sonnet-5', SON5), ('sonnet-4-6', SON4), ('sonnet-4-5', SON4),
+    ('sonnet-5-6', (2, 2.5, 4, .1, 10)), ('sonnet-5-5', (2, 2.5, 4, .1, 10)), ('sonnet-5', SON5), ('sonnet-4-6', SON4), ('sonnet-4-5', SON4),
     ('haiku-5-5', (.1, .125, .2, .01, .5)), ('haiku-4-5', (1, 1.25, 2, .1, 5)),
     ('fable-5-2', FABLE52), ('mythos-5-2', FABLE52), ('fable-5-1', FABLE51), ('mythos-5-1', FABLE51),
     ('fable-5', (10, 12.5, 20, 1, 50)),
@@ -64,7 +65,10 @@ INJECTED = re.compile(r'\s*<(task-notification|local-command-|system-reminder|ba
 def price(model, pt):
     for sub, pr in PRICES:
         if sub in model:
-            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), True
+            known = not re.match(r'-\d{1,2}(?![a-z0-9])', model[model.index(sub) + len(sub):])  # one more version number (a date is longer)
+            if not known:
+                sub, pr = next(r for r in PRICES if r[0].startswith(sub.split('-')[0]))
+            return (HAIKU55_LONG if sub == 'haiku-5-5' and pt > 100000 else pr), known
     return SON5, False
 
 
