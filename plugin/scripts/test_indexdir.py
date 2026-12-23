@@ -1396,6 +1396,25 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.target, 'handoffs'))), ['S1.md', 'S2.md'])
         self.assertFalse(os.path.exists(os.path.join(self.home, 'handoffs')))
 
+    def test_an_old_copy_on_a_disk_that_is_away_is_not_taken_for_deleted(self):
+        self.full_home()
+        old, far = os.path.join(self.root, 'old'), os.path.join(self.root, 'away')
+        self.index(self.new_db(old), 'alpha')
+        with contextlib.closing(memdb.connect(self.src)) as conn:
+            conn.execute("INSERT INTO meta VALUES('old_copy', ?)", (old,))
+        os.rename(old, far)  # the disk is unplugged
+        out = self.move(self.home)
+        self.assertEqual((out['notes'], self.ui.asked), ([t('index_dir_here', dir=self.home), t('index_old_away', dir=old)], []))
+        self.assertEqual(self.old_copy(self.src), old)
+        os.rename(far, old)
+        ui = FakeUI()
+        ui.confirm = lambda *a, **kw: os.rename(old, far) or True  # unplugged while the question stands
+        self.assertEqual(self.move(self.home, ui=ui)['notes'][1:], [t('index_old_busy', dir=old)])
+        os.rename(far, old)
+        os.remove(self.new_db(old))  # deleted by hand: nothing to ask about, and the line goes
+        self.assertEqual(self.move(self.home)['notes'], [t('index_dir_here', dir=self.home)])
+        self.assertEqual((self.ui.asked, self.old_copy(self.src)), ([], None))
+
     def test_an_old_copy_deleted_by_hand_while_the_question_stands_is_no_failure(self):
         self.full_home()
         ui = FakeUI()

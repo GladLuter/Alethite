@@ -466,15 +466,21 @@ def _unmark():
         os.remove(os.path.join(crypto.HOME_DIR, MARK))
 
 
-def _delete_old(old):
-    """The files an index leaves in the folder `old` go: the index and the backup of stage 2 with their journals and copies, the lock files, job.xml,
-    the handoff files and the mark. Never the settings file, never a folder tree. Whether a file stayed because something holds it."""
+def _left_files(old):
+    """The files an index leaves in the folder `old`, those that are there: the index and the backup of stage 2 with their journals and
+    copies, the lock files, job.xml, the handoff files and the mark. Never the settings file, never a folder tree."""
     import encrypt
     db = os.path.join(old, 'index.db')
     # with the copies of a run that was killed: of `encrypt`, or of a move to this folder
     names = [*(p + end for p in encrypt._files(db) for end in ('', '.cg-new', '.cg-move')), *('%s.%s.lock' % (db, name) for name in LOCKS), os.path.join(old, 'job.xml'), os.path.join(old, MARK), *_handoffs_in(old)]
-    stayed = False
-    for path in names:
+    return [p for p in names if os.path.exists(p) or os.path.exists(p + '-journal')]
+
+
+def _delete_old(old):
+    """The `_left_files` of the folder `old` go. Whether one stayed because something holds it, or its disk is away."""
+    import encrypt
+    stayed = not os.path.isdir(old)
+    for path in _left_files(old):
         try:
             encrypt._remove(path)
         except OSError:
@@ -505,11 +511,17 @@ def _set_old(conn, folders):
 def _drop_old(olds, db, ui, notes, same=None):
     """The question about each old copy in the folders `olds`, the index in use being `db`: Yes deletes it, No leaves a note (and its line in
     meta.old_copy of `db`, which /al-health shows). That line goes when the last file does. A name that is no full path, or is the folder of
-    `db` itself, is no old copy to delete: only its line goes. `same()`, for the copy a move has just left: whether it is still what was
+    `db` itself, is no old copy to delete: only its line goes. One in a folder that is not there now keeps its line. `same()`, for the copy a move has just left: whether it is still what was
     copied. A chat takes none of our locks, so what a run that began before the switch saved may lie in the old copy alone: it stays."""
     done = set()
     for old in olds:
         if os.path.isabs(old) and not _same_folder(old, os.path.dirname(db)):
+            if not os.path.isdir(old):  # its disk may be unplugged
+                notes.append(t('index_old_away', dir=old))
+                continue
+            if not _left_files(old):  # deleted by hand
+                done.add(old)
+                continue
             yes = ui.confirm(t('dlg_delete_old_index', dir=old), t('dlg_title_index_dir'))
             changed = False
             with contextlib.suppress(FileNotFoundError):  # deleted by hand while the question stood
