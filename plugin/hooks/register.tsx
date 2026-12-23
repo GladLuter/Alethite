@@ -120,6 +120,7 @@ const runCg = async ($: EngineInterface, python: string, args: string[], timeout
 
 // The one door for toasts: everything this mod puts in one starts with its name (the texts in text.ts do not). The status line needs no mark: the engine labels it with the plugin name.
 const toast = ($: EngineInterface, text: string) => $.ui.toast(T.toast(text))
+const TESTER = 'alethite:tester'
 
 // An owner's prompt while the index cannot be used (none otherwise: a healthy chat pays nothing): ask again with a command that needs no index (its
 // answer sets or clears the problem), and say it again if it is still there. A failed check leaves the problem as it was and never holds the prompt.
@@ -1732,12 +1733,28 @@ export const register: Register = (on, options) => {
   const agentNames = new Map<string, string>()
   const agentTypes = new Map<string, string>()
 
-  on('agent.spawn', async (_, e, next) => {
+  on('agent.spawn', async ($, e, next) => {
+    if (e.subagentType === TESTER) {
+      // the tester is not even started while others have access to the sandboxes, or while that cannot be told
+      let refusal: string | undefined
+      try {
+        const r = await runCg($, python, ['sandbox-check'])
+        if (r.ok !== true) refusal = T.sandboxCheckFailed('no answer')
+      } catch (err) {
+        refusal = (err as { warn?: boolean }).warn ? message(err) : T.sandboxCheckFailed(message(err))
+      }
+      if (refusal !== undefined) {
+        try {
+          toast($, refusal.split('\n')[0]!)
+        } catch {}
+        return { deny: refusal }
+      }
+    }
     const r = await next(e)
     if (e.name !== undefined && r.agentId !== undefined) agentNames.set(e.name, r.agentId)
     if (r.agentId !== undefined) agentTypes.set(r.agentId, e.subagentType)
     return r
-  })
+  }).catch(($, e, next) => (next.called || e.subagentType !== TESTER ? next(e) : { deny: T.sandboxCheckFailed(message(next.error)) }))
 
   on('turn.start', async (_, e, next) => {
     if (e.agentId !== undefined) running.add(e.agentId)
@@ -2368,6 +2385,7 @@ export const register: Register = (on, options) => {
       const r = parseCg({ exitCode: json && !json.error ? 0 : 1, stderr }, json)
       return { result: [`exit ${r.exit}${r.killed ? ` (${T.sandboxKilled})` : ''}`, 'stdout:', r.stdout, 'stderr:', r.stderr, ...(r.note ? [r.note] : [])].join('\n') }
     } catch (err) {
+      if ((err as { warn?: boolean }).warn) toast($, message(err).split('\n')[0]!) // others have access: the owner is told each time
       return { deny: message(err) } // a refusal in words (busy, made anew) is no failure of the mod: no toast
     }
   })

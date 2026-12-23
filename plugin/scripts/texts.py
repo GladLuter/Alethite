@@ -315,6 +315,11 @@ EN = {
     'sandbox_dir_git': 'it is inside a git project',
     'sandbox_dir_claude': 'it is inside ~/.claude or the mod\'s own folder',
     'sandbox_dir_onedrive': 'it is inside OneDrive',
+    'sandbox_dir_link': 'it is a link or junction, name the folder itself',
+    'sandbox_rights': 'Others have access to the sandbox folder {path}: {who}. The tester was not started. If you did not give this access, find out who did.\n'
+                      'To close the folder again run in PowerShell:\n{lines}\n'
+                      'If the folder holds other things of yours, better name an empty folder in sandboxDir.\n'
+                      'For the agent: do not change the rights yourself. Report this and stop.',
     'sandbox_old_copy': 'The copy is old, days since it was made: {days}. The project may have changed: state: true says.',
     'sandbox_import_name': '{name} brings only its metadata, not its code: name the package as it is imported (yaml for PyYAML).',
     'sandbox_running': 'A command is running in it.',
@@ -636,6 +641,11 @@ RU = {
     'sandbox_dir_git': 'она внутри проекта git',
     'sandbox_dir_claude': 'она внутри ~/.claude или собственной папки мода',
     'sandbox_dir_onedrive': 'она внутри OneDrive',
+    'sandbox_dir_link': 'это ссылка или junction, назови саму папку',
+    'sandbox_rights': 'К папке песочницы {path} есть доступ у других: {who}. Тестировщик не запущен. Если вы не давали этот доступ, выясните, кто его дал.\n'
+                      'Чтобы снова закрыть папку, выполните в PowerShell:\n{lines}\n'
+                      'Если в папке лежит и другое ваше, лучше укажите в sandboxDir пустую папку.\n'
+                      'Агенту: сам права не меняй. Сообщи об этом и остановись.',
     'sandbox_old_copy': 'Копия старая, дней с её создания: {days}. Проект мог измениться: это покажет state: true.',
     'sandbox_import_name': 'У {name} есть только метаданные, а кода нет: назови пакет так, как его импортируют (yaml для PyYAML).',
     'sandbox_running': 'В ней выполняется команда.',
@@ -957,6 +967,11 @@ UK = {
     'sandbox_dir_git': 'вона всередині проєкту git',
     'sandbox_dir_claude': 'вона всередині ~/.claude або власної теки мода',
     'sandbox_dir_onedrive': 'вона всередині OneDrive',
+    'sandbox_dir_link': 'це посилання або junction, назви саму теку',
+    'sandbox_rights': 'До теки пісочниці {path} мають доступ інші: {who}. Тестувальника не запущено. Якщо ви не давали цей доступ, з\'ясуйте, хто його дав.\n'
+                      'Щоб знову закрити теку, виконайте в PowerShell:\n{lines}\n'
+                      'Якщо в теці лежить і інше ваше, краще вкажіть у sandboxDir порожню теку.\n'
+                      'Агенту: сам права не змінюй. Повідом про це і зупинись.',
     'sandbox_old_copy': 'Копія стара, днів від її створення: {days}. Проєкт міг змінитися: це покаже state: true.',
     'sandbox_import_name': 'У {name} є лише метадані, а коду немає: назви пакет так, як його імпортують (yaml для PyYAML).',
     'sandbox_running': 'У ній виконується команда.',

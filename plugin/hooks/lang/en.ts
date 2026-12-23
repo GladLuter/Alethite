@@ -446,6 +446,7 @@ export const en = {
   sandboxAsk: (project: string, place: string) => `Where to put the sandbox of this project? It holds a copy of the files, and the model runs commands in it:\n\n${project}\n\nThe place: ${place}. For a folder of your own for every sandbox, set "sandboxDir" in the settings file (/al-health names it).`,
   sandboxAskYes: 'Beside the mod\'s folder',
   sandboxUnknownCopy: 'The mod does not know what this copy was made of: it was reloaded, or a newer copy took its place.',
+  sandboxCheckFailed: (why: string) => `The tester was not started: the rights of the sandbox folder could not be checked (${why}).`,
   sandboxKilled: 'stopped at the time limit',
   sandboxSame: (state: string) => `The files git tracks or lists have not changed since the copy was made: ${state}.`,
   sandboxTouched: 'repo/ in the sandbox differs from what was copied into it: results may come from changed files.',

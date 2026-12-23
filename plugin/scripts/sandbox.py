@@ -54,6 +54,10 @@ class _No(Exception):
     """A refusal in words for the owner and the model."""
 
 
+class _Others(_No):
+    """Others have access to a sandbox folder: the mod tells the owner too."""
+
+
 def _default_dir(home):
     return os.path.normpath(home) + '-sandbox'
 
@@ -100,19 +104,85 @@ def _check_dir(path, home):
         no('sandbox_dir_onedrive')
 
 
-def _lock_down(folder):
-    """The folder for the owner, SYSTEM and Administrators alone, nothing inherited: a folder on C: lets every user change what is in it."""
-    system = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
-    hidden = {'capture_output': True, 'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0), 'timeout': 60}
-    who = subprocess.run([os.path.join(system, 'whoami.exe'), '/user', '/fo', 'csv', '/nh'], **hidden)
+def _system(program):
+    return os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', program)
+
+
+def _hidden():
+    return {'capture_output': True, 'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0), 'timeout': 60}
+
+
+def _user_sid():
+    who = subprocess.run([_system('whoami.exe'), '/user', '/fo', 'csv', '/nh'], **_hidden())
     sid = re.search(rb'S-1-[0-9-]+', who.stdout)
     if not sid:
         raise _No(t('sandbox_failed', e='whoami: no SID'))
-    grants = ['*%s:(OI)(CI)F' % s for s in (sid.group().decode(), 'S-1-5-18', 'S-1-5-32-544')]
-    for args in (['/reset'], ['/inheritance:r', '/grant:r', *grants]):  # the first takes away the rights given to the folder itself, the second the inherited ones
-        done = subprocess.run([os.path.join(system, 'icacls.exe'), folder, *args], **hidden)
+    return sid.group().decode()
+
+
+def _grants(user):
+    """The arguments of icacls that leave the folder to the owner, SYSTEM and Administrators alone."""
+    return ['/inheritance:r', '/grant:r', *('*%s:(OI)(CI)F' % s for s in (user, 'S-1-5-18', 'S-1-5-32-544'))]
+
+
+def _lock_down(folder):
+    """The folder for the owner, SYSTEM and Administrators alone, nothing inherited: a folder on C: lets every user change what is in it."""
+    grants = _grants(_user_sid())
+    for args in (['/reset'], grants):  # the first takes away the rights given to the folder itself, the second the inherited ones
+        done = subprocess.run([_system('icacls.exe'), folder, *args], **_hidden())
         if done.returncode:
             raise _No(t('sandbox_failed', e='icacls: exit %d' % done.returncode))
+
+
+def _no_link(base):
+    """The place of the sandboxes is a folder itself: a link or junction could be turned elsewhere."""
+    if os.path.lexists(base) and _is_link(os.lstat(base)):
+        raise _No(t('sandbox_dir_bad', path=base, why=t('sandbox_dir_link')))
+
+
+def _repair(path, root, owner):
+    """The PowerShell lines that close `path` again. `root` is the sandbox of the project: what is inside it takes its rights from it
+    (a list of its own would shut the container out), so there /reset alone."""
+    quoted = "'%s'" % re.sub('([\'\u2018\u2019\u201a\u201b])', r'\1\1', _long(path) if len(path) >= 248 else path)  # PowerShell's quotes
+    user = _user_sid()
+    lines = [['/setowner', "'*%s'" % user]] if owner else []
+    lines.append(['/reset'])
+    if not (root and os.path.normcase(path).startswith(os.path.normcase(os.path.join(root, '')))):
+        lines.append(["'%s'" % a if a.startswith('*') else a for a in _grants(user)])
+    return '\n'.join(' '.join(['icacls', quoted, *args]) for args in lines)
+
+
+def _checked(answer, root=None):
+    """The engine's answer, or the refusal for rights that let others in."""
+    rights = answer.get('rights')
+    if not rights:
+        return answer
+    if root:  # the owner's lines may take the container's right from the kept Python, and others may have changed it: built anew
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(root, 'tools', 'python', KEY))
+    path = rights['path']
+    raise _Others(t('sandbox_rights', path=path, who=', '.join(rights['who']), lines=_repair(path, root, rights.get('owner'))))
+
+
+def _old_engine(answer):
+    return str(answer.get('error', '')).startswith('unknown command')
+
+
+def check(home, plugin_dir):
+    """Before the tester agent is started: whether the place of the sandboxes is closed to others. Changes nothing."""
+    return _refusals(lambda: _check(home, plugin_dir))
+
+
+def _check(home, plugin_dir):
+    base = base_dir(home)
+    _no_link(base)
+    # no place or an empty one is closed by `new`; with no engine, or one of an earlier release, `new` refuses and says so
+    if os.path.lexists(base) and os.listdir(base) and agents._spawn_cmd(plugin_dir, home):
+        # the engine takes a sandbox: one that is not there has the place alone looked at
+        answer = _checked(_engine(plugin_dir, home, 'sandbox-rights', {'work': os.path.join(base, '0' * 12)}))
+        if not answer.get('ok') and not _old_engine(answer):
+            raise _No(t('sandbox_failed', e=answer.get('error')))
+    return {'ok': True}
 
 
 def _places(home):
@@ -653,7 +723,7 @@ def _refusals(fn):
     try:
         return fn()
     except _No as e:
-        return {'ok': False, 'error': str(e)}
+        return {'ok': False, 'error': str(e), **({'warn': True} if isinstance(e, _Others) else {})}
     except (OSError, ValueError) as e:
         return {'ok': False, 'error': t('sandbox_failed', e=e)}
 
@@ -682,7 +752,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
     if sum(size for _, size in _files(top, [*_places(home), *private])[0]) > MAX_PROJECT:
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # an engine of an earlier release: asked before anything is removed (an empty task is refused by one that knows the command)
-    if str(_engine(plugin_dir, home, 'sandbox-grant', {}).get('error', '')).startswith('unknown command'):
+    if _old_engine(_engine(plugin_dir, home, 'sandbox-rights', {})):
         if agents.engine_path(plugin_dir, home) == agents.local_engine(plugin_dir):  # a local build wins: a download would change nothing
             raise _No(agents.build_again(plugin_dir))
         raise _No(t('sandbox_no_engine'))
@@ -693,10 +763,15 @@ def _new(project, packages, home, plugin_dir, take, allow):
     if os.path.lexists(root) and not os.path.lexists(root + '.json') or _foreign(root + '.json'):  # not made by us: never touched
         raise _No(t('sandbox_not_ours', path=root))
     run = os.urandom(3).hex()
+    _no_link(base)
     os.makedirs(base, exist_ok=True)
+    if not os.listdir(base):  # the records and locks lie in it as they are; one that holds something else keeps its rights or is refused
+        _lock_down(base)
+    # before anything in it is removed or copied, and before this run holds the sandbox
+    answer = _checked(_engine(plugin_dir, home, 'sandbox-rights', {'work': root}), root)
+    if not answer.get('ok'):
+        raise _No(answer.get('error'))
     if configured:
-        if not os.listdir(base):  # the records and locks lie in it as they are; a folder that holds something else keeps its rights
-            _lock_down(base)
         places = os.path.join(home, PLACES)
         crypto.atomic_write(places, json.dumps([p for p in _places(home) if p != _default_dir(home)]).encode('utf-8'))
     with bg._qlock(base):
@@ -766,12 +841,11 @@ def _copy_project(top, repo, files):
 def _build(root, top, packages, run, home, plugin_dir):
     if not os.path.isdir(root):
         os.makedirs(root)
-        if _configured(home):
-            try:
-                _lock_down(root)
-            except BaseException:
-                os.rmdir(root)
-                raise
+        try:
+            _lock_down(root)
+        except BaseException:
+            os.rmdir(root)
+            raise
     for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
     for name in ('scenarios', 'tools'):
@@ -783,7 +857,7 @@ def _build(root, top, packages, run, home, plugin_dir):
     # the rights first: what is copied in afterwards inherits them
     with _aside(root):
         granted = _engine(plugin_dir, home, 'sandbox-grant', {'work': root, 'write': list(WRITE)})
-    if not granted.get('ok'):
+    if not _checked(granted, root).get('ok'):
         raise _No(granted.get('error'))
     base, pid = os.path.split(root)
     for old in _places(home)[1:]:
@@ -850,6 +924,9 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
             with contextlib.suppress(OSError):
                 size['bytes'] = _size(_long(os.path.join(base, pid)))
             ours = _touch(base, pid, this, (token, False), used=_now(), **size)
+    if out.get('rights'):
+        _touch(base, pid, this, free=True)  # nothing ran: the next `new` need not wait
+        _checked(out, os.path.join(base, pid))
     if not ours:  # made anew meanwhile: the command ran on who knows what
         raise _No(t('sandbox_stale'))
     return dict(out, note=t('sandbox_old_copy', days=age)) if age > 0 and out.get('ok') else out
