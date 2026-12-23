@@ -290,6 +290,8 @@ def merge_back(where, key):
             if 'locked' in str(e):
                 return None
             raise
+        if not os.path.isfile(src):  # another chat that started with this one has merged it meanwhile
+            return None
         before = encrypt._stamp(src)
         done = absorb(db, src, key)
         if encrypt._stamp(src) != before:

@@ -332,6 +332,15 @@ class MergeTest(unittest.TestCase):
             conn.close()
         self.open.clear()
 
+    def test_a_second_merge_that_looked_before_the_first_ended_says_nothing(self):  # two chats that start together
+        self.say('S1', 'alpha')
+        self.read(self.index(self.src))
+        self.index(self.db)
+        self.assertEqual(self.merge(), t('index_merged', n=1, dir=self.far, home=self.home))
+        self.assertIsNone(self.merge())
+        conn = self.index(self.db)
+        self.assertEqual((memdb.meta(conn, 'merge_error'), memdb.meta(conn, 'merge_done') is not None), (None, True))
+
     def index(self, path, key=None):
         """The index at `path` (made when it is not there, encrypted with `key` as memdb makes it), open until `close`."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -480,6 +489,7 @@ class MergeTest(unittest.TestCase):
         d = self.index(self.db)
         done = Where(self.db, self.far, False, None)
         self.assertEqual(indexdir.status(d, done)['notes'], [t('index_merged', dir=self.far, home=self.home, n=2)])
+        self.index(self.src)  # the folder went away again, and there is a temporary index to merge
         self.close()
         with mock.patch.object(indexdir, 'absorb', side_effect=OSError('the disk is gone')):  # the next try fails
             merge_back(self.where, None)
