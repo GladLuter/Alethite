@@ -1468,16 +1468,19 @@ test('lesson_save: the fields go to cg.py one item each, the owner gets a toast,
   expect(asked).toEqual([T.lessonAsk(fenced(`${T.lessonFieldNames.action}: -x\n${T.lessonFieldNames.symptom}: HTTP 429\n${T.lessonFieldNames.cause}: limit`))])
 })
 
-test('lesson_save: where the session allows every command a project lesson is saved unasked, but not a subagent’s and not a rule', async ($, on) => {
+test('lesson_save: where the session allows every command the main chat saves a project lesson and a rule unasked, a subagent neither', async ($, on) => {
   const q = answeringAs(on, T.ruleAskNo)
   verdicts(on, { '*': 'allow' })
   const { m } = await lessonRig($, on)
   const save = (over: object = {}) => ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', ...over })
   await save()
   expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([0, 1])
+  await save({ scope: 'all', fix: 'do x' })
+  expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([0, 2])
+  expect(m.toasts.at(-1)).toBe(T.toast(T.lessonToast('Action: x | Symptom: y | Cause: z', { isOn: true, stale: false, cost: ruleCost([], 'do x').rule }))) // unasked, so the notice says the price
   expect(await save({ agentId: AG })).toEqual({ result: T.lessonDeclined })
-  expect(await save({ scope: 'all', fix: 'do x' })).toEqual({ result: T.ruleDeclined })
-  expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([2, 1])
+  expect(await save({ agentId: AG, scope: 'all', fix: 'do x' })).toEqual({ result: T.ruleDeclined })
+  expect([q.asked.length, ofCg(m, 'lesson-save').length]).toEqual([2, 2])
 })
 
 test('lesson_save: a project lesson waits for the owner; No or a closed question saves nothing, "this chat" stops the asking', async ($, on) => {
@@ -1948,6 +1951,14 @@ test('lesson_save scope all of a synced rule declined here accepts it after Yes 
   expect(await save()).toEqual({ result: T.lessonSaved(rule.text, { isOn: true, stale: false }) })
   expect(store.get(`rulesSeen:${rule.pos}`)).toBe(true)
   expect(await save()).toEqual({ result: T.lessonKnown })
+})
+
+test('lesson_save where the session allows every command: the owner’s earlier No to a rule stays a No', async ($, on) => {
+  const q = answeringAs(on, T.ruleAskYes)
+  verdicts(on, { '*': 'allow' })
+  const { store } = await declinedRig($, on)
+  expect(await ($ as any).tool.call({ tool: 'mcp__alethite__lesson_save', action: 'a', symptom: 'b', cause: 'c', fix: rule.fix, scope: 'all' })).toEqual({ result: T.lessonKnown })
+  expect([store.get(`rulesSeen:${rule.pos}`), q.asked.length]).toEqual([false, 0])
 })
 
 test('lesson_save of a project lesson that is held back accepts it after Yes, not just "saved already"', async ($, on) => {
@@ -4042,6 +4053,18 @@ test('a rule from the catalog is asked about with the whole lesson cg.py saves, 
   await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry], counts_error: null })) : ran('{}')))
   await ($ as any).command.run({ origin: { kind: 'model' }, command: 'al-lessons', args: 'add r1' })
   expect(asked).toEqual([T.ruleAsk('Do it', ruleCost([], 'Do it'), fenced('Action: a | Cause: CATALOG cause | Fix: Do it'))])
+})
+
+test('a rule from the catalog the owner adds in the desktop app is not asked about where the session allows every command', async ($, on) => {
+  const asked = answering(on, T.ruleAskNo)
+  verdicts(on, { '*': 'allow' })
+  const entry = { id: 'r1', category: 'all', scope: 'all', why: {}, text: 'Do it', lesson: 'Action: a\nCause: c\nFix: Do it', fix: 'Do it', trigger: null, convs: null, projects: null }
+  const m = await started($, on, a => (a[0] === 'lessons' ? listed([]) : a[0] === 'catalog-match' ? ran(JSON.stringify({ entries: [entry], counts_error: null })) : a[0] === 'catalog-add' ? ran(JSON.stringify({ new: true, scope: 'all', fix: 'Do it', text: entry.lesson, pos: 3 })) : ran('{}')))
+  const add = (kind: string) => ($ as any).command.run({ origin: { kind }, command: 'al-lessons', args: 'add r1' })
+  await add('sdk')
+  expect([asked.length, ofCg(m, 'catalog-add').length]).toEqual([0, 1])
+  await add('model') // not the owner's own command
+  expect([asked.length, ofCg(m, 'catalog-add').length]).toEqual([1, 1])
 })
 
 test('a rule for all projects without a fix asks nothing: cg.py refuses it', async ($, on) => {

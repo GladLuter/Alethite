@@ -1315,7 +1315,7 @@ const afterSave = async ($: EngineInterface, python: string, old: Lesson[], isNe
   return { list, stale }
 }
 
-// As lesson_save saves: a rule needs the owner's yes with its price, unless the owner typed the command (the design's origin check).
+// As lesson_save saves: a rule needs the owner's yes with its price, unless the command is the owner's own (isOwners).
 const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson[], isLessonsOn: boolean, e: { command: string; args: string; origin?: unknown }, ref: number | string) => {
   let entry: CatalogEntry | undefined
   if (typeof ref === 'number') {
@@ -1324,7 +1324,7 @@ const addFromCatalog = async ($: EngineInterface, c: LessonsCtx, lessons: Lesson
   } else entry = (await catalogOf($, c)).entries.find(x => x.id === ref) // unknown: cg.py catalog-add says so in the owner's language
   const isRule = entry?.scope === 'all'
   if (entry && !isRule && !(await ownerTyped($, e, `\n\n${fenced(shownPreview(entry.lesson))}`))) return { text: T.cmdDeclined, lessons } // saved after a Yes, as any lesson of a project
-  if (isRule && !typedByOwner(e.origin)) {
+  if (isRule && !(await isOwners($, e.origin))) {
     if ((await ruleYes($, lessons, entry!.fix!, fenced(shownPreview(entry!.lesson)))) !== 'yes') return { text: T.ruleDeclined, lessons }
   }
   const id = entry?.id ?? String(ref)
@@ -2072,23 +2072,27 @@ export const register: Register = (on, options) => {
         if (width.wide) return T.lessonTooWide(width.commands!, width.chats!, width.partial === true, fenced(oneLine(width.example ?? '')))
       }
       const howWide = width.commands !== undefined && (width.commands > 0 || !width.partial) ? ` ${T.lessonWidth(width.commands, width.chats!, width.partial === true)}` : ''
-      // tool.call runs ahead of the permission check: a rule for every chat on every computer needs the owner's yes, and anything else (a closed dialog too) saves nothing
+      // tool.call runs ahead of the permission check, so the owner is asked here; where the session asks about no command (bypass), the main chat's lesson and rule
+      // are saved unasked: it could write them into CLAUDE.md as well. A subagent reads pages and files nobody checked: it asks each time.
+      const isFree = input.agentId === undefined && (await allowsAll($))
+      let cost: number | undefined // of a rule saved unasked, for the notice
       // without a fix there is no rule to ask about: cg.py refuses it, and the model reads why
       if (input.scope === 'all' && typeof input.fix === 'string' && input.fix.trim()) {
-        const said = await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))) // the whole lesson, as for one of the project
+        if (isFree) cost = ruleCost([], input.fix).rule
+        const said = isFree ? 'yes' : await ruleYes($, lessonList, input.fix, fenced(lessonPreview(input))) // the whole lesson, as for one of the project
         if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : T.ruleDeclined
       } else if (input.scope !== 'all') {
-        // a subagent reads pages and files nobody checked, and its session id is the main chat's: the owner's "this chat" is not for it, it asks each time
-        const said = input.agentId === undefined && (await allowsAll($)) ? 'yes' : await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
+        // a subagent's session id is the main chat's: the owner's "this chat" is not for it
+        const said = isFree ? 'yes' : await ownerAllows($, input.agentId === undefined ? { kind: 'lesson' } : null, T.lessonAsk(fenced(lessonPreview(input))))
         if (said !== 'yes') return typeof said === 'object' ? T.lessonOther(said.words) : said === 'no' ? T.lessonDeclined : T.lessonUnanswered
       } // a rule with no fix: cg.py refuses it unasked
       if ((next.signal as AbortSignal | undefined)?.aborted) return T.runInterrupted // Esc while the question was open: a yes after it saves nothing
       const r = await runCg($, python, lessonSaveArgs(input, await $.session.root(), embedModel))
       const { list, stale } = await afterSave($, python, lessonList, Boolean(r.new) && input.scope === 'all')
       lessonList = list
-      if (!r.new && !(await acceptHeld($, list, String(r.text)))) return T.lessonKnown
+      if (!r.new && (isFree || !(await acceptHeld($, list, String(r.text))))) return T.lessonKnown // unasked accepts nothing the owner said No to, or was not asked about yet
       if (input.scope === 'all') {
-        const g = { isOn: isLessonsOn, stale }
+        const g = { isOn: isLessonsOn, stale, cost }
         toast($, T.lessonToast(oneLine(String(r.text)), g))
         return T.lessonSaved(String(r.text), g) + howWide
       }

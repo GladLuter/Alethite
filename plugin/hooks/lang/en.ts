@@ -222,9 +222,9 @@ export const en = {
     `- ${{ rule: 'rule for all projects', lesson: 'lesson of the project', fact: 'memory fact' }[kind]} from ${from ?? 'the sync folder of this computer'}: ${text}${tokens ? ` (≈ ${tokens} tokens)` : ''}`,
   heldAsk: (lines: string, total: number | null, isOpen = true, isRules = false) => `${isOpen ? 'These came through an unencrypted sync folder, so anyone who could write to it could have put them here. They are held back: the model does not see them.' : isRules ? 'These rules came from another computer. They are held back: the model does not see them.' : 'These memory facts came from another computer through the encrypted sync folder, and you asked to be asked about them (askSyncedFacts). They are held back: the model does not see them.'}\n\n${lines}\n\n${total ? `The rules would add ≈ ${total} tokens to every request (from the cache). ` : ''}Accept everything listed? No: not asked again.`,
   ruleDeclined: 'The owner did not agree to save this rule for all projects. Nothing was saved.',
-  lessonToast: (action: string, g?: { isOn: boolean; stale: boolean }) =>
+  lessonToast: (action: string, g?: { isOn: boolean; stale: boolean; cost?: number }) =>
     g
-      ? `lesson saved for all projects${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
+      ? `lesson saved for all projects${g.cost === undefined ? '' : `, ≈ ${g.cost} tokens in every request`}${g.isOn ? ', it takes effect from the next chat' : ' (lessons are off, setting "Lessons")'}: ${action}${g.stale ? ' (the list of rules could not be re-read, /al-lessons re-reads it)' : ''}`
       : `lesson saved: ${action}`,
   lessonGlobalMark: '[all projects] ',
   lessonHeld: '[held: came through the sync folder, not accepted here, text hidden: /al-lessons forget <pos> removes it]',
