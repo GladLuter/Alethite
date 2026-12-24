@@ -5,6 +5,7 @@ import ctypes
 import os
 import subprocess
 import sys
+from ctypes import wintypes
 
 from texts import t
 
@@ -90,6 +91,19 @@ def _by_key(entry, keycode, letter, event):
     entry.bind('<Control-KeyPress>', lambda e: entry.event_generate(event) if e.keycode == keycode and e.keysym.lower() != letter else None)
 
 
+def _over_foreground(root):
+    """Hides the window and moves it to the middle of the one the owner works in: Claude's, the command was given there a moment ago. Tk's own
+    place is the top left of the main screen, and the owner may look at another one. With no window in front that place stays."""
+    root.withdraw()  # before the first idle task, which would show it at the old place
+    user32 = ctypes.WinDLL('user32')
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+    r = wintypes.RECT()
+    if user32.GetWindowRect(user32.GetForegroundWindow(), ctypes.byref(r)):
+        root.update_idletasks()  # the size is known after it
+        root.geometry('+%d+%d' % ((r.left + r.right - root.winfo_reqwidth()) // 2, (r.top + r.bottom - root.winfo_reqheight()) // 2))
+
+
 def _window_show_code(tkinter, root, code):
     """The recovery code in a window: the explanation, the code in a field that can be selected but not changed, Copy and OK. Closing it (OK,
     the cross, Escape) empties the clipboard if our code is still there. A clipboard failure is told in the window, which stays; closing it
@@ -135,6 +149,8 @@ def _window_show_code(tkinter, root, code):
     root.bind('<Escape>', close)
     entry.bind('<<Copy>>', copy)
     _by_key(entry, 67, 'c', '<<Copy>>')
+    _over_foreground(root)
+    root.deiconify()
     entry.focus_force()
     root.mainloop()
 
@@ -161,6 +177,8 @@ def _window_code(tkinter, root, prompt=None):
     _by_key(entry, 86, 'v', '<<Paste>>')
     root.bind('<Return>', ok)
     root.bind('<Escape>', lambda _: root.destroy())
+    _over_foreground(root)
+    root.deiconify()
     entry.focus_force()
     root.mainloop()  # closing the window by its cross is a cancel too
     return typed[0] if typed else None
@@ -187,7 +205,7 @@ def pick_folder(title):
     except Exception:  # ImportError, TclError
         raise ValueError(t('index_dir_no_picker')) from None
     try:
-        root.withdraw()
+        _over_foreground(root)  # the system opens its window beside the hidden parent
         root.attributes('-topmost', True)
         return filedialog.askdirectory(parent=root, title=title) or None  # a cancelled window gives back an empty string
     finally:

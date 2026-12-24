@@ -1751,6 +1751,7 @@ class FakeClipboard:
         for name in ('OpenClipboard', 'CloseClipboard', 'EmptyClipboard', 'RegisterClipboardFormatW', 'GlobalAlloc', 'GlobalLock', 'GlobalUnlock',
                      'GlobalFree', 'SetClipboardData', 'GetClipboardSequenceNumber'):  # mocks: the code sets argtypes and restype on them
             setattr(self, name, mock.Mock(side_effect=getattr(self, name)))
+        self.GetForegroundWindow, self.GetWindowRect = mock.Mock(return_value=None), mock.Mock(return_value=0)  # no window in front: ours stays where it is
 
     def OpenClipboard(self, _):
         if self.fail_open:
@@ -1866,14 +1867,14 @@ class DialogsTest(unittest.TestCase):
         entry = tk.Entry.return_value
         self.assertEqual([self.ctrl(entry, *k) for k in ((67, 'Cyrillic_es'), (67, 'c'), (67, 'C'), (86, 'Cyrillic_em'))], [['<<Copy>>'], [], [], []])
         tk = mock.MagicMock()
-        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+        with mock.patch.dict(sys.modules, {'tkinter': tk}), mock.patch.object(dialogs, '_over_foreground'):
             self.assertIsNone(dialogs.WindowsUI().ask_code())
         entry = tk.Entry.return_value
         self.assertEqual([self.ctrl(entry, *k) for k in ((86, 'Cyrillic_em'), (86, 'v'), (86, 'V'), (67, 'Cyrillic_es'))], [['<<Paste>>'], [], [], []])
 
     def test_the_window_that_asks_for_the_code_has_a_paste_button(self):
         tk = mock.MagicMock()
-        with mock.patch.dict(sys.modules, {'tkinter': tk}):
+        with mock.patch.dict(sys.modules, {'tkinter': tk}), mock.patch.object(dialogs, '_over_foreground'):
             dialogs.WindowsUI().ask_code()
         next(c[1]['command'] for c in tk.Button.call_args_list if c[1]['text'] == t('dlg_paste'))()
         tk.Entry.return_value.event_generate.assert_called_once_with('<<Paste>>')
@@ -1941,13 +1942,31 @@ class DialogsTest(unittest.TestCase):
         tk = mock.MagicMock()
         for chosen, want in (('D:/Cache', 'D:/Cache'), ('', None), ((), None)):  # a cancelled window gives back an empty string or tuple
             tk.filedialog.askdirectory.return_value = chosen
-            with mock.patch.dict(sys.modules, {'tkinter': tk, 'tkinter.filedialog': tk.filedialog}):
+            with mock.patch.dict(sys.modules, {'tkinter': tk, 'tkinter.filedialog': tk.filedialog}), mock.patch('ctypes.WinDLL', return_value=FakeClipboard()):
                 self.assertEqual(dialogs.pick_folder('title'), want)
         root = tk.Tk.return_value
         root.withdraw.assert_called()
         root.attributes.assert_called_with('-topmost', True)
         self.assertEqual(root.destroy.call_count, 3)  # whatever the answer
         tk.filedialog.askdirectory.assert_called_with(parent=root, title='title')
+
+    def test_every_window_opens_in_the_middle_of_the_window_in_front(self):
+        def rect(_, ref):  # a window on a screen left of the main one
+            r = ref._obj
+            r.left, r.top, r.right, r.bottom = -1900, 100, -900, 700
+            return 1
+        for front, want in ((rect, [mock.call('+-1600+350')]), (lambda *_: 0, [])):  # none in front: the system's place
+            for open_ in (lambda ui: ui.ask_code('key'), lambda ui: ui.show_code('CG1-AAAA'), lambda ui: ui.pick_folder()):
+                tk, fake = mock.MagicMock(), FakeClipboard()
+                fake.GetWindowRect = mock.Mock(side_effect=front)
+                root = tk.Tk.return_value
+                root.winfo_reqwidth.return_value, root.winfo_reqheight.return_value = 400, 100
+                with mock.patch.dict(sys.modules, {'tkinter': tk, 'tkinter.filedialog': tk.filedialog}), mock.patch('ctypes.WinDLL', return_value=fake):
+                    open_(dialogs.WindowsUI())
+                self.assertEqual(root.geometry.call_args_list, want)
+                steps = [c[0] for c in root.method_calls if c[0] in ('withdraw', 'update_idletasks', 'geometry', 'deiconify')]
+                self.assertEqual(steps[0], 'withdraw')  # never shown at the old place first
+                self.assertEqual('deiconify' in steps, not tk.filedialog.askdirectory.called)  # shown after all, but for the folder window's hidden parent
 
     def test_without_tkinter_the_folder_window_asks_for_the_path_in_the_command(self):
         for modules in ({'tkinter': None}, {'tkinter': mock.Mock(Tk=mock.Mock(side_effect=Exception('no Tcl')))}):  # no package, or no Tcl/Tk behind it
