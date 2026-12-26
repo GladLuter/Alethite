@@ -119,7 +119,7 @@ OWNER_TIMEOUT = 30  # the owner's own install or remove waits for a busy compute
 def _schtasks(args, run, timeout=3):
     if run is _RUN and args[0] != '/Query' and 'unittest' in sys.modules:  # a test that gave no `run` of its own: it twice changed the owner's real task
         raise RuntimeError('a test reached the real Task Scheduler: give it run=')
-    r = run([schtasks_exe(), *args], capture_output=True, timeout=timeout)  # by default 3 s: a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
+    r = run([schtasks_exe(), *args], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=timeout)  # by default 3 s: a hung scheduler must not hold the 8 s hooks: a step that waits twice (old task, new task) still ends under it
     out = (r.stdout or b'') + (r.stderr or b'')
     return r.returncode, out.decode('oem' if os.name == 'nt' else 'utf-8', errors='replace') if isinstance(out, bytes) else out  # schtasks speaks the OEM code page; the codec is Windows-only
 

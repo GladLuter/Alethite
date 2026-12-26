@@ -157,6 +157,7 @@ class TaskTest(unittest.TestCase):
 
         job._schtasks(['/Query', '/TN', 'x'], run)
         self.assertLess(seen['timeout'], 8)  # the mod kills the prompt hook after 8 s
+        self.assertEqual(seen['creationflags'], getattr(subprocess, 'CREATE_NO_WINDOW', 0))  # a caller with no console: no window
 
     def test_a_run_with_another_home_folder_leaves_the_owners_task_alone(self):  # a temp copy of the mod re-pointed the real task
         s = Scheduler({'Alethite': (45, 'C:\\clone\\cg.py')})

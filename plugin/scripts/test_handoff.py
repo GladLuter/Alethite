@@ -213,6 +213,11 @@ class HandoffTest(unittest.TestCase):
         self.assertIn('core.fsmonitor=false', seen[0])
         self.assertIn('log.showSignature=false', seen[0])
 
+    def test_git_opens_no_window(self):  # the background job (pythonw) has no console: every git got one of its own, 599 terminal tabs in a night
+        with mock.patch.object(handoff.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as run:
+            handoff._git('C:\\x', 'status')
+        self.assertEqual(run.call_args.kwargs['creationflags'], getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
     def test_no_git_on_path_is_a_failure_not_a_lookup_in_the_project(self):
         handoff._git_exe.cache_clear()
         try:
