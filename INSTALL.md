@@ -395,6 +395,8 @@ Alethite ships seven agent types. Each starts with only the tools it needs, so a
 
 It does not find more than `reviewer`. In a small trial, six tasks on the mod's own code, both found all 3 known bugs. The tester had 33 findings and the reviewer 34, and the tester cost 17% more. What you get for that is the sandbox. Two of the six reviewers went to the internet although the task forbade it, and the tester has no network at all. It also leaves its attack scripts for the next run.
 
+Use it for reliability and for your own rules: a run killed halfway, two runs at once, broken or old data. For the sign-in of a site, access rights and personal data start with `reviewer`, which reads the code, and with ordinary access tests in the project. Claude's own safeguards may stop an attack on such parts even when the site is yours. The mod cannot turn them off, so count a stopped part as unchecked.
+
 #### The sandbox of the tester
 
 - **What it is.** An AppContainer, the Windows fence that browsers use for their pages. Programs inside have no network and cannot read your files outside the copy. They can write only in the folders of the copy and in the folder Windows gives the sandbox, `%LOCALAPPDATA%\Packages\alethite.sandbox.<12 characters>`. That one is made anew with each copy. It is not a virtual machine: a hole in Windows itself would let a program out, so do not run malware in it. Windows only.

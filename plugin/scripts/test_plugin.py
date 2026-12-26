@@ -62,7 +62,8 @@ class ManifestTest(unittest.TestCase):
             if name == 'tester':
                 for word in ('control', 'NOT CHECKED', 'never', 'select:mcp__alethite__sandbox', 't.py scenarios'):
                     self.assertIn(word, body)
-                self.assertLessEqual(len(text.split()), 450)
+                self.assertIn('never reword', body)
+                self.assertLessEqual(len(text.split()), 490)
 
             if name == 'browser':
                 self.assertIn('If several browsers are connected and the task names none, list them and stop.', body)
