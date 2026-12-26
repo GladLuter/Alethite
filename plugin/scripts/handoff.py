@@ -40,6 +40,16 @@ def _git_exe():
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _console():
+    """creationflags for git: a hidden console only where this process has none to share (pythonw of the background job, a detached run),
+    or Windows opens a window for each git. Elsewhere none: a console made for every git doubles its time."""
+    if sys.platform != 'win32':
+        return 0
+    import ctypes  # here, not on top: only a run that calls git pays for it
+    return 0 if ctypes.windll.kernel32.GetConsoleCP() else subprocess.CREATE_NO_WINDOW
+
+
 def _run(root, *args):
     """The finished git, or the first line of why it did not run."""
     exe = _git_exe()
@@ -47,7 +57,7 @@ def _run(root, *args):
         return 'git is not on PATH'
     try:
         return subprocess.run([exe, '-C', root, *_SAFE, *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV, stdin=subprocess.DEVNULL,
-                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                              creationflags=_console())
     except subprocess.TimeoutExpired:  # its text is the whole command line, a different one for every folder
         return t('handoff_git_timeout', s=_GIT_SECONDS)
     except (OSError, subprocess.SubprocessError) as e:
