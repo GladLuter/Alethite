@@ -439,7 +439,7 @@ export const ru: Partial<Texts> = {
   cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <адрес> | minutes <N> | recheck <дни>]',
   agentsUsage: 'Используйте: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45, /al-agents recheck 7.',
   sandboxDescription:
-    'Для агента alethite:tester. Копия проекта в песочнице Windows без сети. Без copy: делает копию (project: папка git, по умолчанию папка чата). copy + command: запускает одну программу, без оболочки, до 600 секунд. copy + state: true: изменился ли проект с тех пор?',
+    'Для агента alethite:tester. Копия проекта в песочнице Windows без сети. Без copy: делает копию (project: папка git, по умолчанию папка чата; packages: пакеты Python или rust, php, node; base: коммит, файлы которого лягут в old/). copy + command: запускает одну программу, без оболочки, до 600 секунд. copy + state: true: изменился ли проект с тех пор?',
   sandboxBadInput: 'sandbox: без copy, чтобы сделать копию, или copy вместе с command или со state: true.',
   sandboxAsk: (project: string, place: string) => `Где разместить песочницу этого проекта? В ней копия файлов, и модель выполняет в ней команды:\n\n${project}\n\nМесто: ${place}. Своя папка для всех песочниц задаётся настройкой "sandboxDir" в файле настроек (его называет /al-health).`,
   sandboxAskYes: 'Рядом с папкой мода',

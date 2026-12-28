@@ -6324,8 +6324,8 @@ test('sandbox: without copy and project a copy of the chat folder, with the note
   answering(on, T.runAskYes)
   const m = await sandboxRig($, on, { 'sandbox-new': { ok: true, copy: COPY, state: 'abc', files: 3, note: 'NOTE' } })
   expect(await sbx($)).toEqual({ result: `copy: ${COPY}\nfiles: 3\nstate: abc\nNOTE` })
-  await sbx($, { project: 'C:/other', packages: ['numpy'] })
-  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy'] }])
+  await sbx($, { project: 'C:/other', packages: ['numpy', 'rust'], base: 'v1' })
+  expect(tasks(m, 'sandbox-new')).toEqual([{ project: 'C:/w' }, { project: 'C:/other', packages: ['numpy', 'rust'], base: 'v1' }])
 })
 
 test('sandbox: a place cg.py asks about is used only after the owner\'s Yes', async ($, on) => {

@@ -1712,6 +1712,7 @@ export const register: Register = (on, options) => {
             properties: {
               project: { type: 'string' },
               packages: { type: 'array', items: { type: 'string' } },
+              base: { type: 'string' },
               copy: { type: 'string' },
               command: { type: 'string' },
               stdin: { type: 'string' },
@@ -2351,8 +2352,8 @@ export const register: Register = (on, options) => {
   // By the project asked for, the last copy made for it and who got it (the main chat has no id); after a reload nothing is known.
   const sandboxes = new Map<string, { copy: string; state: string; agent?: string }>()
   on('tool.call', { tool: 'mcp__alethite__sandbox' }, async ($, e, next) => {
-    const input = e as unknown as { agentId?: string; project?: unknown; packages?: unknown; copy?: unknown; command?: unknown; stdin?: unknown; cwd?: unknown; seconds?: unknown; state?: unknown }
-    const { agentId, packages, copy, command, stdin, cwd } = input
+    const input = e as unknown as { agentId?: string; project?: unknown; packages?: unknown; base?: unknown; copy?: unknown; command?: unknown; stdin?: unknown; cwd?: unknown; seconds?: unknown; state?: unknown }
+    const { agentId, packages, base, copy, command, stdin, cwd } = input
     const ask = (name: string, task: object, timeoutMs?: number) => runCg($, python, [name], timeoutMs, JSON.stringify(task))
     try {
       if (copy === undefined) {
@@ -2361,7 +2362,7 @@ export const register: Register = (on, options) => {
         const held = sandboxes.get(project)
         // `take` frees the sandbox of a run that is over without the 15 minutes: its agent has ended, or it asks again itself
         const isOver = held && (held.agent === agentId || (held.agent !== undefined && ended.has(held.agent) && !running.has(held.agent)))
-        const task = { project, packages, take: isOver ? held.copy : undefined }
+        const task = { project, packages, base, take: isOver ? held.copy : undefined }
         let r = await ask('sandbox-new', task, 600_000)
         if (typeof r.ask === 'string') {
           // a copy lets a command print the files, and no permission is asked for reading them: the owner says yes to the folder

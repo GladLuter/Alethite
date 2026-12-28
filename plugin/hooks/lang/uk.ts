@@ -442,7 +442,7 @@ export const uk: Partial<Texts> = {
   cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <адреса> | minutes <N> | recheck <дні>]',
   agentsUsage: 'Використовуйте: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45, /al-agents recheck 7.',
   sandboxDescription:
-    'Для агента alethite:tester. Копія проєкту в пісочниці Windows без мережі. Без copy: робить копію (project: папка git, типово папка чату). copy + command: запускає одну програму, без оболонки, до 600 секунд. copy + state: true: чи змінився проєкт відтоді?',
+    'Для агента alethite:tester. Копія проєкту в пісочниці Windows без мережі. Без copy: робить копію (project: папка git, типово папка чату; packages: пакети Python або rust, php, node; base: коміт, файли якого ляжуть у old/). copy + command: запускає одну програму, без оболонки, до 600 секунд. copy + state: true: чи змінився проєкт відтоді?',
   sandboxBadInput: 'sandbox: без copy, щоб зробити копію, або copy разом із command чи зі state: true.',
   sandboxAsk: (project: string, place: string) => `Де розмістити пісочницю цього проєкту? У ній копія файлів, і модель виконує в ній команди:\n\n${project}\n\nМісце: ${place}. Власна тека для всіх пісочниць задається налаштуванням "sandboxDir" у файлі налаштувань (його називає /al-health).`,
   sandboxAskYes: 'Поруч із текою мода',

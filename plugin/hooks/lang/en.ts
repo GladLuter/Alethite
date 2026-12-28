@@ -441,7 +441,7 @@ export const en = {
   cgAgentsHint: '[check | key | external on|off | ollama on|off | openrouter on|off | url <address> | minutes <N> | recheck <days>]',
   agentsUsage: 'Use: /al-agents, /al-agents check, /al-agents key, /al-agents external on, /al-agents ollama off, /al-agents openrouter on, /al-agents url http://localhost:11434, /al-agents minutes 45, /al-agents recheck 7.',
   sandboxDescription:
-    "For the alethite:tester agent. A copy of the project in a Windows sandbox without network. No copy: makes one (project: a git folder, default the chat's). copy + command: runs one program, no shell, up to 600 seconds. copy + state: true: has the project changed since?",
+    "For the alethite:tester agent. A copy of the project in a Windows sandbox without network. No copy: makes one (project: a git folder, default the chat's; packages: Python packages, or rust, php, node; base: a commit whose files go to old/). copy + command: runs one program, no shell, up to 600 seconds. copy + state: true: has the project changed since?",
   sandboxBadInput: 'sandbox: give no copy to make one, or a copy with a command or with state: true.',
   sandboxAsk: (project: string, place: string) => `Where to put the sandbox of this project? It holds a copy of the files, and the model runs commands in it:\n\n${project}\n\nThe place: ${place}. For a folder of your own for every sandbox, set "sandboxDir" in the settings file (/al-health names it).`,
   sandboxAskYes: 'Beside the mod\'s folder',
