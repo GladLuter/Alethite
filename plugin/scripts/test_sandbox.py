@@ -736,7 +736,7 @@ class KindsTest(Base):
         repo(self.project, **{'.gitignore': 'vendor/\n', 'composer.json': '{}', 'vendor/a': 'x'})
         real = sandbox.handoff._run
         for command, more in (('check-ignore', {}), ('rev-parse', {'base': 'HEAD'})):
-            slow = lambda root, *args: 'too slow' if args[0] == command and args[1] != '--show-toplevel' and args[1] != '--git-common-dir' else real(root, *args)
+            slow = lambda root, *args, **limit: 'too slow' if args[0] == command and args[1] != '--show-toplevel' and args[1] != '--git-common-dir' else real(root, *args, **limit)
             with mock.patch.object(sandbox.handoff, '_run', slow):
                 self.clock += sandbox.IDLE
                 out = sandbox.new(self.project, ['php'], self.home, PLUGIN, **more)
