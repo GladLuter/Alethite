@@ -825,8 +825,8 @@ def _copy_commit(top, commit, old, away):
         raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
     # shortcut: the whole commit is held in memory, at most MAX_PROJECT; stream it when that is too much
     try:
-        p = subprocess.run([handoff._git_exe(), '-C', top, *handoff._SAFE, 'cat-file', '--batch'], input=b''.join(s + b'\n' for s, _ in blobs),
-                           capture_output=True, timeout=600, env=handoff._ENV, creationflags=handoff._console())
+        p = handoff._finish([handoff._git_exe(), '-C', top, *handoff._SAFE, 'cat-file', '--batch'], 600, b''.join(s + b'\n' for s, _ in blobs),
+                            handoff._console())
     except subprocess.TimeoutExpired:
         raise _No(t('sandbox_no_git', e='cat-file: over 600 s'))
     if p.returncode:

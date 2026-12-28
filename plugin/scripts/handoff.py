@@ -52,14 +52,27 @@ def _console():
     return 0 if ctypes.windll.kernel32.GetConsoleCP() else subprocess.CREATE_NO_WINDOW
 
 
+def _finish(argv, seconds, data=None, creationflags=0):
+    """subprocess.run for git with `data` on its input, but at its time the whole tree ends: git.exe of PATH may be a launcher (Git\\cmd), and
+    the git it started would hold the pipes, which run then waits for without a limit."""
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=_ENV, creationflags=creationflags)
+    try:
+        out, err = p.communicate(data, seconds)
+    except BaseException:
+        import agents  # here, not on top: only a git that hangs pays for it
+        agents._kill(p)
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def _run(root, *args):
     """The finished git, or the first line of why it did not run."""
     exe = _git_exe()
     if exe is None:
         return 'git is not on PATH'
     try:
-        return subprocess.run([exe, '-C', root, *_SAFE, *args], capture_output=True, timeout=_GIT_SECONDS, env=_ENV, stdin=subprocess.DEVNULL,
-                              creationflags=_console())
+        return _finish([exe, '-C', root, *_SAFE, *args], _GIT_SECONDS, creationflags=_console())
     except subprocess.TimeoutExpired:  # its text is the whole command line, a different one for every folder
         return t('handoff_git_timeout', s=_GIT_SECONDS)
     except (OSError, subprocess.SubprocessError) as e:

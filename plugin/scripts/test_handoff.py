@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -207,7 +208,7 @@ class HandoffTest(unittest.TestCase):
 
     def test_git_runs_by_its_full_path_without_the_repositorys_hooks(self):
         seen = []
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'', b'')):
+        with mock.patch.object(handoff, '_finish', side_effect=lambda argv, *a, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'', b'')):
             handoff._git('C:\\x', 'status', '--short')
         self.assertTrue(os.path.isabs(seen[0][0]), seen[0][0])
         self.assertIn('core.fsmonitor=false', seen[0])
@@ -216,12 +217,22 @@ class HandoffTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'consoles of Windows')
     def test_git_gets_a_hidden_console_only_where_there_is_none_to_share(self):  # the background job (pythonw) has none: 599 terminal tabs in a night
         code = ("import subprocess, handoff; seen = []\n"
-                "handoff.subprocess.run = lambda argv, **k: seen.append(k['creationflags']) or subprocess.CompletedProcess(argv, 0, b'', b'')\n"
+                "handoff._finish = lambda argv, *a, **k: seen.append(k['creationflags']) or subprocess.CompletedProcess(argv, 0, b'', b'')\n"
                 "handoff._git('.', 'status'); print(seen)")
         for parent, want in ((subprocess.DETACHED_PROCESS, subprocess.CREATE_NO_WINDOW),
                              (subprocess.CREATE_NO_WINDOW, 0)):  # a console of its own for each git doubled its time, and the guard of rm was late
             p = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(os.path.abspath(__file__)), capture_output=True, creationflags=parent)
             self.assertEqual(p.stdout.decode().strip(), '[%d]' % want, p.stderr)
+
+    def test_a_git_over_its_time_ends_with_all_it_started(self):  # Git\cmd\git.exe is a launcher: the git it starts holds the pipes
+        mark = os.path.join(self.tmp, 'late')
+        late = "import time; time.sleep(25); open(%r, 'w')" % mark
+        began = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            handoff._finish([sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", %r])' % late], 3)
+        self.assertLess(time.monotonic() - began, 20)
+        time.sleep(max(0, 28 - (time.monotonic() - began)))
+        self.assertFalse(os.path.exists(mark))
 
     def test_no_git_on_path_is_a_failure_not_a_lookup_in_the_project(self):
         handoff._git_exe.cache_clear()
@@ -286,13 +297,13 @@ class HandoffTest(unittest.TestCase):
 
     def test_a_filter_name_that_is_no_utf8_gets_no_status(self):  # it could not be named to -c as the config spells it
         seen = []
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.ok.clean\0filter.\xff.clean\0', b'')):
+        with mock.patch.object(handoff, '_finish', side_effect=lambda argv, *a, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.ok.clean\0filter.\xff.clean\0', b'')):
             self.assertEqual(handoff._status('C:\\x'), ['(git: %s)' % t('handoff_filter_name')])
         self.assertEqual(len(seen), 1)  # no status ran
 
     def test_status_leaves_submodules_out(self):
         seen = []
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.x.clean\0', b'')):
+        with mock.patch.object(handoff, '_finish', side_effect=lambda argv, *a, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b'filter.x.clean\0', b'')):
             handoff._status('C:\\x')
         self.assertEqual(seen[1][-3:], ['status', '--short', '--ignore-submodules=all'])
         self.assertIn('filter.x.clean=', seen[1])
@@ -301,7 +312,7 @@ class HandoffTest(unittest.TestCase):
     def test_git_timeout_is_one_short_line(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['git', '-C', 'C:\\x', 'status'], 10)) as run:
+        with mock.patch.object(handoff, '_finish', side_effect=subprocess.TimeoutExpired(['git', '-C', 'C:\\x', 'status'], 10)) as run:
             t = self.build()
         self.assertEqual(run.call_count, 1)  # a hung git is not asked again: the mod waits 120 s for the whole handoff
         self.assertEqual(t.count('(git: git не ответил за 10 с)'), 1)  # once for every folder, not a command line per folder
@@ -310,7 +321,7 @@ class HandoffTest(unittest.TestCase):
     def test_git_failure_is_reported_once(self):
         self.write('P/S.jsonl', [u('сделай'), a([tool('Edit', file_path=os.path.join(self.tmp, 'a.txt')),
                                                 tool('Edit', file_path=os.path.join(self.projects, 'b.txt'))])])
-        with mock.patch.object(handoff.subprocess, 'run', side_effect=OSError('нет git')):
+        with mock.patch.object(handoff, '_finish', side_effect=OSError('нет git')):
             t = self.build()
         self.assertEqual(t.count('(git: нет git)'), 1)
 
