@@ -64,6 +64,9 @@ class RunTest(unittest.TestCase):
     def test_traces_a_console_window(self):
         self.write('a.py', CHILD % ('run', 1, ''))
         code, out = self.t('traces', '1', sys.executable, 'a.py')
+        if not sandbox_t.desktop():  # a build server: said, not taken for a clean one
+            self.assertIn('NO DESKTOP', out)
+            return
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r'WINDOW \S+ of python')
 
@@ -72,7 +75,7 @@ class RunTest(unittest.TestCase):
         code, out = self.t('traces', '2', sys.executable, 'a.py')
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r'^2 runs; started per run: (conhost.exe \d, )?python')
-        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertEqual(len(out.splitlines()), 1 if sandbox_t.desktop() else 2, out)
 
     def test_traces_what_grows(self):
         self.write('a.py', "import os\nopen('home/log', 'a').write('12345')\nopen('tmp/%d' % os.getpid(), 'w')\nraise SystemExit(3)\n")

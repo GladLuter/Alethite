@@ -117,6 +117,14 @@ def _windows_api():
     return k, u, nt
 
 
+def desktop():
+    """Whether windows can be seen from here: a service, such as a build server, has a window station of its own that shows none."""
+    u, flags = ctypes.WinDLL('user32'), (wintypes.DWORD * 3)()  # USEROBJECTFLAGS: the third is dwFlags
+    u.GetProcessWindowStation.restype = wintypes.HANDLE
+    u.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    return bool(u.GetUserObjectInformationW(u.GetProcessWindowStation(), 1, flags, ctypes.sizeof(flags), None) and flags[2] & 1)
+
+
 class Tree:
     """A program and all it starts, held in a job object whose completion port tells of every new process. Leaving ends them all."""
 
@@ -236,6 +244,8 @@ def traces(n, args, root, seconds=60):
         print('STILL ALIVE %s: %d, in %d of %d runs' % (name, count, left_runs[name], n))
     for (kind, name), runs in sorted(windows.items()):
         print('WINDOW %s of %s, in %d of %d runs' % (kind, name, runs, n))
+    if not desktop():
+        print('NO DESKTOP here: windows were not looked at')
     added = sorted(set(shots[-1]) - set(shots[0]))
     if added:
         print('GROWS: %d files added: %s' % (len(added), ', '.join(added[:5])))
