@@ -3,6 +3,7 @@
 use crate::tools::{clean_env, collect, decode, drain, split_args, Job, Kept};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -47,6 +48,10 @@ pub struct SandboxTask {
     stdin: Option<String>,
     seconds: Option<u64>,
     result_chars: Option<usize>,
+    /// Folders for PATH after the sandbox's Python, before System32.
+    path: Option<Vec<PathBuf>>,
+    /// Variables set on top of the others.
+    env: Option<BTreeMap<String, String>>,
 }
 
 /// The task of `sandbox-drop` and `sandbox-rights`.
@@ -681,13 +686,36 @@ fn temp_folder(work: &Path, profile: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The host's variables that `clean_env` keeps, with the user's folders moved into the copy.
-fn environment(work: &Path) -> Result<Vec<(OsString, OsString)>, String> {
+/// The variables that say where a program looks and writes: a task does not set them.
+const OURS: &[&str] = &[
+    "PATH",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
+/// The host's variables that `clean_env` keeps, with the user's folders moved into the copy, then what the task adds.
+fn environment(
+    work: &Path,
+    folders: &[PathBuf],
+    vars: &BTreeMap<String, String>,
+) -> Result<Vec<(OsString, OsString)>, String> {
     let mut c = std::process::Command::new("unused");
     clean_env(&mut c);
     let system = system32()?;
     let mut path = OsString::from(work.join(r"tools\python"));
-    for dir in [system.clone(), system.join(r"WindowsPowerShell\v1.0")] {
+    for dir in folders {
+        // a `;` or a NUL would turn one folder into another entry, or cut the block
+        let text = dir.as_os_str().to_string_lossy();
+        if !dir.is_absolute() || text.contains([';', '\0']) {
+            return Err(format!("path takes absolute folders without ';': {dir:?}"));
+        }
+    }
+    let own = [system.clone(), system.join(r"WindowsPowerShell\v1.0")];
+    for dir in folders.iter().chain(&own) {
         path.push(";");
         path.push(dir);
     }
@@ -703,6 +731,15 @@ fn environment(work: &Path) -> Result<Vec<(OsString, OsString)>, String> {
     }
     for name in ["USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"] {
         c.env(name, work.join("home"));
+    }
+    for (name, value) in vars {
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return Err(format!("env holds no variable: {name:?}"));
+        }
+        if OURS.iter().any(|ours| name.eq_ignore_ascii_case(ours)) {
+            return Err(format!("env may not set {name}: the sandbox sets it"));
+        }
+        c.env(name, value);
     }
     // std keeps them sorted without regard to case, as an environment block wants
     Ok(c.get_envs()
@@ -802,7 +839,11 @@ fn try_run(t: SandboxTask) -> Result<Value, No> {
     let argv = split_args(command)
         .filter(|a| !a.is_empty() && !command.is_empty())
         .ok_or("cannot split the command into arguments")?;
-    let env = environment(&t.work)?;
+    let env = environment(
+        &t.work,
+        &t.path.unwrap_or_default(),
+        &t.env.unwrap_or_default(),
+    )?;
     let path = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
@@ -1394,7 +1435,7 @@ mod tests {
     #[test]
     fn null_in_an_optional_field_is_no_field() {
         let (_t, work) = sandbox("sb-null");
-        let task = json!({"command": "cmd.exe /c exit 0", "cwd": null, "stdin": null, "seconds": null, "resultChars": null});
+        let task = json!({"command": "cmd.exe /c exit 0", "cwd": null, "stdin": null, "seconds": null, "resultChars": null, "path": null, "env": null});
         assert_eq!(go(&work, task)["ok"], true);
     }
 
@@ -1429,6 +1470,73 @@ mod tests {
         assert!(out.lines().any(|l| l == "PYTHONUTF8=1"), "{out}");
         let v = sh(&work, r"cmd.exe /c echo x> %TEMP%\t.txt");
         assert_eq!(v["exit"], 0, "{v}");
+    }
+
+    #[test]
+    fn a_task_adds_folders_to_path_and_variables() {
+        let (_t, work) = sandbox("sb-add");
+        let (python, more) = (work.join(r"tools\python"), work.join(r"tools\more"));
+        for (dir, name, of) in [
+            (&python, "al-both", "cmd.exe"),
+            (&more, "al-both", "where.exe"),
+            (&more, "al-more", "cmd.exe"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            let exe = dir.join(format!("{name}.exe"));
+            std::fs::copy(system32().unwrap().join(of), exe).unwrap();
+        }
+        let task = |command: &str| {
+            let v = go(
+                &work,
+                json!({"command": command, "path": [&more], "env": {"AL_ONE": "a b=c", "pythonutf8": "0"}}),
+            );
+            assert_eq!(v["ok"], true, "{v}");
+            text(&v, "stdout").to_lowercase()
+        };
+        let out = task("al-more /c set");
+        let order = format!(
+            "path={};{};{};",
+            python.display(),
+            more.display(),
+            system32().unwrap().display()
+        )
+        .to_lowercase();
+        assert!(out.lines().any(|l| l.starts_with(&order)), "{out}");
+        assert!(out.lines().any(|l| l == "al_one=a b=c"), "{out}");
+        assert!(out.lines().any(|l| l == "pythonutf8=0"), "{out}");
+        // the same name in both: the one of tools\python runs, a cmd.exe and not a where.exe
+        assert!(task("al-both /c echo from-python").contains("from-python"));
+    }
+
+    #[test]
+    fn a_task_cannot_move_the_sandboxes_folders() {
+        let (_t, work) = folders("sb-refused");
+        let refused = |field: &str, value: Value| {
+            let mut task = json!({"command": "cmd.exe /c exit 0"});
+            task[field] = value;
+            let v = go(&work, task);
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(text(&v, "error").starts_with(field), "{v}");
+        };
+        for dir in ["", "tools", r"C:tools", r"\tools", r"C:\a;b", "C:\\a\u{0}"] {
+            refused("path", json!([dir]));
+        }
+        for name in [
+            "",
+            "A=B",
+            "=C:",
+            "A\u{0}",
+            "Path",
+            "temp",
+            "TMP",
+            "UserProfile",
+            "home",
+            "AppData",
+            "LOCALAPPDATA",
+        ] {
+            refused("env", json!({ name: "x" }));
+        }
+        refused("env", json!({"A": "x\u{0}y"}));
     }
 
     #[test]
