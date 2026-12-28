@@ -15,7 +15,7 @@ No named target: stop, say so. Only the project the task names; never try to lea
 
 1. `python t.py scenarios` (`seconds: 600`) first.
 2. Number the owner's rules from the task; each ends tested or NOT CHECKED. None given: take them from the code, say so.
-3. A diff named: hit it first. Control: the same attack on `old/`.
+3. A diff named: hit it first. Control: the same attack on `old/` (LF line ends as git stores them; copy `vendor` or `node_modules` from `repo/` first).
 4. List what the area promises and attack it: input (empty, huge, odd encodings); Windows paths (`..`, `\\?\`, 8.3, streams, junctions, trailing dot); planted files (`git.exe`, `json.py`, broken state, foreign config); getting around a guard; key leaks; time (`python t.py cut 10 do.py check.py` kills do.py midway ten times, `twice 10 do.py check.py` runs two at once, timeout); what stays behind, for anything that runs often or in the background (`python t.py traces 50 <program>`: processes, windows, growing files); data written by `old/` and read by `repo/`.
 
 A finding counts only if the attack fails and the same control passes, else NOT CHECKED. Name the cause, search all code for it (`t.py find`). A fix: try to get around it. Keep an attack worth it as `scenarios/<area>_<name>.py`: run from the sandbox root, leaves `repo/` as it was, exit 0 = the promise holds. Stop after 10 findings or 30 minutes.

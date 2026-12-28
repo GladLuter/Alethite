@@ -160,6 +160,8 @@ fn system32() -> Result<PathBuf, String> {
     Ok(PathBuf::from(root).join("System32"))
 }
 
+const TOOLS: [&str; 5] = ["python", "node", "php", "rust", "crates"];
+
 fn try_grant(t: GrantTask) -> Result<(), No> {
     work_dir(&t.work)?;
     let name = profile_name(&t.work)?;
@@ -219,11 +221,13 @@ fn try_grant(t: GrantTask) -> Result<(), No> {
             Ok(())
         };
         walk(&work, &t.work, &visit)?;
-        // the kept Python stands beside `work` while the rights are given (sandbox.py, `_aside`)
-        let mut aside = work.clone().into_os_string();
-        aside.push(".python");
-        if plain_dir(Path::new(&aside)) {
-            walk(Path::new(&aside), &t.work.join(r"tools\python"), &visit)?;
+        // the kept tools stand beside `work` while the rights are given (sandbox.py, `TOOLS` and `_aside`)
+        for name in TOOLS {
+            let mut aside = work.clone().into_os_string();
+            aside.push(format!(".{name}"));
+            if plain_dir(Path::new(&aside)) {
+                walk(Path::new(&aside), &t.work.join("tools").join(name), &visit)?;
+            }
         }
         give(&work, "RX")?;
         for folder in &t.write {
@@ -1710,6 +1714,18 @@ mod tests {
     #[test]
     fn a_grant_looks_at_every_file_and_folder() {
         let (t, work) = folders("sb-open-grant");
+        // every folder set aside, not the Python alone
+        for name in ["node", "php", "rust", "crates"] {
+            let mut aside = work.clone().into_os_string();
+            aside.push(format!(".{name}"));
+            let file = PathBuf::from(&aside).join("s");
+            std::fs::create_dir_all(&aside).unwrap();
+            std::fs::write(&file, "x").unwrap();
+            open_to(&file, EVERYONE, "R");
+            let named = work.join("tools").join(name).join("s");
+            assert_eq!(refused_for(&give(&work, &WRITE), &named), [everyone()]);
+            icacls(&file, &["/remove", EVERYONE]);
+        }
         let deep = work.join(r"scenarios\a\b");
         let mut aside = work.clone().into_os_string();
         aside.push(".python");

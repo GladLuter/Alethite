@@ -12,7 +12,9 @@ from transcripts import HANDOFF_END, HANDOFF_START, defused, find_session, read_
 
 _CAP = 10500  # the whole text
 _STOPPED_CAP = 7000  # the "where we stopped" section
-_ENV = dict(os.environ, LC_ALL='C', GIT_OPTIONAL_LOCKS='0')  # English errors for the "not a repository" check; status must not write to the owner's repo
+# English errors for the "not a repository" check; status must not write to the owner's repo; no git here may go online or start the program
+# the repository's config names for it: a partial clone fetches what it misses with `remote.<n>.uploadpack`
+_ENV = dict(os.environ, LC_ALL='C', GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='none', GIT_NO_LAZY_FETCH='1')
 _GIT_SECONDS = 10
 _LINE = 160  # a line of git output: a commit subject or a path
 

@@ -7,8 +7,9 @@ A scenario is scenarios/<area>_<name>.py: run from the root of the sandbox, exit
 run by node, when there is one.
 
 traces runs the program n times with no console, as a background job has none, and tells what it starts, what it leaves alive, which
-windows it opens and which files of repo/, tmp/ and home/ pile up (exit 1: something stayed alive or a window was seen). cut ends do.py
-with all it started at n points of its run and runs check.py after each. twice runs two do.py at once, then check.py, n times over.
+windows it opens and which files of repo/, tmp/ and home/ pile up (exit 1: something stayed alive or a window was seen; 2: it could not
+start or failed every time). cut ends do.py with all it started at n points of its run, timed on its second whole run, and runs
+check.py after each. twice runs two do.py at once, then check.py, n times over.
 do.py and check.py are run from the root of the sandbox. No program gets more than 60 s. These three need Windows."""
 import collections
 import ctypes
@@ -22,6 +23,7 @@ import time
 from ctypes import wintypes
 
 SUSPENDED, DETACHED, NO_WINDOW = 0x4, 0x8, 0x08000000
+NOT_STARTED = (0xC0000135, 0xC0000142, 0xC000007B)  # a DLL is missing, does not load, or is of the wrong kind: the program never ran
 
 
 def lines(path):
@@ -37,7 +39,8 @@ def files(top):
     if os.path.isfile(top):
         yield top
     for folder, dirs, names in os.walk(top):
-        dirs[:] = sorted(d for d in dirs if not getattr(os.lstat(os.path.join(folder, d)), 'st_reparse_tag', 0))  # a link may lead round
+        dirs[:] = sorted(d for d in dirs if not getattr(os.lstat(os.path.join(folder, d)), 'st_reparse_tag', 0)  # a link may lead round
+                         and not os.path.isfile(os.path.join(folder, d, 'CACHEDIR.TAG')))  # a build's cache, such as cargo's target
         for name in sorted(names):
             yield os.path.join(folder, name)
 
@@ -173,7 +176,8 @@ class Tree:
 
     def alive(self):
         pids = _Pids()
-        self.k.QueryInformationJobObject(self.job, 3, ctypes.byref(pids), ctypes.sizeof(pids), None)
+        if not self.k.QueryInformationJobObject(self.job, 3, ctypes.byref(pids), ctypes.sizeof(pids), None) and ctypes.get_last_error() != 234:
+            raise ctypes.WinError(ctypes.get_last_error())  # an empty list would read as "nothing left"; 234: more than fit, those are told
         return list(pids.ids[:pids.listed])
 
     def end(self):
@@ -239,7 +243,15 @@ def traces(n, args, root, seconds=60):
         each = [shot.get(path, 0) for shot in shots]
         if (n > 1 or path in shots[0]) and all(a < b for a, b in zip(each, each[1:])):
             print('GROWS: %s, %g bytes per run' % (path, round((each[-1] - each[0]) / n, 1)))
-    return 1 if left or windows or codes[None] else 0
+    if left or windows or codes[None]:
+        return 1
+    if any(codes[code] for code in NOT_STARTED):
+        print('could not start, so nothing was looked at')
+        return 2
+    if not codes[0]:
+        print('every run ended with an error, so what a good one leaves was not seen')
+        return 2
+    return 0
 
 
 def script(path, root, seconds):
@@ -257,24 +269,35 @@ def told(what, result, seconds):
 
 
 def cut(n, do, check, root, seconds=60):
-    began = time.monotonic()
-    whole = script(do, root, seconds)
-    took = time.monotonic() - began
-    for what, result in (('do', whole), ('check', script(check, root, seconds) if whole[0] == 0 else None)):
-        if result and result[0] != 0:
-            print('not cut, the whole run already fails: ' + told(what, result, seconds))
-            return 2
+    for _ in range(2):  # the first run may build a cache: the second one is timed
+        began = time.monotonic()
+        whole = script(do, root, seconds)
+        took = time.monotonic() - began
+        for what, result in (('do', whole), ('check', script(check, root, seconds) if whole[0] == 0 else None)):
+            if result and result[0] != 0:
+                print('not cut, the whole run already fails: ' + told(what, result, seconds))
+                return 2
     print('whole run: %.2f s' % took)
-    failed = 0
+    cuts = failed = 0
     for i in range(1, n + 1):
         at = took * i / (n + 1)
         with tempfile.TemporaryFile() as out, Tree([sys.executable, do], out, cwd=root) as tree:
-            tree.wait(at)
+            code = tree.wait(at)
+            # what it started and left running is still there to cut; a console host only lingers
+            ended = code is not None and all(pid == tree.process.pid or tree.name(pid) == 'conhost.exe' for pid in tree.alive())
+            said = last(out)
+        if ended:
+            failed += code != 0  # it broke by itself on what an earlier cut left
+            print('at %.2f s: do.py had already ended, not cut' % at + ('' if code == 0 else ': ' + told('do', (code, said), seconds)), flush=True)
+            continue
+        cuts += 1
         result = script(check, root, seconds)
         failed += result[0] != 0
         print('cut at %.2f s: %s' % (at, told('check', result, seconds)), flush=True)
-    print('%d cuts, %d failed' % (n, failed))
-    return 1 if failed else 0
+    print('%d cuts, %d failed' % (cuts, failed))
+    if not cuts and not failed:
+        print('nothing was cut: do.py ended before every point')
+    return 1 if failed else 0 if cuts else 2
 
 
 def twice(n, do, check, root, seconds=60):

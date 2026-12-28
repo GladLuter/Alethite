@@ -42,6 +42,8 @@ TOOLS = ('python', *KINDS, 'crates')  # the folders of tools/
 CRATES_IO = ('registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/')
 MAX_TOOL = 1024 * 1024 * 1024
 MAX_IGNORED = 500 * 1024 * 1024
+MAX_IGNORED_FILES = 50_000
+MIN_NODE = 10 * 1024 * 1024  # a smaller node.exe is a shim of a version manager
 WRITE = ('repo', 'tmp', 'home', 'scenarios', 'old')  # what the container may write; the rest it only reads
 ID = r'(?:[\w-]{1,40}-)?[0-9a-f]{12}'  # the folder name of the project, for the owner to read, and the hash of its path
 COPY = '(%s)-([0-9a-f]{6})' % ID
@@ -167,12 +169,15 @@ def _checked(answer, root=None):
     rights = answer.get('rights')
     if not rights:
         return answer
-    if root:  # the owner's lines may take the container's right from the kept Python, and others may have changed it: built anew
+    tools = os.path.join(root, 'tools') if root else None
+    # the owner's lines may take the container's right from the kept Python, and others may have changed it: built anew. Not through a
+    # junction in place of tools: what it points at is not ours
+    if tools and not (os.path.lexists(tools) and _is_link(os.lstat(tools))):
         for name in ('python', *KINDS):
             with contextlib.suppress(OSError):
-                os.remove(os.path.join(root, 'tools', name, KEY))
+                os.remove(os.path.join(tools, name, KEY))
         with contextlib.suppress(OSError):
-            _delete(os.path.join(root, 'tools', 'crates'))
+            _delete(os.path.join(tools, 'crates'))
     path = rights['path']
     raise _Others(t('sandbox_rights', path=path, who=', '.join(rights['who']), lines=_repair(path, root, rights.get('owner'))))
 
@@ -370,7 +375,9 @@ def _state(top, away):
     # one recheck, comparing each file with its blob in HEAD is not worth it. So do a file with a git filter (as LFS has) whose time
     # changed (until the owner's `git status`) and a commit of the tested changes.
     head = handoff._run(top, 'rev-parse', '--short=12', 'HEAD')
-    commit = head.stdout.decode('ascii').strip() if not isinstance(head, str) and head.returncode == 0 else 'no-commit'
+    if isinstance(head, str):
+        raise _No(t('sandbox_no_git', e=head))
+    commit = head.stdout.decode('ascii').strip() if head.returncode == 0 else 'no-commit'
     off, why = handoff._filters_off(top)
     if why is not None:
         raise _No(t('sandbox_no_git', e=why))
@@ -394,7 +401,7 @@ def _state(top, away):
 
 
 def _digest(repo):
-    """One word for the files of `repo` by name, size and time; __pycache__ is a run's own."""
+    """One word for the files of `repo` by name, size and time; __pycache__ and cargo's target (CACHEDIR.TAG) are a run's own."""
     h, folders = hashlib.sha256(), [_long(repo)]
     while folders:
         folder = folders.pop()
@@ -402,7 +409,7 @@ def _digest(repo):
             path = os.path.join(folder, name)
             st = os.lstat(path)
             if stat.S_ISDIR(st.st_mode) and not _is_link(st):
-                if name != '__pycache__':
+                if name != '__pycache__' and not os.path.isfile(os.path.join(path, 'CACHEDIR.TAG')):
                     folders.append(path)
             else:
                 h.update(('%s\0%d\0%d\0' % (path, st.st_size, st.st_mtime_ns)).encode('utf-8', errors='surrogatepass'))
@@ -525,15 +532,20 @@ def _swap(target, key, exe, copy, name):
 
 # ---- Node, PHP and Rust
 
-def _walk(folder, left=()):
-    """(path below `folder`, size) of every file in it but the top ones named in `left`; links and junctions are not followed."""
+def _walk(folder, left=(), skip=(), links=None):
+    """(path below `folder`, size) of every file in it but the top ones named in `left` and, at any depth, those named in `skip`; links
+    and junctions are not followed, their paths go into `links`."""
     todo = ['']
     while todo:
         below = todo.pop()
         with os.scandir(_long(os.path.join(folder, below))) as it:
             for e in it:
                 st, name = e.stat(follow_symlinks=False), os.path.join(below, e.name)
-                if _is_link(st) or name.lower() in left:
+                if name.lower() in left or e.name.lower() in skip:
+                    continue
+                if _is_link(st):
+                    if links is not None:
+                        links.append(name)
                     continue
                 if stat.S_ISDIR(st.st_mode):
                     todo.append(name)
@@ -541,11 +553,20 @@ def _walk(folder, left=()):
                     yield name, st.st_size
 
 
-def _copy_files(source, dest, names):
+def _copy_files(source, dest, names, failed=None):
+    """The files `names` of `source` into `dest`. One that is gone, locked or refused raises, or with a list `failed` goes into it."""
     def one(name):
-        target = _long(os.path.join(dest, name))
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(_long(os.path.join(source, name)), target)
+        path, target = _long(os.path.join(source, name)), _long(os.path.join(dest, name))
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(path, target)
+        except (FileNotFoundError, PermissionError):  # anything else (a full disk) fails `new`
+            if failed is None:
+                raise
+            if os.path.lexists(path):  # else deleted since it was listed
+                failed.append(name)
+                with contextlib.suppress(OSError):
+                    _delete(target)  # an empty or cut file would be read as the real one
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         list(pool.map(one, names))
 
@@ -600,14 +621,19 @@ def _tool(root, kind, repo, files):
     else:
         path = _program(kind)
         source, exe = os.path.dirname(path), kind + '.exe'
-    st = os.stat(os.path.join(source, exe))
+        if (kind == 'node' and os.path.getsize(path) < MIN_NODE
+                or kind == 'php' and not glob.glob(os.path.join(glob.escape(source), 'php*.dll'))):
+            raise _No(t('sandbox_shim', name=kind, path=path))
+    names = [exe] if kind == 'node' else [n for n, _ in _walk(source, ('share',) if kind == 'rust' else ())]
+    stats = [os.stat(_long(os.path.join(source, n))) for n in names]
+    size = sum(s.st_size for s in stats)
 
     def copy(new):
-        names = [(exe, st.st_size)] if kind == 'node' else list(_walk(source, ('share',) if kind == 'rust' else ()))
-        if sum(size for _, size in names) > MAX_TOOL:
+        if size > MAX_TOOL:
             raise _No(t('sandbox_tool_big', name=kind, mb=MAX_TOOL >> 20))
-        _copy_files(source, new, [name for name, _ in names])
-    return _swap(os.path.join(root, 'tools', kind), [source, st.st_size, st.st_mtime_ns], exe, copy, kind)
+        _copy_files(source, new, names)
+    key = [source, len(stats), size, max(s.st_mtime_ns for s in stats)]  # of all that is copied: php.ini, `rustup component add`
+    return _swap(os.path.join(root, 'tools', kind), key, exe, copy, kind)
 
 
 def _safe(parts):
@@ -621,7 +647,10 @@ def _locked(repo, files):
     for name, _ in files:
         if name.rpartition('/')[2] != 'Cargo.lock':
             continue
-        for block in _read(os.path.join(repo, name)).split('[[package]]')[1:]:
+        # at every table: the last package must not take the lines of a [[patch.unused]] after it
+        for block in re.split(r'^\[\[', _read(os.path.join(repo, name)), flags=re.M)[1:]:
+            if not block.startswith('package]]'):
+                continue
             f = dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"', block, re.M))
             if 'source' not in f:
                 continue
@@ -716,7 +745,7 @@ def _environment(root, kinds):
            'NODE_OPTIONS': '--preserve-symlinks --preserve-symlinks-main'}
     path = [os.path.join(root, 'tools', k, *(['bin'] if k == 'rust' else [])) for k in KINDS if k in kinds]
     if 'rust' in kinds:
-        env.update(CARGO_BUILD_JOBS='4', CARGO_TARGET_DIR=os.path.join(root, 'tmp', 'target'))
+        env['CARGO_BUILD_JOBS'] = '4'  # no CARGO_TARGET_DIR: one for repo/ and old/ would give one the build of the other
         found = _msvc()
         if found:
             path += found[0]
@@ -726,9 +755,9 @@ def _environment(root, kinds):
 
 # ---- what else is copied
 
-def _ignored(top, files, kinds):
+def _ignored(top, files, kinds, links):
     """[(name, size)] of the installed packages the tests of these kinds need and git ignores: `vendor` beside each composer.json,
-    `node_modules` beside each package.json. No other ignored file."""
+    `node_modules` beside each package.json, without `.git`. No other ignored file. The links left out go into `links`."""
     wanted = dict((('composer.json', 'vendor') if k == 'php' else ('package.json', 'node_modules')) for k in kinds if k != 'rust')
     found, total = [], 0
     for name, _ in files:
@@ -744,19 +773,35 @@ def _ignored(top, files, kinds):
             continue
         # a name inside it: `vendor/` and `vendor/*` both match. One that is not ignored is in the copy already
         ignored = handoff._run(top, 'check-ignore', '-q', '--no-index', '--', folder + '/_')
-        if isinstance(ignored, str) or ignored.returncode:
+        if isinstance(ignored, str):
+            raise _No(t('sandbox_no_git', e=ignored))
+        if ignored.returncode:
             continue
-        for inside, size in _walk(os.path.join(top, folder)):
+        skipped = []
+        for inside, size in _walk(os.path.join(top, folder), skip=('.git',), links=skipped):
             total += size
-            if total > MAX_IGNORED:
-                raise _No(t('sandbox_ignored_big', mb=MAX_IGNORED >> 20))
             found.append((folder + '/' + inside.replace('\\', '/'), size))
+            if total > MAX_IGNORED or len(found) > MAX_IGNORED_FILES:
+                raise _No(t('sandbox_ignored_big', mb=MAX_IGNORED >> 20, files=MAX_IGNORED_FILES))
+        links += [folder + '/' + p.replace('\\', '/') for p in skipped]
     return found
+
+
+def _lock_file(top, files):
+    """([(name, size)] of the ignored Cargo.lock to take along, notes): libraries ignore it, and without one no crate can be chosen."""
+    tomls = sorted((n.count('/'), n) for n, _ in files if n.rpartition('/')[2] == 'Cargo.toml')
+    if not tomls or any(n.rpartition('/')[2] == 'Cargo.lock' for n, _ in files):
+        return [], []
+    name = tomls[0][1][:-len('toml')] + 'lock'  # beside the topmost one
+    st = _plain(top, name, {})
+    return ([(name, st.st_size)], []) if st else ([], [t('sandbox_no_lock')])
 
 
 def _commit(top, since):
     p = handoff._run(top, 'rev-parse', '--verify', '-q', '--end-of-options', since + '^{commit}') if isinstance(since, str) else None
-    if p is None or isinstance(p, str) or p.returncode:
+    if isinstance(p, str):
+        raise _No(t('sandbox_no_git', e=p))
+    if p is None or p.returncode:
         raise _No(t('sandbox_bad_base', base=since))
     return p.stdout.decode('ascii').split()[-1]
 
@@ -772,6 +817,8 @@ def _copy_commit(top, commit, old, away):
         name = name.decode('utf-8', errors='surrogateescape')
         if kind != b'blob' or mode == b'120000' or not _safe(name.split('/')) or (name.lower() + '/').startswith(tuple(left)):
             continue
+        if not size.isdigit():  # a partial clone does not hold it, and nothing is fetched
+            raise _No(t('sandbox_base_missing', commit=commit[:12]))
         total += int(size)
         blobs.append((sha, name))
     if total > MAX_PROJECT:
@@ -1119,22 +1166,13 @@ def _aside(root):
 def _copy_project(top, repo, files):
     """(how many files went into `repo`, what there is to say about it). The content alone: no ACL, attributes or EFS of the source."""
     # shortcut: the whole project is copied each time; compare by content once that takes more than 10 s
-    count, long, failed = 0, 0, []
-    for name, _ in files:
-        source, target = _long(os.path.join(top, name)), os.path.join(repo, name)
-        try:
-            os.makedirs(_long(os.path.dirname(target)), exist_ok=True)
-            shutil.copyfile(source, _long(target))
-        except (FileNotFoundError, PermissionError):  # gone, locked or refused; anything else (a full disk) fails `new`
-            if os.path.lexists(source):  # else deleted since it was listed
-                failed.append(name)
-                with contextlib.suppress(OSError):
-                    _delete(target)  # an empty or cut file would be read as the real one
-            continue
-        count += 1
-        long += len(target) >= 260
+    names, failed = [name for name, _ in files], []
+    _copy_files(top, repo, names, failed)
+    copied = [name for name in names if os.path.isfile(_long(os.path.join(repo, name)))]
+    long = sum(len(os.path.join(repo, name)) >= 260 for name in copied)
+    failed.sort(key=names.index)  # the threads end in any order
     notes = [t('sandbox_not_copied', n=len(failed), name=failed[0])] if failed else []
-    return count, notes + ([t('sandbox_long_paths', n=long)] if long else [])
+    return len(copied), notes + ([t('sandbox_long_paths', n=long)] if long else [])
 
 
 def _build(root, top, packages, run, home, plugin_dir, commit):
@@ -1178,7 +1216,11 @@ def _build(root, top, packages, run, home, plugin_dir, commit):
             break
     else:
         notes.append(t('sandbox_changed'))
-    notes += _copy_project(top, repo, _ignored(top, files, kinds))[1]
+    notes += _copy_project(top, repo, _ignored(top, files, kinds, links))[1]
+    if 'rust' in kinds:
+        lock, said = _lock_file(top, files)
+        notes += said + _copy_project(top, repo, lock)[1]
+        files += lock
     notes += [n for n in (_tool(root, kind, repo, files) for kind in kinds) if n]
     if 'rust' in kinds:
         notes += _crates(root, repo, files)
@@ -1189,7 +1231,7 @@ def _build(root, top, packages, run, home, plugin_dir, commit):
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
     if links:
-        notes.append(t('sandbox_links', names=', '.join(links)))
+        notes.append(t('sandbox_links', names=', '.join(links[:5]) + (' (+%d)' % (len(links) - 5) if len(links) > 5 else '')))
     held = _inside(top, list(filter(os.path.isdir, private)))
     if held:
         notes.append(t('sandbox_own_left', names=', '.join(dict.fromkeys(held))))

@@ -568,8 +568,11 @@ class KindsTest(Base):
         self.bin = os.path.join(self.tmp, 'bin')
         self.rustup = os.path.join(self.tmp, 'rustup')
         self.cargo = os.path.join(self.tmp, 'cargo')
-        for name in ('node.exe', 'npm.cmd', 'php.exe', 'ext/x.dll'):
+        for name in ('node.exe', 'npm.cmd', 'php.exe', 'php8.dll', 'ext/x.dll'):
             write(os.path.join(self.bin, name), name)
+        small = mock.patch.object(sandbox, 'MIN_NODE', 1)
+        small.start()
+        self.addCleanup(small.stop)
         for chain in ('stable-x86_64-pc-windows-msvc', '1.80.0-x86_64-pc-windows-msvc'):
             for name in ('bin/rustc.exe', 'share/doc.txt'):
                 write(os.path.join(self.rustup, 'toolchains', chain, name), chain)
@@ -608,7 +611,10 @@ class KindsTest(Base):
         self.run_in(again['copy'])
         task, root = self.calls()[0][1], self.root(again)
         self.assertEqual(task['path'][:3], [os.path.join(root, 'tools', *p) for p in (('node',), ('php',), ('rust', 'bin'))])
-        self.assertEqual((task['env']['CARGO_BUILD_JOBS'], task['env']['CARGO_TARGET_DIR']), ('4', os.path.join(root, 'tmp', 'target')))
+        self.assertEqual((task['env']['CARGO_BUILD_JOBS'], 'CARGO_TARGET_DIR' in task['env']), ('4', False))
+        write(os.path.join(self.bin, 'php.ini'), 'changed')  # not the exe, and still built anew
+        self.made(packages=['php'])
+        self.assertEqual(read(self.tool(out, 'php', 'php.ini')), 'changed')
         write(os.path.join(self.bin, 'node.exe'), 'a newer one')
         self.made(packages=['node'])
         self.assertEqual(read(self.tool(out, 'node', 'node.exe')), 'a newer one')
@@ -637,8 +643,8 @@ class KindsTest(Base):
         sha = self.cache('good', hostile)
         self.cache('bad', [('bad-1.0.0/a', b'a')])
         lock = locked('good', sha) + locked('bad', '0' * 64) + locked('gone', '1' * 64) + locked('forked', sha, 'git+https://example/x') \
-            + '[[package]]\nname = "mine"\nversion = "0.1.0"\n'
-        repo(self.project, **{'engine/Cargo.lock': lock})
+            + '[[package]]\nname = "mine"\nversion = "0.1.0"\n\n'
+        repo(self.project, **{'engine/Cargo.lock': lock.replace(locked('good', sha), '') + locked('good', sha).rstrip() + '\n\n[[patch.unused]]\nname = "x"\nversion = "9"\n'})
         out = self.made(packages=['rust'])
         crates = self.tool(out, 'crates')
         self.assertEqual(os.listdir(crates), ['good-1.0.0'])
@@ -669,9 +675,86 @@ class KindsTest(Base):
         plain = ['.gitignore', 'a.txt', 'composer.json', 'web/package.json']
         self.assertEqual(copied(self.made()), plain)
         self.assertEqual(copied(self.made(packages=['php', 'node'])), sorted(plain + ['vendor/a/b.php', 'web/node_modules/m/i.js']))
-        with mock.patch.object(sandbox, 'MAX_IGNORED', 1):
-            self.clock += sandbox.IDLE
-            self.assertEqual(self.new(packages=['php', 'node']), {'ok': False, 'error': texts.t('sandbox_ignored_big', mb=0)})
+        for limit, value in (('MAX_IGNORED', 1), ('MAX_IGNORED_FILES', 1)):
+            with mock.patch.object(sandbox, limit, value):
+                self.clock += sandbox.IDLE
+                self.assertEqual(self.new(packages=['php', 'node']), {'ok': False, 'error': texts.t(
+                    'sandbox_ignored_big', mb=sandbox.MAX_IGNORED >> 20, files=sandbox.MAX_IGNORED_FILES)}, limit)
+
+    def test_links_and_git_folders_inside_vendor_stay_out_and_links_are_said(self):
+        repo(self.project, **{'.gitignore': 'vendor/\n', 'composer.json': '{}'})
+        for name in ('vendor/p/a.php', 'vendor/p/.git/config', 'vendor/q/.GIT'):
+            write(os.path.join(self.project, name), 'x')
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        for i in range(7):
+            _winapi.CreateJunction(other, os.path.join(self.project, 'vendor', 'link%d' % i))
+        out = self.made(packages=['php'])
+        vendor = os.path.join(self.root(out), 'repo', 'vendor')
+        self.assertEqual([n for _, _, names in os.walk(vendor) for n in names], ['a.php'])
+        self.assertFalse(os.path.exists(os.path.join(vendor, 'p', '.git')))
+        self.assertIn(' (+2)', out['note'])
+        self.assertIn('vendor/link', out['note'])
+
+    def test_a_shim_is_not_the_tool(self):
+        repo(self.project)
+        os.remove(os.path.join(self.bin, 'php8.dll'))
+        for kind, size in (('php', 1), ('node', 1 << 20)):
+            with mock.patch.object(sandbox, 'MIN_NODE', size):
+                self.clock += sandbox.IDLE
+                path = os.path.realpath(os.path.join(self.bin, kind + '.exe'))
+                self.assertEqual(self.new(packages=[kind]), {'ok': False, 'error': texts.t('sandbox_shim', name=kind, path=path)})
+
+    def test_an_ignored_cargo_lock_is_taken_and_a_missing_one_is_said(self):
+        sha = self.cache('good', [('good-1.0.0/a', b'a')])
+        repo(self.project, **{'.gitignore': 'Cargo.lock\n', 'lib/Cargo.toml': '[package]\n'})
+        self.assertIn(texts.t('sandbox_no_lock'), self.made(packages=['rust'])['note'])
+        write(os.path.join(self.project, 'lib', 'Cargo.lock'), locked('good', sha))
+        out = self.made(packages=['rust'])
+        self.assertTrue(os.path.isfile(os.path.join(self.root(out), 'repo', 'lib', 'Cargo.lock')))
+        self.assertEqual(os.listdir(self.tool(out, 'crates')), ['good-1.0.0'])
+
+    def test_cargo_target_is_a_runs_own(self):
+        repo(self.project)
+        out = self.made()
+        write(os.path.join(self.root(out), 'repo', 'target', 'CACHEDIR.TAG'), 'x')
+        self.assertNotIn('touched', sandbox.state(self.project, self.home, out['copy']))
+
+    def test_a_junction_in_place_of_tools_is_not_cleared_through(self):
+        other = os.path.join(self.tmp, 'other')
+        for name in ('crates/c', 'node/' + sandbox.KEY):
+            write(os.path.join(other, name), 'x')
+        root = os.path.join(self.tmp, 'root')
+        os.makedirs(root)
+        _winapi.CreateJunction(other, os.path.join(root, 'tools'))
+        with self.assertRaises(sandbox._Others):
+            sandbox._checked({'rights': {'path': root, 'who': ['x']}}, root)
+        self.assertTrue(os.path.isfile(os.path.join(other, 'crates', 'c')))
+        self.assertTrue(os.path.isfile(os.path.join(other, 'node', sandbox.KEY)))
+
+    def test_git_over_its_time_is_said(self):
+        repo(self.project, **{'.gitignore': 'vendor/\n', 'composer.json': '{}', 'vendor/a': 'x'})
+        real = sandbox.handoff._run
+        for command, more in (('check-ignore', {}), ('rev-parse', {'base': 'HEAD'})):
+            slow = lambda root, *args: 'too slow' if args[0] == command and args[1] != '--show-toplevel' and args[1] != '--git-common-dir' else real(root, *args)
+            with mock.patch.object(sandbox.handoff, '_run', slow):
+                self.clock += sandbox.IDLE
+                out = sandbox.new(self.project, ['php'], self.home, PLUGIN, **more)
+            self.assertEqual(out, {'ok': False, 'error': texts.t('sandbox_no_git', e='too slow')}, command)
+
+    def test_base_of_a_partial_clone_starts_no_program(self):
+        source = os.path.join(self.tmp, 'source')
+        repo(source)
+        write(os.path.join(source, 'a.txt'), 'second\n')
+        git(source, 'commit', '-q', '-am', 'second')
+        git(source, 'config', 'uploadpack.allowFilter', 'true')
+        git(self.tmp, 'clone', '-q', '--filter=blob:none', 'file:///' + source.replace('\\', '/'), self.project)
+        marker = os.path.join(self.tmp, 'marker').replace('\\', '/')
+        git(self.project, 'config', 'remote.origin.uploadpack', "touch '%s'; git-upload-pack" % marker)
+        sha = subprocess.run(['git', '-C', self.project, 'rev-parse', 'HEAD~1'], capture_output=True, check=True).stdout.decode()
+        out = sandbox.new(self.project, [], self.home, PLUGIN, base='HEAD~1')
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(out, {'ok': False, 'error': texts.t('sandbox_base_missing', commit=sha[:12])})
 
     def test_base_puts_an_earlier_commit_into_old(self):
         repo(self.project, **{'sub/b.txt': 'one\r\n', '.gitattributes': '* text eol=lf\nsub/* export-ignore\n'})

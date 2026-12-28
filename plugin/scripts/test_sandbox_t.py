@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import sandbox_t
+
 T_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py')
 CHILD = "import subprocess, sys\nsubprocess.%s([sys.executable, '-c', 'import time; time.sleep(%s)']%s)\n"
 # a counter and a log of who came: they agree unless one of two loses the other's write
@@ -52,6 +54,7 @@ class RunTest(unittest.TestCase):
         self.write('scenarios/b_bad.js', "throw new Error('broken promise')\n")
         self.assertEqual(self.t('scenarios'), (1, 'ok a_good\nBROKEN b_bad: Error: broken promise\n1 ok, 1 broken\n'))
 
+    def test_traces_a_child_left_behind(self):
         self.write('a.py', CHILD % ('Popen', 30, ', creationflags=0x08000000'))
         code, out = self.t('traces', '2', sys.executable, 'a.py')
         self.assertEqual(code, 1, out)
@@ -74,8 +77,9 @@ class RunTest(unittest.TestCase):
     def test_traces_what_grows(self):
         self.write('a.py', "import os\nopen('home/log', 'a').write('12345')\nopen('tmp/%d' % os.getpid(), 'w')\nraise SystemExit(3)\n")
         code, out = self.t('traces', '3', sys.executable, 'a.py')
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 2, out)  # not a clean one: no run ended well
         self.assertIn('exit 3 in 3 of 3 runs', out)
+        self.assertIn('every run ended with an error', out)
         self.assertIn('GROWS: 4 files added: home/log, tmp/', out)
         self.assertIn('GROWS: home/log, 5 bytes per run', out)
 
@@ -95,6 +99,44 @@ class RunTest(unittest.TestCase):
         self.write('check.py', "raise SystemExit('no')\n")
         self.assertEqual(self.t('cut', '2', 'do.py', 'check.py'), (2, 'not cut, the whole run already fails: check exit 1: no\n'))
         self.assertEqual(self.t('cut', '51', 'do.py', 'check.py')[0], 2)
+
+    def test_cut_times_the_second_run_and_does_not_count_a_run_that_had_ended(self):
+        # run 1 builds a "cache" (6 s), run 2 is the one to time (3 s), every later one ends at once
+        do = ("import os, time\nopen('runs', 'a').write('x')\nn = os.path.getsize('runs')\n"
+              "time.sleep({1: 6, 2: 3}.get(n, 0))\nif n > 2:\n    %s\n")
+        self.write('check.py', 'pass\n')
+        self.write('do.py', do % 'pass')
+        code, out = self.t('cut', '1', 'do.py', 'check.py')
+        self.assertEqual(code, 2, out)
+        self.assertIn('do.py had already ended, not cut', out)
+        self.assertIn('nothing was cut', out)
+        os.remove(os.path.join(self.root, 'runs'))
+        self.write('do.py', do % "raise SystemExit('stale lock')")  # what an earlier cut left behind breaks it
+        code, out = self.t('cut', '1', 'do.py', 'check.py')
+        self.assertEqual(code, 1, out)
+        self.assertIn('do exit 1: stale lock', out)
+
+    def test_a_cargo_target_is_not_looked_into(self):
+        os.mkdir(os.path.join(self.root, 'repo', 'target'))
+        self.write('repo/target/CACHEDIR.TAG', 'Signature')
+        self.write('repo/target/built', 'needle\n')
+        self.write('repo/source', 'needle\n')
+        self.assertEqual(self.t('find', 'needle', 'repo'), (0, 'repo/source:1: needle\n'))
+
+    def test_traces_a_program_that_could_not_start(self):
+        self.write('a.py', 'raise SystemExit(0xC0000142 - 2 ** 32)\n')  # what Windows gives for a DLL that does not load
+        code, out = self.t('traces', '1', sys.executable, 'a.py')
+        self.assertEqual(code, 2, out)
+        self.assertIn('could not start', out)
+
+    def test_a_job_that_cannot_be_asked_is_not_an_empty_one(self):
+        with tempfile.TemporaryFile() as out, sandbox_t.Tree([sys.executable, '-c', 'pass'], out) as tree:
+            real = tree.k.QueryInformationJobObject
+            tree.k.QueryInformationJobObject = lambda *_: 0
+            try:
+                self.assertRaises(OSError, tree.alive)
+            finally:
+                tree.k.QueryInformationJobObject = real
 
     def test_twice_finds_a_race_and_passes_a_lock(self):
         self.write('check.py', COUNTED)
