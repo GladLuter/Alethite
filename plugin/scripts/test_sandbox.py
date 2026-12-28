@@ -1452,6 +1452,13 @@ class RealTest(unittest.TestCase):
             r = self.inside(command)
             self.assertEqual(r['exit'], 0, r)
 
+    def test_traces_sees_a_console_window(self):  # the fault that left 599 terminals: a job with no console starts git without CREATE_NO_WINDOW
+        self.again()
+        for flags, want in (('', 1), (', creationflags=0x08000000', 0)):
+            code = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(1)']%s)" % flags
+            r = self.inside('python t.py traces 1 python -c "%s"' % code)
+            self.assertEqual((r['exit'], 'WINDOW ConsoleWindowClass' in r['stdout']), (want, bool(want)), r)
+
     def test_node_runs_a_child(self):
         self.with_kinds('node')
         r = self.inside('''node -e "process.exit(require('child_process').spawnSync(process.execPath,['-v'],{stdio:'inherit'}).status)"''')

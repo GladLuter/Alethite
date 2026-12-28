@@ -10,22 +10,24 @@ import sandbox_t
 
 T_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py')
 CHILD = "import subprocess, sys\nsubprocess.%s([sys.executable, '-c', 'import time; time.sleep(%s)']%s)\n"
-# a counter and a log of who came: they agree unless one of two loses the other's write
-COUNT = """import os, time
+# a counter, and a file of its own from each who came (two appending to one log at once lose a line too): they agree unless a write is lost
+COUNT = """import os, tempfile, time
 %s
-open('log', 'a').write('x\\n')
+tempfile.mkstemp(prefix='came', dir='.')
 n = int(open('n').read()) if os.path.exists('n') else 0
 time.sleep(2)
 open('n', 'w').write(str(n + 1))
 %s
 """
+# a visible window of the class Static for three seconds
+WINDOW = "import ctypes, time; ctypes.windll.user32.CreateWindowExW(0, 'STATIC', 't', 0x10000000, 0, 0, 90, 60, 0, 0, 0, 0); time.sleep(3)"
 LOCK = """while True:
     try:
         lock = os.open('lock', os.O_CREAT | os.O_EXCL)
         break
     except OSError:
         time.sleep(0.02)"""
-COUNTED = "assert int(open('n').read()) == len(open('log').readlines()), 'a write is lost'\n"
+COUNTED = "import glob\nassert int(open('n').read()) == len(glob.glob('came*')), 'a write is lost'\n"
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows only')
@@ -61,14 +63,14 @@ class RunTest(unittest.TestCase):
         self.assertRegex(out, r'STILL ALIVE python[^:]*: \d+, in 2 of 2 runs')
         self.assertNotIn('WINDOW', out)
 
-    def test_traces_a_console_window(self):
-        self.write('a.py', CHILD % ('run', 6, ''))  # Windows Terminal, where it is the default, needs seconds to show the window
+    def test_traces_a_window(self):  # of the program itself: a console's belongs to Windows Terminal on some computers, though never in the sandbox (RealTest)
+        self.write('a.py', 'import subprocess, sys\nsubprocess.run([sys.executable, "-c", %r], creationflags=0x08000000)\n' % WINDOW)
         code, out = self.t('traces', '1', sys.executable, 'a.py')
         if not sandbox_t.desktop():  # a build server: said, not taken for a clean one
             self.assertIn('NO DESKTOP', out)
             return
         self.assertEqual(code, 1, out)
-        self.assertRegex(out, r'WINDOW \S+ of python')
+        self.assertRegex(out, r'WINDOW Static of python')
 
     def test_traces_a_clean_one(self):
         self.write('a.py', CHILD % ('run', 0.1, ', creationflags=0x08000000'))
@@ -147,8 +149,9 @@ class RunTest(unittest.TestCase):
         code, out = self.t('twice', '2', 'do.py', 'check.py')
         self.assertEqual(code, 1, out)
         self.assertIn('a write is lost', out)
-        for name in ('n', 'log'):
-            os.remove(os.path.join(self.root, name))
+        for name in os.listdir(self.root):
+            if name == 'n' or name.startswith('came'):
+                os.remove(os.path.join(self.root, name))
         self.write('do.py', COUNT % (LOCK, "os.close(lock)\nos.remove('lock')"))
         self.assertEqual(self.t('twice', '2', 'do.py', 'check.py'), (0, 'round 1: ok\nround 2: ok\n2 rounds, 0 failed\n'))
 
