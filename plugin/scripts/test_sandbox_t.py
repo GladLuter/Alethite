@@ -15,7 +15,7 @@ COUNT = """import os, time
 %s
 open('log', 'a').write('x\\n')
 n = int(open('n').read()) if os.path.exists('n') else 0
-time.sleep(0.3)
+time.sleep(2)
 open('n', 'w').write(str(n + 1))
 %s
 """
@@ -62,7 +62,7 @@ class RunTest(unittest.TestCase):
         self.assertNotIn('WINDOW', out)
 
     def test_traces_a_console_window(self):
-        self.write('a.py', CHILD % ('run', 1, ''))
+        self.write('a.py', CHILD % ('run', 6, ''))  # Windows Terminal, where it is the default, needs seconds to show the window
         code, out = self.t('traces', '1', sys.executable, 'a.py')
         if not sandbox_t.desktop():  # a build server: said, not taken for a clean one
             self.assertIn('NO DESKTOP', out)

@@ -128,8 +128,8 @@ def desktop():
 class Tree:
     """A program and all it starts, held in a job object whose completion port tells of every new process. Leaving ends them all."""
 
-    def __init__(self, args, out, cwd=None, flags=NO_WINDOW):
-        self.k, self.u, nt = _windows_api()
+    def __init__(self, args, out, cwd=None, flags=NO_WINDOW, go=True):
+        self.k, self.u, self.nt = _windows_api()
         self.names, self.process = {}, None
         self.port = self.k.CreateIoCompletionPort(wintypes.HANDLE(-1), None, 0, 1)
         self.job = self.k.CreateJobObjectW(None, None)
@@ -142,7 +142,11 @@ class Tree:
             error = ctypes.WinError(ctypes.get_last_error())
             self.process.kill()
             raise error
-        nt.NtResumeProcess(int(self.process._handle))
+        if go:
+            self.go()
+
+    def go(self):
+        self.nt.NtResumeProcess(int(self.process._handle))
 
     def name(self, pid):
         if pid not in self.names:
@@ -314,7 +318,9 @@ def twice(n, do, check, root, seconds=60):
     failed = 0
     for i in range(1, n + 1):
         with tempfile.TemporaryFile() as out1, tempfile.TemporaryFile() as out2:
-            with Tree([sys.executable, do], out1, cwd=root) as one, Tree([sys.executable, do], out2, cwd=root) as two:
+            with Tree([sys.executable, do], out1, cwd=root, go=False) as one, Tree([sys.executable, do], out2, cwd=root, go=False) as two:
+                one.go()  # both stand ready: started one after the other, a quick do.py would have ended before the second came
+                two.go()
                 end = time.monotonic() + seconds
                 codes = [tree.wait(max(end - time.monotonic(), 0)) for tree in (one, two)]
             said = [told('do', (code, last(out)), seconds) for code, out in zip(codes, (out1, out2))]
