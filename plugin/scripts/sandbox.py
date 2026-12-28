@@ -5,7 +5,10 @@
 import concurrent.futures
 import contextlib
 import ctypes
+import errno
+import glob
 import hashlib
+import io
 import json
 import msvcrt
 import os
@@ -16,6 +19,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tarfile
 import time
 
 import agents
@@ -32,8 +36,13 @@ MONTH = 30 * DAY
 MAX_REMOVED = 2  # old sandboxes removed by one `new`: each takes an engine call and seconds of deleting
 MAX_PROJECT = 500 * 1024 * 1024
 PLACES = 'sandbox-places.json'  # in the mod's folder: the earlier `sandboxDir`s
-KEY = 'alethite-key.json'  # in tools/python: which Python and packages it was built for, swapped together with it
-WRITE = ('repo', 'tmp', 'home', 'scenarios')  # what the container may write; the rest it only reads
+KEY = 'alethite-key.json'  # in tools/<kind>: what it was built from, swapped together with it
+KINDS = ('node', 'php', 'rust')  # names `packages` takes beside Python's, in the order of PATH
+TOOLS = ('python', *KINDS, 'crates')  # the folders of tools/
+CRATES_IO = ('registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/')
+MAX_TOOL = 1024 * 1024 * 1024
+MAX_IGNORED = 500 * 1024 * 1024
+WRITE = ('repo', 'tmp', 'home', 'scenarios', 'old')  # what the container may write; the rest it only reads
 ID = r'(?:[\w-]{1,40}-)?[0-9a-f]{12}'  # the folder name of the project, for the owner to read, and the hash of its path
 COPY = '(%s)-([0-9a-f]{6})' % ID
 # mkdir(0o700), as tempfile calls it, gives the folder an ACL of the user alone on Windows (Python 3.12.4 and later): not the container
@@ -159,8 +168,11 @@ def _checked(answer, root=None):
     if not rights:
         return answer
     if root:  # the owner's lines may take the container's right from the kept Python, and others may have changed it: built anew
+        for name in ('python', *KINDS):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(root, 'tools', name, KEY))
         with contextlib.suppress(OSError):
-            os.remove(os.path.join(root, 'tools', 'python', KEY))
+            _delete(os.path.join(root, 'tools', 'crates'))
     path = rights['path']
     raise _Others(t('sandbox_rights', path=path, who=', '.join(rights['who']), lines=_repair(path, root, rights.get('owner'))))
 
@@ -258,18 +270,7 @@ def _delete(path):
 
 
 def _size(path):
-    total, folders = 0, [path]
-    while folders:
-        with os.scandir(folders.pop()) as it:
-            for e in it:
-                st = e.stat(follow_symlinks=False)
-                if _is_link(st):
-                    continue
-                if stat.S_ISDIR(st.st_mode):
-                    folders.append(e.path)
-                else:
-                    total += st.st_size
-    return total
+    return sum(size for _, size in _walk(path))
 
 
 # ---- the project
@@ -487,19 +488,24 @@ def _built_for(target):
 
 
 def _python(root, packages):
-    """tools/python for these packages; a note or None. A new one is built beside and takes the place of the old whole."""
-    target = os.path.join(root, 'tools', 'python')
-    new, old = target + '.new', target + '.old'
+    """tools/python for these packages; a note or None."""
     key = [sys.version, sorted({p.lower() for p in packages}),  # the dist-info names hold the versions
            sorted({e.name for p in packages for e in _found(p) if e.name.endswith('.dist-info')})]
+    return _swap(os.path.join(root, 'tools', 'python'), key, 'python.exe', lambda new: _copy_python(new, packages), 'Python')
+
+
+def _swap(target, key, exe, copy, name):
+    """`target` kept when it holds `exe` and was built for `key`, else built beside by `copy` and put in the place of the old whole;
+    a note or None."""
+    new, old = target + '.new', target + '.old'
     if os.path.isdir(old) and not os.path.exists(target):  # a run killed between the two renames: the only good one
         os.rename(old, target)
-    if _built_for(target) == key and os.path.isfile(os.path.join(target, 'python.exe')):
+    if _built_for(target) == key and os.path.isfile(os.path.join(target, exe)):
         return None
     _delete(new)
     _delete(old)
     try:
-        _copy_python(new, packages)
+        copy(new)
         with open(os.path.join(new, KEY), 'w', encoding='utf-8') as f:
             json.dump(key, f)
         if os.path.isdir(target):
@@ -509,12 +515,293 @@ def _python(root, packages):
         if os.path.isdir(old) and not os.path.exists(target):
             os.rename(old, target)
         _delete(new)
-        if not os.path.isfile(os.path.join(target, 'python.exe')):
+        if not os.path.isfile(os.path.join(target, exe)):
             raise
-        return t('sandbox_python_kept', e=e)
+        return t('sandbox_kept', name=name, e=e)
     with contextlib.suppress(OSError):  # the new one is in place: the next build removes what stays
         _delete(old)
     return None
+
+
+# ---- Node, PHP and Rust
+
+def _walk(folder, left=()):
+    """(path below `folder`, size) of every file in it but the top ones named in `left`; links and junctions are not followed."""
+    todo = ['']
+    while todo:
+        below = todo.pop()
+        with os.scandir(_long(os.path.join(folder, below))) as it:
+            for e in it:
+                st, name = e.stat(follow_symlinks=False), os.path.join(below, e.name)
+                if _is_link(st) or name.lower() in left:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    todo.append(name)
+                else:
+                    yield name, st.st_size
+
+
+def _copy_files(source, dest, names):
+    def one(name):
+        target = _long(os.path.join(dest, name))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(_long(os.path.join(source, name)), target)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(one, names))
+
+
+def _program(kind):
+    """The <kind>.exe of PATH. Not shutil.which: it looks in the current folder first, which may be the project."""
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        path = os.path.join(folder.strip('"'), kind + '.exe')
+        if os.path.isabs(path) and os.path.isfile(path):
+            return os.path.realpath(path)
+    raise _No(t('sandbox_no_tool', name=kind))
+
+
+def _read(path):
+    try:
+        with open(_long(path), encoding='utf-8-sig', errors='replace') as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
+
+
+def _toolchain(repo, files):
+    """The folder of the installed Rust toolchain the project names, else of the default one. Read as text: rustup is never started."""
+    home = os.environ.get('RUSTUP_HOME') or os.path.join(os.path.expanduser('~'), '.rustup')
+    folder = os.path.join(home, 'toolchains')
+    installed = os.listdir(folder) if os.path.isdir(folder) else []
+    default = re.search(r'^default_toolchain\s*=\s*"([^"]+)"', _read(os.path.join(home, 'settings.toml')), re.M)
+    default = default.group(1) if default else None
+    named = sorted((n.count('/'), not n.endswith('rust-toolchain'), n) for n, _ in files
+                   if n.rpartition('/')[2] in ('rust-toolchain', 'rust-toolchain.toml'))  # the topmost one
+    channel = None
+    if named:
+        text = re.sub(r'#.*', '', _read(os.path.join(repo, named[0][2]))).strip()
+        if re.search(r'\bpath\s*=', text):
+            raise _No(t('sandbox_path_toolchain'))
+        found = re.search(r'\bchannel\s*=\s*["\']([^"\']+)["\']', text)
+        channel = found.group(1) if found else text if re.fullmatch(r'[\w.-]+', text) else None
+    if channel:  # `nightly` is not `nightly-2024-01-01`
+        match = re.compile(re.escape(channel) + r'(-(?!\d{4}-).*)?')
+        ours = sorted(filter(match.fullmatch, installed), key=lambda n: (n != channel, n != default, 'msvc' not in n, n))
+    else:
+        ours = [n for n in installed if n == default]
+    if not ours or not os.path.isfile(os.path.join(folder, ours[0], 'bin', 'rustc.exe')):
+        raise _No(t('sandbox_no_tool', name='rust %s' % channel if channel else 'rust'))
+    return os.path.realpath(os.path.join(folder, ours[0]))
+
+
+def _tool(root, kind, repo, files):
+    """tools/<kind>; a note or None."""
+    if kind == 'rust':
+        source, exe = _toolchain(repo, files), os.path.join('bin', 'rustc.exe')
+    else:
+        path = _program(kind)
+        source, exe = os.path.dirname(path), kind + '.exe'
+    st = os.stat(os.path.join(source, exe))
+
+    def copy(new):
+        names = [(exe, st.st_size)] if kind == 'node' else list(_walk(source, ('share',) if kind == 'rust' else ()))
+        if sum(size for _, size in names) > MAX_TOOL:
+            raise _No(t('sandbox_tool_big', name=kind, mb=MAX_TOOL >> 20))
+        _copy_files(source, new, [name for name, _ in names])
+    return _swap(os.path.join(root, 'tools', kind), [source, st.st_size, st.st_mtime_ns], exe, copy, kind)
+
+
+def _safe(parts):
+    """Whether the parts of a path from an archive or a git tree stay below the folder they are joined to."""
+    return all(p not in ('', '.', '..') and not re.search(r'[\\:\0]', p) for p in parts)
+
+
+def _locked(repo, files):
+    """({'<name>-<version>': sha256} of the crates.io packages of every Cargo.lock, [the packages from elsewhere])."""
+    wanted, other = {}, []
+    for name, _ in files:
+        if name.rpartition('/')[2] != 'Cargo.lock':
+            continue
+        for block in _read(os.path.join(repo, name)).split('[[package]]')[1:]:
+            f = dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"', block, re.M))
+            if 'source' not in f:
+                continue
+            crate = '%s-%s' % (f.get('name'), f.get('version'))
+            if f['source'] in CRATES_IO and re.fullmatch(r'[\w-]+-[\w.+-]+', crate) and re.fullmatch('[0-9a-f]{64}', f.get('checksum', '')):
+                wanted[crate] = f['checksum']
+            else:
+                other.append(crate)
+    return wanted, other
+
+
+def _unpack(data, dest, crate, sha):
+    """The regular files of a .crate into dest/<crate>, by hand: the archive may be hostile. The checksum file last: it says it is whole."""
+    folder = _long(os.path.join(dest, crate))
+    os.makedirs(folder, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+        for member in archive:
+            parts = member.name.split('/')
+            if not (member.isreg() and len(parts) > 1 and parts[0] == crate and _safe(parts)):
+                continue
+            path = os.path.join(folder, *parts[1:])  # joined to the \\?\ form and not normalized: CON and `x.` are plain names
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as f:
+                shutil.copyfileobj(archive.extractfile(member), f)
+    with open(os.path.join(folder, '.cargo-checksum.json'), 'w', encoding='ascii') as f:
+        json.dump({'files': {}, 'package': sha}, f)
+
+
+def _crates(root, repo, files):
+    """tools/crates as the directory source of the project's Cargo.lock files, and the config that points cargo at it; the notes."""
+    wanted, missing = _locked(repo, files)
+    dest = os.path.join(root, 'tools', 'crates')
+    os.makedirs(dest, exist_ok=True)
+    for name in os.listdir(dest):
+        try:
+            sha = json.loads(_read(os.path.join(dest, name, '.cargo-checksum.json')))['package']
+        except (OSError, ValueError, KeyError, TypeError):
+            sha = None
+        if not sha or wanted.get(name) != sha:
+            _delete(os.path.join(dest, name))
+    cache = os.path.join(os.environ.get('CARGO_HOME') or os.path.join(os.path.expanduser('~'), '.cargo'), 'registry', 'cache')
+    indexes = os.listdir(cache) if os.path.isdir(cache) else []
+
+    def one(crate):
+        for index in indexes:
+            try:
+                with open(_long(os.path.join(cache, index, crate + '.crate')), 'rb') as f:
+                    data = f.read()
+            except OSError:
+                continue
+            if hashlib.sha256(data).hexdigest() == wanted[crate]:
+                try:
+                    _unpack(data, dest, crate, wanted[crate])
+                    return None
+                except (tarfile.TarError, EOFError):
+                    _delete(os.path.join(dest, crate))
+        return crate
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        missing += filter(None, pool.map(one, [c for c in wanted if not os.path.isdir(os.path.join(dest, c))]))
+    config = os.path.join(root, 'home', '.cargo', 'config.toml')
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config, 'w', encoding='utf-8') as f:
+        f.write('[source.crates-io]\nreplace-with = "sandbox"\n\n[source.sandbox]\ndirectory = %s\n\n[net]\noffline = true\n'
+                % json.dumps(dest, ensure_ascii=False))
+    return [t('sandbox_no_crates', names=', '.join(sorted(set(missing))[:5]))] if missing else []
+
+
+def _msvc():
+    """(folders for PATH, variables) of Microsoft's compiler, linker and Windows kit, the newest of each, or None."""
+    def newest(paths):
+        return max(paths, key=lambda p: [int(n) for n in re.findall(r'\d+', os.path.basename(p))], default=None)
+    programs = [os.environ.get(n) for n in ('ProgramFiles', 'ProgramFiles(x86)')]
+    vc = newest([p for folder in programs if folder
+                 for p in glob.glob(os.path.join(glob.escape(folder), 'Microsoft Visual Studio', '*', '*', 'VC', 'Tools', 'MSVC', '*'))
+                 if os.path.isfile(os.path.join(p, 'bin', 'Hostx64', 'x64', 'link.exe'))])
+    kit = os.path.join(programs[1] or programs[0] or '', 'Windows Kits', '10')
+    version = newest([os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(kit), 'Lib', '*'))
+                      if os.path.isfile(os.path.join(p, 'um', 'x64', 'kernel32.lib'))])
+    if not vc or not version:
+        return None
+    lib, include = os.path.join(kit, 'Lib', version), os.path.join(kit, 'Include', version)
+    return ([os.path.join(vc, 'bin', 'Hostx64', 'x64'), os.path.join(kit, 'bin', version, 'x64')],
+            {'LIB': ';'.join([os.path.join(vc, 'lib', 'x64'), os.path.join(lib, 'ucrt', 'x64'), os.path.join(lib, 'um', 'x64')]),
+             'INCLUDE': ';'.join([os.path.join(vc, 'include'), *(os.path.join(include, n) for n in ('ucrt', 'um', 'shared'))]),
+             'VCINSTALLDIR': os.path.dirname(os.path.dirname(os.path.dirname(vc))) + '\\'})
+
+
+def _environment(root, kinds):
+    """(folders for PATH, variables) a command of the sandbox `root` gets."""
+    # git cannot stat the parents of the sandbox with its usual refs, and outside a repository it walks up into them
+    env = {'GIT_DEFAULT_REF_FORMAT': 'reftable', 'GIT_CEILING_DIRECTORIES': root,
+           'NODE_OPTIONS': '--preserve-symlinks --preserve-symlinks-main'}
+    path = [os.path.join(root, 'tools', k, *(['bin'] if k == 'rust' else [])) for k in KINDS if k in kinds]
+    if 'rust' in kinds:
+        env.update(CARGO_BUILD_JOBS='4', CARGO_TARGET_DIR=os.path.join(root, 'tmp', 'target'))
+        found = _msvc()
+        if found:
+            path += found[0]
+            env.update(found[1])
+    return path, env
+
+
+# ---- what else is copied
+
+def _ignored(top, files, kinds):
+    """[(name, size)] of the installed packages the tests of these kinds need and git ignores: `vendor` beside each composer.json,
+    `node_modules` beside each package.json. No other ignored file."""
+    wanted = dict((('composer.json', 'vendor') if k == 'php' else ('package.json', 'node_modules')) for k in kinds if k != 'rust')
+    found, total = [], 0
+    for name, _ in files:
+        head, slash, leaf = name.rpartition('/')
+        if leaf not in wanted:
+            continue
+        folder = head + slash + wanted[leaf]
+        try:
+            st = os.lstat(_long(os.path.join(top, folder)))
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or _is_link(st):
+            continue
+        # a name inside it: `vendor/` and `vendor/*` both match. One that is not ignored is in the copy already
+        ignored = handoff._run(top, 'check-ignore', '-q', '--no-index', '--', folder + '/_')
+        if isinstance(ignored, str) or ignored.returncode:
+            continue
+        for inside, size in _walk(os.path.join(top, folder)):
+            total += size
+            if total > MAX_IGNORED:
+                raise _No(t('sandbox_ignored_big', mb=MAX_IGNORED >> 20))
+            found.append((folder + '/' + inside.replace('\\', '/'), size))
+    return found
+
+
+def _commit(top, since):
+    p = handoff._run(top, 'rev-parse', '--verify', '-q', '--end-of-options', since + '^{commit}') if isinstance(since, str) else None
+    if p is None or isinstance(p, str) or p.returncode:
+        raise _No(t('sandbox_bad_base', base=since))
+    return p.stdout.decode('ascii').split()[-1]
+
+
+def _copy_commit(top, commit, old, away):
+    """The files of `commit` into `old`, as git stores them: no filters, hooks or export-ignore. Symlinks and submodules are left out.
+    What there is to say about it."""
+    left = [f.lower() + '/' for f in _inside(top, away)]
+    blobs, total = [], 0
+    for entry in filter(None, _git(top, 'ls-tree', '-r', '-z', '-l', '--full-tree', commit).split(b'\0')):
+        meta, name = entry.split(b'\t', 1)
+        mode, kind, sha, size = meta.split()
+        name = name.decode('utf-8', errors='surrogateescape')
+        if kind != b'blob' or mode == b'120000' or not _safe(name.split('/')) or (name.lower() + '/').startswith(tuple(left)):
+            continue
+        total += int(size)
+        blobs.append((sha, name))
+    if total > MAX_PROJECT:
+        raise _No(t('sandbox_too_big', mb=MAX_PROJECT >> 20))
+    # shortcut: the whole commit is held in memory, at most MAX_PROJECT; stream it when that is too much
+    try:
+        p = subprocess.run([handoff._git_exe(), '-C', top, *handoff._SAFE, 'cat-file', '--batch'], input=b''.join(s + b'\n' for s, _ in blobs),
+                           capture_output=True, timeout=600, env=handoff._ENV, creationflags=handoff._console())
+    except subprocess.TimeoutExpired:
+        raise _No(t('sandbox_no_git', e='cat-file: over 600 s'))
+    if p.returncode:
+        raise _No(t('sandbox_no_git', e='cat-file: exit %d' % p.returncode))
+    out, at, failed = p.stdout, 0, []
+    for sha, name in blobs:
+        end = out.index(b'\n', at)
+        head = out[at:end].split()
+        if len(head) != 3:
+            raise _No(t('sandbox_no_git', e=out[at:end].decode('ascii', errors='replace')))
+        at, size = end + 1, int(head[2])
+        path = os.path.join(_long(old), *name.split('/'))
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as f:
+                f.write(out[at:at + size])
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                raise
+            failed.append(name)
+        at += size + 1
+    return [t('sandbox_old_commit', commit=commit[:12])] + ([t('sandbox_not_copied', n=len(failed), name=failed[0])] if failed else [])
 
 
 # ---- the records and the engine
@@ -644,7 +931,8 @@ def _remove(base, pid, home, plugin_dir):
     # the profile is the project's, whatever the place: a sandbox of it elsewhere still needs it
     elsewhere = [_record(p, pid) for p in _places(home) if os.path.normcase(p) != os.path.normcase(base)]
     if any(_our_record(r) and not r.get('bare') for r in elsewhere) or _engine(plugin_dir, home, 'sandbox-drop', {'work': root}).get('ok'):
-        _delete(root + '.python')
+        for name in TOOLS:
+            _delete(root + '.' + name)
         for name in os.listdir(base):
             if name.startswith(pid + '.') and name.endswith('.lock'):
                 with contextlib.suppress(OSError):
@@ -729,18 +1017,20 @@ def _refusals(fn):
         return {'ok': False, 'error': t('sandbox_failed', e=e)}
 
 
-def new(project, packages, home, plugin_dir, take=None, allow=None):
+def new(project, packages, home, plugin_dir, take=None, allow=None, base=None):
     """The sandbox of the project made ready from the project as it is now, and taken for one run: `copy` names both.
+    `packages` are Python's and the names of KINDS. `base`, a commit, branch or tag, puts its files into old/.
     With `allow` False and no `sandboxDir`, a project the owner has not allowed yet gives {'ask': the place, 'project'} and nothing is made."""
-    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take, allow))
+    return _refusals(lambda: _new(project, [] if packages is None else packages, home, plugin_dir, take, allow, base))
 
 
-def _new(project, packages, home, plugin_dir, take, allow):
+def _new(project, packages, home, plugin_dir, take, allow, since):
     if not isinstance(packages, list) or not all(isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9][\w.-]*', p) for p in packages):
         raise _No(t('sandbox_bad_packages'))
     if not agents._spawn_cmd(plugin_dir, home):
         raise _No(t('sandbox_no_engine'))
     top = _top(project)
+    commit = None if since is None else _commit(top, since)
     if 'windowsapps' in os.path.normcase(sys.base_prefix).split(os.sep):  # the Store's Python: its files cannot be copied to run
         raise _No(t('sandbox_store_python'))
     base = base_dir(home)
@@ -798,7 +1088,7 @@ def _new(project, packages, home, plugin_dir, take, allow):
                     victims += _victims(other, pid, MAX_REMOVED - len(victims))
     try:
         _sweep(victims, home, plugin_dir)
-        return _build(os.path.join(base, pid), top, packages, run, home, plugin_dir)
+        return _build(os.path.join(base, pid), top, packages, run, home, plugin_dir, commit)
     except BaseException:
         _touch(base, pid, run, free=True)
         raise
@@ -806,23 +1096,24 @@ def _new(project, packages, home, plugin_dir, take, allow):
 
 @contextlib.contextmanager
 def _aside(root):
-    """tools/python stands outside the sandbox while the rights are given: it keeps the ones it inherited (the SID comes from the name
-    of the sandbox), and giving them again over its thousands of files takes seconds."""
-    python, aside = os.path.join(root, 'tools', 'python'), root + '.python'
-    if os.path.isdir(aside):  # a run cut off between the two renames
-        if os.path.isdir(python):
-            _delete(aside)
-        else:
-            os.rename(aside, python)
-    moved = False
-    with contextlib.suppress(OSError):  # none yet, or a scanner holds it: the rights go over it then
-        os.rename(python, aside)
-        moved = True
+    """The folders of tools/ stand outside the sandbox while the rights are given: they keep the ones they inherited (the SID comes from
+    the name of the sandbox), and giving them again over their thousands of files takes seconds."""
+    moved = []
+    for name in TOOLS:
+        path, aside = os.path.join(root, 'tools', name), root + '.' + name
+        if os.path.isdir(aside):  # a run cut off between the two renames
+            if os.path.isdir(path):
+                _delete(aside)
+            else:
+                os.rename(aside, path)
+        with contextlib.suppress(OSError):  # none yet, or a scanner holds it: the rights go over it then
+            os.rename(path, aside)
+            moved.append((aside, path))
     try:
         yield
     finally:
-        if moved:
-            os.rename(aside, python)
+        for aside, path in moved:
+            os.rename(aside, path)
 
 
 def _copy_project(top, repo, files):
@@ -846,7 +1137,7 @@ def _copy_project(top, repo, files):
     return count, notes + ([t('sandbox_long_paths', n=long)] if long else [])
 
 
-def _build(root, top, packages, run, home, plugin_dir):
+def _build(root, top, packages, run, home, plugin_dir, commit):
     if not os.path.isdir(root):
         os.makedirs(root)
         try:
@@ -854,7 +1145,7 @@ def _build(root, top, packages, run, home, plugin_dir):
         except BaseException:
             os.rmdir(root)
             raise
-    for name in ('repo', 'tmp', 'home'):  # what an earlier run left there would give false findings
+    for name in ('repo', 'tmp', 'home', 'old'):  # what an earlier run left there would give false findings
         _delete(os.path.join(root, name))
     for name in ('scenarios', 'tools'):
         path = os.path.join(root, name)
@@ -871,7 +1162,8 @@ def _build(root, top, packages, run, home, plugin_dir):
     for old in _places(home)[1:]:
         with contextlib.suppress(OSError):  # what could not be moved stays there for the next `new`
             _take_scenarios(old, pid, root)
-    note = _python(root, packages)
+    kinds = [k for k in KINDS if k in {p.lower() for p in packages}]
+    note = _python(root, [p for p in packages if p.lower() not in KINDS])
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandbox_t.py'), os.path.join(root, 't.py'))
     repo = os.path.join(root, 'repo')
     private = _private(home)
@@ -886,6 +1178,14 @@ def _build(root, top, packages, run, home, plugin_dir):
             break
     else:
         notes.append(t('sandbox_changed'))
+    notes += _copy_project(top, repo, _ignored(top, files, kinds))[1]
+    notes += [n for n in (_tool(root, kind, repo, files) for kind in kinds) if n]
+    if 'rust' in kinds:
+        notes += _crates(root, repo, files)
+        if not _msvc():
+            notes.append(t('sandbox_no_msvc'))
+    if commit:
+        notes += _copy_commit(top, commit, os.path.join(root, 'old'), away)
     if left:
         notes.append(t('sandbox_left_out', names=', '.join(left)))
     if links:
@@ -899,7 +1199,7 @@ def _build(root, top, packages, run, home, plugin_dir):
         notes.append(t('sandbox_main_scenarios', path=os.path.join(theirs, 'scenarios')))
     if note:
         notes.insert(0, note)
-    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo), state=state, made=_now())
+    _touch(base, pid, run, used=_now(), bytes=_size(_long(root)), repo=_digest(repo), state=state, made=_now(), kinds=kinds)
     return {'ok': True, 'copy': '%s-%s' % (pid, run), 'state': state, 'files': count, **({'note': ' '.join(notes)} if notes else {})}
 
 
@@ -925,8 +1225,10 @@ def _run(copy, command, stdin, seconds, home, plugin_dir, cwd):
         if not _touch(base, pid, this, (token, True), used=_now(), free=False):
             raise _No(t('sandbox_stale' if _record(base, pid) else 'sandbox_no_copy'))
         try:
-            out = _engine(plugin_dir, home, 'sandbox', {'work': os.path.join(base, pid), 'command': command, 'cwd': cwd, 'stdin': stdin,
-                                                             'seconds': limit, 'resultChars': None}, limit + agents.GRACE)
+            root = os.path.join(base, pid)
+            path, env = _environment(root, _record(base, pid).get('kinds') or [])
+            out = _engine(plugin_dir, home, 'sandbox', {'work': root, 'command': command, 'cwd': cwd, 'stdin': stdin,
+                                                        'seconds': limit, 'resultChars': None, 'path': path, 'env': env}, limit + agents.GRACE)
         finally:
             # shortcut: the size is measured after a run, nothing limits what a program writes; a quota when a disk fills up
             size = {}
@@ -982,7 +1284,7 @@ def clear(home, plugin_dir):
                     why = None if answer.get('ok') else str(answer.get('error'))
                 if why is None:
                     locks = [os.path.join(base, n) for n in names if n.startswith(pid + '.') and n.endswith('.lock')]
-                    for path in (*locks, root + '.python', root, root + '.json'):  # the record last: a later run finds the rest by it
+                    for path in (*locks, *(root + '.' + n for n in TOOLS), root, root + '.json'):  # the record last: a later run finds the rest by it
                         _delete(path)
                     removed += 1
                     continue

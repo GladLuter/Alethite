@@ -2,12 +2,14 @@ import _winapi
 import ctypes
 import io
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -137,7 +139,7 @@ class CopyTest(Base):
         self.assertRegex(out['state'], r'\A[0-9a-f]{12}\+[0-9a-f]{8}\Z')
         self.assertEqual(read(os.path.join(self.root(out), 't.py')), read(T_PY))
         self.assertEqual(self.calls(), [['sandbox-rights', {}], ['sandbox-rights', {'work': self.root(out)}],
-                                        ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios']}]])
+                                        ['sandbox-grant', {'work': self.root(out), 'write': ['repo', 'tmp', 'home', 'scenarios', 'old']}]])
 
     def test_a_subfolder_is_the_same_project(self):
         repo(self.project, **{'sub/b.txt': 'b'})
@@ -539,6 +541,158 @@ class PythonTest(Base):
             self.assertFalse(sandbox.new(self.project, bad, self.home, PLUGIN)['ok'], bad)
 
 
+def crate_of(members):
+    """A .crate of these (name, data or a link's target) and its sha256."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode='w:gz') as archive:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            if isinstance(data, bytes):
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            else:
+                info.type, info.linkname = tarfile.SYMTYPE, data[0]
+                archive.addfile(info)
+    return out.getvalue(), hashlib.sha256(out.getvalue()).hexdigest()
+
+
+def locked(name, sha, source='registry+https://github.com/rust-lang/crates.io-index'):
+    return '[[package]]\nname = "%s"\nversion = "1.0.0"\nsource = "%s"\nchecksum = "%s"\n\n' % (name, source, sha)
+
+
+class KindsTest(Base):
+    """node, php and rust from small folders that stand for the installed ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, 'bin')
+        self.rustup = os.path.join(self.tmp, 'rustup')
+        self.cargo = os.path.join(self.tmp, 'cargo')
+        for name in ('node.exe', 'npm.cmd', 'php.exe', 'ext/x.dll'):
+            write(os.path.join(self.bin, name), name)
+        for chain in ('stable-x86_64-pc-windows-msvc', '1.80.0-x86_64-pc-windows-msvc'):
+            for name in ('bin/rustc.exe', 'share/doc.txt'):
+                write(os.path.join(self.rustup, 'toolchains', chain, name), chain)
+        write(os.path.join(self.rustup, 'settings.toml'), 'default_toolchain = "stable-x86_64-pc-windows-msvc"\n')
+        env = mock.patch.dict(os.environ, {'RUSTUP_HOME': self.rustup, 'CARGO_HOME': self.cargo,
+                                           'PATH': self.bin + os.pathsep + os.environ['PATH']})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def cache(self, name, members):
+        data, sha = crate_of(members)
+        path = os.path.join(self.cargo, 'registry', 'cache', 'index.crates.io-x', name + '-1.0.0.crate')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as f:
+            f.write(data)
+        return sha
+
+    def tool(self, out, *parts):
+        return os.path.join(self.root(out), 'tools', *parts)
+
+    def test_the_kinds_are_copied_kept_and_put_on_the_path(self):
+        repo(self.project)
+        out = self.made(packages=['Node', 'php', 'rust'])
+        chain = 'stable-x86_64-pc-windows-msvc'
+        self.assertEqual(sorted(os.listdir(self.tool(out, 'node'))), [sandbox.KEY, 'node.exe'])
+        self.assertTrue(os.path.isfile(self.tool(out, 'php', 'ext', 'x.dll')))
+        self.assertEqual(read(self.tool(out, 'rust', 'bin', 'rustc.exe')), chain)
+        self.assertFalse(os.path.exists(self.tool(out, 'rust', 'share')))
+        self.assertEqual(sandbox._built_for(self.tool(out, 'python'))[1], [])  # they are no Python packages
+        marks = [self.tool(out, k, 'mark') for k in sandbox.KINDS]
+        for m in marks:
+            write(m, 'x')
+        again = self.made(packages=['node', 'php', 'rust'])
+        self.assertEqual([os.path.isfile(m) for m in marks], [True] * 3)
+        os.remove(self.log)
+        self.run_in(again['copy'])
+        task, root = self.calls()[0][1], self.root(again)
+        self.assertEqual(task['path'][:3], [os.path.join(root, 'tools', *p) for p in (('node',), ('php',), ('rust', 'bin'))])
+        self.assertEqual((task['env']['CARGO_BUILD_JOBS'], task['env']['CARGO_TARGET_DIR']), ('4', os.path.join(root, 'tmp', 'target')))
+        write(os.path.join(self.bin, 'node.exe'), 'a newer one')
+        self.made(packages=['node'])
+        self.assertEqual(read(self.tool(out, 'node', 'node.exe')), 'a newer one')
+        self.assertFalse(os.path.exists(marks[0]))
+
+    def test_the_toolchain_the_project_names(self):
+        repo(self.project, **{'engine/rust-toolchain.toml': '[toolchain]\nchannel = "1.80.0"\n'})
+        out = self.made(packages=['rust'])
+        self.assertEqual(read(self.tool(out, 'rust', 'bin', 'rustc.exe')), '1.80.0-x86_64-pc-windows-msvc')
+        for text, error in (('[toolchain]\nchannel = "1.8"\n', texts.t('sandbox_no_tool', name='rust 1.8')),
+                            ('[toolchain]\npath = "evil"\n', texts.t('sandbox_path_toolchain'))):
+            write(os.path.join(self.project, 'engine', 'rust-toolchain.toml'), text)
+            self.clock += sandbox.IDLE
+            self.assertEqual(self.new(packages=['rust']), {'ok': False, 'error': error})
+
+    def test_a_kind_that_is_not_installed_or_too_big_is_refused(self):
+        repo(self.project)
+        with mock.patch.dict(os.environ, {'PATH': os.path.dirname(shutil.which('git'))}):
+            self.assertEqual(self.new(packages=['php']), {'ok': False, 'error': texts.t('sandbox_no_tool', name='php')})
+        with mock.patch.object(sandbox, 'MAX_TOOL', 3):
+            self.assertEqual(self.new(packages=['php']), {'ok': False, 'error': texts.t('sandbox_tool_big', name='php', mb=0)})
+
+    def test_the_crates_of_the_lock(self):
+        hostile = [('good-1.0.0/src/lib.rs', b'fn f() {}'), ('good-1.0.0/../x', b'x'), ('../x', b'x'), ('/abs', b'x'),
+                   (self.tmp.replace('\\', '/') + '/abs', b'x'), ('good-1.0.0/C:x', b'x'), ('good-1.0.0/link', ['../../x']), ('other-1/y', b'x')]
+        sha = self.cache('good', hostile)
+        self.cache('bad', [('bad-1.0.0/a', b'a')])
+        lock = locked('good', sha) + locked('bad', '0' * 64) + locked('gone', '1' * 64) + locked('forked', sha, 'git+https://example/x') \
+            + '[[package]]\nname = "mine"\nversion = "0.1.0"\n'
+        repo(self.project, **{'engine/Cargo.lock': lock})
+        out = self.made(packages=['rust'])
+        crates = self.tool(out, 'crates')
+        self.assertEqual(os.listdir(crates), ['good-1.0.0'])
+        self.assertEqual(sorted(os.path.relpath(os.path.join(d, n), crates) for d, _, names in os.walk(self.root(out)) for n in names
+                                if n in ('x', 'abs', 'y', 'link', 'lib.rs', '.cargo-checksum.json')),
+                         ['good-1.0.0\\.cargo-checksum.json', 'good-1.0.0\\src\\lib.rs'])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'abs')))
+        self.assertIn(texts.t('sandbox_no_crates', names='bad-1.0.0, forked-1.0.0, gone-1.0.0'), out['note'])
+        config = read(os.path.join(self.root(out), 'home', '.cargo', 'config.toml'))
+        self.assertIn('directory = %s' % json.dumps(crates), config)
+        mark = os.path.join(crates, 'good-1.0.0', 'mark')
+        write(mark, 'x')
+        self.made(packages=['rust'])
+        self.assertTrue(os.path.isfile(mark))
+        write(os.path.join(self.project, 'engine', 'Cargo.lock'), '')
+        self.made(packages=['rust'])
+        self.assertEqual(os.listdir(crates), [])
+
+    def test_vendor_and_node_modules_go_in_and_no_other_ignored_file(self):
+        repo(self.project, **{'.gitignore': '.env\nvendor/*\nnode_modules/\n', 'composer.json': '{}', 'web/package.json': '{}'})
+        for name in ('.env', 'vendor/a/b.php', 'web/node_modules/m/i.js', 'web/.env', 'node_modules/stray.js'):
+            write(os.path.join(self.project, name), 'x')
+        other = os.path.join(self.tmp, 'other')
+        write(os.path.join(other, 'foreign.txt'), 'kiwi')
+        _winapi.CreateJunction(other, os.path.join(self.project, 'vendor', 'link'))
+        copied = lambda out: sorted(os.path.relpath(os.path.join(d, n), os.path.join(self.root(out), 'repo')).replace('\\', '/')
+                                    for d, _, names in os.walk(os.path.join(self.root(out), 'repo')) for n in names)
+        plain = ['.gitignore', 'a.txt', 'composer.json', 'web/package.json']
+        self.assertEqual(copied(self.made()), plain)
+        self.assertEqual(copied(self.made(packages=['php', 'node'])), sorted(plain + ['vendor/a/b.php', 'web/node_modules/m/i.js']))
+        with mock.patch.object(sandbox, 'MAX_IGNORED', 1):
+            self.clock += sandbox.IDLE
+            self.assertEqual(self.new(packages=['php', 'node']), {'ok': False, 'error': texts.t('sandbox_ignored_big', mb=0)})
+
+    def test_base_puts_an_earlier_commit_into_old(self):
+        repo(self.project, **{'sub/b.txt': 'one\r\n', '.gitattributes': '* text eol=lf\nsub/* export-ignore\n'})
+        git(self.project, 'tag', 'v1')
+        write(os.path.join(self.project, 'sub', 'b.txt'), 'two')
+        git(self.project, 'commit', '-q', '-am', 'second')
+        out = sandbox.new(self.project, [], self.home, PLUGIN, base='v1')
+        self.assertTrue(out['ok'], out)
+        old = os.path.join(self.root(out), 'old')
+        self.assertEqual(sorted(os.listdir(old)), ['.gitattributes', 'a.txt', 'sub'])
+        with open(os.path.join(old, 'sub', 'b.txt'), 'rb') as f:
+            self.assertEqual(f.read(), b'one\n')  # the bytes git stores
+        sha = subprocess.run(['git', '-C', self.project, 'rev-parse', 'v1'], capture_output=True, check=True).stdout.decode()
+        self.assertIn(texts.t('sandbox_old_commit', commit=sha[:12]), out['note'])
+        self.assertEqual(os.listdir(os.path.join(self.root(self.made()), 'old')), [])
+        for bad in ('nope', '--all', '', 5):
+            self.clock += sandbox.IDLE
+            self.assertEqual(sandbox.new(self.project, [], self.home, PLUGIN, base=bad),
+                             {'ok': False, 'error': texts.t('sandbox_bad_base', base=bad)}, bad)
+
+
 class BusyAndStateTest(Base):
     def setUp(self):
         super().setUp()
@@ -696,7 +850,9 @@ class BusyAndStateTest(Base):
         out = self.made()
         os.remove(self.log)
         self.assertEqual(sandbox.run(out['copy'], 'python -V', 'in', 7, self.home, PLUGIN, cwd='repo')['stdout'], 'ran')
-        self.assertEqual(self.calls(), [['sandbox', {'work': self.root(out), 'command': 'python -V', 'cwd': 'repo', 'stdin': 'in', 'seconds': 7, 'resultChars': None}]])
+        self.assertEqual(self.calls(), [['sandbox', {'work': self.root(out), 'command': 'python -V', 'cwd': 'repo', 'stdin': 'in', 'seconds': 7, 'resultChars': None,
+                                                        'path': [], 'env': {'GIT_DEFAULT_REF_FORMAT': 'reftable', 'GIT_CEILING_DIRECTORIES': self.root(out),
+                                                                            'NODE_OPTIONS': '--preserve-symlinks --preserve-symlinks-main'}}]])
 
     def test_the_engine_gets_the_seconds_that_hold(self):
         out = self.made()
@@ -817,9 +973,9 @@ class ToolTest(unittest.TestCase):
             shutil.copyfile(T_PY, os.path.join(d, 't.py'))
             os.mkdir(os.path.join(d, 'sub'))
 
-            def t(*args):
+            def t(*args, path=''):  # no node unless named
                 p = subprocess.run([sys.executable, os.path.join(d, 't.py'), 'scenarios', *args], cwd=os.path.join(d, 'sub'),
-                                   capture_output=True, env=dict(os.environ, PYTHONUTF8='1'))
+                                   capture_output=True, env=dict(os.environ, PYTHONUTF8='1', PATH=path))
                 return p.returncode, p.stdout.decode('utf-8').replace('\r', '')
             self.assertEqual(t(), (0, 'no scenarios\n'))
             write(os.path.join(d, 'scenarios', 'a_good.py'), "import os\nassert os.path.isfile('t.py')\n")
@@ -827,10 +983,12 @@ class ToolTest(unittest.TestCase):
             write(os.path.join(d, 'scenarios', 'notes.txt'), 'x')
             self.assertEqual(t(), (1, 'ok a_good\nBROKEN b_bad: обещание нарушено\n1 ok, 1 broken\n'))
             self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
-            write(os.path.join(d, 'scenarios', 'd_node.mjs'), 'x')
-            write(os.path.join(d, 'scenarios', 'e_node.js'), 'x')
-            said = 'NOT RUN %s: node --preserve-symlinks --preserve-symlinks-main scenarios/%s\n'
-            self.assertEqual(t('_node'), (0, said % ('d_node', 'd_node.mjs') + said % ('e_node', 'e_node.js') + '0 ok, 0 broken, 2 not run\n'))
+            write(os.path.join(d, 'scenarios', 'd_node.mjs'), '')
+            write(os.path.join(d, 'scenarios', 'e_node.js'), '')
+            said = 'NOT RUN %s: no node here, ask for a sandbox with packages: node\n'
+            self.assertEqual(t('_node'), (0, said % 'd_node' + said % 'e_node' + '0 ok, 0 broken, 2 not run\n'))
+            if shutil.which('node'):
+                self.assertEqual(t('_node', path=os.environ['PATH']), (0, 'ok d_node\nok e_node\n2 ok, 0 broken\n'))
             self.assertEqual(t('a_'), (0, 'ok a_good\n1 ok, 0 broken\n'))
             write(os.path.join(d, 'scenarios', 'c_slow.py'), 'import time\ntime.sleep(30)\n')
             out = io.StringIO()
@@ -1194,6 +1352,39 @@ class RealTest(unittest.TestCase):
             self.assertIn(place, r['error'])
         self.assertEqual(subprocess.run(['icacls', place], capture_output=True, check=True).stdout, before)
         self.assertEqual(os.listdir(place), ['mine.txt'])
+
+    def with_kinds(self, kind, files={}):
+        """A `new` with this kind, or a skip when it is not installed."""
+        for name, text in files.items():
+            write(os.path.join(self.project, name), text)
+        out = sandbox.new(self.project, [kind], self.home, PLUGIN, take=self.out.get('copy'))
+        if not out['ok'] and texts.t('sandbox_no_tool', name=kind) == out['error']:
+            self.skipTest(out['error'])
+        self.assertTrue(out['ok'], out)
+        type(self).out = out
+
+    def test_git_init_and_commit(self):
+        self.again()
+        for command in ('git init -q tmp/g', 'git -C tmp/g -c user.name=t -c user.email=t@t commit -q --allow-empty -m one'):
+            r = self.inside(command)
+            self.assertEqual(r['exit'], 0, r)
+
+    def test_node_runs_a_child(self):
+        self.with_kinds('node')
+        r = self.inside('''node -e "process.exit(require('child_process').spawnSync(process.execPath,['-v'],{stdio:'inherit'}).status)"''')
+        self.assertEqual(r['exit'], 0, r)
+
+    def test_php_runs_with_its_extensions(self):
+        self.with_kinds('php')
+        r = self.inside('php -r "echo 42;"')
+        self.assertEqual((r['exit'], r['stdout'].strip()), (0, '42'), r)
+
+    def test_cargo_builds_and_runs(self):
+        self.with_kinds('rust', {'c/Cargo.toml': '[package]\nname = "c"\nversion = "0.1.0"\nedition = "2021"\n',
+                                 'c/src/main.rs': 'fn main() { println!("42"); }\n'})
+        verb = 'run -q' if sandbox._msvc() else 'check -q'
+        r = self.inside('cargo ' + verb, cwd='repo/c')
+        self.assertEqual(r['exit'], 0, r)
 
     def test_tools_and_t_py_cannot_be_written(self):
         for target in ('tools/x', 'tools/python/python.exe', 't.py'):
